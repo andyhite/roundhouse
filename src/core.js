@@ -1,0 +1,473 @@
+// Testable core of scripts/build-loop: durable state, locking, admission, completion. Everything
+// that touches kata, git, tern or the app lock arrives through injected functions.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+
+export const WORKING = ["generating", "evaluating"];
+export const MAX_NO_PROGRESS = 3, MAX_ROUNDS = 3, MAX_INFRA = 3;
+const ROLES = ["generator", "evaluator"];
+
+// ── args ────────────────────────────────────────────────────────────────────────────────────
+export const usage = `usage: scripts/build-loop [--slots N]   run the loop in a Tern pane at the repo root
+       scripts/build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
+       scripts/build-loop --help`;
+export function parseArgs(argv) {
+	const out = { slots: 2, stop: false, help: false };
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
+		else if (argv[i] === "--stop") out.stop = true;
+		else if (argv[i] === "--slots") {
+			const v = argv[++i];
+			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return { error: usage };
+			out.slots = Number(v);
+		} else return { error: usage };
+	}
+	return out;
+}
+
+// ── files ───────────────────────────────────────────────────────────────────────────────────
+// Readers see the old file or the whole new one, never half of it.
+export function atomicWrite(path, text) {
+	const tmp = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
+	writeFileSync(tmp, text);
+	renameSync(tmp, path);
+}
+export function readJson(path, fallback = null) {
+	try { return JSON.parse(readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw e; }
+}
+const readJsonSafe = (path, fallback) => { try { return readJson(path, fallback); } catch { return fallback; } };
+export const newRunId = () => `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+export function pidAlive(pid) {
+	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
+}
+
+// ── singleton lock ──────────────────────────────────────────────────────────────────────────
+// mkdir is the atomic claim; owner.json carries pid, protocol and a random token, and only the
+// token's holder releases. A lock whose owner is dead is replaced under a second mkdir mutex that is
+// tokenized the same way. Anything unclear (no owner file yet, a mutex left behind) refuses: it never
+// waits out a timeout and steals, because a creator can always be slow. Remove it by hand if it's stale.
+// ponytail: liveness is a pid check; a recycled pid keeps a dead loop's lock until removed by hand.
+export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Date.now } = {}) {
+	const token = randomBytes(8).toString("hex");
+	const make = () => { mkdirSync(dir); atomicWrite(join(dir, "owner.json"), JSON.stringify({ pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
+	try { return make(); } catch (e) { if (e.code !== "EEXIST") throw e; }
+	const owner = readJsonSafe(join(dir, "owner.json"), null);
+	if (!owner?.pid) return { ok: false, pid: null, why: "its owner isn't written yet or is unreadable" };
+	if (alive(owner.pid)) return { ok: false, pid: owner.pid };
+	const mutex = `${dir}.takeover`;
+	try { mkdirSync(mutex); } catch (e) {
+		if (e.code === "EEXIST") return { ok: false, pid: owner.pid, why: "another loop is taking over a dead lock" };
+		throw e;
+	}
+	try {
+		atomicWrite(join(mutex, "token"), token);
+		const again = readJsonSafe(join(dir, "owner.json"), null);
+		if (again?.token !== owner.token || alive(again.pid)) return { ok: false, pid: again?.pid ?? null };
+		rmSync(dir, { recursive: true, force: true });
+		return make();
+	} catch (e) {
+		if (e.code === "EEXIST") return { ok: false, pid: null };
+		throw e;
+	} finally {
+		if (readFileSync(join(mutex, "token"), "utf8") === token) rmSync(mutex, { recursive: true, force: true });
+	}
+}
+export function lockOwner(dir) { return readJsonSafe(join(dir, "owner.json"), null); }
+export function releaseLock(dir, token) {
+	if (token && lockOwner(dir)?.token === token) rmSync(dir, { recursive: true, force: true });
+}
+
+// ── run records ─────────────────────────────────────────────────────────────────────────────
+// One file per session run: launching → running → finalizing → (recovery) → removed after its
+// line is in build-loop.jsonl. blocked = something is ambiguous and only Andy can clear it.
+export function makeRecords(dir) {
+	mkdirSync(dir, { recursive: true });
+	const file = (runId) => join(dir, `${runId}.json`);
+	return {
+		dir,
+		save: (rec) => atomicWrite(file(rec.runId), JSON.stringify(rec)),
+		remove: (runId) => rmSync(file(runId), { force: true }),
+		load() {
+			const records = [], unreadable = [];
+			for (const f of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+				const rec = readJsonSafe(join(dir, f), null);
+				if (rec?.runId && rec.id && rec.state) records.push(rec); else unreadable.push(join(dir, f));
+			}
+			return { records, unreadable };
+		},
+	};
+}
+
+// ── counters ────────────────────────────────────────────────────────────────────────────────
+// infra: sessions that crashed or whose tab/tern broke (consecutive). rounds: evaluations that sent
+// an issue back to needs-work. noProgress: finished sessions that left HEAD, acceptance and labels as they were.
+export function makeCounters(file) {
+	const s = readJson(file, null) ?? {}; // only a missing file starts empty; corrupt JSON throws
+	s.infra ??= 0; s.noProgress ??= {}; s.rounds ??= {}; s.counted ??= [];
+	const save = () => atomicWrite(file, JSON.stringify(s));
+	const dropKeys = (id) => { for (const k of Object.keys(s.noProgress)) if (k.endsWith(` ${id}`)) delete s.noProgress[k]; };
+	// Each run changes the counters once: its id goes into the same write as its effect.
+	const once = (runId, fn) => {
+		if (runId) { if (s.counted.includes(runId)) return; s.counted = [...s.counted.slice(-199), runId]; }
+		fn();
+		save();
+	};
+	return {
+		state: s,
+		infraFail(runId) { once(runId, () => { s.infra++; }); return s.infra; },
+		resetInfra() { s.infra = 0; save(); },
+		// A session that exited 0: progressed = HEAD, acceptance, state or labels moved. Only evaluators
+		// move the failed-round count: a needs-work verdict adds one, anything else clears it.
+		session(runId, { role, id, progressed, sentBack }) {
+			once(runId, () => {
+				s.infra = 0;
+				if (progressed) dropKeys(id); else s.noProgress[`${role} ${id}`] = (s.noProgress[`${role} ${id}`] ?? 0) + 1;
+				if (role === "evaluator") { if (sentBack) s.rounds[id] = (s.rounds[id] ?? 0) + 1; else delete s.rounds[id]; }
+			});
+		},
+		clearIssue(id) { dropKeys(id); delete s.rounds[id]; save(); },
+		// Why this role shouldn't start on this issue, or null.
+		blockedReason(role, id) {
+			const n = s.noProgress[`${role} ${id}`] ?? 0;
+			if (n >= MAX_NO_PROGRESS) return `${n} ${role} sessions in a row left ${id} where it was`;
+			if ((s.rounds[id] ?? 0) >= MAX_ROUNDS) return `${s.rounds[id]} evaluation rounds sent ${id} back for work`;
+			return null;
+		},
+	};
+}
+
+// ── snapshots and handoffs ──────────────────────────────────────────────────────────────────
+// What "progress" compares: the branch HEAD, the acceptance entries' states, the issue's state and labels.
+export function snapshot(shown, head) {
+	const issue = shown.issue ?? {};
+	return {
+		head: head ?? null,
+		status: issue.status ?? "?",
+		labels: (shown.labels ?? []).map((l) => l.label).filter((l) => !WORKING.includes(l)).sort(),
+		children: Object.fromEntries((shown.children ?? []).map((c) => [c.short_id ?? c.title, c.status ?? "?"])),
+		branch: issue.metadata?.["work.branch"] ?? "",
+		meta: { handoff: issue.metadata?.["work.handoff"] ?? null, evidence: issue.metadata?.["work.evidence"] ?? null, attention: issue.metadata?.["work.attention"] ?? null, message: issue.metadata?.["work.attention_msg"] ?? null },
+		comment: (shown.comments ?? []).at(-1) ? (({ author, created_at, body }) => ({ author, at: created_at, body: String(body ?? "").slice(0, 1000) }))(shown.comments.at(-1)) : null,
+	};
+}
+export const sigOf = (s) => JSON.stringify([s.head, s.status, s.labels, s.children]);
+// work.handoff is {commit, acceptance:[ids], evidence:[...], blocker} written by the agent. Valid
+// objects are carried as they are; anything else is kept as `unverified` reference and never read
+// as proof that something was verified.
+export function parseHandoff(raw) {
+	let h = raw;
+	if (typeof raw === "string") { try { h = JSON.parse(raw); } catch { return null; } }
+	const list = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+	if (!h || typeof h !== "object" || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(h.commit ?? "") || !list(h.acceptance) || !list(h.evidence) || !(h.blocker === null || typeof h.blocker === "string")) return null;
+	return { commit: h.commit, acceptance: h.acceptance, evidence: h.evidence, blocker: h.blocker };
+}
+export function buildHandoff(before, after) {
+	const changed = Object.entries(after.children).filter(([k, v]) => before?.children?.[k] !== v).map(([id, to]) => ({ id, from: before?.children?.[id] ?? null, to }));
+	const reported = parseHandoff(after.meta.handoff);
+	return {
+		reported, // the agent's structured claim, or null when absent/invalid
+		valid: Boolean(reported),
+		commit: after.head, headBefore: before?.head ?? null,
+		acceptance: { changed, closed: Object.values(after.children).filter((v) => v === "closed").length, total: Object.keys(after.children).length },
+		blocker: reported?.blocker ?? (after.labels.includes("needs-human") ? after.meta.message ?? "needs-human" : null),
+		unverified: { evidence: after.meta.evidence, rawHandoff: reported || after.meta.handoff == null ? null : String(typeof after.meta.handoff === "string" ? after.meta.handoff : JSON.stringify(after.meta.handoff)).slice(0, 1000), lastComment: after.comment },
+		status: after.status, labels: after.labels,
+	};
+}
+
+// ── retry ───────────────────────────────────────────────────────────────────────────────────
+// usage/validation/not-found/conflict exits (2-5) won't change by asking again.
+export async function retry(fn, { tries = 3, delay = 1000, sleep = Bun.sleep } = {}) {
+	for (let i = 0; ; i++) {
+		try { return await fn(); } catch (e) {
+			if ([2, 3, 4, 5].includes(e.status) || i >= tries - 1) throw e;
+			await sleep(delay * 2 ** i);
+		}
+	}
+}
+
+// ── jsonl ───────────────────────────────────────────────────────────────────────────────────
+export function appendOnce(file, record) {
+	mkdirSync(join(file, ".."), { recursive: true });
+	if (existsSync(file) && readFileSync(file, "utf8").includes(`"runId":${JSON.stringify(record.runId)}`)) return false;
+	appendFileSync(file, JSON.stringify(record) + "\n");
+	return true;
+}
+
+// ── completion ──────────────────────────────────────────────────────────────────────────────
+// ctx: { run, must, show(id), kataDo(args, as), escalate(id, msg), clearWorking(id, role),
+//        release(id, role), app: { holder(), recover(session) }, tern: { close(tab), rename(tab, name) },
+//        records, counters, logFile, onFinished?, retry }
+// Every step is recorded in rec.done as it completes, so a crash or a transient failure resumes
+// where it stopped; the issue's claim is released last. Throws on a transient failure: the record
+// stays "finalizing" and the caller runs it again. Returns with rec.state "recovery" when the app
+// lock couldn't be recovered: the worktree and the claim stay until it can.
+export async function finalize(ctx, rec) {
+	const R = (fn) => retry(fn, ctx.retry);
+	rec.done ??= {}; rec.notes ??= [];
+	rec.state = "finalizing";
+	ctx.records.save(rec);
+	const once = async (name, fn) => {
+		if (rec.done[name]) return;
+		await fn();
+		rec.done[name] = true;
+		ctx.records.save(rec);
+	};
+	const code = rec.exit;
+
+
+	// The app lock: recovery decides whether it's safe to free; unknown means not.
+	if (!rec.done.app) {
+		try {
+			const holder = await R(() => ctx.app.holder());
+			if (holder === rec.session) {
+				await ctx.app.recover(rec.session);
+				rec.notes.push("recovered the app lock it held");
+			}
+			rec.appPending = null;
+			rec.done.app = true;
+		} catch (e) {
+			rec.appPending = e.message;
+			if (!rec.appEscalated) {
+				rec.appEscalated = true;
+				await ctx.escalate(rec.id, `build-loop: the ${rec.role} session ended but its app lock (session ${rec.session}) couldn't be recovered: ${e.message}. Its worktree stays. Run ACME_SESSION=${rec.session} scripts/app-lock release, then reply.`).catch(() => {});
+			}
+		}
+		ctx.records.save(rec);
+	}
+
+	await once("stash", async () => {
+		let dirty = "";
+		try { dirty = await R(() => ctx.must(["git", "status", "--porcelain"], { cwd: rec.wt })); } catch (e) { rec.preserve = `couldn't read git status: ${e.message}`; }
+		if (dirty) {
+			try {
+				const branch = (await R(() => ctx.must(["git", "branch", "--show-current"], { cwd: rec.wt }))) || "a detached HEAD";
+				const label = `build-loop: ${rec.role} ${rec.id} left these on ${branch}`;
+				await R(() => ctx.must(["git", "stash", "push", "--include-untracked", "-m", label], { cwd: rec.wt }));
+				rec.stashed = { branch, label };
+				rec.notes.push("left uncommitted changes: stashed");
+			} catch (e) { rec.preserve = `stash failed: ${e.message}`; }
+		}
+	});
+	await once("stash-escalate", async () => {
+		if (rec.stashed) await R(() => ctx.escalate(rec.id, `build-loop: the ${rec.role} session ended with uncommitted changes on ${rec.stashed.branch}. They're in git stash as "${rec.stashed.label}": apply them there (git stash list) or drop them, then reply.`));
+		else if (rec.preserve) await R(() => ctx.escalate(rec.id, `build-loop: couldn't verify or stash the ${rec.role} session's worktree (${rec.preserve}). It's left as it is at ${rec.wt}: check it, then reply.`));
+	});
+
+	await once("show", async () => {
+		const shown = await R(() => ctx.show(rec.id));
+		const head = (await ctx.run(["git", "rev-parse", "--verify", "--quiet", shown.issue.metadata?.["work.branch"] ? `refs/heads/${shown.issue.metadata["work.branch"]}` : "HEAD"], { cwd: rec.wt })).out || null;
+		rec.after = snapshot(shown, head);
+	});
+	const after = rec.after;
+
+	// Approved work belongs on main, but the evaluator merges it. A closed issue whose branch isn't
+	// an ancestor of main goes back to the evaluator (a technical problem, not Andy's).
+	await once("land", async () => {
+		if (after.status !== "closed") return;
+		// Closed work that can't be proven in main goes back to the evaluator, never silently accepted.
+		const reopen = async (why, note) => {
+			try { await R(() => ctx.kataDo(["reopen", rec.id], "build-loop")); } catch (e) { if ((await ctx.show(rec.id)).issue.status !== "open") throw e; }
+			await R(() => ctx.kataDo(["label", "add", rec.id, "needs-review", "--comment", `build-loop: ${why}`], "build-loop"));
+			after.status = "open";
+			after.labels = [...new Set([...after.labels, "needs-review"])].sort();
+			rec.notes.push(note);
+		};
+		if (!after.branch) { // nothing to merge: fine only if the worktree holds nothing main lacks
+			const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
+			if (head.code === 0) return void (rec.reachable = true);
+			if (head.code !== 1) throw new Error(`git merge-base: ${head.err || head.code}`);
+			return reopen(`the issue was closed with no work.branch, and its worktree has commits main lacks. Evaluator: find them in ${rec.wt}, revalidate, and merge with scripts/merge-to-main <branch> --verified <sha>.`, "closed without a branch and its commits aren't in main: reopened for the evaluator");
+		}
+		const ref = await ctx.run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${after.branch}`]);
+		if (ref.code === 1) return reopen(`the issue was closed but ${after.branch} doesn't exist locally, so it can't be shown to be in main. Evaluator: revalidate, recover or recreate the branch, then merge with scripts/merge-to-main <branch> --verified <sha>.`, `no local ${after.branch}: reopened for the evaluator to revalidate; worktree kept`);
+		if (ref.code) throw new Error(`git rev-parse: ${ref.err || ref.code}`);
+		const anc = await ctx.run(["git", "merge-base", "--is-ancestor", after.branch, "main"]);
+		if (anc.code === 0) { rec.landed = rec.reachable = true; return void rec.notes.push(`${after.branch} is in main`); }
+		if (anc.code !== 1) throw new Error(`git merge-base: ${anc.err || anc.code}`);
+		await reopen(`${after.branch} was closed but isn't in main. Evaluator: revalidate it, then merge it with scripts/merge-to-main ${after.branch} --verified ${ref.out} before closing.`, `${after.branch} isn't in main: reopened for the evaluator to revalidate and merge`);
+	});
+
+	await once("counted", () => {
+		if (code !== 0) return void ctx.counters.infraFail(rec.runId);
+		ctx.counters.session(rec.runId, { role: rec.role, id: rec.id, progressed: !rec.pre || sigOf(rec.pre) !== sigOf(after), sentBack: after.labels.includes("needs-work") && after.status !== "closed" });
+	});
+	rec.handoff ??= buildHandoff(rec.pre, after);
+
+	if (rec.appPending) {
+		rec.state = "recovery";
+		rec.notes.push(`app lock recovery pending (${rec.appPending}): worktree and claim kept`);
+		ctx.records.save(rec);
+		return rec;
+	}
+
+	// A worktree goes only when its issue is closed and every commit is provably in main; any
+	// doubt (no local branch, needs-human, a failed session, a git error) keeps it. Never --force.
+	await once("cleanup", async () => {
+		if (code !== 0) {
+			if (code > 0) await ctx.tern.rename(rec.tab, `${rec.title} · ✗ ${rec.role}`).catch(() => {});
+			return void rec.notes.push(`its tab and ${rec.wt} stay for you to read`);
+		}
+		await ctx.tern.close(rec.tab).catch((e) => rec.notes.push(`couldn't close its tab: ${e.message}`));
+		if (rec.preserve) return void rec.notes.push(`kept ${rec.wt}: ${rec.preserve}`);
+		if (after.status !== "closed" || !rec.reachable) return; // open: the next session reuses it
+		// The branch may not be what's checked out: the worktree's own HEAD must be in main too.
+		const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
+		if (head.code !== 0) return void rec.notes.push(`kept ${rec.wt}: its HEAD ${head.code === 1 ? "has commits main lacks" : "couldn't be checked"}`);
+		const r = await ctx.run(["git", "worktree", "remove", rec.wt]);
+		if (r.code) return void rec.notes.push(`kept ${rec.wt}: ${r.err || r.out}`);
+		if (rec.landed && !(await ctx.run(["git", "branch", "-d", after.branch])).code) rec.notes.push(`deleted ${after.branch}`);
+	});
+
+	// Lane labels stay until everything above is finished; only then is the issue free again.
+	await once("release", async () => {
+		await R(() => ctx.clearWorking(rec.id, rec.role, rec.token ?? null));
+		await R(() => ctx.release(rec.id, rec.role, rec.token ?? null));
+	});
+
+	await once("log", () => {
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, exit: code, status: after.status, labels: after.labels, handoff: rec.handoff, notes: rec.notes };
+		appendOnce(ctx.logFile, record);
+		rec.final = record;
+		ctx.onFinished?.(record, rec);
+	});
+	rec.state = "done";
+	ctx.records.remove(rec.runId);
+	if (rec.statusFile) rmSync(rec.statusFile, { force: true });
+	return rec;
+}
+
+// ── admission ───────────────────────────────────────────────────────────────────────────────
+// The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), gate() -> null | {only} | {block},
+//   nextIssue({exclude, only}) -> "role id" | "" (claims it), reserve(role, id) -> record (persisted),
+//   unreserve(rec) (releases the claim, then drops the record; keeps a blocked record if the release fails),
+//   clash(role, id), onClash(id, clash), allowed(role, id), launch(rec) -> true | false | "keep" }
+// false: nothing started. "keep": a blocked record holds the claim. Drain is rechecked after each
+// await; a claim not launched is always released through unreserve.
+export function parseNext(out) {
+	if (!out) return null;
+	const m = /^(generator|evaluator) (\S+)$/.exec(out.trim());
+	if (!m || !ROLES.includes(m[1])) throw new Error(`next-issue printed "${out}"`);
+	return [m[1], m[2]];
+}
+export function makeFill(d) {
+	let running = null, again = false;
+	async function pass() {
+		const later = new Set();
+		while (!d.draining() && d.occupied() < d.slots()) {
+			const gate = d.gate?.() ?? null;
+			if (gate?.block) return;
+			const next = parseNext(await d.nextIssue({ exclude: [...d.busy(), ...later], only: gate?.only ?? "" }));
+			if (!next) return;
+			const [role, id] = next;
+			// The claim is on disk before any other step; it's removed only once it's released.
+			const rec = await d.reserve(role, id);
+			let outcome = false;
+			try {
+				if (d.draining()) return;
+				const clash = role === "generator" ? await d.clash(role, id) : null;
+				if (d.draining()) return;
+				if (clash) { later.add(id); d.onClash(id, clash); continue; }
+				if (!(await d.allowed(role, id))) { later.add(id); continue; }
+				if (d.draining()) return;
+				outcome = await d.launch(rec);
+				if (outcome === false) return;
+			} finally {
+				if (outcome === false) await d.unreserve(rec);
+			}
+		}
+	}
+	return function fill() {
+		if (running) { again = true; return running; }
+		running = (async () => {
+			try { do { again = false; await pass(); } while (again); } finally { running = null; }
+		})();
+		return running;
+	};
+}
+
+// ── parallel work that would collide ────────────────────────────────────────────────────────
+// Deterministic: linked or shared files; then clef's score when it answered; without clef, no file
+// evidence on either side, or the same top-level area, waits.
+export function clashReason({ linked, mineFiles, theirFiles, clef = null, threshold = 0.4 }) {
+	if (linked) return "linked in kata";
+	const both = mineFiles.filter((f) => theirFiles.includes(f));
+	if (both.length) return `both change ${both.slice(0, 3).join(", ")}${both.length > 3 ? "…" : ""}`;
+	if (clef != null) return clef >= threshold ? `clef expects overlap (${clef.toFixed(2)})` : null;
+	if (!mineFiles.length || !theirFiles.length) return "no changed files to compare and clef is off";
+	const area = (f) => f.split("/").slice(0, -1).slice(0, 2).join("/") || "."; // its directory, at most two levels
+	const mine = new Set(mineFiles.map(area)), shared = [...new Set(theirFiles.map(area))].filter((a) => mine.has(a));
+	return shared.length ? `same area ${shared[0]} and clef is off` : null;
+}
+
+// ── clef ────────────────────────────────────────────────────────────────────────────────────
+export async function clefCall(url, state, questions, { fetch = globalThis.fetch, timeoutMs = 15_000, maxBytes = 65_536, maxRequest = 100_000 } = {}) {
+	if (!url) return null;
+	try {
+		const body = JSON.stringify({ model: "clef-flash", state, questions });
+		if (body.length > maxRequest) return null;
+		const r = await fetch(`${url}/v1/systemone`, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(timeoutMs) });
+		if (!r.ok || !r.body) return null;
+		const reader = r.body.getReader(), chunks = [];
+		let size = 0;
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if ((size += value.length) > maxBytes) { await reader.cancel(); return null; }
+			chunks.push(value);
+		}
+		const answers = JSON.parse(Buffer.concat(chunks).toString("utf8")).answers;
+		for (const k of Object.keys(questions)) {
+			const n = answers?.[k]?.noul;
+			if (typeof n !== "number" || !(n >= 0 && n <= 1)) return null;
+		}
+		return answers;
+	} catch {
+		return null;
+	}
+}
+
+// ── main checks, by SHA ─────────────────────────────────────────────────────────────────────
+// results[sha] = { status: ok | fail | unknown, at }. A failing main restricts admission to its
+// repair issue until a later SHA passes. unknown (interrupted, couldn't run) is never ok.
+export function makeChecks(file, now = Date.now) {
+	const s = readJson(file, null) ?? {}; // only a missing file starts empty; corrupt JSON throws
+	s.results ??= {}; s.broken ??= null; s.repair ??= null;
+	const save = () => atomicWrite(file, JSON.stringify(s));
+	return {
+		state: s,
+		needs(sha) {
+			const r = s.results[sha];
+			return !r || (r.status === "unknown" && now() - r.at > 5 * 60_000);
+		},
+		record(sha, status) {
+			s.results[sha] = { status, at: now() };
+			for (const k of Object.keys(s.results).slice(0, -50)) delete s.results[k];
+			if (status === "ok") { s.broken = null; s.repair = null; } else if (status === "fail") s.broken = { sha, at: now() };
+			save();
+		},
+		setRepair(sha, issue) { s.repair = { sha, issue }; save(); },
+		// null: admit anything; {only}: just the repair issue; {block}: broken and no repair issue yet.
+		gate() { return !s.broken ? null : s.repair?.issue ? { only: s.repair.issue } : { block: true }; },
+		label() { return s.broken ? `failing at ${s.broken.sha.slice(0, 8)}${s.repair?.issue ? ` (${s.repair.issue})` : ""}` : s.results[Object.keys(s.results).at(-1)]?.status === "ok" ? "ok" : "not verified"; },
+	};
+}
+
+// `kata show --json` omits children (and may omit the others) for a leaf issue; absent or null
+// collections are empty everywhere past this point. The issue itself must be there.
+export function normalizeShow(shown) {
+	if (!shown?.issue) throw new Error("kata show returned no issue");
+	const list = (v) => (Array.isArray(v) ? v : []);
+	return { ...shown, children: list(shown.children), links: list(shown.links), comments: list(shown.comments), labels: list(shown.labels) };
+}
+
+// Whose claim is this? next-issue --claim stamps work.run with a fresh token. A record may touch an
+// issue's claim and lane labels only while the token still matches (a record with no token matches
+// only an issue with none), so a replayed finalization never disturbs a newer worker, even the same actor.
+export function claimState(shown, role, token) {
+	const run = shown.issue.metadata?.["work.run"] ?? null;
+	if (run !== (token ?? null)) return "other-run";
+	const owner = shown.issue.owner ?? null;
+	return owner && owner !== role ? "other-owner" : "ours";
+}

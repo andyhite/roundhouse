@@ -1,0 +1,490 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { acquireLock, appendOnce, atomicWrite, buildHandoff, claimState, clashReason, clefCall, finalize, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, parseHandoff, releaseLock, snapshot } from "./build-loop-core.js";
+const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
+const sha = "a".repeat(40);
+
+describe("args", () => {
+	test("slots, stop, help; junk is refused", () => {
+		expect(parseArgs([])).toMatchObject({ slots: 2, stop: false, help: false });
+		expect(parseArgs(["--slots", "3"]).slots).toBe(3);
+		expect(parseArgs(["--stop"]).stop).toBe(true);
+		expect(parseArgs(["--help"]).help).toBe(true);
+		for (const bad of [["--slots", "0"], ["--slots", "x"], ["--slots"], ["--nope"]]) expect(parseArgs(bad).error).toBeTruthy();
+	});
+});
+
+describe("files and lock", () => {
+	test("atomicWrite replaces whole and leaves no temp file", () => {
+		const dir = tmp(), f = join(dir, "a.json");
+		atomicWrite(f, "1");
+		atomicWrite(f, "22");
+		expect(readFileSync(f, "utf8")).toBe("22");
+		expect(Bun.spawnSync(["ls", dir]).stdout.toString().trim()).toBe("a.json");
+	});
+	test("a live owner keeps the lock; a dead one is replaced; only the token releases", () => {
+		const dir = join(tmp(), "loop.lock");
+		const a = acquireLock(dir, { pid: 10, alive: () => true });
+		expect(a.ok).toBe(true);
+		expect(acquireLock(dir, { pid: 11, alive: () => true })).toMatchObject({ ok: false, pid: 10 });
+		const b = acquireLock(dir, { pid: 11, alive: (p) => p !== 10 });
+		expect(b.ok).toBe(true);
+		expect(lockOwner(dir)).toMatchObject({ pid: 11, protocol: 2, token: b.token });
+		releaseLock(dir, a.token); // the old holder's token does nothing now
+		expect(lockOwner(dir)?.pid).toBe(11);
+		releaseLock(dir, b.token);
+		expect(existsSync(dir)).toBe(false);
+	});
+	test("a lock with no readable owner, or a takeover in progress, is refused, never stolen", () => {
+		const root = tmp(), dir = join(root, "loop.lock");
+		mkdirSync(dir);
+		expect(acquireLock(dir, { pid: 5, alive: () => false, now: () => Date.now() + 3_600_000 }).ok).toBe(false);
+		rmSyncDir(dir);
+		expect(acquireLock(dir, { pid: 1, alive: () => true }).ok).toBe(true);
+		mkdirSync(`${dir}.takeover`);
+		expect(acquireLock(dir, { pid: 2, alive: () => false }).ok).toBe(false);
+		expect(lockOwner(dir).pid).toBe(1);
+	});
+});
+const rmSyncDir = (d) => Bun.spawnSync(["rm", "-r", d]);
+
+describe("counters", () => {
+	test("a run counts once, even if replayed after a crash, and survives a reload", () => {
+		const f = join(tmp(), "c.json");
+		let c = makeCounters(f);
+		c.session("r1", { role: "generator", id: "x1", progressed: false });
+		c.session("r1", { role: "generator", id: "x1", progressed: false });
+		c.infraFail("r2"); c.infraFail("r2");
+		c = makeCounters(f);
+		expect(c.state.noProgress["generator x1"]).toBe(1);
+		expect(c.state.infra).toBe(1);
+		c.session("r1", { role: "generator", id: "x1", progressed: false });
+		expect(c.state.noProgress["generator x1"]).toBe(1);
+	});
+	test("3 no-progress sessions block; progress and a reply clear", () => {
+		const c = makeCounters(join(tmp(), "c.json"));
+		for (const r of ["a", "b"]) c.session(r, { role: "generator", id: "x1", progressed: false });
+		expect(c.blockedReason("generator", "x1")).toBeNull();
+		c.session("c", { role: "generator", id: "x1", progressed: false });
+		expect(c.blockedReason("generator", "x1")).toMatch(/3 generator sessions/);
+		c.session("d", { role: "generator", id: "x1", progressed: true });
+		expect(c.blockedReason("generator", "x1")).toBeNull();
+	});
+	test("failed rounds: only evaluators move them; 3 block; generators don't reset", () => {
+		const c = makeCounters(join(tmp(), "c.json"));
+		for (const r of ["a", "b"]) {
+			c.session(`e${r}`, { role: "evaluator", id: "x1", progressed: true, sentBack: true });
+			c.session(`g${r}`, { role: "generator", id: "x1", progressed: true });
+		}
+		expect(c.state.rounds.x1).toBe(2);
+		c.session("e3", { role: "evaluator", id: "x1", progressed: true, sentBack: true });
+		expect(c.blockedReason("generator", "x1")).toMatch(/3 evaluation rounds/);
+		c.session("e4", { role: "evaluator", id: "x1", progressed: true, sentBack: false });
+		expect(c.blockedReason("generator", "x1")).toBeNull();
+	});
+	test("a successful session resets the infrastructure streak", () => {
+		const c = makeCounters(join(tmp(), "c.json"));
+		c.infraFail("a"); c.infraFail("b");
+		c.session("c", { role: "generator", id: "x", progressed: true });
+		expect(c.state.infra).toBe(0);
+	});
+});
+
+describe("admission", () => {
+	function deps(over = {}) {
+		const log = [];
+		const d = {
+			log, slots: () => 2, occupied: () => (d.n ?? 0), busy: () => [], draining: () => false, gate: () => null,
+			nextIssue: async () => "generator abcd", reserve: async (role, id) => (log.push(`reserve ${id}`), { id, role }),
+			unreserve: async (rec) => void log.push(`unreserve ${rec.id}`), clash: async () => null, onClash: () => {},
+			allowed: async () => true, launch: async (rec) => (log.push(`launch ${rec.id}`), d.n = (d.n ?? 0) + 1, true),
+			...over,
+		};
+		return d;
+	}
+	test("fills to the slot limit and keeps the claims it launched", async () => {
+		const d = deps();
+		let i = 0;
+		d.nextIssue = async () => `generator i${++i}`;
+		await makeFill(d)();
+		expect(d.log).toEqual(["reserve i1", "launch i1", "reserve i2", "launch i2"]);
+	});
+	test("drain after the claim releases it and launches nothing; after clash too", async () => {
+		let drain = false;
+		const d = deps({ draining: () => drain, nextIssue: async () => { drain = true; return "generator abcd"; } });
+		await makeFill(d)();
+		expect(d.log).toEqual(["reserve abcd", "unreserve abcd"]);
+		const d2 = deps({ draining: () => drain, clash: async () => { drain = true; return null; } });
+		drain = false;
+		await makeFill(d2)();
+		expect(d2.log).toEqual(["reserve abcd", "unreserve abcd"]);
+	});
+	test("clash and a refusal release the claim and move on to the next issue", async () => {
+		const queue = ["generator a1", "generator a2", "generator a3", ""];
+		const seen = [];
+		const d = deps({
+			nextIssue: async ({ exclude }) => (seen.push(exclude.join(",")), queue.shift()),
+			clash: async (r, id) => (id === "a1" ? { with: "z", why: "w" } : null),
+			allowed: async (r, id) => id !== "a2",
+		});
+		d.slots = () => 5;
+		await makeFill(d)();
+		expect(d.log.filter((l) => l.startsWith("unreserve"))).toEqual(["unreserve a1", "unreserve a2"]);
+		expect(d.log).toContain("launch a3");
+		expect(seen[1]).toBe("a1");
+	});
+	test("a failed launch releases and stops; \"keep\" holds the claim and continues", async () => {
+		const d = deps({ launch: async () => false });
+		await makeFill(d)();
+		expect(d.log).toEqual(["reserve abcd", "unreserve abcd"]);
+		const k = deps({ launch: async (rec) => (k.log.push("launch"), "keep"), nextIssue: async () => (k.calls = (k.calls ?? 0) + 1) < 3 ? `generator q${k.calls}` : "" });
+		await makeFill(k)();
+		expect(k.log.some((l) => l.startsWith("unreserve"))).toBe(false);
+	});
+	test("a release failure is not swallowed", async () => {
+		const d = deps({ launch: async () => false, unreserve: async () => { throw new Error("kata down"); } });
+		await expect(makeFill(d)()).rejects.toThrow("kata down");
+	});
+	test("one pass at a time; a request during a pass runs another after it", async () => {
+		let passes = 0, release;
+		const gate = new Promise((r) => (release = r));
+		const d = deps({ nextIssue: async () => { passes++; if (passes === 1) await gate; return ""; } });
+		const fill = makeFill(d);
+		const p1 = fill(), p2 = fill();
+		expect(p1).toBe(p2);
+		release();
+		await p1;
+		expect(passes).toBe(2);
+	});
+	test("a failing main admits only its repair issue; no repair issue yet admits nothing", async () => {
+		const only = [];
+		let gate = { only: "fix1" };
+		const d = deps({ gate: () => gate, nextIssue: async ({ only: o }) => (only.push(o), "") });
+		await makeFill(d)();
+		gate = { block: true };
+		await makeFill(d)();
+		expect(only).toEqual(["fix1"]);
+	});
+	test("next-issue output is validated", async () => {
+		await expect(makeFill(deps({ nextIssue: async () => "wizard abcd" }))()).rejects.toThrow("next-issue printed");
+	});
+});
+
+// ── finalization ────────────────────────────────────────────────────────────────────────────
+function harness({ shown, run, kataFail, release, app } = {}) {
+	const dir = tmp(), calls = [];
+	const ctx = {
+		calls,
+		run: async (cmd, o) => { calls.push(cmd.join(" ")); return run?.(cmd) ?? { code: 0, out: cmd[1] === "rev-parse" ? sha : "", err: "" }; },
+		show: async () => shown ?? show(),
+		kataDo: async (a, who) => { calls.push(`kata ${a.join(" ")} as ${who}`); await kataFail?.(a); return ""; },
+		escalate: async (id, m) => void calls.push(`escalate ${id}: ${m}`),
+		clearWorking: async () => void calls.push("clearWorking"),
+		release: async () => { calls.push("release"); await release?.(); },
+		app: app ?? { holder: async () => "", recover: async () => {} },
+		tern: { close: async () => void calls.push("tern close"), rename: async () => {} },
+		records: makeRecords(join(dir, "runs")), counters: makeCounters(join(dir, "c.json")), logFile: join(dir, "log.jsonl"),
+		retry: { tries: 3, delay: 0, sleep: async () => {} },
+	};
+	ctx.must = async (cmd, o) => { const r = await ctx.run(cmd, o); if (r.code) throw Object.assign(new Error(r.err || `status ${r.code}`), { status: r.code }); return r.out; };
+	return ctx;
+}
+const show = (over = {}) => ({ issue: { status: "closed", metadata: { "work.branch": "b1" }, ...over.issue }, labels: [{ label: "generating" }, ...(over.labels ?? [])], children: [], comments: [] });
+const record = (over = {}) => ({ runId: "r1", id: "abcd", title: "T", role: "generator", session: "abcd-r1", state: "running", start: Date.now(), wt: "/wt", tab: "9", exit: 0, done: {}, notes: [], pre: snapshot(show({ issue: { status: "open" } }), "old"), ...over });
+const cmds = (ctx) => ctx.calls.filter((c) => !c.startsWith("kata ") && !c.startsWith("escalate"));
+const idx = (ctx, prefix) => ctx.calls.findIndex((c) => c.startsWith(prefix));
+const ranGit = (cmd) => (cmd[1] === "merge-base" ? { code: 0, out: "", err: "" } : cmd[1] === "worktree" ? { code: 0, out: "", err: "" } : { code: 0, out: cmd[1] === "status" ? "" : sha, err: "" });
+
+describe("finalize", () => {
+	test("landed and closed: worktree removed without force, lane label cleared then claim released last, one log line", async () => {
+		const ctx = harness({ run: ranGit });
+		const rec = await finalize(ctx, record());
+		expect(rec.state).toBe("done");
+		expect(ctx.calls.some((c) => c.includes("--force"))).toBe(false);
+		expect(ctx.calls).toContain("git worktree remove /wt");
+		expect(ctx.calls).toContain("git branch -d b1");
+		expect(idx(ctx, "clearWorking")).toBeGreaterThan(idx(ctx, "git worktree remove"));
+		expect(idx(ctx, "release")).toBeGreaterThan(idx(ctx, "clearWorking"));
+		expect(ctx.calls.at(-1)).toBe("release");
+		expect(readFileSync(ctx.logFile, "utf8").trim().split("\n")).toHaveLength(1);
+		expect(ctx.records.load().records).toHaveLength(0);
+	});
+	test("the lane label survives the whole finalization until the end", async () => {
+		const ctx = harness({ run: ranGit });
+		await finalize(ctx, record());
+		expect(idx(ctx, "clearWorking")).toBeGreaterThan(idx(ctx, "tern close"));
+		expect(ctx.calls.slice(0, idx(ctx, "clearWorking")).some((c) => c.startsWith("kata label rm"))).toBe(false);
+	});
+	test("closed but not in main: reopened for the evaluator, no merge, not needs-human, worktree kept; also after a nonzero exit", async () => {
+		for (const exit of [0, 1]) {
+			const ctx = harness({ run: (cmd) => (cmd[1] === "merge-base" ? { code: 1, out: "", err: "" } : ranGit(cmd)) });
+			const rec = await finalize(ctx, record({ exit }));
+			expect(ctx.calls).toContain("kata reopen abcd as build-loop");
+			const label = ctx.calls.find((c) => c.startsWith("kata label add abcd needs-review"));
+			expect(label).toContain(`--verified ${sha}`);
+			expect(ctx.calls.some((c) => c.includes("needs-human") || c.includes("merge-to-main abcd") && !c.startsWith("kata"))).toBe(false);
+			expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
+			expect(rec.final.status).toBe("open");
+			expect(rec.final.labels).toContain("needs-review");
+		}
+	});
+	test("no local branch is not success: worktree kept", async () => {
+		const ctx = harness({ run: (cmd) => (cmd[1] === "rev-parse" && cmd.includes("--quiet") ? { code: 1, out: "", err: "" } : ranGit(cmd)) });
+		await finalize(ctx, record());
+		expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
+		expect(ctx.calls).toContain("kata reopen abcd as build-loop");
+		expect(ctx.calls.some((c) => c.startsWith("kata label add abcd needs-review") && c.includes("doesn't exist locally"))).toBe(true);
+	});
+	test("needs-human and open issues keep their worktree", async () => {
+		for (const s of [show({ issue: { status: "open", metadata: { "work.branch": "b1" } }, labels: [{ label: "needs-human" }] }), show({ issue: { status: "open", metadata: {} } })]) {
+			const ctx = harness({ shown: s, run: ranGit });
+			await finalize(ctx, record());
+			expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
+		}
+	});
+	test("a failed session keeps its tab and worktree and counts as infrastructure", async () => {
+		const ctx = harness({ run: ranGit, shown: show({ issue: { status: "open", metadata: {} } }) });
+		await finalize(ctx, record({ exit: 3 }));
+		expect(ctx.calls.some((c) => c.startsWith("git worktree remove") || c === "tern close")).toBe(false);
+		expect(ctx.counters.state.infra).toBe(1);
+		expect(ctx.counters.state.noProgress).toEqual({});
+	});
+	test("uncommitted work is stashed and escalated; a stash failure preserves the worktree", async () => {
+		const dirty = (stashCode) => (cmd) => (cmd[1] === "status" ? { code: 0, out: " M a.swift", err: "" } : cmd[1] === "stash" ? { code: stashCode, out: "", err: "boom" } : cmd[1] === "branch" ? { code: 0, out: "b1", err: "" } : ranGit(cmd));
+		const ok = harness({ run: dirty(0) });
+		await finalize(ok, record());
+		expect(ok.calls.some((c) => c.startsWith("escalate abcd") && c.includes("git stash"))).toBe(true);
+		const bad = harness({ run: dirty(1) });
+		const rec = await finalize(bad, record());
+		expect(rec.preserve).toMatch(/stash failed/);
+		expect(bad.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
+		expect(bad.calls.some((c) => c.startsWith("escalate abcd"))).toBe(true);
+	});
+	test("a git status error preserves the worktree", async () => {
+		const ctx = harness({ run: (cmd) => (cmd[1] === "status" ? { code: 128, out: "", err: "not a repo" } : ranGit(cmd)) });
+		const rec = await finalize(ctx, record());
+		expect(rec.preserve).toMatch(/git status/);
+		expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
+	});
+	test("transient kata failures are retried; a failure that outlasts retries resumes later without repeating steps", async () => {
+		let fails = 4;
+		const ctx = harness({ run: ranGit, release: async () => { if (fails-- > 0) throw Object.assign(new Error("kata flaked"), { status: 7 }); } });
+		const rec = record({ pre: snapshot(show(), sha) }); // unchanged: no progress
+		await expect(finalize(ctx, rec)).rejects.toThrow("kata flaked");
+		expect(rec.state).toBe("finalizing");
+		expect(ctx.records.load().records[0].done.counted).toBe(true);
+		await finalize(ctx, rec);
+		expect(rec.state).toBe("done");
+		expect(ctx.counters.state.noProgress["generator abcd"]).toBe(1);
+		expect(readFileSync(ctx.logFile, "utf8").trim().split("\n")).toHaveLength(1);
+		expect(ctx.calls.filter((c) => c === "tern close")).toHaveLength(1);
+	});
+	test("counting is once per run even if the record's step marker was lost", async () => {
+		const ctx = harness({ run: ranGit });
+		const rec = record({ pre: snapshot(show(), sha) });
+		await finalize(ctx, rec);
+		const again = record({ pre: snapshot(show(), sha) });
+		await finalize(ctx, again);
+		expect(ctx.counters.state.noProgress["generator abcd"]).toBe(1);
+		expect(readFileSync(ctx.logFile, "utf8").trim().split("\n")).toHaveLength(1);
+	});
+	test("app recovery that fails keeps worktree, labels and claim; a later success finishes", async () => {
+		let ok = false;
+		const ctx = harness({ run: ranGit, app: { holder: async () => "abcd-r1", recover: async () => { if (!ok) throw new Error("app still running"); } } });
+		const rec = await finalize(ctx, record());
+		expect(rec.state).toBe("recovery");
+		expect(ctx.calls.some((c) => c.startsWith("git worktree remove") || c === "release" || c === "clearWorking")).toBe(false);
+		expect(ctx.calls.filter((c) => c.startsWith("escalate abcd")).length).toBe(1);
+		await finalize(ctx, rec);
+		expect(rec.state).toBe("recovery");
+		expect(ctx.calls.filter((c) => c.startsWith("escalate abcd")).length).toBe(1); // asked once
+		ok = true;
+		await finalize(ctx, rec);
+		expect(rec.state).toBe("done");
+		expect(ctx.calls.at(-1)).toBe("release");
+		expect(ctx.calls).toContain("git worktree remove /wt");
+	});
+	test("an app lock held by someone else is left alone", async () => {
+		const ctx = harness({ run: ranGit, app: { holder: async () => "other-r9", recover: async () => { throw new Error("must not be called"); } } });
+		expect((await finalize(ctx, record())).state).toBe("done");
+	});
+});
+
+describe("handoff", () => {
+	const good = { commit: sha, acceptance: ["e1"], evidence: ["bun test"], blocker: null };
+	test("a valid work.handoff is carried (object or JSON string)", () => {
+		expect(parseHandoff(good)).toEqual(good);
+		expect(parseHandoff(JSON.stringify(good))).toEqual(good);
+	});
+	test("invalid ones are rejected and only kept as unverified reference", () => {
+		for (const bad of [null, "nope", { ...good, commit: "abc" }, { ...good, evidence: "tests pass" }, { ...good, blocker: 3 }]) expect(parseHandoff(bad)).toBeNull();
+		const after = snapshot(show({ issue: { metadata: { "work.handoff": "all tests pass", "work.evidence": "see comment" } } }), sha);
+		const h = buildHandoff(null, after);
+		expect(h.valid).toBe(false);
+		expect(h.reported).toBeNull();
+		expect(h.unverified.rawHandoff).toBe("all tests pass");
+	});
+	test("acceptance changes and blocker come from the issue", () => {
+		const before = snapshot({ ...show(), children: [{ short_id: "e1", status: "open" }] }, "old");
+		const after = snapshot({ ...show({ labels: [{ label: "needs-human" }], issue: { metadata: { "work.attention_msg": "need a login" } } }), children: [{ short_id: "e1", status: "closed" }] }, sha);
+		const h = buildHandoff(before, after);
+		expect(h.acceptance.changed).toEqual([{ id: "e1", from: "open", to: "closed" }]);
+		expect(h.blocker).toBe("need a login");
+		expect(h.commit).toBe(sha);
+		expect(h.headBefore).toBe("old");
+	});
+});
+
+describe("main checks by SHA", () => {
+	test("failing main restricts admission to its repair issue, survives restart, resets on a pass", () => {
+		const f = join(tmp(), "checks.json");
+		let c = makeChecks(f);
+		expect(c.gate()).toBeNull();
+		c.record("s1", "fail");
+		expect(c.gate()).toEqual({ block: true }); // no repair issue yet
+		c.setRepair("s1", "fix1");
+		c = makeChecks(f);
+		expect(c.gate()).toEqual({ only: "fix1" });
+		expect(c.needs("s1")).toBe(false); // already judged: no duplicate repair on restart
+		expect(c.state.repair.sha).toBe("s1");
+		c.record("s2", "ok");
+		expect(c.gate()).toBeNull();
+		expect(c.state.repair).toBeNull();
+	});
+	test("unknown is never ok and is retried after a pause", () => {
+		let t = 0;
+		const c = makeChecks(join(tmp(), "checks.json"), () => t);
+		expect(c.needs("s1")).toBe(true);
+		c.record("s1", "unknown");
+		expect(c.label()).not.toBe("ok");
+		expect(c.needs("s1")).toBe(false);
+		t = 6 * 60_000;
+		expect(c.needs("s1")).toBe(true);
+		c.record("s1", "ok");
+		expect(c.label()).toBe("ok");
+	});
+});
+
+describe("clef", () => {
+	const answers = { a: { noul: 0.5 } };
+	const fetchOf = (body, ok = true) => async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status: ok ? 200 : 500 });
+	test("valid answers pass; off, errors, bad shapes, out-of-range and oversized responses are null", async () => {
+		const q = { a: {} };
+		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers }) })).toEqual(answers);
+		expect(await clefCall(null, {}, q)).toBeNull();
+		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers }, false) })).toBeNull();
+		expect(await clefCall("http://x", {}, q, { fetch: fetchOf("not json") })).toBeNull();
+		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers: { a: { noul: 1.5 } } }) })).toBeNull();
+		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers: { a: { noul: "0.9" } } }) })).toBeNull();
+		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers: {} }) })).toBeNull();
+		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers, pad: "x".repeat(2000) }), maxBytes: 500 })).toBeNull();
+		expect(await clefCall("http://x", { big: "x".repeat(200) }, q, { fetch: fetchOf({ answers }), maxRequest: 100 })).toBeNull();
+		expect(await clefCall("http://x", {}, q, { fetch: async () => { throw new Error("down"); } })).toBeNull();
+	});
+	test("a hung clef times out", async () => {
+		const hang = (url, { signal }) => new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("aborted"))));
+		expect(await clefCall("http://x", {}, { a: {} }, { fetch: hang, timeoutMs: 20 })).toBeNull();
+	});
+});
+
+describe("overlap fallback is deterministic", () => {
+	const base = { linked: false, mineFiles: ["App/A.swift"], theirFiles: ["Kit/B.swift"] };
+	test("links and shared files always clash", () => {
+		expect(clashReason({ ...base, linked: true })).toBe("linked in kata");
+		expect(clashReason({ ...base, theirFiles: ["App/A.swift"], clef: 0 })).toMatch(/both change/);
+	});
+	test("with clef, its score decides", () => {
+		expect(clashReason({ ...base, clef: 0.9 })).toMatch(/clef expects/);
+		expect(clashReason({ ...base, clef: 0.1 })).toBeNull();
+	});
+	test("without clef: no file evidence or same area waits, disjoint areas go", () => {
+		expect(clashReason({ ...base })).toBeNull();
+		expect(clashReason({ ...base, theirFiles: [] })).toMatch(/clef is off/);
+		expect(clashReason({ ...base, theirFiles: ["App/Other.swift"] })).toMatch(/same area/);
+		expect(clashReason({ ...base })).toBe(clashReason({ ...base }));
+	});
+});
+
+describe("jsonl", () => {
+	test("a run is appended once", () => {
+		const f = join(tmp(), "x", "log.jsonl");
+		expect(appendOnce(f, { runId: "r1", a: 1 })).toBe(true);
+		expect(appendOnce(f, { runId: "r1", a: 2 })).toBe(false);
+		expect(appendOnce(f, { runId: "r2" })).toBe(true);
+		expect(readFileSync(f, "utf8").trim().split("\n")).toHaveLength(2);
+	});
+});
+
+describe("kata show shape", () => {
+	// Real `kata show sghq --json` for a leaf issue: no children key at all.
+	const leaf = { comments: [], comments_truncated: false, issue: { short_id: "sghq", status: "open", title: "Leaf", metadata: { "work.branch": "b" } }, kata_api_version: 1, labels: [{ label: "x" }], links: [], parent: null, web_url: "u" };
+	test("absent or null collections normalize to empty; every consumer works", () => {
+		const n = normalizeShow(leaf);
+		expect(n.children).toEqual([]);
+		expect(normalizeShow({ issue: {}, children: null, links: null, comments: null, labels: null })).toMatchObject({ children: [], links: [], comments: [], labels: [] });
+		expect(snapshot(n, "h").children).toEqual({});
+		expect(() => n.children.map((c) => c.title)).not.toThrow();
+		expect(() => normalizeShow({})).toThrow("no issue");
+	});
+	test("children present are kept", () => {
+		expect(snapshot(normalizeShow({ ...leaf, children: [{ short_id: "c1", status: "closed" }] }), "h").children).toEqual({ c1: "closed" });
+	});
+});
+
+describe("corrupt durable state", () => {
+	test("counters and checks refuse a malformed file and leave it as it is", () => {
+		const dir = tmp();
+		for (const [name, make] of [["c.json", makeCounters], ["k.json", makeChecks]]) {
+			const f = join(dir, name);
+			writeFileSync(f, "{not json");
+			expect(() => make(f)).toThrow();
+			expect(readFileSync(f, "utf8")).toBe("{not json");
+		}
+	});
+	test("run records without identity are reported unreadable", () => {
+		const r = makeRecords(join(tmp(), "runs"));
+		writeFileSync(join(r.dir, "bad.json"), "{}");
+		writeFileSync(join(r.dir, "bad2.json"), "garbage");
+		expect(r.load().unreadable).toHaveLength(2);
+	});
+});
+
+describe("claim tokens and detached commits", () => {
+	const issue = (run, owner) => ({ issue: { owner, metadata: run ? { "work.run": run } : {} } });
+	test("claimState: only the same token may touch the claim; a newer run by the same actor is not ours", () => {
+		expect(claimState(issue("t1", "generator"), "generator", "t1")).toBe("ours");
+		expect(claimState(issue("t1", null), "generator", "t1")).toBe("ours"); // already released: still this record's
+		expect(claimState(issue("t2", "generator"), "generator", "t1")).toBe("other-run"); // replay vs a new worker
+		expect(claimState(issue("t1", "evaluator"), "generator", "t1")).toBe("other-owner");
+		expect(claimState(issue("t1", "generator"), "generator", null)).toBe("other-run"); // tokenless record, tokened issue
+		expect(claimState(issue(null, "generator"), "generator", null)).toBe("ours");
+	});
+	test("finalize hands its record's token to the lane and claim writes", async () => {
+		const ctx = harness({ run: ranGit });
+		const seen = [];
+		ctx.clearWorking = async (id, role, token) => void seen.push(["clear", token]);
+		ctx.release = async (id, role, token) => void seen.push(["release", token]);
+		await finalize(ctx, record({ token: "tok-1" }));
+		expect(seen).toEqual([["clear", "tok-1"], ["release", "tok-1"]]);
+		const legacy = harness({ run: ranGit });
+		const seen2 = [];
+		legacy.clearWorking = async (i, r, token) => void seen2.push(token);
+		legacy.release = async (i, r, token) => void seen2.push(token);
+		await finalize(legacy, record());
+		expect(seen2).toEqual([null, null]);
+	});
+	test("a worktree whose HEAD has commits main lacks is kept even if its branch is in main", async () => {
+		const ctx = harness({ run: (cmd) => (cmd[1] === "merge-base" && cmd[3] === "HEAD" ? { code: 1, out: "", err: "" } : ranGit(cmd)) });
+		const rec = await finalize(ctx, record());
+		expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
+		expect(rec.notes.join("\n")).toMatch(/commits main lacks/);
+		expect(rec.state).toBe("done"); // everything else still completes
+	});
+	test("an unverifiable HEAD also keeps it", async () => {
+		const ctx = harness({ run: (cmd) => (cmd[1] === "merge-base" && cmd[3] === "HEAD" ? { code: 128, out: "", err: "bad" } : ranGit(cmd)) });
+		await finalize(ctx, record());
+		expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
+	});
+});

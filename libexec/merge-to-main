@@ -1,0 +1,83 @@
+#!/bin/sh
+# Publishes a VERIFIED branch candidate to main by fast-forward only; never creates merge commits.
+#   scripts/merge-to-main <branch> --verified <full-sha>
+# <full-sha> is the caller's attestation that it checked/walked exactly that commit. Refuses (main
+# untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
+# (stale/divergent: merge main into the branch, then recheck and re-walk affected slices).
+# Then runs the branch worktree's scripts/check, confirms HEAD and working state did not change,
+# takes an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>. A failed push
+# only warns and the output says "UNPUSHED: <sha>"; the next publication pushes again.
+# Env: ACME_MERGE_LOCK_TIMEOUT seconds to wait for the lock (default 300).
+set -eu
+usage='usage: scripts/merge-to-main <branch> --verified <full-sha>'
+[ $# -eq 3 ] && [ "$2" = --verified ] || { echo "$usage" >&2; exit 2; }
+branch=$1 sha=$3
+case $sha in *[!0-9a-f]*) echo "Stopping: --verified needs a full lowercase hex sha. $usage" >&2; exit 2;; esac
+[ ${#sha} -eq 40 ] || [ ${#sha} -eq 64 ] || { echo "Stopping: --verified needs a full sha. $usage" >&2; exit 2; }
+[ "$branch" != main ] || { echo "Stopping: branch must not be main." >&2; exit 2; }
+
+common=$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)
+root=$(dirname "$common")
+git -C "$root" rev-parse --verify -q "refs/heads/$branch" >/dev/null || { echo "Stopping: no branch $branch."; exit 1; }
+
+wt=$(git -C "$root" worktree list --porcelain | awk -v b="refs/heads/$branch" '
+  $1=="worktree" { sub(/^worktree /,""); p=$0 } $1=="branch" && $2==b { print p; exit }')
+[ -n "$wt" ] || { echo "Stopping: $branch is not checked out in any worktree, so its scripts/check cannot run."; exit 1; }
+
+# Fail closed: every probe is captured with `|| fail` BEFORE any conditional, because set -e is
+# suppressed inside `[ ... ]`/`if` and a failing command there would otherwise look "clean".
+fail() { echo "Stopping: $*"; exit 1; }
+# Snapshot = "<symbolic HEAD ref> <HEAD sha> <branch ref sha>"; must be exactly the attested commit
+# on the attested branch, so scripts/check runs against what is being published.
+snapshot() {
+  s_ref=$(git -C "$wt" symbolic-ref -q HEAD) || fail "$wt HEAD is not on a branch."
+  s_head=$(git -C "$wt" rev-parse --verify -q HEAD) || fail "cannot read HEAD of $wt."
+  s_bref=$(git -C "$wt" rev-parse --verify -q "refs/heads/$branch") || fail "cannot read $branch."
+  s_state=$(git -C "$wt" status --porcelain --untracked-files=all) || fail "cannot read git status of $wt."
+  [ "$s_ref" = "refs/heads/$branch" ] || fail "$wt is on $s_ref, not $branch."
+  [ "$s_head" = "$sha" ] && [ "$s_bref" = "$sha" ] || fail "$branch HEAD is $s_head, not verified $sha."
+  [ -z "$s_state" ] || fail "$wt has uncommitted or untracked changes."
+}
+refuse_unless_current() {
+  snapshot
+  git -C "$root" merge-base --is-ancestor main "$sha" ||
+    fail "main moved past $branch (not an ancestor of $sha). Merge main into $branch, then recheck and re-walk affected slices."
+}
+
+timeout=${ACME_MERGE_LOCK_TIMEOUT:-300}
+case $timeout in ''|*[!0-9]*) fail "ACME_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
+
+refuse_unless_current
+[ -x "$wt/scripts/check" ] || { echo "Stopping: $wt/scripts/check missing or not executable."; exit 1; }
+(cd "$wt" && scripts/check) || { echo "Stopping: scripts/check failed for $sha; main untouched."; exit 1; }
+(snapshot) || { echo "Stopping: $branch HEAD, branch or working state changed during scripts/check; main untouched."; exit 1; }
+
+lock=$common/acme-merge.lock
+token="$$.$(date +%s).$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+waited=0
+held=0
+release() { [ "$held" = 1 ] && [ "$(cat "$lock/owner" 2>/dev/null)" = "$$ $token" ] && rm -rf "$lock"; return 0; }
+trap release EXIT
+trap 'exit 130' INT TERM HUP
+while :; do
+  if mkdir "$lock" 2>/dev/null; then
+    echo "$$ $token" > "$lock/owner"; held=1; break
+  fi
+  owner=$(cat "$lock/owner" 2>/dev/null || true)
+  opid=${owner%% *}
+  # No automatic stale recovery (check-then-remove is racy). A dead owner is refused at once with
+  # the manual fix; an unknown owner (lock just created, owner file not written yet) is waited on.
+  if [ -n "$opid" ] && ! kill -0 "$opid" 2>/dev/null; then
+    fail "$lock is held by dead pid $opid; main untouched. If no merge-to-main is running, remove it: rm -rf $lock"
+  fi
+  [ "$waited" -lt "$timeout" ] || fail "timed out after ${timeout}s waiting for $lock (owner: ${owner:-unknown}); main untouched. The owner is alive: do NOT remove the lock; retry later."
+  sleep 1; waited=$((waited + 1))
+done
+
+refuse_unless_current
+cd "$root"
+[ -z "$(git status --porcelain)" ] || { echo "Stopping: $root has uncommitted changes."; exit 1; }
+[ "$(git branch --show-current)" = main ] || git switch main
+git merge --ff-only "$sha" || { echo "Stopping: could not fast-forward main to $sha."; exit 1; }
+echo "Published $branch at $sha to main."
+if git push --quiet; then echo "PUSHED: $sha"; else echo "UNPUSHED: $sha (push failed above; the next publication pushes again, or run: git push)"; fi
