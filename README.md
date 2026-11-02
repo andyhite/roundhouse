@@ -1,6 +1,6 @@
 # build-loop
 
-Works through a project's kata issues unattended. Each issue gets a generator session that builds it and then an evaluator session that checks it, each in its own git worktree and Tern tab, running omp's `/next`. Only verified commits reach `main`, by fast-forward. Extracted from Acme's `scripts/build-loop`.
+Works through a project's kata issues unattended. Each issue gets a generator session that builds it and then an evaluator session that checks it, each in its own git worktree and Tern tab, running omp's `/build-loop-next`. Only verified commits reach `main`, by fast-forward. Extracted from Acme's `scripts/build-loop`.
 
 Needs macOS, [bun](https://bun.sh), git, jq, kata, tern and omp. Clef (`~/Models/mlx-community/clef-flash-4bit`) is optional: when it's there, it sends technical questions back to the agent, flags parallel work that would collide, and spots stuck sessions.
 
@@ -17,7 +17,7 @@ ln -s ~/Code/build-loop/bin/build-loop ~/.local/bin/build-loop
 3. File the work as kata issues. Children labelled `acceptance` are what the evaluator checks; `priority` orders the queue.
 4. In a Tern pane in the main checkout, run `build-loop`.
 
-Every session starts with `/next <role> <issue>`: the prompt in `prompts/next.md`, which tells a fresh agent its role, the rules, and the handoff the loop reads when the session ends. `init` links it once as a user-level omp prompt (`~/.omp/agent/prompts/next.md`), so `/next` also works by hand in any repo. A project that needs different roles keeps its own `.omp/commands/next.md`, which omp expands first. Project specifics (how to build, test and verify) belong in `AGENTS.md`.
+Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prompts/build-loop-next.md`, which tells a fresh agent its role, the rules, and the handoff the loop reads when the session ends. `init` links it once as a user-level omp prompt (`~/.omp/agent/prompts/build-loop-next.md`), so it also works by hand in any repo. A project that needs different roles keeps its own `.omp/commands/build-loop-next.md`, which omp expands first. Project specifics (how to build, test and verify) belong in `AGENTS.md`.
 
 ## Commands
 
@@ -25,7 +25,7 @@ Every session starts with `/next <role> <issue>`: the prompt in `prompts/next.md
 |---|---|
 | `build-loop [--slots N]` | Runs the loop (default 2 sessions at once). Enter lists issues waiting on you; a number replies; `s` status; `q` drains, `q` again detaches. |
 | `build-loop --stop` | Asks the running loop to drain from another terminal. |
-| `build-loop init` | Binds kata, writes the files above and links `/next`, where missing. Never overwrites. |
+| `build-loop init` | Binds kata, writes the files above and links `/build-loop-next`, where missing. Never overwrites. |
 | `build-loop next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. |
 | `build-loop merge <branch> --verified <sha>` | Reruns the check on exactly that commit and fast-forwards `main` to it. |
 

@@ -1,7 +1,7 @@
 // build-loop init: sets up the working tree it runs in for the loop. Binds kata (kata init) and
 // writes the loop's files where they're missing: .build-loop.json and .omp/extensions/kata.js
-// (kata's contract in every omp prompt). /next, the prompt every session starts with, is one
-// user-level omp prompt linked to this tool; a project's own .omp/commands/next.md overrides it.
+// (kata's contract in every omp prompt). /build-loop-next, the prompt every session starts with, is
+// one user-level omp prompt linked to this tool; a project's .omp/commands/build-loop-next.md overrides it.
 // Never overwrites a file. Run it on a branch, then commit what it wrote.
 import { copyFileSync, existsSync, lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -60,13 +60,13 @@ else {
 	done.push(`wrote ${kataExt}`);
 }
 
-const userNext = join(homedir(), ".omp/agent/prompts/next.md");
-if (existsSync(join(here, ".omp/commands/next.md"))) done.push("kept .omp/commands/next.md (this project's own /next)");
+const userNext = join(homedir(), ".omp/agent/prompts/build-loop-next.md");
+if (existsSync(join(here, ".omp/commands/build-loop-next.md"))) done.push("kept .omp/commands/build-loop-next.md (this project's own /build-loop-next)");
 else if (existsSync(userNext) || (() => { try { return lstatSync(userNext).isSymbolicLink(); } catch { return false; } })()) done.push(`kept ${userNext}`);
 else {
 	mkdirSync(dirname(userNext), { recursive: true });
-	symlinkSync(join(tool, "prompts/next.md"), userNext);
-	done.push(`linked /next: ${userNext} → ${join(tool, "prompts/next.md")}`);
+	symlinkSync(join(tool, "prompts/build-loop-next.md"), userNext);
+	done.push(`linked /build-loop-next: ${userNext} → ${join(tool, "prompts/build-loop-next.md")}`);
 }
 
 const lock = readJson(join(here, CONFIG)).lock;

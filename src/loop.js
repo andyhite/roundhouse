@@ -1,6 +1,6 @@
 // Works through kata unattended, up to --slots N issues at once (default 2). Each session gets a
 // git worktree (<worktrees>/<id>, see .build-loop.json) and a tab in this pane's Tern session, named
-// "<title> · <role>", with `/next <role> <id>` typed into the tab's shell. Every start goes through
+// "<title> · <role>", with `/build-loop-next <role> <id>` typed into the tab's shell. Every start goes through
 // one admission (fill): build-loop next --claim picks and claims, the loop checks it won't collide
 // with work in flight, then launches. A finished session is finalized step by step (stash, check the
 // branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/build-loop/runs/,
@@ -402,7 +402,7 @@ async function launch(rec) {
 	records.save(rec);
 	try {
 		// cd first: the tab's shell may sit in a directory that was removed and made again.
-		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} omp -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} omp -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 	} catch (e) {
 		block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 		infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
@@ -564,7 +564,7 @@ async function checkWaiting() {
 	} finally { waitingBusy = false; }
 }
 
-// A question /next's decision rule lets the agent answer goes back to it instead of to you: clef has
+// A question /build-loop-next's decision rule lets the agent answer goes back to it instead of to you: clef has
 // to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question.
 const humanKinds = {
 	product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
@@ -586,7 +586,7 @@ async function triage(issue) {
 	const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k].noul));
 	if (a.technical.noul < 0.8 || yours >= 0.5) return false;
 	await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",
-		`build-loop: this looks like a decision /next's decision rule lets you make (clef: technical ${a.technical.noul.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("build-loop"));
+		`build-loop: this looks like a decision /build-loop-next's decision rule lets you make (clef: technical ${a.technical.noul.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("build-loop"));
 	say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
 	return true;
 }

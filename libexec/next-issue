@@ -1,6 +1,6 @@
 #!/bin/sh
 # build-loop next: prints the role and kata issue the next build session takes, such as
-# "evaluator 4xr6", or nothing when no issue is ready. /next and the loop both pick through it.
+# "evaluator 4xr6", or nothing when no issue is ready. /build-loop-next and the loop both pick through it.
 # Highest priority first; within a priority, issues awaiting review come first. Owned issues and
 # ones labelled generating/evaluating are skipped. kata's project is the one bound at the cwd.
 # --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;

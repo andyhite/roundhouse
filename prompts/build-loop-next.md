@@ -4,7 +4,7 @@ argument-hint: "[role issue]"
 ---
 Start a build session. It works on one issue in one role, generator or evaluator, as below.
 
-If this session has already worked on an issue, stop and tell the human to start a new session with /next.
+If this session has already worked on an issue, stop and tell the human to start a new session with /build-loop-next.
 
 Your role and issue: `$ARGUMENTS`. When the build loop supplies them (for example `evaluator 4xr6`), it has already claimed the issue. You MUST verify `BUILD_LOOP_SESSION` is set and the issue's owner matches that role; NEVER take over an unrelated claim. Without arguments, run `build-loop next --claim`: it atomically claims the selected issue and prints `role id`. Empty output means no eligible issue; skip to the last step. Set `KATA_AUTHOR` to the printed role. For a manual session, read the claimed issue's `work.run` token and set `BUILD_LOOP_SESSION=<id>-<work.run>`; keep it until the session ends. NEVER replace another session's token. Owned or active issues are not resumable merely because their comments look unfinished.
 
@@ -28,4 +28,4 @@ Then read the issue with its children and comments (`kata show <id>`): the comme
 
 Before finishing, you MUST commit the work and record `work.handoff` as a JSON object with `commit` (full SHA), `acceptance` (IDs of the acceptance issues addressed), `evidence` (executed checks or screenshot paths), and `blocker` (string or null), using `kata meta set <id> work.handoff '<json>' --json-value`. Evidence MUST describe what actually ran. Set `work.attention` and `work.attention_msg` truthfully, and comment what changed and what remains. In a loop-managed session (`BUILD_LOOP_MANAGED=1`), leave the claim and the generating/evaluating label for the loop to release after finalization; in a manual session, remove your working label and unassign only after any lock is released and the handoff is recorded.
 
-Last, end your final message with one line telling the human what to do next, for example "Start a new session with /next". Below it, list every issue from `kata list --label needs-human --agent`.
+Last, end your final message with one line telling the human what to do next, for example "Start a new session with /build-loop-next". Below it, list every issue from `kata list --label needs-human --agent`.
