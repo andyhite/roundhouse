@@ -1,4 +1,4 @@
-// Loaded by scripts/build-loop through `omp -e`. Ends the session once the agent has finished
+// Loaded by build-loop (src/loop.js) through `omp -e`. Ends the session once the agent has finished
 // and stayed idle, so the shell records its exit and the loop can finalize it before admitting more work.
 export default function oneShot(pi) {
 	pi.on("agent_end", (_event, ctx) => {

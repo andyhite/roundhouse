@@ -21,7 +21,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { acquireLock, claimState, clashReason, clefCall, finalize, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, newRunId, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA } from "./core.js";
+import { acquireLock, claimState, clashReason, clefCall, finalize, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, newRunId, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -128,7 +128,7 @@ const running = new Map(); // runId -> record: launching, running or finalizing:
 const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
 const finalizing = new Set();
 const finished = [];
-let draining = false, idle = false, interrupts = 0, ticking = false, watching = false, cancelReply = null;
+let draining = false, idle = false, interrupts = 0, ticking = false, watching = false, cancelReply = null, holderNow = "", screenLocked = false;
 let initializing = true, admitting = 0; // no exit until startup is done and no claim is in flight
 // Drain handlers go in before anything awaits, so a signal never meets the default action.
 for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signal));
@@ -309,7 +309,7 @@ const ctx = {
 	clearWorking: async (id, role, token) => {
 		const s = await showIssue(id);
 		if (claimState(s, role, token) !== "ours") return;
-		for (const label of ["generating", "evaluating"]) {
+		for (const label of WORKING) {
 			if (!s.labels.some((l) => l.label === label)) continue;
 			try { await must(["kata", "label", "rm", id, label], as("build-loop")); } catch (e) {
 				const again = await showIssue(id);
@@ -433,10 +433,9 @@ async function ended(rec, code) {
 	rec.exit = code;
 	rec.state = "finalizing";
 	records.save(rec);
-	if (code > 0) infraCheckAfter(rec, code);
+	if (code > 0) rec.notes.push(`exited ${code}`);
 	await finalizeRun(rec);
 }
-function infraCheckAfter(rec, code) { rec.notes.push(`exited ${code}`); }
 async function finalizeRun(rec) {
 	if (finalizing.has(rec.runId)) return;
 	finalizing.add(rec.runId);
@@ -633,7 +632,6 @@ function status() {
 	say(bold(`${running.size} of ${slots} slots busy${draining ? ", draining" : ""}`), ...lines, ...stuck,
 		dim(`  ${config.lock ? `lock: ${holderNow || "free"} · ` : ""}clef: ${clefUrl ? "on" : "off"} · main: ${checking ? "checking" : checks.label()} · infra failures: ${counters.state.infra} · this run: ${finished.length} sessions · waiting on you: ${waiting.length}`));
 }
-let holderNow = "";
 
 function finishIfDone() {
 	if (draining && !initializing && !admitting && !running.size && !checking && !finalizing.size) finish();
@@ -689,8 +687,8 @@ async function watch() {
 		const active = [...running.values()].filter((t) => t.state === "running");
 		if (!active.length) return;
 		const locked = /"CGSSessionScreenIsLocked"=Yes/.test((await run(["ioreg", "-n", "Root", "-d1"])).out);
-		if (locked && !watch.locked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
-		watch.locked = locked;
+		if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
+		screenLocked = locked;
 		for (const t of active) {
 			const r = await run(["tern", "capture", t.tab, "--surfaces"]);
 			if (r.code) continue;
@@ -751,10 +749,9 @@ rl.on("line", (line) => {
 	}
 	if (cmd === "s") return status();
 	if (cmd === "q") return interrupt();
-	if (cmd === "stop") return drain("stop");
-	say(dim("Enter: what's waiting on you · <number>: reply · s: status · stop: drain and exit · q: same, again detaches"));
+	say(dim("Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches"));
 });
-say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · Enter: what's waiting on you · <number>: reply · s: status · stop: drain and exit · q: same, again detaches`)}`);
+say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches`)}`);
 
 // ── recovery of what an earlier loop left ───────────────────────────────────────────────────
 {
@@ -786,7 +783,7 @@ say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"
 	}
 }
 await run(["git", "worktree", "prune"]);
-if (await must(["git", "status", "--porcelain"])) say(yellow("The main checkout has uncommitted changes: the evaluator's merges into main will fail until it's clean."));
+if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
 
 startClef();
 setInterval(tick, 60_000);

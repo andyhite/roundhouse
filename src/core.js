@@ -6,7 +6,6 @@ import { join } from "node:path";
 
 export const WORKING = ["generating", "evaluating"];
 export const MAX_NO_PROGRESS = 3, MAX_ROUNDS = 3, MAX_INFRA = 3;
-const ROLES = ["generator", "evaluator"];
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
 export const usage = `usage: build-loop [--slots N]   run the loop in a Tern pane at the project's main checkout
@@ -225,8 +224,8 @@ export function appendOnce(file, record) {
 }
 
 // ── completion ──────────────────────────────────────────────────────────────────────────────
-// ctx: { run, must, show(id), kataDo(args, as), escalate(id, msg), clearWorking(id, role),
-//        release(id, role), lock: null | { command, holder(), recover(session) }, tern: { close(tab), rename(tab, name) },
+// ctx: { run, must, show(id), kataDo(args, as), escalate(id, msg), clearWorking(id, role, token),
+//        release(id, role, token), lock: null | { command, holder(), recover(session) }, tern: { close(tab), rename(tab, name) },
 //        records, counters, logFile, onFinished?, retry }
 // Every step is recorded in rec.done as it completes, so a crash or a transient failure resumes
 // where it stopped; the issue's claim is released last. Throws on a transient failure: the record
@@ -244,7 +243,6 @@ export async function finalize(ctx, rec) {
 		ctx.records.save(rec);
 	};
 	const code = rec.exit;
-
 
 	// The project's lock (config lock): recovery decides whether it's safe to free; unknown means not.
 	if (!rec.done.lock) {
@@ -376,7 +374,7 @@ export async function finalize(ctx, rec) {
 export function parseNext(out) {
 	if (!out) return null;
 	const m = /^(generator|evaluator) (\S+)$/.exec(out.trim());
-	if (!m || !ROLES.includes(m[1])) throw new Error(`next-issue printed "${out}"`);
+	if (!m) throw new Error(`next-issue printed "${out}"`);
 	return [m[1], m[2]];
 }
 export function makeFill(d) {
