@@ -11,7 +11,7 @@ const ROLES = ["generator", "evaluator"];
 // ── args ────────────────────────────────────────────────────────────────────────────────────
 export const usage = `usage: build-loop [--slots N]   run the loop in a Tern pane at the project's main checkout
        build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
-       build-loop init [--check <command>] [--project <name>]   bind kata and write the loop's files in this repo
+       build-loop init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        build-loop next [--exclude <id>]... [--only <id>] [--claim]   the role and issue the next session takes
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
        build-loop --help`;

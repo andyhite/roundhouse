@@ -23,6 +23,10 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { acquireLock, claimState, clashReason, clefCall, finalize, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, newRunId, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA } from "./core.js";
 
+const args = parseArgs(process.argv.slice(2));
+if (args.error) { console.error(args.error); process.exit(2); }
+if (args.help) { console.log(usage); process.exit(0); }
+const slots = args.slots;
 const tool = resolve(import.meta.dir, "..");
 const gitDir = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { stdout: "pipe", stderr: "pipe" });
 if (gitDir.exitCode) { console.error("Run build-loop inside the project's git repository."); process.exit(1); }
@@ -31,10 +35,6 @@ const root = dirname(common); // the main checkout, wherever in the repo this wa
 process.chdir(root);
 const name = basename(root);
 const lane = (role) => (role === "evaluator" ? "evaluating" : "generating");
-const args = parseArgs(process.argv.slice(2));
-if (args.error) { console.error(args.error); process.exit(2); }
-if (args.help) { console.log(usage); process.exit(0); }
-const slots = args.slots;
 
 // ── output ──────────────────────────────────────────────────────────────────────────────────
 const tty = process.stdout.isTTY;
