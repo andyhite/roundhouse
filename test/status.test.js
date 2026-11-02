@@ -1,0 +1,98 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const roots = [];
+afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const tool = join(import.meta.dir, "../bin/build-loop");
+function fixture() {
+	const dir = mkdtempSync(join(tmpdir(), "build-loop-status-"));
+	roots.push(dir);
+	const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", TERN_PANE: "" };
+	const run = (args) => { const p = Bun.spawnSync(args, { cwd: dir, env }); return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() }; };
+	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(run(["git", ...args]).code).toBe(0);
+	const sha = run(["git", "rev-parse", "HEAD"]).out.trim();
+	const state = join(dir, ".git/build-loop");
+	const put = (file, data) => { mkdirSync(join(state, file, ".."), { recursive: true }); writeFileSync(join(state, file), JSON.stringify(data)); };
+	return { dir, state, sha, put, cli: (...args) => run([process.execPath, tool, ...args]) };
+}
+
+test("status and history need neither initialization nor Tern and create no state", () => {
+	const f = fixture();
+	const r = f.cli("status", "--json");
+	expect(r.code).toBe(0);
+	expect(JSON.parse(r.out)).toMatchObject({ running: false, pid: null, main: { sha: f.sha, status: "unknown" }, active: [], pending: [], unreadable: [], recent: [] });
+	expect(JSON.parse(f.cli("history", "--json").out)).toEqual([]);
+	expect(existsSync(f.state)).toBe(false);
+});
+
+test("status separates saved active and blocked runs, ignores sidecars and reports main and costs", () => {
+	const f = fixture();
+	f.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "owner" });
+	f.put("runs/a.json", { runId: "a", id: "g1", role: "generator", state: "running", title: "Active", start: 1, ompFile: join(f.state, "runs/a.omp.json") });
+	f.put("runs/a.omp.json", { id: "session-a", file: "/nonexistent/transcript.jsonl" });
+	f.put("runs/b.json", { runId: "b", id: "g2", role: "evaluator", state: "blocked", reason: "ambiguous launch", start: 2 });
+	f.put("checks.json", { results: { [f.sha]: { status: "fail", at: 10 } }, repair: { sha: f.sha, issue: "fix1" } });
+	const done = { runId: "done", id: "g0", role: "evaluator", status: "closed", exit: 0, end: "2026-01-01T00:00:00Z", omp: { session: "finished-session", cost: 1.25 }, handoff: { commit: f.sha } };
+	writeFileSync(join(f.state, "log.jsonl"), JSON.stringify(done) + "\n");
+	const before = readFileSync(join(f.state, "runs/a.json"), "utf8");
+	const r = f.cli("status", "--json"), s = JSON.parse(r.out);
+	expect(r.code).toBe(0);
+	expect(s.running).toBe(true);
+	expect(s.active.map((r) => [r.id, r.omp.session])).toEqual([["g1", "session-a"]]);
+	expect(s.pending.map((r) => [r.id, r.reason])).toEqual([["g2", "ambiguous launch"]]);
+	expect(s.main).toEqual({ sha: f.sha, status: "fail", checkedAt: 10, repair: { sha: f.sha, issue: "fix1" } });
+	expect(s.recent).toEqual([done]);
+	expect(readFileSync(join(f.state, "runs/a.json"), "utf8")).toBe(before);
+	expect(readdirSync(join(f.state, "runs")).sort()).toEqual(["a.json", "a.omp.json", "b.json"]);
+	const text = f.cli("status").out;
+	expect(text).toContain("ambiguous launch");
+	expect(text).toContain("$1.25");
+	expect(text).toContain("finished-session");
+});
+
+test("history returns newest outcomes first and validates its limit", () => {
+	const f = fixture();
+	mkdirSync(f.state);
+	writeFileSync(join(f.state, "log.jsonl"), [1, 2, 3].map((n) => JSON.stringify({ runId: `r${n}`, id: `g${n}`, exit: n, handoff: { blocker: `reason-${n}` } })).join("\n") + "\n");
+	const r = f.cli("history", "--limit", "2", "--json");
+	expect(r.code).toBe(0);
+	expect(JSON.parse(r.out).map((r) => [r.id, r.handoff.blocker])).toEqual([["g3", "reason-3"], ["g2", "reason-2"]]);
+	for (const value of ["0", "-1", "2.5", "nope", "9007199254740992"]) expect(f.cli("history", "--limit", value).code).toBe(2);
+	expect(f.cli("status", "--limit", "2").code).toBe(2);
+});
+
+test("corrupt run records are reported without hiding intact runs or changing files", () => {
+	const f = fixture();
+	f.put("runs/good.json", { runId: "good", id: "g1", role: "generator", state: "claiming", start: 1 });
+	writeFileSync(join(f.state, "runs/bad.json"), "{");
+	const r = f.cli("status", "--json"), s = JSON.parse(r.out);
+	expect(r.code).toBe(1);
+	expect(s.active.map((r) => r.id)).toEqual(["g1"]);
+	expect(s.unreadable.map((f) => f.split("/").at(-1))).toEqual(["bad.json"]);
+	expect(readFileSync(join(f.state, "runs/bad.json"), "utf8")).toBe("{");
+});
+
+test("damaged state and torn log lines leave the remaining diagnostics readable", () => {
+	const f = fixture();
+	f.put("runs/active.json", { runId: "active", id: "g1", role: "generator", state: "running", start: 1 });
+	f.put("loop.lock/owner.json", {});
+	writeFileSync(join(f.state, "loop.lock/owner.json"), "{");
+	writeFileSync(join(f.state, "checks.json"), "{");
+	const text = '{"runId":"r1","id":"done1"}\n{torn\n{"runId":"r2","id":"done2"}\n{torn';
+	writeFileSync(join(f.state, "log.jsonl"), text);
+	const r = f.cli("status", "--json"), s = JSON.parse(r.out);
+	expect(r.code).toBe(1);
+	expect(s.running).toBeNull();
+	expect(s.active.map((r) => r.id)).toEqual(["g1"]);
+	expect(s.main).toMatchObject({ sha: f.sha, status: "unknown" });
+	expect(s.recent.map((r) => r.id)).toEqual(["done2", "done1"]);
+	expect(s.unreadable.map((f) => f.split("/").at(-1)).sort()).toEqual(["checks.json", "log.jsonl:2", "log.jsonl:4", "owner.json"]);
+	const history = f.cli("history", "--limit", "2", "--json");
+	expect(history.code).toBe(1);
+	expect(JSON.parse(history.out).map((r) => r.id)).toEqual(["done2", "done1"]);
+	expect(history.err).toContain("log.jsonl:2");
+	expect(history.err).toContain("log.jsonl:4");
+	expect(readFileSync(join(f.state, "log.jsonl"), "utf8")).toBe(text);
+});

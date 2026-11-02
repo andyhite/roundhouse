@@ -1,7 +1,7 @@
-// Works through kata unattended, up to --slots N issues at once (default 2). Each session gets a
+// Works through kata unattended, up to --slots N issues at once (default 8). Each session gets a
 // git worktree (<worktrees>/<id>, see .build-loop.json) and a tab in this pane's Tern session, named
 // "<title> · <role>", with `/build-loop-next <role> <id>` typed into the tab's shell. Every start goes through
-// one admission (fill): build-loop next --claim picks and claims, the loop checks it won't collide
+// one admission (fill): build-loop next picks (read-only), the run's token is saved, then next --claim claims it; the loop checks it won't collide
 // with work in flight, then launches. A finished session is finalized step by step (stash, check the
 // branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/build-loop/runs/,
 // so a crash or a flaky kata/tern call resumes instead of guessing. A project lock (config lock) that
@@ -19,10 +19,12 @@
 // that SHA unless build-loop merge just ran it there; a failing main admits only its repair issue
 // until a later SHA passes. Finished sessions are logged to .git/build-loop/log.jsonl with their
 // handoff and the omp session's id and cost.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { acquireLock, claimState, clashReason, clefCall, finalize, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, newRunId, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA, WORKING } from "./core.js";
+import { runCommand } from "./command.js";
+import { acquireLock, askModel, CONFIG, claimState, clashReason, finalize, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -65,15 +67,11 @@ function fail(text) {
 }
 
 // ── commands ────────────────────────────────────────────────────────────────────────────────
-async function run(cmd, { cwd = root, env = process.env } = {}) {
-	let p;
-	try { p = Bun.spawn(cmd, { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" }); } catch (e) { return { code: 127, signal: null, out: "", err: e.message }; }
-	const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-	return { code: await p.exited, signal: p.signalCode, out: out.trim(), err: err.trim() };
-}
+// Short controls have a deadline (runCommand's default); project checks and cache copies pass timeout: 0.
+const run = (cmd, opts = {}) => runCommand(cmd, { cwd: root, ...opts });
 async function must(cmd, opts) {
 	const r = await run(cmd, opts);
-	if (r.code) throw Object.assign(new Error(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`), { status: r.code });
+	if (r.code) throw Object.assign(new Error(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`), { status: r.code, timedOut: r.timedOut });
 	return r.out;
 }
 const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
@@ -136,34 +134,10 @@ for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signa
 if (!tty) process.on("SIGINT", interrupt);
 process.on("unhandledRejection", (e) => say(red(`${clock()}  ${e?.message ?? e}`)));
 async function admit() { // every fill, counted until its claim is launched or released
+	if (initializing) return; // recovery is still registering the earlier loop's records: don't start anything beside it
 	admitting++;
 	try { await fill(); } finally { admitting--; finishIfDone(); }
 }
-
-// ── clef ────────────────────────────────────────────────────────────────────────────────────
-// Clef answers typed questions about a piece of text with a probability per option. Answers are
-// bounded and validated (clefCall); when it isn't there, plain rules decide.
-const clefModel = join(process.env.HOME, "Models/mlx-community/clef-flash-4bit");
-let clefUrl = null;
-async function startClef() {
-	if (!existsSync(join(clefModel, "clef_mlx.py"))) return say(dim(`clef isn't in ${clefModel}: the loop goes on without it.`));
-	const probe = Bun.serve({ port: 0, fetch: () => new Response() });
-	const port = probe.port;
-	probe.stop(true);
-	const server = Bun.spawn(["uv", "run", "--no-project", "--python", "3.13", "--with", "mlx-vlm>=0.7.4,<0.8", "--with", "huggingface_hub",
-		"python", "clef_mlx.py", "serve", "--port", String(port)], { cwd: clefModel, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-	process.on("exit", () => server.kill());
-	for (let i = 0; i < 300 && server.exitCode === null; i++) {
-		await Bun.sleep(1000);
-		if (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)) {
-			clefUrl = `http://127.0.0.1:${port}`;
-			return say(dim(`${clock()}  clef is up.`));
-		}
-	}
-	server.kill();
-	say(yellow(`${clock()}  clef didn't start: the loop goes on without it.`));
-}
-const clef = (state, questions) => clefCall(clefUrl, state, questions);
 
 // ── worktrees ───────────────────────────────────────────────────────────────────────────────
 // Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
@@ -201,7 +175,7 @@ async function seedCaches(wt) {
 			}
 			if (!from) continue;
 			mkdirSync(dirname(join(wt, cache)), { recursive: true });
-			const r = await run(["cp", "-c", "-R", from, join(wt, cache)]); // sockets in .build can't be copied; the rest is
+			const r = await run(["cp", "-c", "-R", from, join(wt, cache)], { timeout: 0 }); // sockets in .build can't be copied; the rest is; size has no short deadline
 			if (r.code && !existsSync(from)) rmSync(join(wt, cache), { recursive: true, force: true });
 		}
 	} finally { seeding--; }
@@ -221,7 +195,7 @@ async function worktree(id) {
 async function ensureRepair(detail) {
 	const b = checks.state.broken;
 	if (!b || checks.state.repair?.sha === b.sha) return;
-	const body = `The check (\`${config.check}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
+	const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
 	const prev = checks.state.repair?.issue;
 	if (prev && (await showIssue(prev)).issue.status === "open") {
 		await kataDo(["comment", prev, "-m", body], "build-loop");
@@ -232,6 +206,42 @@ async function ensureRepair(detail) {
 	checks.setRepair(b.sha, created.issue.short_id);
 	alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
 }
+// The check main is judged by is the one committed at that SHA, never the startup checkout's config.
+async function committedCheck(sha) {
+	const r = await run(["git", "show", `${sha}:${CONFIG}`]);
+	if (r.code) throw new Error(`${CONFIG} can't be read at ${sha.slice(0, 8)}: ${r.err || r.code}`);
+	let check;
+	try { check = JSON.parse(r.out)?.check; } catch { throw new Error(`${CONFIG} at ${sha.slice(0, 8)} isn't valid JSON`); }
+	if (typeof check !== "string" || !check.trim()) throw new Error(`${CONFIG} at ${sha.slice(0, 8)} has no check command`);
+	return check;
+}
+// null when .main-check is a detached, clean checkout of sha (ignored caches don't count), else why not.
+async function mainCheckDrift(sha) {
+	const git = (...a) => run(["git", ...a], { cwd: mainCheck });
+	const head = await git("rev-parse", "HEAD");
+	if (head.code || head.out !== sha) return `its HEAD is ${head.out.slice(0, 8) || "unreadable"}, not ${sha.slice(0, 8)}`;
+	if ((await git("symbolic-ref", "-q", "HEAD")).code !== 1) return "its HEAD isn't detached";
+	const status = await git("status", "--porcelain");
+	if (status.code || status.out) return status.code ? `git status failed: ${status.err}` : "it has uncommitted or untracked files";
+	return null;
+}
+// Only the loop's own .main-check is reset: tracked changes dropped, untracked (not ignored) files cleaned,
+// then detached at sha. Ignored build caches stay. Anything that isn't that worktree is left alone.
+async function refreshMainCheck(sha) {
+	if (!existsSync(mainCheck)) {
+		await must(["git", "worktree", "add", "--detach", mainCheck, sha]);
+		await seedCaches(mainCheck);
+	} else {
+		const git = (...a) => must(["git", ...a], { cwd: mainCheck });
+		const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
+		if (realpathSync(top) !== realpathSync(mainCheck) || realpathSync(gc) !== realpathSync(common)) throw new Error(`${mainCheck} isn't this repository's worktree; left alone`);
+		await git("reset", "--hard", "-q");
+		await git("clean", "-fdq");
+		await git("switch", "--detach", "-q", sha);
+	}
+	const drift = await mainCheckDrift(sha);
+	if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
+}
 async function checkMain() {
 	if (checking || seeding || draining) return; // a draining loop exits; the next one checks main
 	checking = true;
@@ -239,25 +249,29 @@ async function checkMain() {
 		await ensureRepair();
 		const sha = await must(["git", "rev-parse", "main"]);
 		if (!checks.needs(sha)) return;
-		// build-loop merge just ran this check on this exact commit (verified.json): don't run it again.
-		const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
-		if (merged?.sha === sha && merged.check === config.check) {
-			checks.record(sha, "ok");
-			return say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (build-loop merge ran it)`);
-		}
-		let status = "unknown", detail;
+		let status = "unknown", detail, check = null;
 		try {
-			if (existsSync(mainCheck)) await must(["git", "switch", "--detach", sha], { cwd: mainCheck });
-			else { await must(["git", "worktree", "add", "--detach", mainCheck, sha]); await seedCaches(mainCheck); }
-			say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
-			const r = await run(["sh", "-c", config.check], { cwd: mainCheck });
-			if (!r.code) { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
-			else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
-			else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
+			check = await committedCheck(sha); // missing or invalid is never a pass
+			// build-loop merge just ran this check on this exact commit (verified.json): don't run it again.
+			const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
+			if (merged?.sha === sha && merged.check === check) {
+				status = "ok";
+				say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (build-loop merge ran it)`);
+			} else {
+				await refreshMainCheck(sha);
+				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
+				const r = await run(["sh", "-c", check], { cwd: mainCheck, timeout: 0 }); // a project build has no short deadline
+				if (!r.code) {
+					const drift = await mainCheckDrift(sha);
+					if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
+					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
+				} else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
+				else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
+			}
 		} catch (e) {
 			say(red(`${clock()}  checking main: ${e.message}`));
 		}
-		checks.record(sha, status);
+		checks.record(sha, status, check);
 		if (status === "fail") await ensureRepair(detail);
 	} catch (e) {
 		say(red(`${clock()}  checking main: ${e.message}`));
@@ -340,29 +354,43 @@ const ctx = {
 	onFinished: (record) => finished.push(record),
 };
 
-// A claim is recorded the moment next-issue hands it over, before anything else can fail, then
-// re-keyed by its work.run token (its identity for every later write to the issue).
+// The run's token (it becomes the issue's work.run) is saved in a "claiming" record before next-issue
+// claims, so there is no window where a claim exists that no record explains. Whatever follows (a
+// conflict, a crash, a timeout) is settled by what the issue says about that token.
 async function reserve(role, id) {
-	let runId = newRunId();
-	const rec = { runId, id, title: id, role, token: null, session: `${id}-${runId}`, state: "claimed", start: Date.now(), wt: join(wtDir, id), tab: null, statusFile: join(records.dir, `${runId}.status`), done: {}, notes: [], launch: {} };
+	const token = randomUUID();
+	const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: Date.now(), wt: join(wtDir, id), tab: null, statusFile: join(records.dir, `${token}.status`), done: {}, notes: [], launch: {} };
 	records.save(rec);
-	running.set(runId, rec);
+	running.set(token, rec);
 	idle = false;
+	let out;
+	try { out = await must([join(tool, "libexec/next-issue"), "--claim", "--only", id, "--role", role, "--run", token]); } catch (e) {
+		// A deadline means the outcome is unknown (a submitted claim may still land): never reconcile it away.
+		if (e.timedOut) block(rec, `the claim command for ${id} timed out and may have taken effect: ${e.message}`);
+		else await settleClaim(rec);
+		throw e;
+	}
+	if (!out) { running.delete(token); records.remove(token); return null; } // someone else got it first
+	if (out !== `${role} ${id}`) { block(rec, `next-issue printed "${out}" while claiming ${role} ${id}`); throw new Error(`${id}: unexpected claim output`); }
+	rec.state = "claimed";
+	records.save(rec);
 	const shown = await showIssue(id).catch((e) => { block(rec, `couldn't read ${id} after claiming it: ${e.message}`); throw e; });
-	const token = shown.issue.metadata?.["work.run"] ?? null;
-	if (shown.issue.owner !== role) {
-		block(rec, `next-issue claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"}`);
+	if (shown.issue.owner !== role || claimState(shown, role, token) !== "ours") {
+		block(rec, `next-issue claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);
 		throw new Error(`${id}: claim not held by ${role}`);
 	}
-	if (token) { // the new record is saved before the old one goes, so a crash between leaves one
-		const old = runId;
-		Object.assign(rec, { runId: token, token, session: `${id}-${token}`, statusFile: join(records.dir, `${token}.status`) });
-		records.save(rec);
-		running.set(token, rec);
-		running.delete(old);
-		records.remove(old);
-	}
 	return rec;
+}
+// next-issue returned (or was killed with its process group) without a usable answer. work.run == the
+// record's token: ours, give it back. Owned by this role under any other token (or none): could be ours
+// half set up or another session's, so a human decides. Free or another owner: never claimed, drop it.
+async function settleClaim(rec) {
+	let shown;
+	try { shown = await showIssue(rec.id); } catch (e) { return block(rec, `couldn't read ${rec.id} to settle a claim that may have happened: ${e.message}`); }
+	if ((shown.issue.metadata?.["work.run"] ?? null) === rec.token) return unreserve(rec);
+	if (shown.issue.owner === rec.role) return block(rec, `${rec.id} is owned by ${rec.role} but its work.run isn't this run's token ${rec.token}: the claim may have been interrupted mid-setup, or it may be another session's`);
+	running.delete(rec.runId);
+	records.remove(rec.runId);
 }
 // Gives the claim back, if it is still this record's. If that fails the record stays, blocked.
 async function unreserve(rec) {
@@ -429,7 +457,13 @@ function block(rec, why) {
 	records.save(rec);
 	running.delete(rec.runId);
 	pending.set(rec.runId, rec);
-	alert(`${rec.id} (${rec.role}) is blocked: ${why}. Record: ${join(records.dir, rec.runId + ".json")}; once you've checked, delete it and run: kata label rm ${rec.id} ${lane(rec.role)}; kata unassign ${rec.id}`);
+	const file = join(records.dir, `${rec.runId}.json`), mine = rec.token ?? "(none)";
+	alert(`${rec.id} (${rec.role}) is blocked: ${why}`);
+	say(dim(`       Nothing is released or deleted for you. To clear it, in order: 1) stop or detach this loop (q, then q again).`),
+		dim(`       2) Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (ps).`),
+		dim(`       3) kata show ${rec.id}. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`),
+		dim(`       4) Release only a claim you have proven is this run's: kata label rm ${rec.id} ${lane(rec.role)}; kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`),
+		dim(`       5) rm ${quote(file)} only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`));
 }
 function infraCheck(n, why) {
 	if (n < MAX_INFRA || draining) return;
@@ -462,7 +496,8 @@ async function finalizeRun(rec) {
 	} catch (e) {
 		rec.failures = (rec.failures ?? 0) + 1;
 		say(red(`${clock()}  finalizing ${rec.id}: ${e.message}`));
-		if (draining && rec.failures >= 3) block(rec, `finalizing failed ${rec.failures} times: ${e.message}`);
+		if (e.ambiguous) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${e.message}`);
+		else if (draining && rec.failures >= 3) block(rec, `finalizing failed ${rec.failures} times: ${e.message}`);
 		else { rec.state = "finalizing"; records.save(rec); setTimeout(() => finalizeRun(rec), Math.min(60, 5 * rec.failures) * 1000); }
 	} finally {
 		finalizing.delete(rec.runId);
@@ -503,16 +538,16 @@ async function clash(role, id) {
 		const theirs = await describe(t.id);
 		const linked = mine.shown.links.some((l) => [l.from.short_id, l.to.short_id].includes(t.id));
 		let score = null;
-		if (!linked && !mine.files.some((f) => theirs.files.includes(f)) && clefUrl) {
+		if (!linked && !mine.files.some((f) => theirs.files.includes(f))) {
 			const work = ({ shown, files }) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
-			const a = await clef({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
-				overlap: { type: "noul", instructions: "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?" },
+			const a = await askModel({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
+				overlap: "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?",
 			});
-			score = a?.overlap?.noul ?? null;
+			score = a?.overlap ?? null;
 		}
-		const why = clashReason({ linked, mineFiles: mine.files, theirFiles: theirs.files, clef: score });
+		const why = clashReason({ linked, mineFiles: mine.files, theirFiles: theirs.files, score });
 		const result = why ? { with: t.id, why } : null;
-		if (score !== null || linked || why?.startsWith("both change")) clashCache.set(key, { clash: result, at: Date.now() }); // a fallback answer isn't kept: clef may be up next time
+		if (score !== null || linked || why?.startsWith("both change")) clashCache.set(key, { clash: result, at: Date.now() }); // a fallback answer isn't kept: the model may answer next time
 		if (result) return result;
 	}
 	return null;
@@ -530,7 +565,7 @@ const fill = makeFill({
 	busy: ids,
 	draining: () => draining,
 	gate: () => checks.gate(),
-	nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), "--claim", ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
+	nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
 	reserve,
 	unreserve,
 	clash,
@@ -545,7 +580,7 @@ const fill = makeFill({
 
 // ── waiting on you ──────────────────────────────────────────────────────────────────────────
 let waiting = [], seen = new Set(), waitingBusy = false;
-// Runs beside admission, never in front of it: clef can be slow.
+// Runs beside admission, never in front of it: the model can be slow.
 async function checkWaiting() {
 	if (waitingBusy) return;
 	waitingBusy = true;
@@ -571,8 +606,8 @@ async function checkWaiting() {
 	} finally { waitingBusy = false; }
 }
 
-// A question /build-loop-next's decision rule lets the agent answer goes back to it instead of to you: clef has
-// to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question.
+// A question /build-loop-next's decision rule lets the agent answer goes back to it instead of to you: the model
+// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question.
 const humanKinds = {
 	product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
 	money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
@@ -581,19 +616,18 @@ const humanKinds = {
 	review: "Is it asking the owner to read a finished result and sign it off?",
 };
 async function triage(issue) {
-	if (!clefUrl || (issue.labels ?? []).includes("spike")) return false;
+	if ((issue.labels ?? []).includes("spike")) return false;
 	const { comments } = await showIssue(issue.short_id);
 	const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
 	const question = since.at(-1);
 	if (!question || since.some((c) => c.author === "build-loop")) return false;
-	const questions = { technical: { type: "noul", instructions: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?" } };
-	for (const [kind, instructions] of Object.entries(humanKinds)) questions[kind] = { type: "noul", instructions };
-	const a = await clef({ "question from a coding agent": question.body.slice(-8000) }, questions);
+	const questions = { technical: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?", ...humanKinds };
+	const a = await askModel({ "question from a coding agent": question.body.slice(-8000) }, questions);
 	if (!a) return false;
-	const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k].noul));
-	if (a.technical.noul < 0.8 || yours >= 0.5) return false;
+	const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
+	if (a.technical < 0.8 || yours >= 0.5) return false;
 	await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",
-		`build-loop: this looks like a decision /build-loop-next's decision rule lets you make (clef: technical ${a.technical.noul.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("build-loop"));
+		`build-loop: this looks like a decision /build-loop-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("build-loop"));
 	say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
 	return true;
 }
@@ -638,7 +672,7 @@ function status() {
 	const lines = [...running.values()].map((t) => `  ${roleTag(t.role)} ${bold(t.id)}  ${dim(`${t.state} ${mins(Date.now() - t.start)}`)}  ${t.title}`);
 	const stuck = [...pending.values()].map((t) => `  ${yellow(t.state)} ${bold(t.id)}  ${dim(t.reason ?? t.lockPending ?? "")}`);
 	say(bold(`${running.size} of ${slots} slots busy${draining ? ", draining" : ""}`), ...lines, ...stuck,
-		dim(`  ${config.lock ? `lock: ${holderNow || "free"} · ` : ""}clef: ${clefUrl ? "on" : "off"} · main: ${checking ? "checking" : checks.label()} · infra failures: ${counters.state.infra} · this run: ${finished.length} sessions · waiting on you: ${waiting.length}`));
+		dim(`  ${config.lock ? `lock: ${holderNow || "free"} · ` : ""}main: ${checking ? "checking" : checks.label()} · infra failures: ${counters.state.infra} · this run: ${finished.length} sessions · waiting on you: ${waiting.length}`));
 }
 
 function finishIfDone() {
@@ -685,7 +719,7 @@ async function tick() {
 
 // ── watching sessions ───────────────────────────────────────────────────────────────────────
 // Once a minute: a locked screen, a session waiting for you to approve something on screen,
-// and a session whose screen hasn't changed for 15 minutes (45 if clef sees a long command
+// and a session whose screen hasn't changed for 15 minutes (45 if the model sees a long command
 // running) get an alert. Only letters count as change, so clocks and spinners don't.
 async function watch() {
 	if (watching) return;
@@ -705,8 +739,8 @@ async function watch() {
 			const state = { "terminal screen of an AI coding agent": screen.slice(-6000) };
 			if (letters !== t.screen) {
 				Object.assign(t, { screen: letters, changed: Date.now() });
-				const a = await clef(state, { approval: { type: "noul", instructions: "Is the agent waiting right now for a person to approve, allow or confirm something, such as taking control of the screen?" } });
-				if (a?.approval?.noul >= 0.8) {
+				const a = await askModel(state, { approval: "Is the agent waiting right now for a person to approve, allow or confirm something, such as taking control of the screen?" });
+				if (a?.approval >= 0.8) {
 					if (t.alerted !== "approval") alert(`${t.id} (${t.title}) is waiting for you to approve something in its tab.`);
 					t.alerted = "approval";
 				} else t.alerted = null;
@@ -714,8 +748,8 @@ async function watch() {
 			}
 			const still = (Date.now() - t.changed) / 60_000;
 			if (t.alerted || still < 15) continue;
-			const a = await clef(state, { busy: { type: "noul", instructions: "Is a long-running command, such as a build, test run, download or training, still in progress?" } });
-			if ((a?.busy?.noul ?? 0) >= 0.5 && still < 45) continue;
+			const a = await askModel(state, { busy: "Is a long-running command, such as a build, test run, download or training, still in progress?" });
+			if ((a?.busy ?? 0) >= 0.5 && still < 45) continue;
 			t.alerted = "stuck";
 			alert(`${t.id} (${t.title}) hasn't changed for ${Math.round(still)} min: it looks stuck.`);
 		}
@@ -767,6 +801,8 @@ say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"
 	if (unreadable.length) fail(`Refusing to start: unreadable run record${unreadable.length === 1 ? "" : "s"} (can't tell which issue or process is live):\n  ${unreadable.join("\n  ")}\nLeft untouched. Check them, then fix or delete them and start again.`);
 	for (const rec of saved) {
 		if (rec.state === "blocked" || rec.state === "recovery") { pending.set(rec.runId, rec); continue; }
+		// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.
+		if (rec.state === "claiming") { block(rec, `the loop stopped while next-issue was claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
 		if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.typing)) { // never reached the shell: nothing ran
 			if (rec.tab) await run(["tern", "close", rec.tab]);
 			await unreserve(rec);
@@ -793,7 +829,6 @@ say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"
 await run(["git", "worktree", "prune"]);
 if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
 
-startClef();
 setInterval(tick, 60_000);
 setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
 initializing = false;

@@ -30,7 +30,11 @@ const fakeKata = async () => {
 		case "ready": out(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human"))); break;
 		case "list": out({ issues: [] }); break;
 		case "whoami": out({ actor: "human" }); break;
-		case "show": out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: [] }); break;
+		case "show":
+			while (fs.existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
+			s = load(); i = s.issues[a[1]];
+			out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: [] }); break;
+		case "create": out({ issue: { short_id: "fix1" } }); break;
 		case "claim":
 			i = s.issues[a[1]];
 			if (fs.existsSync(`${dir}/hold-claim`)) {
@@ -78,6 +82,7 @@ for a; do last=$a; done
 id=\${last##* }
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
 echo "$(pwd) $BUILD_LOOP_MANAGED $BUILD_LOOP_SESSION" > "$FAKE_DIR/omp-$id.env"
+printf '{"id":"s-%s","file":"%s"}' "$id" "$FAKE_DIR/no-transcript.jsonl" > "$BUILD_LOOP_OMP"
 i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 [ -e "$FAKE_DIR/release-$id" ] || exit 99
@@ -117,7 +122,7 @@ function fixture(config = {}) {
 		lines: (name) => (existsSync(join(fake, name)) ? readFileSync(join(fake, name), "utf8").split("\n").filter(Boolean) : []),
 		issue: () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1,
 		count: (name, re) => fx.lines(name).filter((l) => re.test(l)).length,
-		records: () => { const d = join(repo, ".git/build-loop/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json")) : []; },
+		records: () => { const d = join(repo, ".git/build-loop/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json") && !n.endsWith(".omp.json")) : []; },
 		lockDir: join(repo, ".git/build-loop/loop.lock"),
 		jsonl: () => { const f = join(repo, ".git/build-loop/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
 		release: (id = "g1") => writeFileSync(join(fake, `release-${id}`), ""),
@@ -255,7 +260,7 @@ describe("restart", () => {
 		second.send("q\n");
 		expect(await exited(fx, second, "the second loop to finalize and exit")).toBe(0);
 
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", runId: rec.runId, exit: 0 }]);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", runId: rec.runId, exit: 0, omp: { session: "s-g1" } }]); // the omp sidecar sat in runs/ across the restart
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.count("tern.log", /^tern run /)).toBe(1);
@@ -301,4 +306,163 @@ describe("config", () => {
 		expect(loop.err).toContain("run build-loop init");
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
+});
+
+// ── claims, recovery and main checks ───────────────────────────────────────────────────────
+const runsDir = (fx) => join(fx.repo, ".git/build-loop/runs");
+const setKata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
+const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx), name), "utf8"));
+const gitIn = (fx, ...args) => { const r = Bun.spawnSync(["git", ...args], { cwd: fx.repo, env: fx.env }); if (r.exitCode) throw new Error(`git ${args}: ${r.stderr}`); return r.stdout.toString().trim(); };
+const checksFile = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/build-loop/checks.json"), "utf8")); } catch { return null; } };
+const owned = (token, labels = ["generating"]) => ({ owner: "generator", labels, metadata: { "work.run": token } });
+const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue one", role: "generator", token: "t1", session: "g1-t1", state: "claiming", start: Date.now(), wt: join(fx.repo, ".worktrees/g1"), tab: null, statusFile: join(runsDir(fx), "t1.status"), done: {}, notes: [], launch: {}, ...over });
+
+describe("claiming", () => {
+	test("the token is on disk before kata claims; a loop killed mid-claim leaves a blocked record that names how to clear it, never an orphan", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("hold-claim"), "");
+		const first = startLoop(fx);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+		expect(fx.records()).toHaveLength(1);
+		const name = fx.records()[0], rec = readRecord(fx, name);
+		expect(rec).toMatchObject({ state: "claiming", id: "g1", role: "generator" });
+		expect(rec.token).toBe(rec.runId);
+		expect(name).toBe(`${rec.token}.json`);
+		expect(fx.issue().owner).toBeNull();
+		first.p.kill("SIGKILL");
+		rmSync(fx.f("hold-claim")); // next-issue outlives its loop and finishes the claim
+		await waitFor(fx, "the orphaned claim to finish", () => fx.issue().metadata["work.attention"] === "ok");
+		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.run": rec.token } });
+
+		const second = startLoop(fx);
+		await waitFor(fx, "the restart to report the interrupted claim", () => second.out.includes("is blocked"));
+		expect(readRecord(fx, name)).toMatchObject({ state: "blocked" });
+		expect(fx.issue().owner).toBe("generator"); // not stolen, not released
+		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
+		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
+	}, 60_000);
+
+	test("a claim lost to someone else drops the intent and leaves their ownership alone", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("hold-claim"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+		expect(fx.records()).toHaveLength(1);
+		setKata(fx, (s) => Object.assign(s.issues.g1, owned("theirs", [])));
+		rmSync(fx.f("hold-claim"));
+		await waitFor(fx, "the record to be dropped", () => fx.records().length === 0);
+		await Bun.sleep(1500);
+		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.run": "theirs" } });
+		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
+		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
+		expect(loop.p.exitCode).toBeNull();
+	}, 60_000);
+
+	test("a restart blocks an unfinished claiming intent whatever the issue says", async () => {
+		for (const state of [{ owner: null, labels: [], metadata: {} }, { owner: "generator", labels: [], metadata: {} }, owned("newer", [])]) {
+			const fx = fixture();
+			setKata(fx, (s) => Object.assign(s.issues.g1, state));
+			mkdirSync(runsDir(fx), { recursive: true });
+			writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx)));
+			const loop = startLoop(fx);
+			await waitFor(fx, "the claiming intent to be reported", () => loop.out.includes("is blocked"));
+			expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked" });
+			expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			loop.p.kill("SIGKILL");
+		}
+	}, 90_000);
+
+	test("a launching record whose tab is gone is blocked, visible in the record, and leaves the claim untouched", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
+		mkdirSync(runsDir(fx), { recursive: true });
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", launch: { typing: true } })));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the block alert", () => loop.out.includes("is blocked"));
+		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked" });
+		expect(fx.issue()).toMatchObject({ owner: "generator", labels: ["generating"], metadata: { "work.run": "t1" } });
+		expect(fx.count("kata.log", /\b(unassign|label rm)\b/)).toBe(0);
+	}, 30_000);
+});
+
+describe("startup recovery", () => {
+	test("no admission while earlier records are still being registered, even when one finishes finalizing first", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => {
+			Object.assign(s.issues.g1, owned("tok1"));
+			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", ...owned("tok2") };
+		});
+		mkdirSync(runsDir(fx), { recursive: true });
+		for (const n of ["x1", "x2"]) writeFileSync(join(runsDir(fx), `${n}.json`), "{}");
+		const [firstName, secondName] = readdirSync(runsDir(fx)); // the order the loop will meet them in
+		const fin = firstName.replace(".json", ""), held = secondName.replace(".json", "");
+		writeFileSync(join(runsDir(fx), firstName), JSON.stringify(claimRecord(fx, { runId: fin, token: "tok1", session: "g1-tok1", state: "finalizing", exit: 0, tab: "55", wt: fx.repo, statusFile: join(runsDir(fx), `${fin}.status`), launch: { typing: true } })));
+		writeFileSync(join(runsDir(fx), secondName), JSON.stringify(claimRecord(fx, { runId: held, id: "g2", title: "Issue two", token: "tok2", session: "g2-tok2", state: "claimed", statusFile: join(runsDir(fx), `${held}.status`), wt: join(fx.repo, ".worktrees/g2") })));
+		writeFileSync(fx.f("hold-show-g2"), ""); // registering the second record stays stuck until released
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "the finalizing record to finish", () => fx.jsonl().some((r) => r.runId === fin));
+		await Bun.sleep(2500);
+		expect(fx.count("kata.log", /^ready\b/)).toBe(0); // nothing was picked
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
+		rmSync(fx.f("hold-show-g2"));
+		await waitFor(fx, "the held record to be released", () => fx.count("kata.log", /\bunassign g2 --expect-owner generator/) >= 1);
+		expect(loop.p.exitCode).toBeNull();
+	}, 60_000);
+});
+
+describe("main check", () => {
+	const commit = (fx, message) => { gitIn(fx, "add", "-A"); gitIn(fx, "commit", "-q", "-m", message); return gitIn(fx, "rev-parse", "main"); };
+	const verdict = async (fx, sha) => { await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]); return checksFile(fx); };
+
+	test("a dirty .main-check is refreshed to the exact commit before the check, so it can't turn a failing main green", async () => {
+		const fx = fixture({ check: "test ! -e bad" });
+		writeFileSync(join(fx.repo, "bad"), "");
+		const sha = commit(fx, "break main");
+		const mc = join(fx.repo, ".worktrees/.main-check");
+		gitIn(fx, "worktree", "add", "--detach", mc, "main");
+		rmSync(join(mc, "bad")); // a tracked change here would make the check pass on a failing main
+		writeFileSync(join(mc, "stray"), ""); // an untracked file, cleaned too
+		const loop = startLoop(fx);
+		const state = await verdict(fx, sha);
+		expect(state.results[sha].status).toBe("fail");
+		expect(state.broken).toMatchObject({ sha, check: "test ! -e bad" });
+		expect(loop.out).not.toContain("main passes the check");
+		await waitFor(fx, "the repair issue", () => fx.count("kata.log", /^create .*test ! -e bad/) >= 1);
+		expect(gitIn(fx, "-C", mc, "rev-parse", "HEAD")).toBe(sha);
+		expect(existsSync(join(mc, "stray"))).toBe(false);
+	}, 60_000);
+
+	test("main is judged by the check committed at that SHA, not the checkout's current config", async () => {
+		const fx = fixture({ check: "exit 1" });
+		const sha = gitIn(fx, "rev-parse", "main");
+		writeFileSync(join(fx.repo, ".build-loop.json"), JSON.stringify({ check: "exit 0" })); // uncommitted edit of the root config
+		startLoop(fx);
+		const state = await verdict(fx, sha);
+		expect(state.results[sha].status).toBe("fail");
+		expect(state.broken.check).toBe("exit 1");
+	}, 60_000);
+
+	test("a committed config with no valid check is unknown, never a pass", async () => {
+		const fx = fixture();
+		writeFileSync(join(fx.repo, ".build-loop.json"), JSON.stringify({ check: "" }));
+		const sha = commit(fx, "invalid committed policy");
+		writeFileSync(join(fx.repo, ".build-loop.json"), JSON.stringify({ check: "exit 0" })); // the checkout itself is valid
+		const loop = startLoop(fx);
+		const state = await verdict(fx, sha);
+		expect(state.results[sha].status).toBe("unknown");
+		expect(state.broken).toBeNull();
+		expect(loop.out).not.toContain("main passes the check");
+		expect(loop.out).toContain("has no check command");
+	}, 60_000);
+
+	test("a check that leaves the tree dirty isn't recorded as ok", async () => {
+		const fx = fixture({ check: "touch litter" });
+		const sha = gitIn(fx, "rev-parse", "main");
+		const loop = startLoop(fx);
+		const state = await verdict(fx, sha);
+		expect(state.results[sha].status).toBe("unknown");
+		expect(loop.out).toContain("it has uncommitted or untracked files");
+	}, 60_000);
 });

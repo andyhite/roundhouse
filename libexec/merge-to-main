@@ -46,9 +46,16 @@ snapshot() {
   [ "$s_head" = "$sha" ] && [ "$s_bref" = "$sha" ] || fail "$branch HEAD is $s_head, not verified $sha."
   [ -z "$s_state" ] || fail "$wt has uncommitted or untracked changes."
 }
+# Pins main on the first call as immutable $base; later calls refuse ANY main change. Ancestry,
+# policy read and the final compare-and-swap all use that one SHA.
+base=
 refuse_unless_current() {
   snapshot
-  git -C "$root" merge-base --is-ancestor main "$sha" ||
+  now=$(git -C "$root" rev-parse --verify -q refs/heads/main) || fail "cannot read main."
+  [ -z "$base" ] || [ "$now" = "$base" ] ||
+    fail "main changed during the check (was $base, now $now); main untouched. Merge main into $branch, then recheck and re-walk affected slices."
+  base=$now
+  git -C "$root" merge-base --is-ancestor "$base" "$sha" ||
     fail "main moved past $branch (not an ancestor of $sha). Merge main into $branch, then recheck and re-walk affected slices."
 }
 
@@ -56,7 +63,7 @@ timeout=${BUILD_LOOP_MERGE_LOCK_TIMEOUT:-300}
 case $timeout in ''|*[!0-9]*) fail "BUILD_LOOP_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
 
 refuse_unless_current
-config=$(git -C "$root" show main:.build-loop.json) || fail "main has no .build-loop.json; merge the branch that adds it by hand."
+config=$(git -C "$root" show "$base:.build-loop.json") || fail "main has no .build-loop.json; merge the branch that adds it by hand."
 check=$(printf '%s' "$config" | jq -r '.check // empty') || fail "can't parse main's .build-loop.json."
 [ -n "$check" ] || fail "main's .build-loop.json has no check."
 push=$(printf '%s' "$config" | jq -r 'if .push == false then "no" else "yes" end') || fail "can't parse main's .build-loop.json."
@@ -94,8 +101,7 @@ if [ -n "$main_wt" ]; then
   [ -z "$st" ] || fail "$main_wt has main checked out with uncommitted changes; main untouched."
   git -C "$main_wt" merge --ff-only "$sha" || fail "could not fast-forward main to $sha."
 else
-  old=$(git -C "$root" rev-parse --verify -q refs/heads/main) || fail "cannot read main."
-  git -C "$root" update-ref -m "build-loop merge $branch" refs/heads/main "$sha" "$old" || fail "could not fast-forward main to $sha."
+  git -C "$root" update-ref -m "build-loop merge $branch" refs/heads/main "$sha" "$base" || fail "could not fast-forward main to $sha (main moved concurrently); main untouched."
 fi
 # The loop's main check skips a SHA recorded here with the same check. Best effort: main has moved.
 v=$common/build-loop/verified.json

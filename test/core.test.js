@@ -2,13 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, atomicWrite, buildHandoff, claimState, clashReason, clefCall, finalize, loadConfig, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, retry, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
 describe("args", () => {
 	test("slots, stop, help; junk is refused", () => {
-		expect(parseArgs([])).toMatchObject({ slots: 2, stop: false, help: false });
+		expect(parseArgs([])).toMatchObject({ slots: 8, stop: false, help: false });
 		expect(parseArgs(["--slots", "3"]).slots).toBe(3);
 		expect(parseArgs(["--stop"]).stop).toBe(true);
 		expect(parseArgs(["--help"]).help).toBe(true);
@@ -111,15 +111,23 @@ describe("admission", () => {
 		await makeFill(d)();
 		expect(d.log).toEqual(["reserve i1", "launch i1", "reserve i2", "launch i2"]);
 	});
-	test("drain after the claim releases it and launches nothing; after clash too", async () => {
+	test("drain after the pick claims nothing; drain after the claim or a clash releases it", async () => {
 		let drain = false;
 		const d = deps({ draining: () => drain, nextIssue: async () => { drain = true; return "generator abcd"; } });
 		await makeFill(d)();
-		expect(d.log).toEqual(["reserve abcd", "unreserve abcd"]);
+		expect(d.log).toEqual([]); // selection is read-only: nothing to release
 		const d2 = deps({ draining: () => drain, clash: async () => { drain = true; return null; } });
 		drain = false;
 		await makeFill(d2)();
 		expect(d2.log).toEqual(["reserve abcd", "unreserve abcd"]);
+	});
+	test("a claim someone else won is skipped without launching or releasing, and not asked for again", async () => {
+		const queue = ["generator a1", "generator a2", ""];
+		const seen = [];
+		const d = deps({ nextIssue: async ({ exclude }) => (seen.push(exclude.join(",")), queue.shift()), reserve: async (role, id) => (d.log.push(`reserve ${id}`), id === "a1" ? null : { id, role }) });
+		await makeFill(d)();
+		expect(d.log).toEqual(["reserve a1", "reserve a2", "launch a2"]);
+		expect(seen[1]).toBe("a1");
 	});
 	test("clash and a refusal release the claim and move on to the next issue", async () => {
 		const queue = ["generator a1", "generator a2", "generator a3", ""];
@@ -177,7 +185,7 @@ function harness({ shown, run, kataFail, release, lock = null } = {}) {
 	const dir = tmp(), calls = [];
 	const ctx = {
 		calls,
-		run: async (cmd, o) => { calls.push(cmd.join(" ")); return run?.(cmd) ?? { code: 0, out: cmd[1] === "rev-parse" ? sha : "", err: "" }; },
+		run: async (cmd, o) => { calls.push(cmd.join(" ")); return run?.(cmd, o) ?? { code: 0, out: cmd[1] === "rev-parse" ? sha : "", err: "" }; },
 		show: async () => shown ?? show(),
 		kataDo: async (a, who) => { calls.push(`kata ${a.join(" ")} as ${who}`); await kataFail?.(a); return ""; },
 		escalate: async (id, m) => void calls.push(`escalate ${id}: ${m}`),
@@ -188,7 +196,7 @@ function harness({ shown, run, kataFail, release, lock = null } = {}) {
 		records: makeRecords(join(dir, "runs")), counters: makeCounters(join(dir, "c.json")), logFile: join(dir, "log.jsonl"),
 		retry: { tries: 3, delay: 0, sleep: async () => {} },
 	};
-	ctx.must = async (cmd, o) => { const r = await ctx.run(cmd, o); if (r.code) throw Object.assign(new Error(r.err || `status ${r.code}`), { status: r.code }); return r.out; };
+	ctx.must = async (cmd, o) => { const r = await ctx.run(cmd, o); if (r.code) throw Object.assign(new Error(r.err || `status ${r.code}`), { status: r.code, timedOut: r.timedOut }); return r.out; };
 	return ctx;
 }
 const show = (over = {}) => ({ issue: { status: "closed", metadata: { "work.branch": "b1" }, ...over.issue }, labels: [{ label: "generating" }, ...(over.labels ?? [])], children: [], comments: [] });
@@ -307,6 +315,90 @@ describe("finalize", () => {
 		expect(ctx.calls.at(-1)).toBe("release");
 		expect(ctx.calls).toContain("git worktree remove /wt");
 	});
+	describe("stash handoff survives crashes and timeouts", () => {
+		const label = "build-loop: generator abcd left these on b1 [r1]";
+		const gitState = (s) => (cmd) => {
+			if (cmd[1] === "status") return { code: 0, out: s.dirty ? " M a.swift" : "", err: "" };
+			if (cmd[1] === "branch") return { code: 0, out: "b1", err: "" };
+			if (cmd[1] === "stash" && cmd[2] === "list") return { code: 0, out: s.stashes.join("\n"), err: "" };
+			if (cmd[1] === "stash") { s.pushes++; s.stashes.push(`On b1: ${cmd.at(-1)}`); s.dirty = false; return s.timeout ? { code: 124, out: "", err: "timed out", timedOut: true } : { code: 0, out: "", err: "" }; }
+			return ranGit(cmd);
+		};
+		const escalations = (ctx) => ctx.calls.filter((c) => c.startsWith("escalate abcd"));
+		test("the stash is named for the run and its intent is saved before the push", async () => {
+			const s = { dirty: true, stashes: [], pushes: 0 };
+			const ctx = harness({ run: gitState(s) });
+			const saved = [];
+			const save = ctx.records.save;
+			ctx.records.save = (r) => { saved.push(r.stashIntent?.label ?? null); save(r); };
+			const rec = await finalize(ctx, record());
+			expect(s.stashes).toEqual([`On b1: ${label}`]);
+			expect(saved.indexOf(label)).toBeGreaterThanOrEqual(0);
+			expect(rec.stashed).toMatchObject({ label });
+			expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false); // the human decides the stash: worktree and branch stay
+			expect(escalations(ctx)).toHaveLength(1);
+		});
+		test("a stash made before a crash is found by its intent on a clean worktree: no second push, the handoff still goes out", async () => {
+			const s = { dirty: false, stashes: [`On b1: ${label}`], pushes: 0 };
+			const ctx = harness({ run: gitState(s) });
+			const rec = await finalize(ctx, record({ stashIntent: { branch: "b1", label } }));
+			expect(s.pushes).toBe(0);
+			expect(rec.stashed).toMatchObject({ label });
+			expect(escalations(ctx)).toHaveLength(1);
+			expect(escalations(ctx)[0]).toContain("git stash");
+		});
+		test("a push that timed out is reconciled by looking for the stash, not repeated", async () => {
+			const s = { dirty: true, stashes: [], pushes: 0, timeout: true };
+			const rec = await finalize(harness({ run: gitState(s) }), record());
+			expect(s.pushes).toBe(1);
+			expect(rec.stashed).toMatchObject({ label });
+			expect(rec.preserve).toBeUndefined();
+		});
+		test("an intent with no stash and a clean worktree is escalated, never skipped, and keeps the worktree", async () => {
+			const s = { dirty: false, stashes: [], pushes: 0 };
+			const ctx = harness({ run: gitState(s) });
+			const rec = await finalize(ctx, record({ stashIntent: { branch: "b1", label } }));
+			expect(rec.preserve).toMatch(/isn't in git stash list/);
+			expect(s.pushes).toBe(0);
+			expect(escalations(ctx)).toHaveLength(1);
+			expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
+		});
+		test("real git: a replay after the push (clean worktree, record lost the result) finds git's own 'On <branch>: <label>' stash and escalates it", async () => {
+			const repo = tmp();
+			const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+			const git = (...a) => { const r = Bun.spawnSync(["git", ...a], { cwd: repo, env }); if (r.exitCode) throw new Error(`git ${a}: ${r.stderr}`); return r.stdout.toString().trim(); };
+			git("init", "-q", "-b", "main");
+			writeFileSync(join(repo, "a.txt"), "1");
+			git("add", "-A");
+			git("commit", "-q", "-m", "init");
+			writeFileSync(join(repo, "a.txt"), "2");
+			writeFileSync(join(repo, "new.txt"), "x");
+			const run = (cmd, o) => {
+				if (cmd[0] !== "git" || !["status", "branch", "stash"].includes(cmd[1])) return ranGit(cmd);
+				const p = Bun.spawnSync(cmd, { cwd: o?.cwd ?? repo, env });
+				return { code: p.exitCode, out: p.stdout.toString().trim(), err: p.stderr.toString().trim() };
+			};
+			const first = await finalize(harness({ run }), record({ wt: repo }));
+			expect(first.stashed.label).toBe(label.replace("b1", "main"));
+			expect(git("stash", "list", "--format=%gs")).toBe(`On main: ${first.stashed.label}`);
+			// the loop died before it saved the result: same intent, nothing done, worktree now clean
+			const ctx = harness({ run });
+			const replay = await finalize(ctx, record({ wt: repo, stashIntent: first.stashIntent }));
+			expect(replay.stashed).toMatchObject({ label: first.stashed.label });
+			expect(replay.preserve).toBeUndefined();
+			expect(git("stash", "list").split("\n")).toHaveLength(1); // no second stash
+			expect(escalations(ctx)).toHaveLength(1);
+			expect(escalations(ctx)[0]).toContain("git stash");
+		});
+		test("an escalation that timed out is marked ambiguous and not retried", async () => {
+			const s = { dirty: true, stashes: [], pushes: 0 };
+			const ctx = harness({ run: gitState(s) });
+			let tries = 0;
+			ctx.escalate = async () => { tries++; throw Object.assign(new Error("kata timed out"), { timedOut: true }); };
+			await expect(finalize(ctx, record())).rejects.toMatchObject({ ambiguous: true });
+			expect(tries).toBe(1);
+		});
+	});
 	test("a lock held by someone else is left alone", async () => {
 		const ctx = harness({ run: ranGit, lock: { command: "scripts/app-lock", holder: async () => "other-r9", recover: async () => { throw new Error("must not be called"); } } });
 		expect((await finalize(ctx, record())).state).toBe("done");
@@ -381,25 +473,17 @@ describe("main checks by SHA", () => {
 	});
 });
 
-describe("clef", () => {
-	const answers = { a: { noul: 0.5 } };
-	const fetchOf = (body, ok = true) => async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status: ok ? 200 : 500 });
-	test("valid answers pass; off, errors, bad shapes, out-of-range and oversized responses are null", async () => {
-		const q = { a: {} };
-		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers }) })).toEqual(answers);
-		expect(await clefCall(null, {}, q)).toBeNull();
-		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers }, false) })).toBeNull();
-		expect(await clefCall("http://x", {}, q, { fetch: fetchOf("not json") })).toBeNull();
-		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers: { a: { noul: 1.5 } } }) })).toBeNull();
-		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers: { a: { noul: "0.9" } } }) })).toBeNull();
-		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers: {} }) })).toBeNull();
-		expect(await clefCall("http://x", {}, q, { fetch: fetchOf({ answers, pad: "x".repeat(2000) }), maxBytes: 500 })).toBeNull();
-		expect(await clefCall("http://x", { big: "x".repeat(200) }, q, { fetch: fetchOf({ answers }), maxRequest: 100 })).toBeNull();
-		expect(await clefCall("http://x", {}, q, { fetch: async () => { throw new Error("down"); } })).toBeNull();
-	});
-	test("a hung clef times out", async () => {
-		const hang = (url, { signal }) => new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("aborted"))));
-		expect(await clefCall("http://x", {}, { a: {} }, { fetch: hang, timeoutMs: 20 })).toBeNull();
+describe("askModel", () => {
+	const q = { a: "?" };
+	const says = (out) => ({ exec: async () => out });
+	test("valid answers pass, even around other output; errors, bad shapes, out-of-range and oversized requests are null", async () => {
+		expect(await askModel({}, q, says('Working...\n{"a": 0.5}\n'))).toEqual({ a: 0.5 });
+		expect(await askModel({}, q, says("not json"))).toBeNull();
+		expect(await askModel({}, q, says('{"a": 1.5}'))).toBeNull();
+		expect(await askModel({}, q, says('{"a": "0.9"}'))).toBeNull();
+		expect(await askModel({}, q, says("{}"))).toBeNull();
+		expect(await askModel({ big: "x".repeat(200) }, q, { ...says('{"a": 0.5}'), maxRequest: 100 })).toBeNull();
+		expect(await askModel({}, q, { exec: async () => { throw new Error("omp failed"); } })).toBeNull();
 	});
 });
 
@@ -407,15 +491,15 @@ describe("overlap fallback is deterministic", () => {
 	const base = { linked: false, mineFiles: ["App/A.swift"], theirFiles: ["Kit/B.swift"] };
 	test("links and shared files always clash", () => {
 		expect(clashReason({ ...base, linked: true })).toBe("linked in kata");
-		expect(clashReason({ ...base, theirFiles: ["App/A.swift"], clef: 0 })).toMatch(/both change/);
+		expect(clashReason({ ...base, theirFiles: ["App/A.swift"], score: 0 })).toMatch(/both change/);
 	});
-	test("with clef, its score decides", () => {
-		expect(clashReason({ ...base, clef: 0.9 })).toMatch(/clef expects/);
-		expect(clashReason({ ...base, clef: 0.1 })).toBeNull();
+	test("with a model score, it decides", () => {
+		expect(clashReason({ ...base, score: 0.9 })).toMatch(/model expects/);
+		expect(clashReason({ ...base, score: 0.1 })).toBeNull();
 	});
-	test("without clef: no file evidence or same area waits, disjoint areas go", () => {
+	test("without one: no file evidence or same area waits, disjoint areas go", () => {
 		expect(clashReason({ ...base })).toBeNull();
-		expect(clashReason({ ...base, theirFiles: [] })).toMatch(/clef is off/);
+		expect(clashReason({ ...base, theirFiles: [] })).toMatch(/didn't answer/);
 		expect(clashReason({ ...base, theirFiles: ["App/Other.swift"] })).toMatch(/same area/);
 		expect(clashReason({ ...base })).toBe(clashReason({ ...base }));
 	});
@@ -478,6 +562,22 @@ describe("corrupt durable state", () => {
 		writeFileSync(join(r.dir, "bad.json"), "{}");
 		writeFileSync(join(r.dir, "bad2.json"), "garbage");
 		expect(r.load().unreadable).toHaveLength(2);
+	});
+	test("loadRecords ignores omp *.omp.json sidecars and a missing directory is empty", () => {
+		const dir = join(tmp(), "runs");
+		expect(loadRecords(dir)).toEqual({ records: [], unreadable: [] });
+		const r = makeRecords(dir);
+		r.save({ runId: "r1", id: "a", state: "running" });
+		writeFileSync(join(dir, "r1.omp.json"), JSON.stringify({ id: "s1", file: "/x/s1.jsonl" })); // omp's usage sidecar: {id, file}, no run identity
+		expect(r.load()).toMatchObject({ records: [{ runId: "r1" }], unreadable: [] });
+	});
+	test("retry never repeats a timed-out command; makeChecks keeps the check a failure was judged by", async () => {
+		let n = 0;
+		await expect(retry(async () => { n++; throw Object.assign(new Error("slow"), { timedOut: true, status: 124 }); }, { tries: 3, delay: 0, sleep: async () => {} })).rejects.toThrow("slow");
+		expect(n).toBe(1);
+		const c = makeChecks(join(tmp(), "k.json"));
+		c.record(sha, "fail", "make test");
+		expect(c.state.broken).toMatchObject({ sha, check: "make test" });
 	});
 });
 

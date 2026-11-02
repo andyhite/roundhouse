@@ -2,6 +2,7 @@
 // that touches kata, git, tern or the project's lock arrives through injected functions.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const WORKING = ["generating", "evaluating"];
@@ -11,11 +12,13 @@ export const MAX_NO_PROGRESS = 3, MAX_ROUNDS = 3, MAX_INFRA = 3;
 export const usage = `usage: build-loop [--slots N]   run the loop in a Tern pane at the project's main checkout
        build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
        build-loop init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
-       build-loop next [--exclude <id>]... [--only <id>] [--claim]   the role and issue the next session takes
+       build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
+       build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
+       build-loop history [--limit N] [--json]   read-only: finished sessions from the log
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
        build-loop --help`;
 export function parseArgs(argv) {
-	const out = { slots: 2, stop: false, help: false };
+	const out = { slots: 8, stop: false, help: false };
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
 		else if (argv[i] === "--stop") out.stop = true;
@@ -39,7 +42,6 @@ export function readJson(path, fallback = null) {
 	try { return JSON.parse(readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw e; }
 }
 const readJsonSafe = (path, fallback) => { try { return readJson(path, fallback); } catch { return fallback; } };
-export const newRunId = () => `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
 export function pidAlive(pid) {
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
 }
@@ -109,6 +111,17 @@ export function releaseLock(dir, token) {
 // ── run records ─────────────────────────────────────────────────────────────────────────────
 // One file per session run: launching → running → finalizing → (recovery) → removed after its
 // line is in the log. blocked = something is ambiguous and only the human can clear it.
+export function loadRecords(dir) {
+	const records = [], unreadable = [];
+	let names;
+	try { names = readdirSync(dir); } catch (e) { if (e.code === "ENOENT") return { records, unreadable }; throw e; }
+	// *.omp.json is omp's {id, file} usage sidecar, not a run record.
+	for (const f of names.filter((f) => f.endsWith(".json") && !f.endsWith(".omp.json"))) {
+		const rec = readJsonSafe(join(dir, f), null);
+		if (rec?.runId && rec.id && rec.state) records.push(rec); else unreadable.push(join(dir, f));
+	}
+	return { records, unreadable };
+}
 export function makeRecords(dir) {
 	mkdirSync(dir, { recursive: true });
 	const file = (runId) => join(dir, `${runId}.json`);
@@ -116,14 +129,7 @@ export function makeRecords(dir) {
 		dir,
 		save: (rec) => atomicWrite(file(rec.runId), JSON.stringify(rec)),
 		remove: (runId) => rmSync(file(runId), { force: true }),
-		load() {
-			const records = [], unreadable = [];
-			for (const f of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
-				const rec = readJsonSafe(join(dir, f), null);
-				if (rec?.runId && rec.id && rec.state) records.push(rec); else unreadable.push(join(dir, f));
-			}
-			return { records, unreadable };
-		},
+		load: () => loadRecords(dir),
 	};
 }
 
@@ -209,7 +215,7 @@ export function buildHandoff(before, after) {
 export async function retry(fn, { tries = 3, delay = 1000, sleep = Bun.sleep } = {}) {
 	for (let i = 0; ; i++) {
 		try { return await fn(); } catch (e) {
-			if ([2, 3, 4, 5].includes(e.status) || i >= tries - 1) throw e;
+			if (e.timedOut || [2, 3, 4, 5].includes(e.status) || i >= tries - 1) throw e;
 			await sleep(delay * 2 ** i);
 		}
 	}
@@ -233,6 +239,8 @@ export function appendOnce(file, record) {
 // lock couldn't be recovered: the worktree and the claim stay until it can.
 export async function finalize(ctx, rec) {
 	const R = (fn) => retry(fn, ctx.retry);
+	// A mutation that timed out may have happened: it is never replayed; the caller blocks the record.
+	const M = async (fn) => { try { return await R(fn); } catch (e) { if (e.timedOut) e.ambiguous = true; throw e; } };
 	rec.done ??= {}; rec.notes ??= [];
 	rec.state = "finalizing";
 	ctx.records.save(rec);
@@ -263,22 +271,38 @@ export async function finalize(ctx, rec) {
 		ctx.records.save(rec);
 	}
 
+	// The stash is named for this run and that intent is saved before the push, so a crash or a timed-out
+	// push is reconciled by looking for the stash, never by pushing again blind or by skipping the handoff.
+	const hasStash = async (label) => (await R(() => ctx.must(["git", "stash", "list", "--format=%gs"], { cwd: rec.wt }))).split("\n").some((subject) => subject.endsWith(`: ${label}`)); // git's subject is "On <branch>: <label>"
 	await once("stash", async () => {
-		let dirty = "";
-		try { dirty = await R(() => ctx.must(["git", "status", "--porcelain"], { cwd: rec.wt })); } catch (e) { rec.preserve = `couldn't read git status: ${e.message}`; }
-		if (dirty) {
+		if (!rec.stashIntent) {
+			let dirty = "";
+			try { dirty = await R(() => ctx.must(["git", "status", "--porcelain"], { cwd: rec.wt })); } catch (e) { rec.preserve = `couldn't read git status: ${e.message}`; }
+			if (!dirty) return;
 			try {
 				const branch = (await R(() => ctx.must(["git", "branch", "--show-current"], { cwd: rec.wt }))) || "a detached HEAD";
-				const label = `build-loop: ${rec.role} ${rec.id} left these on ${branch}`;
-				await R(() => ctx.must(["git", "stash", "push", "--include-untracked", "-m", label], { cwd: rec.wt }));
-				rec.stashed = { branch, label };
-				rec.notes.push("left uncommitted changes: stashed");
-			} catch (e) { rec.preserve = `stash failed: ${e.message}`; }
+				rec.stashIntent = { branch, label: `build-loop: ${rec.role} ${rec.id} left these on ${branch} [${rec.runId}]` };
+			} catch (e) { return void (rec.preserve = `couldn't read the branch: ${e.message}`); }
+			ctx.records.save(rec);
+		} else if (await hasStash(rec.stashIntent.label)) { // an earlier attempt finished the push
+			rec.stashed = rec.stashIntent;
+			return void rec.notes.push("left uncommitted changes: stashed");
+		}
+		const { label } = rec.stashIntent;
+		try {
+			const dirty = await R(() => ctx.must(["git", "status", "--porcelain"], { cwd: rec.wt }));
+			if (!dirty) return void (rec.preserve = `a stash "${label}" was started but isn't in git stash list and the worktree is clean`);
+			await R(() => ctx.must(["git", "stash", "push", "--include-untracked", "-m", label], { cwd: rec.wt }));
+			rec.stashed = rec.stashIntent;
+			rec.notes.push("left uncommitted changes: stashed");
+		} catch (e) {
+			if (await hasStash(label).catch(() => false)) { rec.stashed = rec.stashIntent; rec.notes.push("left uncommitted changes: stashed"); }
+			else rec.preserve = `stash failed: ${e.message}`;
 		}
 	});
 	await once("stash-escalate", async () => {
-		if (rec.stashed) await R(() => ctx.escalate(rec.id, `build-loop: the ${rec.role} session ended with uncommitted changes on ${rec.stashed.branch}. They're in git stash as "${rec.stashed.label}": apply them there (git stash list) or drop them, then reply.`));
-		else if (rec.preserve) await R(() => ctx.escalate(rec.id, `build-loop: couldn't verify or stash the ${rec.role} session's worktree (${rec.preserve}). It's left as it is at ${rec.wt}: check it, then reply.`));
+		if (rec.stashed) await M(() => ctx.escalate(rec.id, `build-loop: the ${rec.role} session ended with uncommitted changes on ${rec.stashed.branch}. They're in git stash as "${rec.stashed.label}": apply them there (git stash list) or drop them, then reply.`));
+		else if (rec.preserve) await M(() => ctx.escalate(rec.id, `build-loop: couldn't verify or stash the ${rec.role} session's worktree (${rec.preserve}). It's left as it is at ${rec.wt}: check it, then reply.`));
 	});
 
 	await once("show", async () => {
@@ -294,8 +318,8 @@ export async function finalize(ctx, rec) {
 		if (after.status !== "closed") return;
 		// Closed work that can't be proven in main goes back to the evaluator, never silently accepted.
 		const reopen = async (why, note) => {
-			try { await R(() => ctx.kataDo(["reopen", rec.id], "build-loop")); } catch (e) { if ((await ctx.show(rec.id)).issue.status !== "open") throw e; }
-			await R(() => ctx.kataDo(["label", "add", rec.id, "needs-review", "--comment", `build-loop: ${why}`], "build-loop"));
+			try { await M(() => ctx.kataDo(["reopen", rec.id], "build-loop")); } catch (e) { if (e.ambiguous || (await ctx.show(rec.id)).issue.status !== "open") throw e; }
+			await M(() => ctx.kataDo(["label", "add", rec.id, "needs-review", "--comment", `build-loop: ${why}`], "build-loop"));
 			after.status = "open";
 			after.labels = [...new Set([...after.labels, "needs-review"])].sort();
 			rec.notes.push(note);
@@ -337,6 +361,7 @@ export async function finalize(ctx, rec) {
 		}
 		await ctx.tern.close(rec.tab).catch((e) => rec.notes.push(`couldn't close its tab: ${e.message}`));
 		if (rec.preserve) return void rec.notes.push(`kept ${rec.wt}: ${rec.preserve}`);
+		if (rec.stashed) return void rec.notes.push(`kept ${rec.wt} and its branch: the stash "${rec.stashed.label}" needs your decision`);
 		if (after.status !== "closed" || !rec.reachable) return; // open: the next session reuses it
 		// The branch may not be what's checked out: the worktree's own HEAD must be in main too.
 		const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
@@ -391,7 +416,8 @@ export function ompUsage(statsFile) {
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────
 // The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), gate() -> null | {only} | {block},
-//   nextIssue({exclude, only}) -> "role id" | "" (claims it), reserve(role, id) -> record (persisted),
+//   nextIssue({exclude, only}) -> "role id" | "" (read-only: nothing is claimed),
+//   reserve(role, id) -> record | null (saves a "claiming" record with its token, then claims; null: someone else got it),
 //   unreserve(rec) (releases the claim, then drops the record; keeps a blocked record if the release fails),
 //   clash(role, id), onClash(id, clash), allowed(role, id), launch(rec) -> true | false | "keep" }
 // false: nothing started. "keep": a blocked record holds the claim. Drain is rechecked after each
@@ -412,8 +438,10 @@ export function makeFill(d) {
 			const next = parseNext(await d.nextIssue({ exclude: [...d.busy(), ...later], only: gate?.only ?? "" }));
 			if (!next) return;
 			const [role, id] = next;
-			// The claim is on disk before any other step; it's removed only once it's released.
+			if (d.draining()) return; // nothing is claimed yet
+			// The run's token is on disk before the claim; reserve removes it unless the claim holds.
 			const rec = await d.reserve(role, id);
+			if (!rec) { later.add(id); continue; } // someone else got it
 			let outcome = false;
 			try {
 				if (d.draining()) return;
@@ -439,44 +467,43 @@ export function makeFill(d) {
 }
 
 // ── parallel work that would collide ────────────────────────────────────────────────────────
-// Deterministic: linked or shared files; then clef's score when it answered; without clef, no file
-// evidence on either side, or the same top-level area, waits.
-export function clashReason({ linked, mineFiles, theirFiles, clef = null, threshold = 0.4 }) {
+// Deterministic: linked or shared files; then the model's score when it answered; without it, no
+// file evidence on either side, or the same top-level area, waits.
+export function clashReason({ linked, mineFiles, theirFiles, score = null, threshold = 0.4 }) {
 	if (linked) return "linked in kata";
 	const both = mineFiles.filter((f) => theirFiles.includes(f));
 	if (both.length) return `both change ${both.slice(0, 3).join(", ")}${both.length > 3 ? "…" : ""}`;
-	if (clef != null) return clef >= threshold ? `clef expects overlap (${clef.toFixed(2)})` : null;
-	if (!mineFiles.length || !theirFiles.length) return "no changed files to compare and clef is off";
+	if (score != null) return score >= threshold ? `the model expects overlap (${score.toFixed(2)})` : null;
+	if (!mineFiles.length || !theirFiles.length) return "no changed files to compare and the model didn't answer";
 	const area = (f) => f.split("/").slice(0, -1).slice(0, 2).join("/") || "."; // its directory, at most two levels
 	const mine = new Set(mineFiles.map(area)), shared = [...new Set(theirFiles.map(area))].filter((a) => mine.has(a));
-	return shared.length ? `same area ${shared[0]} and clef is off` : null;
+	return shared.length ? `same area ${shared[0]} and the model didn't answer` : null;
 }
 
-// ── clef ────────────────────────────────────────────────────────────────────────────────────
-export async function clefCall(url, state, questions, { fetch = globalThis.fetch, timeoutMs = 15_000, maxBytes = 65_536, maxRequest = 100_000 } = {}) {
-	if (!url) return null;
+// ── small model ─────────────────────────────────────────────────────────────────────────────
+// Yes/no questions about some text, answered by omp's smol model as a probability each:
+// { id: question } → { id: p }, or null when it fails or answers out of shape.
+export async function askModel(state, questions, { exec = ompPrint, timeoutMs = 60_000, maxRequest = 100_000 } = {}) {
+	const prompt = "Answer each question about the state below with the probability, from 0 to 1, that the answer is yes. "
+		+ "Reply with only a JSON object mapping each question id to its number.\n\n"
+		+ `QUESTIONS:\n${JSON.stringify(questions, null, 1)}\n\nSTATE:\n${JSON.stringify(state, null, 1)}`;
+	if (prompt.length > maxRequest) return null;
 	try {
-		const body = JSON.stringify({ model: "clef-flash", state, questions });
-		if (body.length > maxRequest) return null;
-		const r = await fetch(`${url}/v1/systemone`, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(timeoutMs) });
-		if (!r.ok || !r.body) return null;
-		const reader = r.body.getReader(), chunks = [];
-		let size = 0;
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if ((size += value.length) > maxBytes) { await reader.cancel(); return null; }
-			chunks.push(value);
-		}
-		const answers = JSON.parse(Buffer.concat(chunks).toString("utf8")).answers;
-		for (const k of Object.keys(questions)) {
-			const n = answers?.[k]?.noul;
-			if (typeof n !== "number" || !(n >= 0 && n <= 1)) return null;
-		}
+		const out = await exec(prompt, timeoutMs);
+		const answers = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
+		for (const k of Object.keys(questions)) if (typeof answers?.[k] !== "number" || !(answers[k] >= 0 && answers[k] <= 1)) return null;
 		return answers;
 	} catch {
 		return null;
 	}
+}
+async function ompPrint(prompt, timeoutMs) {
+	// cwd: a temp dir, so the project's agent context isn't loaded into every call
+	const p = Bun.spawn(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", "pi/smol", prompt],
+		{ cwd: tmpdir(), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: timeoutMs });
+	const out = await new Response(p.stdout).text();
+	if (await p.exited) throw new Error("omp failed");
+	return out;
 }
 
 // ── main checks, by SHA ─────────────────────────────────────────────────────────────────────
@@ -492,10 +519,10 @@ export function makeChecks(file, now = Date.now) {
 			const r = s.results[sha];
 			return !r || (r.status === "unknown" && now() - r.at > 5 * 60_000);
 		},
-		record(sha, status) {
+		record(sha, status, check = null) {
 			s.results[sha] = { status, at: now() };
 			for (const k of Object.keys(s.results).slice(0, -50)) delete s.results[k];
-			if (status === "ok") { s.broken = null; s.repair = null; } else if (status === "fail") s.broken = { sha, at: now() };
+			if (status === "ok") { s.broken = null; s.repair = null; } else if (status === "fail") s.broken = { sha, at: now(), check };
 			save();
 		},
 		setRepair(sha, issue) { s.repair = { sha, issue }; save(); },

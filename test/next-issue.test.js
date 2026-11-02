@@ -159,3 +159,32 @@ test("--claim setup failure that can't release says how to recover", () => {
   expect(r.err).toContain("unassign a --expect-owner generator");
   expect(f.has("claimed/a")).toBe(true);
 });
+
+test("--claim --run stamps the caller's token, which is how a loop recognises its own claim", () => {
+  const f = fixture();
+  f.set("ready.json", JSON.stringify([issue("a")]));
+  const r = f.next("--claim", "--only", "a", "--role", "generator", "--run", "tok-123");
+  expect(r.out).toBe("generator a\n");
+  expect(f.read("meta/a/work.run")).toBe("tok-123\n");
+});
+
+test("--role skips picks of the other role and claims nothing", () => {
+  const f = fixture();
+  f.set("ready.json", JSON.stringify([issue("rev", { labels: ["needs-review"] })]));
+  expect(f.next("--only", "rev", "--role", "generator").out).toBe("");
+  const r = f.next("--claim", "--only", "rev", "--role", "generator", "--run", "t");
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("");
+  expect(f.has("claimed/rev")).toBe(false);
+  expect(f.next("--only", "rev", "--role", "evaluator").out).toBe("evaluator rev\n");
+});
+
+test("--claim --only on an issue someone else owns prints nothing, so the loop skips it", () => {
+  const f = fixture();
+  f.set("ready.json", JSON.stringify([issue("a")]));
+  mkdirSync(join(f.fake, "claimed/a"));
+  const r = f.next("--claim", "--only", "a", "--role", "generator", "--run", "t");
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("");
+  expect(f.has("meta/a/work.run")).toBe(false);
+});

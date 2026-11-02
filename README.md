@@ -2,7 +2,7 @@
 
 Works through a project's kata issues unattended. Each issue gets a generator session that builds it and then an evaluator session that checks it, each in its own git worktree and Tern tab, running omp's `/build-loop-next`. Only verified commits reach `main`, by fast-forward. Extracted from Acme's `scripts/build-loop`.
 
-Needs macOS, [bun](https://bun.sh), git, jq, kata, tern and omp. Clef (`~/Models/mlx-community/clef-flash-4bit`) is optional: when it's there, it sends technical questions back to the agent, flags parallel work that would collide, and spots stuck sessions.
+Needs macOS, [bun](https://bun.sh), git, jq, kata, tern and omp. The loop asks omp's smol model (`pi/smol`, one `omp -p` call per question) to send technical questions back to the agent, flag parallel work that would collide, and spot stuck sessions; terminal screens and agent questions go to that model's provider. When a call fails, plain rules decide.
 
 ## Install
 
@@ -23,17 +23,19 @@ Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prom
 
 | Command | What it does |
 |---|---|
-| `build-loop [--slots N]` | Runs the loop (default 2 sessions at once). Enter lists issues waiting on you; a number replies; `s` status; `q` drains, `q` again detaches. |
+| `build-loop [--slots N]` | Runs the loop (default 8 sessions at once). Enter lists issues waiting on you; a number replies; `s` status; `q` drains, `q` again detaches. |
 | `build-loop --stop` | Asks the running loop to drain from another terminal. |
+| `build-loop status [--json]` | Reads saved active/pending runs, current main-check state, and the five most recent outcomes, including session IDs and available costs. Works outside Tern without starting or changing the loop. |
+| `build-loop history [--limit N] [--json]` | Reads finished sessions, newest first (default 10). JSON includes the recorded handoffs and evidence. |
 | `build-loop init` | Binds kata, writes `.build-loop.json` and links `/build-loop-next` and the kata extension, where missing. Never overwrites; relinks a link that points nowhere. |
 | `build-loop next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. |
-| `build-loop merge <branch> --verified <sha>` | Runs the check from main's `.build-loop.json` (never the branch's) on exactly that commit and fast-forwards `main` to it. Never switches a checkout's branch: if `main` isn't checked out, only the ref moves. |
+| `build-loop merge <branch> --verified <sha>` | Pins `main` and runs its committed check (never the branch's) on exactly that candidate. Refuses if `main` changes during verification; otherwise fast-forwards it. Never switches a checkout's branch: if `main` isn't checked out, only the ref moves. |
 
 ## `.build-loop.json`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. `merge` runs main's version before publishing; the loop runs it on every new `main` that `merge` didn't just verify. |
+| `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. `merge` pins main's committed version before publishing. The loop reads the command from each exact `main` commit it checks, not from the human's working copy. |
 | `worktrees` | `.worktrees` | Where sessions' worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
 | `shared` | `[]` (`init`: `[".evidence"]`) | Paths in the main checkout, globs allowed, symlinked into every worktree. |
 | `caches` | `[]` | Paths cloned (APFS `cp -c`) into a new worktree from an idle source, such as build folders. |
@@ -44,6 +46,14 @@ Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prom
 ## State
 
 The loop keeps its state in `.git/build-loop/`: run records (`runs/`), counters, main-check results, `verified.json` (the last SHA `merge` published and the check it passed) and `log.jsonl`, one line per finished session with its handoff and `omp` (the omp session id, its cost in USD including subagents, and its turns; `omp --resume <id>` reopens it). Sessions get `BUILD_LOOP_MANAGED=1`, `BUILD_LOOP_SESSION=<issue>-<work.run>` and `BUILD_LOOP_OMP` (where `omp/one-shot.js` writes the session's id).
+
+`status` and `history` are read-only and also work before `init`. A stopped loop can still have live detached sessions: “active” describes saved run state, not a fresh process check. `status --json` returns `running`, `pid`, `main`, `active`, `pending`, `unreadable` and `recent`; `history --json` returns an array. Damaged state and history entries are named with exit 1 while intact diagnostics remain visible; history warnings go to stderr. An unreadable lock gives `running: null`, not a false “stopped”. Session metadata (`*.omp.json`) is separate from run records and does not prevent restart.
+
+The loop saves a claim intent before changing kata. A restart with an unfinished claim blocks that run for inspection: the claiming subprocess may have survived the old loop. Follow the alert's recovery steps: stop/detach the loop, verify the session and claim command have ended, confirm the issue's owner and `work.run` still match, release only that claim, remove its named record, then restart. A newer or ambiguous claim must not be released. Startup recovery completes before new sessions are admitted.
+
+Short control commands have a 60-second deadline. A timeout kills their local process group and reports an unknown outcome; non-idempotent timed-out mutations are not blindly retried. Project checks and cache copies have no such deadline. The loop-owned `.main-check` worktree is refreshed to the target commit before each check (ignored caches remain), and a check cannot be recorded as passing if it changes HEAD or leaves tracked/untracked changes.
+
+Uncommitted session work is stashed with a run-specific label and durable intent, so an interrupted finalization can find the stash and still notify you. Its worktree and branch stay available while the stash needs attention.
 
 ## Tests
 

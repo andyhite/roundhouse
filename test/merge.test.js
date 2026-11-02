@@ -127,6 +127,59 @@ test("main advancing during check is caught by the post-lock recheck", () => {
   expect(git(f.root, "rev-parse", "main")).not.toBe(sha);
 });
 
+test("main fast-forwarding during the check with identical config is refused", () => {
+  const f = fixture();
+  const mid = git(f.wt, "rev-parse", "HEAD");
+  f.setCheck(f.wt, `git -C "${f.root}" update-ref refs/heads/main ${mid}`);
+  git(f.wt, "commit", "-qam", "moving check");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  const r = f.merge("feat", "--verified", sha);
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("main changed during the check");
+  expect(git(f.root, "rev-parse", "main")).toBe(mid);
+  const common = git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  expect(existsSync(join(common, "build-loop/verified.json"))).toBe(false);
+});
+
+test("main's policy changing during the check is refused even if main stays an ancestor", () => {
+  const f = fixture();
+  writeFileSync(join(f.wt, ".build-loop.json"), JSON.stringify({ check: "scripts/check", push: false }));
+  git(f.wt, "commit", "-qam", "stricter policy");
+  const mid = git(f.wt, "rev-parse", "HEAD");
+  f.setCheck(f.wt, `git -C "${f.root}" update-ref refs/heads/main ${mid}`);
+  git(f.wt, "commit", "-qam", "moving check");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  const r = f.merge("feat", "--verified", sha);
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("changed during the check");
+  expect(git(f.root, "rev-parse", "main")).toBe(mid);
+  const common = git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  expect(existsSync(join(common, "build-loop/verified.json"))).toBe(false);
+});
+
+test("unchecked-out main changed just before update-ref: CAS refuses, no rewind", () => {
+  const f = fixture();
+  git(f.root, "switch", "-q", "-c", "dev");
+  const realGit = Bun.which("git");
+  const shimDir = mkdtempSync(join(tmpdir(), "shim-"));
+  scratch.push(shimDir);
+  const racer = join(shimDir, "racer");
+  writeFileSync(join(shimDir, "git"), `#!/bin/sh
+if [ "$1" = -C ] && [ "$3" = update-ref ] && [ ! -e "${racer}" ]; then
+  : > "${racer}"
+  t=$("${realGit}" -C "$2" rev-parse main^{tree})
+  n=$("${realGit}" -C "$2" commit-tree -p main -m external "$t")
+  "${realGit}" -C "$2" update-ref refs/heads/main "$n"
+fi
+exec "${realGit}" "$@"
+`);
+  chmodSync(join(shimDir, "git"), 0o755);
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { PATH: `${shimDir}:${process.env.PATH}`, BUILD_LOOP_MERGE_LOCK_TIMEOUT: "2" });
+  expect(r.code).toBe(1);
+  expect(existsSync(racer)).toBe(true);
+  expect(git(f.root, "rev-parse", "main")).not.toBe(f.sha);
+});
+
 test("check that dirties the worktree is refused", () => {
   const f = fixture();
   f.setCheck(f.wt, "echo junk > junk.txt");

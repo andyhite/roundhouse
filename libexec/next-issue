@@ -8,16 +8,20 @@
 #   owned and generating/evaluating issues are skipped for it too.
 # --claim takes the pick atomically (kata claim --if-unowned as that role, lane label,
 # work.attention ok) and prints it. If another session claimed it first, the next eligible
-# issue is tried; any other kata error exits 1. Without --claim nothing changes.
+# issue is tried; any other kata error exits 1. Without --claim nothing changes. The loop picks without
+# --claim, then claims its pick with --only <id> --role <role> --run <token>: the token (work.run) is
+# one it saved first, so a crash mid-claim can be told from someone else's claim. --role skips picks of the other role.
 set -eu
 
-exclude='[]' only= claim=
+exclude='[]' only= claim= role= token=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--exclude) [ $# -ge 2 ] || { echo "--exclude needs an id" >&2; exit 2; }; exclude=$(printf '%s' "$exclude" | jq -c --arg id "$2" '. + [$id]'); shift 2 ;;
 	--only) [ $# -ge 2 ] || { echo "--only needs an id" >&2; exit 2; }; only=$2; shift 2 ;;
+	--role) [ $# -ge 2 ] || { echo "--role needs generator or evaluator" >&2; exit 2; }; role=$2; shift 2 ;;
+	--run) [ $# -ge 2 ] || { echo "--run needs a token" >&2; exit 2; }; token=$2; shift 2 ;;
 	--claim) claim=1; shift ;;
-	*) echo "usage: build-loop next [--exclude <id>]... [--only <id>] [--claim]" >&2; exit 2 ;;
+	*) echo "usage: build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]" >&2; exit 2 ;;
 	esac
 done
 
@@ -32,6 +36,7 @@ picks=$(printf '%s\n' "$json" | jq -r --argjson ex "$exclude" --arg only "$only"
 	  elif lab("acceptance") then empty
 	  else "generator " + .short_id end') || exit 1
 
+if [ -n "$role" ]; then picks=$(printf '%s\n' "$picks" | awk -v r="$role" '$1 == r'); fi
 [ -n "$picks" ] || exit 0
 if [ -z "$claim" ]; then printf '%s\n' "$picks" | sed -n 1p; exit 0; fi
 
@@ -47,7 +52,7 @@ printf '%s\n' "$picks" | while read -r role id; do
 		exit 1
 	fi
 	# work.run is this claim's token: a later claim by the same actor gets a different one.
-	if run=$(uuidgen) && kata --as "$role" meta set "$id" work.run "$run" >/dev/null && kata --as "$role" label add "$id" "$(lane "$role")" >/dev/null && kata --as "$role" meta set "$id" work.attention ok >/dev/null; then
+	if run=${token:-$(uuidgen)} && kata --as "$role" meta set "$id" work.run "$run" >/dev/null && kata --as "$role" label add "$id" "$(lane "$role")" >/dev/null && kata --as "$role" meta set "$id" work.attention ok >/dev/null; then
 		echo "$role $id"
 		exit 0
 	fi
