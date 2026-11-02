@@ -1,5 +1,5 @@
-// Testable core of scripts/build-loop: durable state, locking, admission, completion. Everything
-// that touches kata, git, tern or the app lock arrives through injected functions.
+// Testable core of build-loop: config, durable state, locking, admission, completion. Everything
+// that touches kata, git, tern or the project's lock arrives through injected functions.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -9,9 +9,12 @@ export const MAX_NO_PROGRESS = 3, MAX_ROUNDS = 3, MAX_INFRA = 3;
 const ROLES = ["generator", "evaluator"];
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
-export const usage = `usage: scripts/build-loop [--slots N]   run the loop in a Tern pane at the repo root
-       scripts/build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
-       scripts/build-loop --help`;
+export const usage = `usage: build-loop [--slots N]   run the loop in a Tern pane at the project's main checkout
+       build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
+       build-loop init [--check <command>] [--project <name>]   bind kata and write the loop's files in this repo
+       build-loop next [--exclude <id>]... [--only <id>] [--claim]   the role and issue the next session takes
+       build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
+       build-loop --help`;
 export function parseArgs(argv) {
 	const out = { slots: 2, stop: false, help: false };
 	for (let i = 0; i < argv.length; i++) {
@@ -40,6 +43,32 @@ const readJsonSafe = (path, fallback) => { try { return readJson(path, fallback)
 export const newRunId = () => `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
 export function pidAlive(pid) {
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
+}
+
+// ── config ──────────────────────────────────────────────────────────────────────────────────
+// .build-loop.json at the repo root, committed. check (required): the command, run with sh -c in a
+// worktree, that passes with exit 0. worktrees: where sessions' worktrees go, relative to the root.
+// shared: root paths (globs allowed) symlinked into every worktree. caches: paths cloned into a new
+// worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
+// lock: a project command with holder/recover/release for a resource one session uses at a time.
+// push: whether merge pushes main after publishing.
+export const CONFIG = ".build-loop.json";
+export function loadConfig(root) {
+	const raw = readJson(join(root, CONFIG), null);
+	if (!raw) throw new Error(`${CONFIG} is missing in ${root}: run build-loop init`);
+	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, ...raw };
+	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
+	const bad = [
+		(typeof c.check !== "string" || !c.check.trim()) && "check must be a command",
+		(typeof c.worktrees !== "string" || !c.worktrees) && "worktrees must be a path",
+		!strings(c.shared) && "shared must be a list of relative paths",
+		!strings(c.caches) && "caches must be a list of relative paths",
+		c.busy !== null && typeof c.busy !== "string" && "busy must be a pgrep pattern or null",
+		c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null",
+		typeof c.push !== "boolean" && "push must be true or false",
+	].filter(Boolean);
+	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
+	return c;
 }
 
 // ── singleton lock ──────────────────────────────────────────────────────────────────────────
@@ -80,7 +109,7 @@ export function releaseLock(dir, token) {
 
 // ── run records ─────────────────────────────────────────────────────────────────────────────
 // One file per session run: launching → running → finalizing → (recovery) → removed after its
-// line is in build-loop.jsonl. blocked = something is ambiguous and only Andy can clear it.
+// line is in the log. blocked = something is ambiguous and only the human can clear it.
 export function makeRecords(dir) {
 	mkdirSync(dir, { recursive: true });
 	const file = (runId) => join(dir, `${runId}.json`);
@@ -197,7 +226,7 @@ export function appendOnce(file, record) {
 
 // ── completion ──────────────────────────────────────────────────────────────────────────────
 // ctx: { run, must, show(id), kataDo(args, as), escalate(id, msg), clearWorking(id, role),
-//        release(id, role), app: { holder(), recover(session) }, tern: { close(tab), rename(tab, name) },
+//        release(id, role), lock: null | { command, holder(), recover(session) }, tern: { close(tab), rename(tab, name) },
 //        records, counters, logFile, onFinished?, retry }
 // Every step is recorded in rec.done as it completes, so a crash or a transient failure resumes
 // where it stopped; the issue's claim is released last. Throws on a transient failure: the record
@@ -217,21 +246,20 @@ export async function finalize(ctx, rec) {
 	const code = rec.exit;
 
 
-	// The app lock: recovery decides whether it's safe to free; unknown means not.
-	if (!rec.done.app) {
+	// The project's lock (config lock): recovery decides whether it's safe to free; unknown means not.
+	if (!rec.done.lock) {
 		try {
-			const holder = await R(() => ctx.app.holder());
-			if (holder === rec.session) {
-				await ctx.app.recover(rec.session);
-				rec.notes.push("recovered the app lock it held");
+			if (ctx.lock && (await R(() => ctx.lock.holder())) === rec.session) {
+				await ctx.lock.recover(rec.session);
+				rec.notes.push("recovered the lock it held");
 			}
-			rec.appPending = null;
-			rec.done.app = true;
+			rec.lockPending = null;
+			rec.done.lock = true;
 		} catch (e) {
-			rec.appPending = e.message;
-			if (!rec.appEscalated) {
-				rec.appEscalated = true;
-				await ctx.escalate(rec.id, `build-loop: the ${rec.role} session ended but its app lock (session ${rec.session}) couldn't be recovered: ${e.message}. Its worktree stays. Run ACME_SESSION=${rec.session} scripts/app-lock release, then reply.`).catch(() => {});
+			rec.lockPending = e.message;
+			if (!rec.lockEscalated) {
+				rec.lockEscalated = true;
+				await ctx.escalate(rec.id, `build-loop: the ${rec.role} session ended but its lock (session ${rec.session}) couldn't be recovered: ${e.message}. Its worktree stays. Run BUILD_LOOP_SESSION=${rec.session} ${ctx.lock.command} release, then reply.`).catch(() => {});
 			}
 		}
 		ctx.records.save(rec);
@@ -263,7 +291,7 @@ export async function finalize(ctx, rec) {
 	const after = rec.after;
 
 	// Approved work belongs on main, but the evaluator merges it. A closed issue whose branch isn't
-	// an ancestor of main goes back to the evaluator (a technical problem, not Andy's).
+	// an ancestor of main goes back to the evaluator (a technical problem, not the human's).
 	await once("land", async () => {
 		if (after.status !== "closed") return;
 		// Closed work that can't be proven in main goes back to the evaluator, never silently accepted.
@@ -278,15 +306,15 @@ export async function finalize(ctx, rec) {
 			const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
 			if (head.code === 0) return void (rec.reachable = true);
 			if (head.code !== 1) throw new Error(`git merge-base: ${head.err || head.code}`);
-			return reopen(`the issue was closed with no work.branch, and its worktree has commits main lacks. Evaluator: find them in ${rec.wt}, revalidate, and merge with scripts/merge-to-main <branch> --verified <sha>.`, "closed without a branch and its commits aren't in main: reopened for the evaluator");
+			return reopen(`the issue was closed with no work.branch, and its worktree has commits main lacks. Evaluator: find them in ${rec.wt}, revalidate, and merge with build-loop merge <branch> --verified <sha>.`, "closed without a branch and its commits aren't in main: reopened for the evaluator");
 		}
 		const ref = await ctx.run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${after.branch}`]);
-		if (ref.code === 1) return reopen(`the issue was closed but ${after.branch} doesn't exist locally, so it can't be shown to be in main. Evaluator: revalidate, recover or recreate the branch, then merge with scripts/merge-to-main <branch> --verified <sha>.`, `no local ${after.branch}: reopened for the evaluator to revalidate; worktree kept`);
+		if (ref.code === 1) return reopen(`the issue was closed but ${after.branch} doesn't exist locally, so it can't be shown to be in main. Evaluator: revalidate, recover or recreate the branch, then merge with build-loop merge <branch> --verified <sha>.`, `no local ${after.branch}: reopened for the evaluator to revalidate; worktree kept`);
 		if (ref.code) throw new Error(`git rev-parse: ${ref.err || ref.code}`);
 		const anc = await ctx.run(["git", "merge-base", "--is-ancestor", after.branch, "main"]);
 		if (anc.code === 0) { rec.landed = rec.reachable = true; return void rec.notes.push(`${after.branch} is in main`); }
 		if (anc.code !== 1) throw new Error(`git merge-base: ${anc.err || anc.code}`);
-		await reopen(`${after.branch} was closed but isn't in main. Evaluator: revalidate it, then merge it with scripts/merge-to-main ${after.branch} --verified ${ref.out} before closing.`, `${after.branch} isn't in main: reopened for the evaluator to revalidate and merge`);
+		await reopen(`${after.branch} was closed but isn't in main. Evaluator: revalidate it, then merge it with build-loop merge ${after.branch} --verified ${ref.out} before closing.`, `${after.branch} isn't in main: reopened for the evaluator to revalidate and merge`);
 	});
 
 	await once("counted", () => {
@@ -295,9 +323,9 @@ export async function finalize(ctx, rec) {
 	});
 	rec.handoff ??= buildHandoff(rec.pre, after);
 
-	if (rec.appPending) {
+	if (rec.lockPending) {
 		rec.state = "recovery";
-		rec.notes.push(`app lock recovery pending (${rec.appPending}): worktree and claim kept`);
+		rec.notes.push(`lock recovery pending (${rec.lockPending}): worktree and claim kept`);
 		ctx.records.save(rec);
 		return rec;
 	}

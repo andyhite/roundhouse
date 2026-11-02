@@ -14,7 +14,7 @@ export default function kata(pi) {
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (event.reason !== "prompt" || ctx.agent?.kind === "sub") return;
 		contract ??= await readContract(pi, ctx.cwd);
-		if (!contract) return ctx.ui?.notify("kata contract unavailable; follow AGENTS.md step 1", "warning");
+		if (!contract) return ctx.ui?.notify("kata contract unavailable; run kata quickstart --format contract and follow it", "warning");
 		return { systemPrompt: [...event.systemPrompt, `<kata_contract>\n${contract}\n</kata_contract>`] };
 	});
 	if (!process.env.KATA_REF) return;

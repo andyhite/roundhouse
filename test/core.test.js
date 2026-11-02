@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, atomicWrite, buildHandoff, claimState, clashReason, clefCall, finalize, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, parseHandoff, releaseLock, snapshot } from "./build-loop-core.js";
+import { acquireLock, appendOnce, atomicWrite, buildHandoff, claimState, clashReason, clefCall, finalize, loadConfig, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, parseHandoff, releaseLock, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -173,7 +173,7 @@ describe("admission", () => {
 });
 
 // ── finalization ────────────────────────────────────────────────────────────────────────────
-function harness({ shown, run, kataFail, release, app } = {}) {
+function harness({ shown, run, kataFail, release, lock = null } = {}) {
 	const dir = tmp(), calls = [];
 	const ctx = {
 		calls,
@@ -183,7 +183,7 @@ function harness({ shown, run, kataFail, release, app } = {}) {
 		escalate: async (id, m) => void calls.push(`escalate ${id}: ${m}`),
 		clearWorking: async () => void calls.push("clearWorking"),
 		release: async () => { calls.push("release"); await release?.(); },
-		app: app ?? { holder: async () => "", recover: async () => {} },
+		lock,
 		tern: { close: async () => void calls.push("tern close"), rename: async () => {} },
 		records: makeRecords(join(dir, "runs")), counters: makeCounters(join(dir, "c.json")), logFile: join(dir, "log.jsonl"),
 		retry: { tries: 3, delay: 0, sleep: async () => {} },
@@ -290,13 +290,14 @@ describe("finalize", () => {
 		expect(ctx.counters.state.noProgress["generator abcd"]).toBe(1);
 		expect(readFileSync(ctx.logFile, "utf8").trim().split("\n")).toHaveLength(1);
 	});
-	test("app recovery that fails keeps worktree, labels and claim; a later success finishes", async () => {
+	test("lock recovery that fails keeps worktree, labels and claim; a later success finishes", async () => {
 		let ok = false;
-		const ctx = harness({ run: ranGit, app: { holder: async () => "abcd-r1", recover: async () => { if (!ok) throw new Error("app still running"); } } });
+		const ctx = harness({ run: ranGit, lock: { command: "scripts/app-lock", holder: async () => "abcd-r1", recover: async () => { if (!ok) throw new Error("app still running"); } } });
 		const rec = await finalize(ctx, record());
 		expect(rec.state).toBe("recovery");
 		expect(ctx.calls.some((c) => c.startsWith("git worktree remove") || c === "release" || c === "clearWorking")).toBe(false);
 		expect(ctx.calls.filter((c) => c.startsWith("escalate abcd")).length).toBe(1);
+		expect(ctx.calls.find((c) => c.startsWith("escalate abcd"))).toContain("BUILD_LOOP_SESSION=abcd-r1 scripts/app-lock release");
 		await finalize(ctx, rec);
 		expect(rec.state).toBe("recovery");
 		expect(ctx.calls.filter((c) => c.startsWith("escalate abcd")).length).toBe(1); // asked once
@@ -306,9 +307,22 @@ describe("finalize", () => {
 		expect(ctx.calls.at(-1)).toBe("release");
 		expect(ctx.calls).toContain("git worktree remove /wt");
 	});
-	test("an app lock held by someone else is left alone", async () => {
-		const ctx = harness({ run: ranGit, app: { holder: async () => "other-r9", recover: async () => { throw new Error("must not be called"); } } });
+	test("a lock held by someone else is left alone", async () => {
+		const ctx = harness({ run: ranGit, lock: { command: "scripts/app-lock", holder: async () => "other-r9", recover: async () => { throw new Error("must not be called"); } } });
 		expect((await finalize(ctx, record())).state).toBe("done");
+	});
+});
+
+describe("loadConfig", () => {
+	const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".build-loop.json"), JSON.stringify(config)); return dir; };
+	test("a missing config points at init", () => {
+		expect(() => loadConfig(at())).toThrow("run build-loop init");
+	});
+	test("only check is required; the rest defaults", () => {
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true });
+	});
+	test("every bad field is named, and absolute shared paths are refused", () => {
+		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
 	});
 });
 

@@ -1,31 +1,35 @@
-#!/usr/bin/env bun
 // Works through kata unattended, up to --slots N issues at once (default 2). Each session gets a
-// git worktree (.worktrees/<id>) and a tab in this pane's Tern session, named "<title> · <role>",
-// with `/next <role> <id>` typed into the tab's shell. Every start goes through one admission
-// (fill): scripts/next-issue --claim picks and claims, the loop checks it won't collide with work
-// in flight, then launches. A finished session is finalized step by step (stash, check the branch
-// reached main, handoff, tab, worktree, claim) and each step is saved in .git/acme-loop/runs/,
-// so a crash or a flaky kata/tern call resumes instead of guessing. Sessions walk the app one at a
-// time through scripts/app-lock; its lock is recovered, never deleted.
+// git worktree (<worktrees>/<id>, see .build-loop.json) and a tab in this pane's Tern session, named
+// "<title> · <role>", with `/next <role> <id>` typed into the tab's shell. Every start goes through
+// one admission (fill): build-loop next --claim picks and claims, the loop checks it won't collide
+// with work in flight, then launches. A finished session is finalized step by step (stash, check the
+// branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/build-loop/runs/,
+// so a crash or a flaky kata/tern call resumes instead of guessing. A project lock (config lock) that
+// a finished session still holds is recovered, never deleted.
 //
-// Run it in a Tern pane at the repo root: scripts/build-loop [--slots N]
-// In this pane: Enter lists the issues waiting on Andy, a number replies to one (the reply is
-// posted as Andy's comment and needs-human comes off), s shows what's running, q or Ctrl-C drains:
-// no new sessions or hand-offs, running ones finish and are finalized, then it exits. q or Ctrl-C
-// again detaches: it exits now and leaves the sessions running for the next loop. SIGTERM and
-// SIGHUP drain too; `scripts/build-loop --stop` asks the running loop (not an older one) to drain.
+// Run it in a Tern pane in the project's main checkout: build-loop [--slots N]
+// In this pane: Enter lists the issues waiting on you, a number replies to one (the reply is posted
+// as your comment and needs-human comes off), s shows what's running, q or Ctrl-C drains: no new
+// sessions or hand-offs, running ones finish and are finalized, then it exits. q or Ctrl-C again
+// detaches: it exits now and leaves the sessions running for the next loop. SIGTERM and SIGHUP drain
+// too; `build-loop --stop` asks the running loop to drain.
 //
-// Merges aren't the loop's job: the evaluator merges with scripts/merge-to-main. A closed issue
-// whose branch isn't in main is reopened for the evaluator. After main changes, the loop runs
-// scripts/check at that SHA; a failing main admits only its repair issue until a later SHA passes.
-// Finished sessions are logged to .build/build-loop.jsonl with their handoff.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+// Merges aren't the loop's job: the evaluator merges with build-loop merge. A closed issue whose
+// branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
+// that SHA; a failing main admits only its repair issue until a later SHA passes. Finished sessions
+// are logged to .git/build-loop/log.jsonl with their handoff.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { acquireLock, atomicWrite, claimState, clashReason, clefCall, finalize, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, newRunId, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, sigOf, usage, MAX_INFRA } from "./build-loop-core.js";
+import { acquireLock, claimState, clashReason, clefCall, finalize, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, newRunId, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA } from "./core.js";
 
-const root = resolve(import.meta.dir, "..");
+const tool = resolve(import.meta.dir, "..");
+const gitDir = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { stdout: "pipe", stderr: "pipe" });
+if (gitDir.exitCode) { console.error("Run build-loop inside the project's git repository."); process.exit(1); }
+const common = gitDir.stdout.toString().trim();
+const root = dirname(common); // the main checkout, wherever in the repo this was started
 process.chdir(root);
+const name = basename(root);
 const lane = (role) => (role === "evaluator" ? "evaluating" : "generating");
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -48,7 +52,7 @@ function say(...lines) {
 	rl?.prompt(true);
 }
 function notify(text, sound) {
-	Bun.spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title "Acme"${sound ? ` sound name "${sound}"` : ""}`]);
+	Bun.spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} build loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
 }
 function alert(text) {
 	say(`${clock()}  ${yellow("⏰")} ${text}`);
@@ -73,7 +77,7 @@ async function must(cmd, opts) {
 }
 const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
 const showIssue = async (id) => normalizeShow(await kata("show", id));
-// Andy's own writes (replies) and the loop's, whatever the pane's KATA_* says.
+// The human's own writes (replies) and the loop's, whatever the pane's KATA_* says.
 const as = (author) => {
 	const env = { ...process.env };
 	delete env.KATA_TEAMMATE;
@@ -86,10 +90,8 @@ const escalate = (id, message) => kataDo(["label", "add", id, "needs-human", "--
 const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 // ── state ───────────────────────────────────────────────────────────────────────────────────
-const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-const statusDir = join(common, "acme-loop");
+const statusDir = join(common, "build-loop");
 const lockDir = join(statusDir, "loop.lock");
-const legacyPid = join(statusDir, "loop.pid"), legacyState = join(statusDir, "state.json");
 mkdirSync(statusDir, { recursive: true });
 
 if (args.stop) {
@@ -99,14 +101,12 @@ if (args.stop) {
 		console.log(`Asked build loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
 		process.exit(0);
 	}
-	const old = existsSync(legacyPid) ? Number(readFileSync(legacyPid, "utf8")) : 0;
-	if (old && pidAlive(old)) fail(`Loop ${old} is an older build loop that exits at once on SIGTERM and leaves its sessions unfinished. Not signalling it: press q in its pane.`);
 	fail("No build loop is running.");
 }
 
-if (!process.env.TERN_PANE) fail("Run scripts/build-loop in a Tern pane.");
-const oldPid = existsSync(legacyPid) ? Number(readFileSync(legacyPid, "utf8")) : 0;
-if (oldPid && oldPid !== process.pid && pidAlive(oldPid)) fail(`An older build loop is running (pid ${oldPid}). Press q in its pane first.`);
+const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
+const wtDir = resolve(root, config.worktrees);
+if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
 let lockToken = null;
 {
 	const got = acquireLock(lockDir);
@@ -114,13 +114,14 @@ let lockToken = null;
 	lockToken = got.token;
 }
 process.on("exit", () => releaseLock(lockDir, lockToken));
+const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
 
 const records = makeRecords(join(statusDir, "runs"));
 // Corrupt durable state is reported and left as it is, never reset to zero.
 const strict = (file, make) => { try { return make(file); } catch (e) { return fail(`${file} is unreadable (${e.message}). Left untouched: fix or delete it, then start again.`); } };
 const counters = strict(join(statusDir, "counters.json"), makeCounters);
 const checks = strict(join(statusDir, "checks.json"), (f) => makeChecks(f));
-const logFile = join(root, ".build", "build-loop.jsonl");
+const logFile = join(statusDir, "log.jsonl");
 if (counters.state.infra >= MAX_INFRA) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
 
 const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
@@ -164,30 +165,33 @@ async function startClef() {
 const clef = (state, questions) => clefCall(clefUrl, state, questions);
 
 // ── worktrees ───────────────────────────────────────────────────────────────────────────────
-const shared = [".evidence", ...readdirSync(join(root, "spikes"))
-	.map((spike) => join("spikes", spike, ".work"))
-	.filter((path) => existsSync(join(root, path)))];
+// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
+// worktree. They, and a worktrees folder inside the repo, stay out of git status via info/exclude.
+const glob = (p) => /[*?[]/.test(p);
+const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
 {
 	const exclude = join(common, "info", "exclude");
 	const have = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-	const lines = ["/.evidence", "/spikes/*/.work"].filter((line) => !have.split("\n").includes(line));
+	const inRepo = relative(root, wtDir);
+	const want = [...config.shared, ...(inRepo.startsWith("..") ? [] : [inRepo])].map((p) => `/${p}`);
+	const lines = want.filter((line) => !have.split("\n").includes(line));
 	if (lines.length) { mkdirSync(join(common, "info"), { recursive: true }); appendFileSync(exclude, (have && !have.endsWith("\n") ? "\n" : "") + lines.join("\n") + "\n"); }
-	mkdirSync(join(root, ".evidence"), { recursive: true });
+	for (const p of config.shared) if (!glob(p)) mkdirSync(join(root, p), { recursive: true });
 }
-// Build caches cloned (APFS, no extra disk) into a new worktree, only from a source proven idle:
-// the loop's main check when it isn't running, else the main checkout when no build or check runs
-// anywhere. Otherwise the worktree builds from scratch.
-const caches = [".build", "Packages/AcmeKit/.build"];
-const mainCheck = join(root, ".worktrees", ".main-check");
+// Build caches (config caches) cloned (APFS, no extra disk) into a new worktree, only from a source
+// proven idle: the loop's main check when it isn't running, else the main checkout when nothing
+// matching config busy runs. Otherwise the worktree builds from scratch.
+const mainCheck = join(wtDir, ".main-check");
 let checking = false, seeding = 0;
 async function idleSource(dir) {
 	if (dir === mainCheck) return !checking;
-	return (await run(["pgrep", "-f", "xcodebuild|swift-build|swift-frontend|scripts/check"])).code === 1; // 1 = nothing found; anything else is unknown
+	if (!config.busy) return false; // nothing says what a build looks like: never assume it's idle
+	return (await run(["pgrep", "-f", config.busy])).code === 1; // 1 = nothing found; anything else is unknown
 }
 async function seedCaches(wt) {
 	seeding++;
 	try {
-		for (const cache of caches) {
+		for (const cache of config.caches) {
 			if (existsSync(join(wt, cache))) continue;
 			let from = null;
 			for (const dir of [mainCheck, root]) {
@@ -202,7 +206,7 @@ async function seedCaches(wt) {
 	} finally { seeding--; }
 }
 async function worktree(id) {
-	const wt = join(root, ".worktrees", id);
+	const wt = join(wtDir, id);
 	if (!existsSync(wt)) {
 		await must(["git", "worktree", "add", "--detach", wt, "main"]);
 		await seedCaches(wt);
@@ -216,16 +220,16 @@ async function worktree(id) {
 async function ensureRepair(detail) {
 	const b = checks.state.broken;
 	if (!b || checks.state.repair?.sha === b.sha) return;
-	const body = `scripts/check fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; see .worktrees/.main-check/.check/check.log or run scripts/check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
+	const body = `The check (\`${config.check}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
 	const prev = checks.state.repair?.issue;
 	if (prev && (await showIssue(prev)).issue.status === "open") {
 		await kataDo(["comment", prev, "-m", body], "build-loop");
 		checks.setRepair(b.sha, prev);
 		return;
 	}
-	const created = JSON.parse(await must(["kata", "create", `Fix main: scripts/check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", `main-fail-${b.sha}`, "--json"], as("build-loop")));
+	const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", `main-fail-${b.sha}`, "--json"], as("build-loop")));
 	checks.setRepair(b.sha, created.issue.short_id);
-	alert(`main fails scripts/check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
+	alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
 }
 async function checkMain() {
 	if (checking || seeding || draining) return; // a draining loop exits; the next one checks main
@@ -239,10 +243,10 @@ async function checkMain() {
 			if (existsSync(mainCheck)) await must(["git", "switch", "--detach", sha], { cwd: mainCheck });
 			else { await must(["git", "worktree", "add", "--detach", mainCheck, sha]); await seedCaches(mainCheck); }
 			say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
-			const r = await run(["scripts/check"], { cwd: mainCheck });
-			if (!r.code) { status = "ok"; say(`${clock()}  ${green("✓")} main passes scripts/check at ${sha.slice(0, 8)}`); }
+			const r = await run(["sh", "-c", config.check], { cwd: mainCheck });
+			if (!r.code) { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
 			else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
-			else { status = "fail"; detail = r.out.split("\n").filter((l) => !/^ok\s/.test(l)).join("\n"); }
+			else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
 		} catch (e) {
 			say(red(`${clock()}  checking main: ${e.message}`));
 		}
@@ -320,9 +324,10 @@ const ctx = {
 			if (claimState(again, role, token) === "ours" && again.issue.owner === role) throw e;
 		}
 	},
-	app: {
-		holder: () => must(["scripts/app-lock", "holder"]),
-		recover: (session) => must(["scripts/app-lock", "recover"], { env: { ...process.env, ACME_SESSION: session } }),
+	lock: config.lock && {
+		command: config.lock,
+		holder: () => must([config.lock, "holder"]),
+		recover: (session) => must([config.lock, "recover"], { env: { ...process.env, BUILD_LOOP_SESSION: session } }),
 	},
 	tern: { close: (tab) => must(["tern", "close", tab]), rename: (tab, name) => must(["tern", "rename", tab, name]) },
 	onFinished: (record) => finished.push(record),
@@ -332,7 +337,7 @@ const ctx = {
 // re-keyed by its work.run token (its identity for every later write to the issue).
 async function reserve(role, id) {
 	let runId = newRunId();
-	const rec = { runId, id, title: id, role, token: null, session: `${id}-${runId}`, state: "claimed", start: Date.now(), wt: join(root, ".worktrees", id), tab: null, statusFile: join(records.dir, `${runId}.status`), done: {}, notes: [], launch: {} };
+	const rec = { runId, id, title: id, role, token: null, session: `${id}-${runId}`, state: "claimed", start: Date.now(), wt: join(wtDir, id), tab: null, statusFile: join(records.dir, `${runId}.status`), done: {}, notes: [], launch: {} };
 	records.save(rec);
 	running.set(runId, rec);
 	idle = false;
@@ -397,7 +402,7 @@ async function launch(rec) {
 	records.save(rec);
 	try {
 		// cd first: the tab's shell may sit in a directory that was removed and made again.
-		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} ACME_LOOP_MANAGED=1 ACME_SESSION=${quote(rec.session)} omp -e ${quote(join(root, "scripts/one-shot.js"))} ${quote(`/next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} omp -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 	} catch (e) {
 		block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 		infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
@@ -409,7 +414,7 @@ async function launch(rec) {
 	watchExit(rec);
 	return true;
 }
-// Ambiguous: only Andy can say what happened. The claim, tab and worktree stay.
+// Ambiguous: only the human can say what happened. The claim, tab and worktree stay.
 function block(rec, why) {
 	rec.state = "blocked";
 	rec.reason = why;
@@ -445,7 +450,7 @@ async function finalizeRun(rec) {
 		} else if (rec.state === "recovery") {
 			running.delete(rec.runId);
 			pending.set(rec.runId, rec);
-			say(yellow(`${clock()}  ⚑ ${rec.id}: app lock recovery pending (${rec.appPending}); worktree and claim kept`));
+			say(yellow(`${clock()}  ⚑ ${rec.id}: lock recovery pending (${rec.lockPending}); worktree and claim kept`));
 		}
 	} catch (e) {
 		rec.failures = (rec.failures ?? 0) + 1;
@@ -494,7 +499,7 @@ async function clash(role, id) {
 		if (!linked && !mine.files.some((f) => theirs.files.includes(f)) && clefUrl) {
 			const work = ({ shown, files }) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
 			const a = await clef({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
-				overlap: { type: "noul", instructions: "Two coding agents would build these two pieces of work at the same time on separate branches of one macOS app. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?" },
+				overlap: { type: "noul", instructions: "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?" },
 			});
 			score = a?.overlap?.noul ?? null;
 		}
@@ -518,7 +523,7 @@ const fill = makeFill({
 	busy: ids,
 	draining: () => draining,
 	gate: () => checks.gate(),
-	nextIssue: ({ exclude, only }) => must(["scripts/next-issue", "--claim", ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
+	nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), "--claim", ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
 	reserve,
 	unreserve,
 	clash,
@@ -531,7 +536,7 @@ const fill = makeFill({
 	launch,
 });
 
-// ── waiting on Andy ─────────────────────────────────────────────────────────────────────────
+// ── waiting on you ──────────────────────────────────────────────────────────────────────────
 let waiting = [], seen = new Set(), waitingBusy = false;
 // Runs beside admission, never in front of it: clef can be slow.
 async function checkWaiting() {
@@ -559,8 +564,8 @@ async function checkWaiting() {
 	} finally { waitingBusy = false; }
 }
 
-// A question rule 10 lets the agent answer goes back to it instead of to Andy: clef has to find
-// it technical (≥ 0.8) and none of Andy's kinds of decision (all < 0.5). Once per question.
+// A question /next's decision rule lets the agent answer goes back to it instead of to you: clef has
+// to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question.
 const humanKinds = {
 	product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
 	money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
@@ -571,18 +576,18 @@ const humanKinds = {
 async function triage(issue) {
 	if (!clefUrl || (issue.labels ?? []).includes("spike")) return false;
 	const { comments } = await showIssue(issue.short_id);
-	const since = comments.slice(comments.findLastIndex((c) => c.author === "andyhite") + 1);
+	const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
 	const question = since.at(-1);
 	if (!question || since.some((c) => c.author === "build-loop")) return false;
 	const questions = { technical: { type: "noul", instructions: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?" } };
 	for (const [kind, instructions] of Object.entries(humanKinds)) questions[kind] = { type: "noul", instructions };
 	const a = await clef({ "question from a coding agent": question.body.slice(-8000) }, questions);
 	if (!a) return false;
-	const human = Math.max(...Object.keys(humanKinds).map((k) => a[k].noul));
-	if (a.technical.noul < 0.8 || human >= 0.5) return false;
+	const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k].noul));
+	if (a.technical.noul < 0.8 || yours >= 0.5) return false;
 	await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",
-		`build-loop: this looks like a decision AGENTS.md rule 10 lets you make (clef: technical ${a.technical.noul.toFixed(2)}, Andy's kind ${human.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is Andy's call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong entry, or a step at the Mac.`], as("build-loop"));
-	say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: rule 10 lets it decide")}`);
+		`build-loop: this looks like a decision /next's decision rule lets you make (clef: technical ${a.technical.noul.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("build-loop"));
+	say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
 	return true;
 }
 function listWaiting() {
@@ -592,7 +597,7 @@ function listWaiting() {
 
 async function reply(issue) {
 	const { comments } = await showIssue(issue.short_id);
-	const question = [...comments].reverse().find((c) => c.author !== "andyhite");
+	const question = [...comments].reverse().find((c) => c.author !== human);
 	say("", `${bold(issue.short_id)}  ${issue.title}`,
 		...(question ? [dim(`${question.author}, ${question.created_at.slice(0, 16).replace("T", " ")}:`), question.body.replace(/^/gm, "  ")] : []),
 		"", dim("Your reply; an empty line ends it, an empty reply cancels:"));
@@ -624,9 +629,9 @@ async function reply(issue) {
 
 function status() {
 	const lines = [...running.values()].map((t) => `  ${roleTag(t.role)} ${bold(t.id)}  ${dim(`${t.state} ${mins(Date.now() - t.start)}`)}  ${t.title}`);
-	const stuck = [...pending.values()].map((t) => `  ${yellow(t.state)} ${bold(t.id)}  ${dim(t.reason ?? t.appPending ?? "")}`);
+	const stuck = [...pending.values()].map((t) => `  ${yellow(t.state)} ${bold(t.id)}  ${dim(t.reason ?? t.lockPending ?? "")}`);
 	say(bold(`${running.size} of ${slots} slots busy${draining ? ", draining" : ""}`), ...lines, ...stuck,
-		dim(`  app lock: ${holderNow || "free"} · clef: ${clefUrl ? "on" : "off"} · main: ${checking ? "checking" : checks.label()} · infra failures: ${counters.state.infra} · this run: ${finished.length} sessions · waiting on you: ${waiting.length}`));
+		dim(`  ${config.lock ? `lock: ${holderNow || "free"} · ` : ""}clef: ${clefUrl ? "on" : "off"} · main: ${checking ? "checking" : checks.label()} · infra failures: ${counters.state.infra} · this run: ${finished.length} sessions · waiting on you: ${waiting.length}`));
 }
 let holderNow = "";
 
@@ -644,7 +649,7 @@ function finish() {
 	say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
 		...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
 	listWaiting();
-	for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.appPending}. Record ${join(records.dir, r.runId + ".json")}`));
+	for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
 	notify("The build loop stopped.");
 	process.exit(pending.size ? 1 : 0);
 }
@@ -673,18 +678,18 @@ async function tick() {
 }
 
 // ── watching sessions ───────────────────────────────────────────────────────────────────────
-// Once a minute: a locked screen, a session waiting for Andy to approve something on screen,
+// Once a minute: a locked screen, a session waiting for you to approve something on screen,
 // and a session whose screen hasn't changed for 15 minutes (45 if clef sees a long command
 // running) get an alert. Only letters count as change, so clocks and spinners don't.
 async function watch() {
 	if (watching) return;
 	watching = true;
 	try {
-		holderNow = (await run(["scripts/app-lock", "holder"])).out;
+		if (config.lock) holderNow = (await run([config.lock, "holder"])).out;
 		const active = [...running.values()].filter((t) => t.state === "running");
 		if (!active.length) return;
 		const locked = /"CGSSessionScreenIsLocked"=Yes/.test((await run(["ioreg", "-n", "Root", "-d1"])).out);
-		if (locked && !watch.locked) alert("The screen is locked: sessions that walk the app can't see it. Unlock the Mac.");
+		if (locked && !watch.locked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
 		watch.locked = locked;
 		for (const t of active) {
 			const r = await run(["tern", "capture", t.tab, "--surfaces"]);
@@ -749,21 +754,9 @@ rl.on("line", (line) => {
 	if (cmd === "stop") return drain("stop");
 	say(dim("Enter: what's waiting on you · <number>: reply · s: status · stop: drain and exit · q: same, again detaches"));
 });
-say(`${bold("Acme build loop")}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · Enter: what's waiting on you · <number>: reply · s: status · stop: drain and exit · q: same, again detaches`)}`);
+say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · Enter: what's waiting on you · <number>: reply · s: status · stop: drain and exit · q: same, again detaches`)}`);
 
 // ── recovery of what an earlier loop left ───────────────────────────────────────────────────
-// An older loop's state.json: only sessions with full identity whose tab still runs, or whose
-// status file is already there, are taken over. Anything else is blocked, never cleaned up.
-if (existsSync(legacyState)) {
-	const old = readJson(legacyState, null);
-	for (const t of Array.isArray(old) ? old : []) {
-		const whole = t?.id && t.title && t.wt && t.tab && (t.role === "generator" || t.role === "evaluator") && t.start;
-		const rec = { runId: `legacy-${t?.id ?? "unknown"}`, id: t?.id ?? "unknown", title: t?.title ?? "?", role: t?.role ?? "?", session: t?.id, state: whole ? "running" : "blocked", start: t?.start ?? Date.now(), wt: t?.wt, tab: t?.tab && String(t.tab), statusFile: join(statusDir, `${t?.id}.status`), done: {}, notes: [], legacy: true, reason: whole ? undefined : "an older loop's record has no complete identity" };
-		if (whole && !records.load().records.some((r) => r.runId === rec.runId)) records.save(rec);
-		else if (!whole) records.save(rec);
-	}
-	renameSync(legacyState, `${legacyState}.migrated`);
-}
 {
 	const { records: saved, unreadable } = records.load();
 	if (unreadable.length) fail(`Refusing to start: unreadable run record${unreadable.length === 1 ? "" : "s"} (can't tell which issue or process is live):\n  ${unreadable.join("\n  ")}\nLeft untouched. Check them, then fix or delete them and start again.`);
@@ -787,15 +780,12 @@ if (existsSync(legacyState)) {
 // Worktrees nobody here knows about are reported, never removed.
 {
 	const known = new Set([...running.values(), ...pending.values()].map((r) => r.id));
-	for (const id of existsSync(join(root, ".worktrees")) ? readdirSync(join(root, ".worktrees")) : []) {
+	for (const id of existsSync(wtDir) ? readdirSync(wtDir) : []) {
 		if (id.startsWith(".") || known.has(id)) continue;
-		say(dim(`Left alone: .worktrees/${id} (no run owns it; remove it yourself when you're done with it).`));
+		say(dim(`Left alone: ${join(wtDir, id)} (no run owns it; remove it yourself when you're done with it).`));
 	}
 }
 await run(["git", "worktree", "prune"]);
-// git's fsmonitor daemon inherits the pipe SwiftPM reads `git status` through, and Xcode's build
-// then waits on it forever. This repo is small enough not to need it.
-await run(["git", "config", "core.fsmonitor", "false"]);
 if (await must(["git", "status", "--porcelain"])) say(yellow("The main checkout has uncommitted changes: the evaluator's merges into main will fail until it's clean."));
 
 startClef();

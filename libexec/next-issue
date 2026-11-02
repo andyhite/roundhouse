@@ -1,16 +1,15 @@
 #!/bin/sh
-# Prints the role and kata issue the next build session takes, such as "evaluator 4xr6",
-# or nothing when no issue is ready. /next and scripts/build-loop both pick through it.
+# build-loop next: prints the role and kata issue the next build session takes, such as
+# "evaluator 4xr6", or nothing when no issue is ready. /next and the loop both pick through it.
 # Highest priority first; within a priority, issues awaiting review come first. Owned issues and
-# ones labelled generating/evaluating are skipped.
+# ones labelled generating/evaluating are skipped. kata's project is the one bound at the cwd.
 # --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
-# --only <id> asks what comes next for that one issue (scripts/build-loop, between sessions);
+# --only <id> asks what comes next for that one issue (the loop, between sessions);
 #   owned and generating/evaluating issues are skipped for it too.
 # --claim takes the pick atomically (kata claim --if-unowned as that role, lane label,
 # work.attention ok) and prints it. If another session claimed it first, the next eligible
 # issue is tried; any other kata error exits 1. Without --claim nothing changes.
 set -eu
-cd "$(dirname "$0")/.."
 
 exclude='[]' only= claim=
 while [ $# -gt 0 ]; do
@@ -18,7 +17,7 @@ while [ $# -gt 0 ]; do
 	--exclude) [ $# -ge 2 ] || { echo "--exclude needs an id" >&2; exit 2; }; exclude=$(printf '%s' "$exclude" | jq -c --arg id "$2" '. + [$id]'); shift 2 ;;
 	--only) [ $# -ge 2 ] || { echo "--only needs an id" >&2; exit 2; }; only=$2; shift 2 ;;
 	--claim) claim=1; shift ;;
-	*) echo "usage: scripts/next-issue [--exclude <id>]... [--only <id>] [--claim]" >&2; exit 2 ;;
+	*) echo "usage: build-loop next [--exclude <id>]... [--only <id>] [--claim]" >&2; exit 2 ;;
 	esac
 done
 

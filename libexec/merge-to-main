@@ -1,34 +1,36 @@
 #!/bin/sh
-# Publishes a VERIFIED branch candidate to main by fast-forward only; never creates merge commits.
-#   scripts/merge-to-main <branch> --verified <full-sha>
+# build-loop merge: publishes a VERIFIED branch candidate to main by fast-forward only; never
+# creates merge commits.
+#   build-loop merge <branch> --verified <full-sha>
 # <full-sha> is the caller's attestation that it checked/walked exactly that commit. Refuses (main
 # untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
 # (stale/divergent: merge main into the branch, then recheck and re-walk affected slices).
-# Then runs the branch worktree's scripts/check, confirms HEAD and working state did not change,
-# takes an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>. A failed push
-# only warns and the output says "UNPUSHED: <sha>"; the next publication pushes again.
-# Env: ACME_MERGE_LOCK_TIMEOUT seconds to wait for the lock (default 300).
+# Then runs the check from the branch worktree's .build-loop.json there, confirms HEAD and working
+# state did not change, takes an exclusive lock, rechecks, and fast-forwards main to exactly
+# <full-sha>. Unless the config says "push": false, it then pushes; a failed push only warns and
+# the output says "UNPUSHED: <sha>"; the next publication pushes again.
+# Env: BUILD_LOOP_MERGE_LOCK_TIMEOUT seconds to wait for the lock (default 300).
 set -eu
-usage='usage: scripts/merge-to-main <branch> --verified <full-sha>'
+usage='usage: build-loop merge <branch> --verified <full-sha>'
 [ $# -eq 3 ] && [ "$2" = --verified ] || { echo "$usage" >&2; exit 2; }
 branch=$1 sha=$3
 case $sha in *[!0-9a-f]*) echo "Stopping: --verified needs a full lowercase hex sha. $usage" >&2; exit 2;; esac
 [ ${#sha} -eq 40 ] || [ ${#sha} -eq 64 ] || { echo "Stopping: --verified needs a full sha. $usage" >&2; exit 2; }
 [ "$branch" != main ] || { echo "Stopping: branch must not be main." >&2; exit 2; }
 
-common=$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)
+common=$(git rev-parse --path-format=absolute --git-common-dir)
 root=$(dirname "$common")
 git -C "$root" rev-parse --verify -q "refs/heads/$branch" >/dev/null || { echo "Stopping: no branch $branch."; exit 1; }
 
 wt=$(git -C "$root" worktree list --porcelain | awk -v b="refs/heads/$branch" '
   $1=="worktree" { sub(/^worktree /,""); p=$0 } $1=="branch" && $2==b { print p; exit }')
-[ -n "$wt" ] || { echo "Stopping: $branch is not checked out in any worktree, so its scripts/check cannot run."; exit 1; }
+[ -n "$wt" ] || { echo "Stopping: $branch is not checked out in any worktree, so its check cannot run."; exit 1; }
 
 # Fail closed: every probe is captured with `|| fail` BEFORE any conditional, because set -e is
 # suppressed inside `[ ... ]`/`if` and a failing command there would otherwise look "clean".
 fail() { echo "Stopping: $*"; exit 1; }
 # Snapshot = "<symbolic HEAD ref> <HEAD sha> <branch ref sha>"; must be exactly the attested commit
-# on the attested branch, so scripts/check runs against what is being published.
+# on the attested branch, so the check runs against what is being published.
 snapshot() {
   s_ref=$(git -C "$wt" symbolic-ref -q HEAD) || fail "$wt HEAD is not on a branch."
   s_head=$(git -C "$wt" rev-parse --verify -q HEAD) || fail "cannot read HEAD of $wt."
@@ -44,15 +46,17 @@ refuse_unless_current() {
     fail "main moved past $branch (not an ancestor of $sha). Merge main into $branch, then recheck and re-walk affected slices."
 }
 
-timeout=${ACME_MERGE_LOCK_TIMEOUT:-300}
-case $timeout in ''|*[!0-9]*) fail "ACME_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
+timeout=${BUILD_LOOP_MERGE_LOCK_TIMEOUT:-300}
+case $timeout in ''|*[!0-9]*) fail "BUILD_LOOP_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
 
 refuse_unless_current
-[ -x "$wt/scripts/check" ] || { echo "Stopping: $wt/scripts/check missing or not executable."; exit 1; }
-(cd "$wt" && scripts/check) || { echo "Stopping: scripts/check failed for $sha; main untouched."; exit 1; }
-(snapshot) || { echo "Stopping: $branch HEAD, branch or working state changed during scripts/check; main untouched."; exit 1; }
+check=$(jq -r '.check // empty' "$wt/.build-loop.json") || fail "can't read $wt/.build-loop.json."
+[ -n "$check" ] || fail "$wt/.build-loop.json has no check."
+push=$(jq -r 'if .push == false then "no" else "yes" end' "$wt/.build-loop.json") || fail "can't read $wt/.build-loop.json."
+(cd "$wt" && sh -c "$check") || { echo "Stopping: the check failed for $sha; main untouched."; exit 1; }
+(snapshot) || { echo "Stopping: $branch HEAD, branch or working state changed during the check; main untouched."; exit 1; }
 
-lock=$common/acme-merge.lock
+lock=$common/build-loop-merge.lock
 token="$$.$(date +%s).$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 waited=0
 held=0
@@ -80,4 +84,6 @@ cd "$root"
 [ "$(git branch --show-current)" = main ] || git switch main
 git merge --ff-only "$sha" || { echo "Stopping: could not fast-forward main to $sha."; exit 1; }
 echo "Published $branch at $sha to main."
-if git push --quiet; then echo "PUSHED: $sha"; else echo "UNPUSHED: $sha (push failed above; the next publication pushes again, or run: git push)"; fi
+if [ "$push" = no ]; then echo "Not pushed: .build-loop.json says \"push\": false."
+elif git push --quiet; then echo "PUSHED: $sha"
+else echo "UNPUSHED: $sha (push failed above; the next publication pushes again, or run: git push)"; fi

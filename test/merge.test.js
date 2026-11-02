@@ -1,25 +1,24 @@
 import { test, expect, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const scratch = [];
 afterEach(() => { for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true }); });
-const script = join(import.meta.dir, "merge-to-main");
+const toolBin = join(import.meta.dir, "../bin/build-loop");
 const run = (cwd, cmd, env = {}) => {
   const p = Bun.spawnSync(cmd, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...env } });
   return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
 };
 const git = (cwd, ...a) => { const r = run(cwd, ["git", ...a]); if (r.code) throw new Error(r.out); return r.out.trim(); };
 
-function fixture(checkBody = "exit 0") {
+function fixture(checkBody = "exit 0", config = {}) {
   const base = mkdtempSync(join(tmpdir(), "gate-"));
   scratch.push(base, base + "-wt");
   const root = join(base, "repo");
   mkdirSync(join(root, "scripts"), { recursive: true });
   git(root, "init", "-q", "-b", "main");
-  copyFileSync(script, join(root, "scripts/merge-to-main"));
-  chmodSync(join(root, "scripts/merge-to-main"), 0o755);
+  writeFileSync(join(root, ".build-loop.json"), JSON.stringify({ check: "scripts/check", ...config }));
   const setCheck = (dir, body) => { writeFileSync(join(dir, "scripts/check"), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, "scripts/check"), 0o755); };
   setCheck(root, checkBody);
   git(root, "add", "-A"); git(root, "commit", "-qm", "init");
@@ -27,7 +26,7 @@ function fixture(checkBody = "exit 0") {
   git(root, "worktree", "add", "-q", "-b", "feat", wt);
   writeFileSync(join(wt, "f.txt"), "x");
   git(wt, "add", "-A"); git(wt, "commit", "-qm", "feat");
-  const merge = (...a) => run(root, [join(root, "scripts/merge-to-main"), ...a], { ACME_MERGE_LOCK_TIMEOUT: "2" });
+  const merge = (...a) => run(root, [toolBin, "merge", ...a], { BUILD_LOOP_MERGE_LOCK_TIMEOUT: "2" });
   return { root, wt, merge, sha: git(wt, "rev-parse", "HEAD"), setCheck };
 }
 
@@ -48,6 +47,15 @@ test("verified candidate fast-forwards main, no merge commit, reports unpushed",
   expect(git(f.root, "rev-list", "--merges", "main").length).toBe(0);
 });
 
+test('"push": false publishes without pushing', () => {
+  const f = fixture("exit 0", { push: false });
+  const r = f.merge("feat", "--verified", f.sha);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("Not pushed");
+  expect(r.out).not.toContain("UNPUSHED");
+  expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
+});
+
 test("failing check leaves main untouched", () => {
   const f = fixture();
   f.setCheck(f.wt, "exit 1");
@@ -56,7 +64,7 @@ test("failing check leaves main untouched", () => {
   const before = git(f.root, "rev-parse", "main");
   const r = f.merge("feat", "--verified", sha);
   expect(r.code).toBe(1);
-  expect(r.out).toContain("scripts/check failed");
+  expect(r.out).toContain("the check failed");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
 });
 
@@ -100,7 +108,7 @@ test("check that dirties the worktree is refused", () => {
   const sha = git(f.wt, "rev-parse", "HEAD");
   const r = f.merge("feat", "--verified", sha);
   expect(r.code).toBe(1);
-  expect(r.out).toContain("changed during scripts/check");
+  expect(r.out).toContain("changed during the check");
 });
 
 test("check that corrupts git status fails closed", () => {
@@ -122,7 +130,7 @@ test("check that switches the worktree branch is refused", () => {
   const before = git(f.root, "rev-parse", "main");
   const r = f.merge("feat", "--verified", sha);
   expect(r.code).toBe(1);
-  expect(r.out).toContain("changed during scripts/check");
+  expect(r.out).toContain("changed during the check");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
 });
 
@@ -137,14 +145,14 @@ test("worktree on another branch is refused before check", () => {
 
 test("bad lock timeout is rejected", () => {
   const f = fixture();
-  const r = run(f.root, [join(f.root, "scripts/merge-to-main"), "feat", "--verified", f.sha], { ACME_MERGE_LOCK_TIMEOUT: "abc" });
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { BUILD_LOOP_MERGE_LOCK_TIMEOUT: "abc" });
   expect(r.code).toBe(1);
   expect(r.out).toContain("whole seconds");
 });
 
 test("live lock owner times out; dead owner refused with manual recovery", () => {
   const f = fixture();
-  const lock = join(git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir"), "acme-merge.lock");
+  const lock = join(git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir"), "build-loop-merge.lock");
   mkdirSync(lock);
   writeFileSync(join(lock, "owner"), `${process.pid} live\n`);
   const r = f.merge("feat", "--verified", f.sha);

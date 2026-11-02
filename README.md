@@ -1,0 +1,52 @@
+# build-loop
+
+Works through a project's kata issues unattended. Each issue gets a generator session that builds it and then an evaluator session that checks it, each in its own git worktree and Tern tab, running omp's `/next`. Only verified commits reach `main`, by fast-forward. Extracted from Acme's `scripts/build-loop`.
+
+Needs macOS, [bun](https://bun.sh), git, jq, kata, tern and omp. Clef (`~/Models/mlx-community/clef-flash-4bit`) is optional: when it's there, it sends technical questions back to the agent, flags parallel work that would collide, and spots stuck sessions.
+
+## Install
+
+```sh
+ln -s ~/Code/build-loop/bin/build-loop ~/.local/bin/build-loop
+```
+
+## Set up a project
+
+1. On a branch, run `build-loop init --check '<command>'`. The command passes (exit 0) when the project builds and its tests pass; without `--check`, `scripts/check` is used if it exists.
+2. Commit what it wrote (`.kata.toml`, `.gitignore`, `.build-loop.json`, `.omp/commands/next.md`, `.omp/extensions/kata.js`) and merge it to `main`.
+3. File the work as kata issues. Children labelled `acceptance` are what the evaluator checks; `priority` orders the queue.
+4. In a Tern pane in the main checkout, run `build-loop`.
+
+`.omp/commands/next.md` holds the roles and rules every session follows; edit it for the project. Project specifics (how to build, test and verify) belong in `AGENTS.md`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `build-loop [--slots N]` | Runs the loop (default 2 sessions at once). Enter lists issues waiting on you; a number replies; `s` status; `q` drains, `q` again detaches. |
+| `build-loop --stop` | Asks the running loop to drain from another terminal. |
+| `build-loop init` | Binds kata and writes the files above where they're missing. Never overwrites. |
+| `build-loop next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. |
+| `build-loop merge <branch> --verified <sha>` | Reruns the check on exactly that commit and fast-forwards `main` to it. |
+
+## `.build-loop.json`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. The loop runs it on every new `main`, and `merge` runs it before publishing. |
+| `worktrees` | `.worktrees` | Where sessions' worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
+| `shared` | `[]` (`init`: `[".evidence"]`) | Paths in the main checkout, globs allowed, symlinked into every worktree. |
+| `caches` | `[]` | Paths cloned (APFS `cp -c`) into a new worktree from an idle source, such as build folders. |
+| `busy` | `null` | `pgrep -f` pattern meaning the main checkout is building, so its caches aren't copied mid-build. |
+| `lock` | `null` | Executable guarding a resource one session at a time may use (an app and its settings, say). It takes `acquire`, `release`, `recover` and `holder`, with `BUILD_LOOP_SESSION` set. The loop recovers a lock a finished session still holds. |
+| `push` | `true` | Whether `merge` pushes `main` after publishing. |
+
+## State
+
+The loop keeps its state in `.git/build-loop/`: run records (`runs/`), counters, main-check results and `log.jsonl`, one line per finished session with its handoff. Sessions get `BUILD_LOOP_MANAGED=1` and `BUILD_LOOP_SESSION=<issue>-<work.run>`.
+
+## Tests
+
+```sh
+bun test
+```

@@ -1,4 +1,4 @@
-// Child-process tests of scripts/build-loop's shutdown glue: the real script, core, one-shot and
+// Child-process tests of build-loop's shutdown glue: the real bin, loop, core, one-shot and
 // next-issue run in a scratch git repo against fake kata, tern, omp and macOS commands.
 // The fake agent is a finite shell that runs the loop's own typed command, so the real status
 // file is written when it exits. Nothing here touches the live loop, kata, tern or defaults.
@@ -7,7 +7,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const scriptsDir = import.meta.dir;
+const toolBin = join(import.meta.dir, "../bin/build-loop");
 const bun = process.execPath;
 const fixtures = [];
 
@@ -29,6 +29,7 @@ const fakeKata = async () => {
 	switch (a[0]) {
 		case "ready": out(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human"))); break;
 		case "list": out({ issues: [] }); break;
+		case "whoami": out({ actor: "human" }); break;
 		case "show": out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: [] }); break;
 		case "claim":
 			i = s.issues[a[1]];
@@ -76,6 +77,7 @@ const fakeOmp = `#!/bin/sh
 for a; do last=$a; done
 id=\${last##* }
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
+echo "$(pwd) $BUILD_LOOP_MANAGED $BUILD_LOOP_SESSION" > "$FAKE_DIR/omp-$id.env"
 i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 [ -e "$FAKE_DIR/release-$id" ] || exit 99
@@ -83,19 +85,17 @@ kata label add "$id" needs-review >/dev/null
 exit 0
 `;
 
-function fixture() {
+function fixture(config = {}) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-cli-")));
 	const repo = join(dir, "repo"), bin = join(dir, "bin"), fake = join(dir, "fake");
-	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home"), join(repo, "scripts"), join(repo, "spikes")]) mkdirSync(d, { recursive: true });
+	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home")]) mkdirSync(d, { recursive: true });
 	const put = (path, text) => { writeFileSync(path, text); chmodSync(path, 0o755); };
 	put(join(bin, "kata"), `#!${bun}\n(${fakeKata.toString()})();\n`);
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);
 	for (const name of ["osascript", "caffeinate", "ioreg"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
 	put(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
-	for (const name of ["build-loop", "build-loop-core.js", "one-shot.js", "next-issue", "app-lock"]) copyFileSync(join(scriptsDir, name), join(repo, "scripts", name));
-	put(join(repo, "scripts/check"), "#!/bin/sh\nexit 0\n");
-	writeFileSync(join(repo, "spikes/.gitkeep"), "");
+	writeFileSync(join(repo, ".build-loop.json"), JSON.stringify({ check: "exit 0", ...config }));
 	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: {} };
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
@@ -107,7 +107,7 @@ function fixture() {
 	const git = (...args) => { const r = Bun.spawnSync(["git", ...args], { cwd: repo, env }); if (r.exitCode) throw new Error(`git ${args}: ${r.stderr}`); };
 	git("init", "-q", "-b", "main");
 	mkdirSync(join(repo, ".git/info"), { recursive: true });
-	writeFileSync(join(repo, ".git/info/exclude"), ".worktrees/\n.build/\n.check/\n");
+	writeFileSync(join(repo, ".git/info/exclude"), ".check/\n");
 	git("add", "-A");
 	git("commit", "-q", "-m", "init");
 
@@ -117,12 +117,12 @@ function fixture() {
 		lines: (name) => (existsSync(join(fake, name)) ? readFileSync(join(fake, name), "utf8").split("\n").filter(Boolean) : []),
 		issue: () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1,
 		count: (name, re) => fx.lines(name).filter((l) => re.test(l)).length,
-		records: () => { const d = join(repo, ".git/acme-loop/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json")) : []; },
-		lockDir: join(repo, ".git/acme-loop/loop.lock"),
-		jsonl: () => { const f = join(repo, ".build/build-loop.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
+		records: () => { const d = join(repo, ".git/build-loop/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json")) : []; },
+		lockDir: join(repo, ".git/build-loop/loop.lock"),
+		jsonl: () => { const f = join(repo, ".git/build-loop/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
 		release: (id = "g1") => writeFileSync(join(fake, `release-${id}`), ""),
 		spawn(args, stdin = "ignore") {
-			const p = Bun.spawn([bun, join(repo, "scripts/build-loop"), ...args], { cwd: repo, env, stdin, stdout: "pipe", stderr: "pipe" });
+			const p = Bun.spawn([bun, toolBin, ...args], { cwd: repo, env, stdin, stdout: "pipe", stderr: "pipe" });
 			const run = { p, out: "", err: "", send: (text) => { p.stdin.write(text); p.stdin.flush(); } };
 			const pump = async (stream, key) => { const dec = new TextDecoder(); for await (const c of stream) run[key] += dec.decode(c, { stream: true }); };
 			run.pumped = Promise.all([pump(p.stdout, "out"), pump(p.stderr, "err")]);
@@ -195,7 +195,7 @@ describe("graceful shutdown", () => {
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
 			expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 			expect(fx.count("tern.log", /^tern run /)).toBe(1);
-			expect(existsSync(fx.f("omp-g1.started")) && !readdirSync(fx.f(".")).some((n) => n.startsWith("omp-") && n !== "omp-g1.started")).toBe(true);
+			expect(existsSync(fx.f("omp-g1.started")) && !readdirSync(fx.f(".")).some((n) => /^omp-.*\.started$/.test(n) && n !== "omp-g1.started")).toBe(true);
 			expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
 			expect(fx.records()).toEqual([]);
 			expect(existsSync(fx.lockDir)).toBe(false);
@@ -226,22 +226,6 @@ describe("graceful shutdown", () => {
 
 // ── --stop ──────────────────────────────────────────────────────────────────────────────────
 describe("--stop", () => {
-	test("refuses a legacy loop and never signals it", async () => {
-		const fx = fixture();
-		const old = Bun.spawn(["sleep", "60"], { stdio: ["ignore", "ignore", "ignore"] });
-		fx.procs.push(old);
-		mkdirSync(join(fx.repo, ".git/acme-loop"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/acme-loop/loop.pid"), String(old.pid));
-
-		const r = await fx.stop();
-		expect(r.code).toBe(1);
-		expect(r.err).toContain("older build loop");
-		expect(r.err).toContain("Not signalling");
-		await Bun.sleep(300);
-		expect(old.exitCode).toBeNull();
-		expect(old.signalCode).toBeNull();
-	}, 30_000);
-
 	test("says so when no loop runs", async () => {
 		const fx = fixture();
 		const r = await fx.stop();
@@ -259,7 +243,7 @@ describe("restart", () => {
 		first.send("q\nq\n"); // drain, then detach: leaves the agent running
 		expect(await exited(fx, first, "the first loop to detach", 15_000)).toBe(0);
 		expect(fx.records()).toHaveLength(1);
-		const rec = JSON.parse(readFileSync(join(fx.repo, ".git/acme-loop/runs", fx.records()[0]), "utf8"));
+		const rec = JSON.parse(readFileSync(join(fx.repo, ".git/build-loop/runs", fx.records()[0]), "utf8"));
 		expect(rec.state).toBe("running");
 		expect(fx.jsonl()).toEqual([]);
 
@@ -293,3 +277,28 @@ test("a run's id is the claim's work.run token", async () => {
 	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	expect(fx.jsonl()).toMatchObject([{ runId: token }]);
 }, 60_000);
+
+// ── config ──────────────────────────────────────────────────────────────────────────────────
+describe("config", () => {
+	test("sessions start in the configured worktrees folder with the session's identity", async () => {
+		const fx = fixture({ worktrees: "../wt", shared: [".evidence"] });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const token = fx.issue().metadata["work.run"];
+		expect(readFileSync(fx.f("omp-g1.env"), "utf8").trim()).toBe(`${join(fx.dir, "wt/g1")} 1 g1-${token}`);
+		expect(existsSync(join(fx.dir, "wt/g1/.evidence"))).toBe(true); // shared from the main checkout
+		expect(readFileSync(join(fx.repo, ".git/info/exclude"), "utf8").split("\n")).toEqual([".check/", "/.evidence", ""]); // ../wt is outside the repo
+		loop.send("q\n");
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a missing config refuses to start and points at init", async () => {
+		const fx = fixture();
+		rmSync(join(fx.repo, ".build-loop.json"));
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain("run build-loop init");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+});

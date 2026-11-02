@@ -1,0 +1,13 @@
+#!/usr/bin/env bun
+// build-loop: the loop itself, or one of its subcommands (init, next, merge). Usage: build-loop --help
+import { realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const tool = dirname(dirname(realpathSync(import.meta.path))); // through the ~/.local/bin symlink
+const cmd = process.argv[2];
+const script = { next: "libexec/next-issue", merge: "libexec/merge-to-main" }[cmd];
+if (script) {
+	const p = Bun.spawn([join(tool, script), ...process.argv.slice(3)], { stdio: ["inherit", "inherit", "inherit"] });
+	process.exit(await p.exited);
+}
+await import(join(tool, cmd === "init" ? "src/init.js" : "src/loop.js"));
