@@ -27,13 +27,13 @@ Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prom
 | `build-loop --stop` | Asks the running loop to drain from another terminal. |
 | `build-loop init` | Binds kata, writes `.build-loop.json` and links `/build-loop-next` and the kata extension, where missing. Never overwrites; relinks a link that points nowhere. |
 | `build-loop next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. |
-| `build-loop merge <branch> --verified <sha>` | Reruns the check on exactly that commit and fast-forwards `main` to it. Never switches a checkout's branch: if `main` isn't checked out, only the ref moves. |
+| `build-loop merge <branch> --verified <sha>` | Runs the check from main's `.build-loop.json` (never the branch's) on exactly that commit and fast-forwards `main` to it. Never switches a checkout's branch: if `main` isn't checked out, only the ref moves. |
 
 ## `.build-loop.json`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. The loop runs it on every new `main`, and `merge` runs it before publishing. |
+| `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. `merge` runs main's version before publishing; the loop runs it on every new `main` that `merge` didn't just verify. |
 | `worktrees` | `.worktrees` | Where sessions' worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
 | `shared` | `[]` (`init`: `[".evidence"]`) | Paths in the main checkout, globs allowed, symlinked into every worktree. |
 | `caches` | `[]` | Paths cloned (APFS `cp -c`) into a new worktree from an idle source, such as build folders. |
@@ -43,7 +43,7 @@ Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prom
 
 ## State
 
-The loop keeps its state in `.git/build-loop/`: run records (`runs/`), counters, main-check results and `log.jsonl`, one line per finished session with its handoff. Sessions get `BUILD_LOOP_MANAGED=1` and `BUILD_LOOP_SESSION=<issue>-<work.run>`.
+The loop keeps its state in `.git/build-loop/`: run records (`runs/`), counters, main-check results, `verified.json` (the last SHA `merge` published and the check it passed) and `log.jsonl`, one line per finished session with its handoff and `omp` (the omp session id, its cost in USD including subagents, and its turns; `omp --resume <id>` reopens it). Sessions get `BUILD_LOOP_MANAGED=1`, `BUILD_LOOP_SESSION=<issue>-<work.run>` and `BUILD_LOOP_OMP` (where `omp/one-shot.js` writes the session's id).
 
 ## Tests
 

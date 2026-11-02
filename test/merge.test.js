@@ -1,5 +1,5 @@
 import { test, expect, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -45,6 +45,7 @@ test("verified candidate fast-forwards main, no merge commit, reports unpushed",
   expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
   expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
   expect(git(f.root, "rev-list", "--merges", "main").length).toBe(0);
+  expect(JSON.parse(readFileSync(join(f.root, ".git/build-loop/verified.json"), "utf8"))).toEqual({ sha: f.sha, check: "scripts/check" });
 });
 
 test('"push": false publishes without pushing', () => {
@@ -71,6 +72,20 @@ test("failing check leaves main untouched", () => {
   const f = fixture();
   f.setCheck(f.wt, "exit 1");
   git(f.wt, "commit", "-qam", "bad check");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  const before = git(f.root, "rev-parse", "main");
+  const r = f.merge("feat", "--verified", sha);
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("the check failed");
+  expect(git(f.root, "rev-parse", "main")).toBe(before);
+  expect(existsSync(join(f.root, ".git/build-loop/verified.json"))).toBe(false);
+});
+
+test("the check comes from main: a branch can't swap in its own", () => {
+  const f = fixture("exit 0", { check: "test ! -e broken" });
+  writeFileSync(join(f.wt, "broken"), "");
+  writeFileSync(join(f.wt, ".build-loop.json"), JSON.stringify({ check: "true" }));
+  git(f.wt, "add", "-A"); git(f.wt, "commit", "-qm", "swap the check");
   const sha = git(f.wt, "rev-parse", "HEAD");
   const before = git(f.root, "rev-parse", "main");
   const r = f.merge("feat", "--verified", sha);

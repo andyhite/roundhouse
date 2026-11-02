@@ -353,15 +353,40 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("log", () => {
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, exit: code, status: after.status, labels: after.labels, handoff: rec.handoff, notes: rec.notes };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, exit: code, status: after.status, labels: after.labels, handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
 	});
 	rec.state = "done";
 	ctx.records.remove(rec.runId);
-	if (rec.statusFile) rmSync(rec.statusFile, { force: true });
+	for (const f of [rec.statusFile, rec.ompFile]) if (f) rmSync(f, { force: true });
 	return rec;
+}
+
+// ── omp usage ───────────────────────────────────────────────────────────────────────────────
+// omp/one-shot.js writes {id, file} for the run's omp session. cost (USD) includes its subagents,
+// whose transcripts live under <file minus .jsonl>/; turns are the main agent's. A transcript that
+// can't be read leaves only the session id: an unknown cost, never a low one.
+export function ompUsage(statsFile) {
+	const s = readJsonSafe(statsFile, null);
+	if (!s?.id) return null;
+	const dir = String(s.file).replace(/\.jsonl$/, "");
+	const files = [s.file, ...(existsSync(dir) ? new Bun.Glob("**/*.jsonl").scanSync({ cwd: dir, absolute: true }) : [])];
+	let cost = 0, turns = 0;
+	for (const f of files) {
+		let text;
+		try { text = readFileSync(f, "utf8"); } catch { return { session: s.id }; }
+		for (const line of text.split("\n")) {
+			if (!line.includes('"assistant"')) continue;
+			let e;
+			try { e = JSON.parse(line); } catch { continue; }
+			if (e.type !== "message" || e.message?.role !== "assistant") continue;
+			cost += e.message.usage?.cost?.total ?? 0;
+			if (f === s.file) turns++;
+		}
+	}
+	return { session: s.id, cost: Math.round(cost * 100) / 100, turns };
 }
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────

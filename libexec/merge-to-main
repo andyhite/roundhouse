@@ -5,10 +5,12 @@
 # <full-sha> is the caller's attestation that it checked/walked exactly that commit. Refuses (main
 # untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
 # (stale/divergent: merge main into the branch, then recheck and re-walk affected slices).
-# Then runs the check from the branch worktree's .build-loop.json there, confirms HEAD and working
-# state did not change, takes an exclusive lock, rechecks, and fast-forwards main to exactly
-# <full-sha>. Unless the config says "push": false, it then pushes; a failed push only warns and
-# the output says "UNPUSHED: <sha>"; the next publication pushes again.
+# Then runs the check named in main's .build-loop.json (never the branch's: a candidate can't
+# weaken its own gate) in the branch worktree, confirms HEAD and working state did not change, takes
+# an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>, recording that SHA as
+# verified so the loop doesn't run the same check again. Unless main's config says "push": false,
+# it then pushes; a failed push only warns and the output says "UNPUSHED: <sha>"; the next
+# publication pushes again.
 # Env: BUILD_LOOP_MERGE_LOCK_TIMEOUT seconds to wait for the lock (default 300).
 set -eu
 usage='usage: build-loop merge <branch> --verified <full-sha>'
@@ -54,9 +56,10 @@ timeout=${BUILD_LOOP_MERGE_LOCK_TIMEOUT:-300}
 case $timeout in ''|*[!0-9]*) fail "BUILD_LOOP_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
 
 refuse_unless_current
-check=$(jq -r '.check // empty' "$wt/.build-loop.json") || fail "can't read $wt/.build-loop.json."
-[ -n "$check" ] || fail "$wt/.build-loop.json has no check."
-push=$(jq -r 'if .push == false then "no" else "yes" end' "$wt/.build-loop.json") || fail "can't read $wt/.build-loop.json."
+config=$(git -C "$root" show main:.build-loop.json) || fail "main has no .build-loop.json; merge the branch that adds it by hand."
+check=$(printf '%s' "$config" | jq -r '.check // empty') || fail "can't parse main's .build-loop.json."
+[ -n "$check" ] || fail "main's .build-loop.json has no check."
+push=$(printf '%s' "$config" | jq -r 'if .push == false then "no" else "yes" end') || fail "can't parse main's .build-loop.json."
 (cd "$wt" && sh -c "$check") || { echo "Stopping: the check failed for $sha; main untouched."; exit 1; }
 (snapshot) || { echo "Stopping: $branch HEAD, branch or working state changed during the check; main untouched."; exit 1; }
 
@@ -94,6 +97,9 @@ else
   old=$(git -C "$root" rev-parse --verify -q refs/heads/main) || fail "cannot read main."
   git -C "$root" update-ref -m "build-loop merge $branch" refs/heads/main "$sha" "$old" || fail "could not fast-forward main to $sha."
 fi
+# The loop's main check skips a SHA recorded here with the same check. Best effort: main has moved.
+v=$common/build-loop/verified.json
+{ mkdir -p "$common/build-loop" && jq -n --arg sha "$sha" --arg check "$check" '{$sha, $check}' > "$v.$$" && mv "$v.$$" "$v"; } || true
 echo "Published $branch at $sha to main."
 remote=$(git -C "$root" config branch.main.remote || echo origin)
 if [ "$push" = no ]; then echo "Not pushed: .build-loop.json says \"push\": false."

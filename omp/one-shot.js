@@ -1,6 +1,13 @@
 // Loaded by build-loop (src/loop.js) through `omp -e`. Ends the session once the agent has finished
 // and stayed idle, so the shell records its exit and the loop can finalize it before admitting more work.
+// Writes {id, file} of this omp session to BUILD_LOOP_OMP, so the loop logs its id and cost.
+import { writeFileSync } from "node:fs";
+
 export default function oneShot(pi) {
+	pi.on("session_start", (_event, ctx) => {
+		const out = process.env.BUILD_LOOP_OMP;
+		if (out && ctx.agent?.kind !== "sub") writeFileSync(out, JSON.stringify({ id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() }));
+	});
 	pi.on("agent_end", (_event, ctx) => {
 		// The pause lets a mechanical "Continue" nudge start its run before the check.
 		setTimeout(() => {

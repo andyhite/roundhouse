@@ -16,8 +16,9 @@
 //
 // Merges aren't the loop's job: the evaluator merges with build-loop merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
-// that SHA; a failing main admits only its repair issue until a later SHA passes. Finished sessions
-// are logged to .git/build-loop/log.jsonl with their handoff.
+// that SHA unless build-loop merge just ran it there; a failing main admits only its repair issue
+// until a later SHA passes. Finished sessions are logged to .git/build-loop/log.jsonl with their
+// handoff and the omp session's id and cost.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -238,6 +239,12 @@ async function checkMain() {
 		await ensureRepair();
 		const sha = await must(["git", "rev-parse", "main"]);
 		if (!checks.needs(sha)) return;
+		// build-loop merge just ran this check on this exact commit (verified.json): don't run it again.
+		const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
+		if (merged?.sha === sha && merged.check === config.check) {
+			checks.record(sha, "ok");
+			return say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (build-loop merge ran it)`);
+		}
 		let status = "unknown", detail;
 		try {
 			if (existsSync(mainCheck)) await must(["git", "switch", "--detach", sha], { cwd: mainCheck });
@@ -399,10 +406,11 @@ async function launch(rec) {
 	if (draining) return clean("the loop is draining");
 	// From here a failure is ambiguous: the command may have been typed. Never retried.
 	rec.launch.typing = true;
+	rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
 	records.save(rec);
 	try {
 		// cd first: the tab's shell may sit in a directory that was removed and made again.
-		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} omp -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} BUILD_LOOP_OMP=${quote(rec.ompFile)} omp -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 	} catch (e) {
 		block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 		infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);

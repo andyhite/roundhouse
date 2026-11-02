@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, atomicWrite, buildHandoff, claimState, clashReason, clefCall, finalize, loadConfig, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, parseHandoff, releaseLock, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, atomicWrite, buildHandoff, claimState, clashReason, clefCall, finalize, loadConfig, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -428,6 +428,22 @@ describe("jsonl", () => {
 		expect(appendOnce(f, { runId: "r1", a: 2 })).toBe(false);
 		expect(appendOnce(f, { runId: "r2" })).toBe(true);
 		expect(readFileSync(f, "utf8").trim().split("\n")).toHaveLength(2);
+	});
+});
+
+describe("omp usage", () => {
+	test("cost sums the session and its nested subagents; an unreadable transcript leaves it unknown", () => {
+		const d = tmp(), file = join(d, "s.jsonl"), stats = join(d, "omp.json");
+		const said = (cost) => JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: cost } } } });
+		writeFileSync(file, [JSON.stringify({ type: "session" }), said(1.5), JSON.stringify({ type: "message", message: { role: "user" } }), said(0.25)].join("\n"));
+		mkdirSync(join(d, "s", "Sub"), { recursive: true });
+		writeFileSync(join(d, "s", "A.jsonl"), said(2));
+		writeFileSync(join(d, "s", "Sub", "B.jsonl"), said(0.01));
+		writeFileSync(stats, JSON.stringify({ id: "abc", file }));
+		expect(ompUsage(stats)).toEqual({ session: "abc", cost: 3.76, turns: 2 });
+		writeFileSync(stats, JSON.stringify({ id: "abc", file: join(d, "gone.jsonl") }));
+		expect(ompUsage(stats)).toEqual({ session: "abc" });
+		expect(ompUsage(join(d, "missing.json"))).toBeNull();
 	});
 });
 
