@@ -1,8 +1,10 @@
 // build-loop init: sets up the working tree it runs in for the loop. Binds kata (kata init) and
-// writes the loop's files where they're missing: .build-loop.json, .omp/commands/next.md (the /next
-// prompt every session starts with) and .omp/extensions/kata.js (kata's contract in every omp
-// prompt). Never overwrites a file. Run it on a branch, then commit what it wrote.
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+// writes the loop's files where they're missing: .build-loop.json and .omp/extensions/kata.js
+// (kata's contract in every omp prompt). /next, the prompt every session starts with, is one
+// user-level omp prompt linked to this tool; a project's own .omp/commands/next.md overrides it.
+// Never overwrites a file. Run it on a branch, then commit what it wrote.
+import { copyFileSync, existsSync, lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG, loadConfig, readJson } from "./core.js";
 
@@ -50,11 +52,21 @@ else {
 }
 try { loadConfig(here); } catch (e) { fail(e.message); }
 
-for (const [from, to] of [["templates/next.md", ".omp/commands/next.md"], ["omp/kata.js", ".omp/extensions/kata.js"]]) {
-	if (existsSync(join(here, to))) { done.push(`kept ${to}`); continue; }
-	mkdirSync(dirname(join(here, to)), { recursive: true });
-	copyFileSync(join(tool, from), join(here, to));
-	done.push(`wrote ${to}`);
+const kataExt = ".omp/extensions/kata.js";
+if (existsSync(join(here, kataExt))) done.push(`kept ${kataExt}`);
+else {
+	mkdirSync(dirname(join(here, kataExt)), { recursive: true });
+	copyFileSync(join(tool, "omp/kata.js"), join(here, kataExt));
+	done.push(`wrote ${kataExt}`);
+}
+
+const userNext = join(homedir(), ".omp/agent/prompts/next.md");
+if (existsSync(join(here, ".omp/commands/next.md"))) done.push("kept .omp/commands/next.md (this project's own /next)");
+else if (existsSync(userNext) || (() => { try { return lstatSync(userNext).isSymbolicLink(); } catch { return false; } })()) done.push(`kept ${userNext}`);
+else {
+	mkdirSync(dirname(userNext), { recursive: true });
+	symlinkSync(join(tool, "prompts/next.md"), userNext);
+	done.push(`linked /next: ${userNext} → ${join(tool, "prompts/next.md")}`);
 }
 
 const lock = readJson(join(here, CONFIG)).lock;

@@ -13,11 +13,11 @@ ln -s ~/Code/build-loop/bin/build-loop ~/.local/bin/build-loop
 ## Set up a project
 
 1. On a branch, run `build-loop init --check '<command>'`. The command passes (exit 0) when the project builds and its tests pass; without `--check`, `scripts/check` is used if it exists.
-2. Commit what it wrote (`.kata.toml`, `.gitignore`, `.build-loop.json`, `.omp/commands/next.md`, `.omp/extensions/kata.js`) and merge it to `main`.
+2. Commit what it wrote (`.kata.toml`, `.gitignore`, `.build-loop.json`, `.omp/extensions/kata.js`) and merge it to `main`.
 3. File the work as kata issues. Children labelled `acceptance` are what the evaluator checks; `priority` orders the queue.
 4. In a Tern pane in the main checkout, run `build-loop`.
 
-`.omp/commands/next.md` holds the roles and rules every session follows; edit it for the project. Project specifics (how to build, test and verify) belong in `AGENTS.md`.
+Every session starts with `/next <role> <issue>`: the prompt in `prompts/next.md`, which tells a fresh agent its role, the rules, and the handoff the loop reads when the session ends. `init` links it once as a user-level omp prompt (`~/.omp/agent/prompts/next.md`), so `/next` also works by hand in any repo. A project that needs different roles keeps its own `.omp/commands/next.md`, which omp expands first. Project specifics (how to build, test and verify) belong in `AGENTS.md`.
 
 ## Commands
 
@@ -25,7 +25,7 @@ ln -s ~/Code/build-loop/bin/build-loop ~/.local/bin/build-loop
 |---|---|
 | `build-loop [--slots N]` | Runs the loop (default 2 sessions at once). Enter lists issues waiting on you; a number replies; `s` status; `q` drains, `q` again detaches. |
 | `build-loop --stop` | Asks the running loop to drain from another terminal. |
-| `build-loop init` | Binds kata and writes the files above where they're missing. Never overwrites. |
+| `build-loop init` | Binds kata, writes the files above and links `/next`, where missing. Never overwrites. |
 | `build-loop next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. |
 | `build-loop merge <branch> --verified <sha>` | Reruns the check on exactly that commit and fast-forwards `main` to it. |
 

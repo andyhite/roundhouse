@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,17 +9,17 @@ const roots = [];
 afterEach(() => { while (roots.length) rmSync(roots.pop(), { recursive: true, force: true }); });
 
 function fixture() {
-	const root = mkdtempSync(join(tmpdir(), "init-")), repo = join(root, "Repo"), bin = join(root, "bin");
+	const root = mkdtempSync(join(tmpdir(), "init-")), repo = join(root, "Repo"), bin = join(root, "bin"), home = join(root, "home");
 	roots.push(root);
-	for (const d of [repo, bin]) mkdirSync(d);
+	for (const d of [repo, bin, home]) mkdirSync(d);
 	writeFileSync(join(bin, "kata"), `#!/bin/sh\necho "$*" >> "${root}/kata.log"\n[ "$1" = init ] && printf 'version = 1\\n\\n[project]\\nname = "%s"\\n' "$3" > .kata.toml\nexit 0\n`);
 	chmodSync(join(bin, "kata"), 0o755);
 	Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: repo });
 	const init = (...a) => {
-		const p = Bun.spawnSync([toolBin, "init", ...a], { cwd: repo, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+		const p = Bun.spawnSync([toolBin, "init", ...a], { cwd: repo, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
 		return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
 	};
-	return { repo, init, kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "") };
+	return { repo, init, userNext: join(home, ".omp/agent/prompts/next.md"), kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "") };
 }
 
 test("without a check it changes nothing and asks for one", () => {
@@ -31,18 +31,28 @@ test("without a check it changes nothing and asks for one", () => {
 	expect(existsSync(join(f.repo, ".build-loop.json"))).toBe(false);
 });
 
-test("binds kata and writes the loop's files once; a second run keeps them", () => {
+test("binds kata, writes the loop's files and links /next once; a second run keeps them", () => {
 	const f = fixture();
 	expect(f.init("--check", "make test", "--worktrees", "../repo-loop").code).toBe(0);
 	expect(f.kataLog()).toBe("init --project repo\n");
 	expect(JSON.parse(readFileSync(join(f.repo, ".build-loop.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", shared: [".evidence"] });
-	for (const p of [".omp/commands/next.md", ".omp/extensions/kata.js"]) expect(existsSync(join(f.repo, p))).toBe(true);
+	expect(existsSync(join(f.repo, ".omp/extensions/kata.js"))).toBe(true);
+	expect(existsSync(join(f.repo, ".omp/commands/next.md"))).toBe(false);
+	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/next.md"));
 
-	writeFileSync(join(f.repo, ".omp/commands/next.md"), "mine");
+	writeFileSync(join(f.repo, ".omp/extensions/kata.js"), "mine");
 	const again = f.init("--check", "other");
 	expect(again.code).toBe(0);
 	expect(again.out).toContain("kept .build-loop.json");
 	expect(f.kataLog()).toBe("init --project repo\n");
 	expect(JSON.parse(readFileSync(join(f.repo, ".build-loop.json"), "utf8")).check).toBe("make test");
-	expect(readFileSync(join(f.repo, ".omp/commands/next.md"), "utf8")).toBe("mine");
+	expect(readFileSync(join(f.repo, ".omp/extensions/kata.js"), "utf8")).toBe("mine");
+});
+
+test("a project's own /next is left to override the shared one", () => {
+	const f = fixture();
+	mkdirSync(join(f.repo, ".omp/commands"), { recursive: true });
+	writeFileSync(join(f.repo, ".omp/commands/next.md"), "project /next");
+	expect(f.init("--check", "make test").code).toBe(0);
+	expect(existsSync(f.userNext)).toBe(false);
 });

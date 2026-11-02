@@ -1,5 +1,6 @@
 ---
 description: Start a build session; picks the role and the issue from kata
+argument-hint: "[role issue]"
 ---
 Start a build session. It works on one issue in one role, generator or evaluator, as below.
 
