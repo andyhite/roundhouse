@@ -22,8 +22,12 @@ common=$(git rev-parse --path-format=absolute --git-common-dir)
 root=$(dirname "$common")
 git -C "$root" rev-parse --verify -q "refs/heads/$branch" >/dev/null || { echo "Stopping: no branch $branch."; exit 1; }
 
-wt=$(git -C "$root" worktree list --porcelain | awk -v b="refs/heads/$branch" '
-  $1=="worktree" { sub(/^worktree /,""); p=$0 } $1=="branch" && $2==b { print p; exit }')
+# The worktree that has refs/heads/<name> checked out, or nothing.
+checkout_of() {
+  git -C "$root" worktree list --porcelain | awk -v b="refs/heads/$1" '
+    $1=="worktree" { sub(/^worktree /,""); p=$0 } $1=="branch" && $2==b { print p; exit }'
+}
+wt=$(checkout_of "$branch")
 [ -n "$wt" ] || { echo "Stopping: $branch is not checked out in any worktree, so its check cannot run."; exit 1; }
 
 # Fail closed: every probe is captured with `|| fail` BEFORE any conditional, because set -e is
@@ -79,11 +83,19 @@ while :; do
 done
 
 refuse_unless_current
-cd "$root"
-[ -z "$(git status --porcelain)" ] || { echo "Stopping: $root has uncommitted changes."; exit 1; }
-[ "$(git branch --show-current)" = main ] || git switch main
-git merge --ff-only "$sha" || { echo "Stopping: could not fast-forward main to $sha."; exit 1; }
+# Fast-forward main where it's checked out; if it isn't, move the ref alone (compare-and-swap).
+# Never switches a checkout's branch: the main checkout is the human's.
+main_wt=$(checkout_of main) || fail "cannot list worktrees."
+if [ -n "$main_wt" ]; then
+  st=$(git -C "$main_wt" status --porcelain) || fail "cannot read git status of $main_wt."
+  [ -z "$st" ] || fail "$main_wt has main checked out with uncommitted changes; main untouched."
+  git -C "$main_wt" merge --ff-only "$sha" || fail "could not fast-forward main to $sha."
+else
+  old=$(git -C "$root" rev-parse --verify -q refs/heads/main) || fail "cannot read main."
+  git -C "$root" update-ref -m "build-loop merge $branch" refs/heads/main "$sha" "$old" || fail "could not fast-forward main to $sha."
+fi
 echo "Published $branch at $sha to main."
+remote=$(git -C "$root" config branch.main.remote || echo origin)
 if [ "$push" = no ]; then echo "Not pushed: .build-loop.json says \"push\": false."
-elif git push --quiet; then echo "PUSHED: $sha"
-else echo "UNPUSHED: $sha (push failed above; the next publication pushes again, or run: git push)"; fi
+elif git -C "$root" push --quiet "$remote" main; then echo "PUSHED: $sha"
+else echo "UNPUSHED: $sha (push failed above; the next publication pushes again, or run: git push $remote main)"; fi

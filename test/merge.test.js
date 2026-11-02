@@ -56,6 +56,17 @@ test('"push": false publishes without pushing', () => {
   expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
 });
 
+test("main checkout on another branch: main moves, the checkout's branch and edits don't", () => {
+  const f = fixture();
+  git(f.root, "switch", "-q", "-c", "dev");
+  writeFileSync(join(f.root, "wip.txt"), "mine");
+  const r = f.merge("feat", "--verified", f.sha);
+  expect(r.code).toBe(0);
+  expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
+  expect(git(f.root, "branch", "--show-current")).toBe("dev");
+  expect(readFileSync(join(f.root, "wip.txt"), "utf8")).toBe("mine");
+});
+
 test("failing check leaves main untouched", () => {
   const f = fixture();
   f.setCheck(f.wt, "exit 1");
