@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,7 +19,7 @@ function fixture() {
 		const p = Bun.spawnSync([toolBin, "init", ...a], { cwd: repo, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
 		return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
 	};
-	return { repo, init, userNext: join(home, ".omp/agent/prompts/build-loop-next.md"), kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "") };
+	return { repo, init, userNext: join(home, ".omp/agent/prompts/build-loop-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "") };
 }
 
 test("without a check it changes nothing and asks for one", () => {
@@ -31,22 +31,35 @@ test("without a check it changes nothing and asks for one", () => {
 	expect(existsSync(join(f.repo, ".build-loop.json"))).toBe(false);
 });
 
-test("binds kata, writes the loop's files and links /build-loop-next once; a second run keeps them", () => {
+test("binds kata, writes the config and links kata.js and /build-loop-next once; a second run keeps them", () => {
 	const f = fixture();
 	expect(f.init("--check", "make test", "--worktrees", "../repo-loop").code).toBe(0);
 	expect(f.kataLog()).toBe("init --project repo\n");
 	expect(JSON.parse(readFileSync(join(f.repo, ".build-loop.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", shared: [".evidence"] });
-	expect(existsSync(join(f.repo, ".omp/extensions/kata.js"))).toBe(true);
-	expect(existsSync(join(f.repo, ".omp/commands/build-loop-next.md"))).toBe(false);
+	expect(existsSync(join(f.repo, ".omp"))).toBe(false);
+	expect(readlinkSync(f.userKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
 	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/build-loop-next.md"));
 
-	writeFileSync(join(f.repo, ".omp/extensions/kata.js"), "mine");
+	rmSync(f.userKata);
+	writeFileSync(f.userKata, "mine");
 	const again = f.init("--check", "other");
 	expect(again.code).toBe(0);
 	expect(again.out).toContain("kept .build-loop.json");
 	expect(f.kataLog()).toBe("init --project repo\n");
 	expect(JSON.parse(readFileSync(join(f.repo, ".build-loop.json"), "utf8")).check).toBe("make test");
-	expect(readFileSync(join(f.repo, ".omp/extensions/kata.js"), "utf8")).toBe("mine");
+	expect(readFileSync(f.userKata, "utf8")).toBe("mine");
+});
+
+test("a link left pointing nowhere is relinked; a project copy of kata.js is flagged", () => {
+	const f = fixture();
+	mkdirSync(join(f.userNext, ".."), { recursive: true });
+	symlinkSync("/nonexistent/build-loop-next.md", f.userNext);
+	mkdirSync(join(f.repo, ".omp/extensions"), { recursive: true });
+	writeFileSync(join(f.repo, ".omp/extensions/kata.js"), "old copy");
+	const r = f.init("--check", "make test");
+	expect(r.code).toBe(0);
+	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/build-loop-next.md"));
+	expect(r.out).toContain("Delete .omp/extensions/kata.js");
 });
 
 test("a project's own /build-loop-next is left to override the shared one", () => {

@@ -1,9 +1,10 @@
 // build-loop init: sets up the working tree it runs in for the loop. Binds kata (kata init) and
-// writes the loop's files where they're missing: .build-loop.json and .omp/extensions/kata.js
-// (kata's contract in every omp prompt). /build-loop-next, the prompt every session starts with, is
-// one user-level omp prompt linked to this tool; a project's .omp/commands/build-loop-next.md overrides it.
-// Never overwrites a file. Run it on a branch, then commit what it wrote.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+// writes .build-loop.json where it's missing. Two user-level omp files are linked to this tool so
+// every repo runs the current version: the kata extension (kata's contract in every omp prompt) and
+// /build-loop-next, the prompt every session starts with (a project's .omp/commands/build-loop-next.md
+// overrides it). Never overwrites a file; a link that points nowhere (the tool moved) is relinked.
+// Run it on a branch, then commit what it wrote.
+import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG, loadConfig, readJson } from "./core.js";
@@ -52,26 +53,24 @@ else {
 }
 try { loadConfig(here); } catch (e) { fail(e.message); }
 
-const kataExt = ".omp/extensions/kata.js";
-if (existsSync(join(here, kataExt))) done.push(`kept ${kataExt}`);
-else {
-	mkdirSync(dirname(join(here, kataExt)), { recursive: true });
-	copyFileSync(join(tool, "omp/kata.js"), join(here, kataExt));
-	done.push(`wrote ${kataExt}`);
+function link(src, dest) {
+	let st = null;
+	try { st = lstatSync(dest); } catch {}
+	if (st && !(st.isSymbolicLink() && !existsSync(dest))) return done.push(`kept ${dest}`);
+	if (st) rmSync(dest);
+	mkdirSync(dirname(dest), { recursive: true });
+	symlinkSync(src, dest);
+	done.push(`${st ? "relinked" : "linked"} ${dest} → ${src}`);
 }
-
-const userNext = join(homedir(), ".omp/agent/prompts/build-loop-next.md");
+const agentDir = join(homedir(), ".omp/agent");
+link(join(tool, "omp/kata.js"), join(agentDir, "extensions/kata.js"));
+if (existsSync(join(here, ".omp/extensions/kata.js"))) todo.push("Delete .omp/extensions/kata.js: the user-level link replaces it, and with both the kata contract is added twice.");
 if (existsSync(join(here, ".omp/commands/build-loop-next.md"))) done.push("kept .omp/commands/build-loop-next.md (this project's own /build-loop-next)");
-else if (existsSync(userNext) || (() => { try { return lstatSync(userNext).isSymbolicLink(); } catch { return false; } })()) done.push(`kept ${userNext}`);
-else {
-	mkdirSync(dirname(userNext), { recursive: true });
-	symlinkSync(join(tool, "prompts/build-loop-next.md"), userNext);
-	done.push(`linked /build-loop-next: ${userNext} → ${join(tool, "prompts/build-loop-next.md")}`);
-}
+else link(join(tool, "prompts/build-loop-next.md"), join(agentDir, "prompts/build-loop-next.md"));
 
 const lock = readJson(join(here, CONFIG)).lock;
 if (lock && !existsSync(resolve(here, lock))) todo.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
-todo.push("Commit .kata.toml, .gitignore, .build-loop.json and .omp/ on a branch and merge it to main.",
+todo.push("Commit .kata.toml, .gitignore and .build-loop.json on a branch and merge it to main.",
 	"Make sure AGENTS.md says how to build, test and verify the project: every session reads it.",
 	"File work as kata issues (kata create); children labelled acceptance are what the evaluator checks.",
 	`Start the loop in a Tern pane in ${main}: build-loop`);
