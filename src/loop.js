@@ -16,6 +16,8 @@
 // sessions running for the next loop. SIGTERM and SIGHUP drain too (then one q detaches);
 // `build-loop --stop` asks the running loop to drain. When its own files change it restarts onto
 // them at a safe moment (see self-restart below); bin/build-loop runs it and starts it again.
+// Each start first probes every distinct omp model selector it will use and exits 1, claiming
+// nothing, if one fails.
 //
 // Merges aren't the loop's job: the evaluator merges with build-loop merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
@@ -27,7 +29,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
+import { acquireLock, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -133,6 +135,11 @@ let lockToken = null;
 	lockToken = got.token;
 }
 process.on("exit", () => releaseLock(lockDir, lockToken));
+{
+	const failed = await probeModels(models);
+	if (failed.length) fail(failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`).join("\n")
+		+ "\nNothing was claimed. Fix the model flags or model in .build-loop.json, then start again.");
+}
 const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
 
 const records = makeRecords(join(statusDir, "runs"));

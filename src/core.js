@@ -592,6 +592,27 @@ async function ompPrint(prompt, timeoutMs, model) {
 	return out;
 }
 
+// ── model probe ─────────────────────────────────────────────────────────────────────────────
+// Each distinct selector the loop will run with is tried once before anything is claimed: a typo
+// would otherwise fail every session it launches until MAX_INFRA stops the loop.
+// roles: { role: selector | null } (null: omp's default, nothing to check) → [{ selector, roles, why }]
+export async function probeModels(roles, { exec = ompProbe } = {}) {
+	const bySelector = new Map();
+	for (const [role, sel] of Object.entries(roles)) if (sel) bySelector.set(sel, [...(bySelector.get(sel) ?? []), role]);
+	const failed = await Promise.all([...bySelector].map(async ([selector, rs]) => {
+		try { await exec(selector); return null; } catch (e) { return { selector, roles: rs, why: e.message }; }
+	}));
+	return failed.filter(Boolean);
+}
+async function ompProbe(model, timeoutMs = 60_000) {
+	const p = Bun.spawn(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", model, "Reply with OK."],
+		{ cwd: tmpdir(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+	const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+	const code = await p.exited;
+	if (p.signalCode) throw new Error(`no answer within ${timeoutMs / 1000} s`);
+	if (code) throw new Error(`${err}\n${out}`.split("\n").find((l) => l.trim())?.trim() ?? `omp exited ${code}`);
+}
+
 // ── main checks, by SHA ─────────────────────────────────────────────────────────────────────
 // results[sha] = { status: ok | fail | unknown, at }. A failing main restricts admission to its
 // repair issue until a later SHA passes. unknown (interrupted, couldn't run) is never ok.

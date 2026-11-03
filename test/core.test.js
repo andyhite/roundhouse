@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, resolveModels, retry, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -581,6 +581,17 @@ describe("askModel", () => {
 		fail = true;
 		expect(await judge({}, q)).toBeNull();
 		expect(warned).toHaveLength(2);
+	});
+});
+
+describe("probeModels", () => {
+	test("each distinct selector is tried once; a failure names its selector, every role using it and why; omp's default is not tried", async () => {
+		const tried = [];
+		const exec = async (sel) => { tried.push(sel); if (sel.startsWith("bad/")) throw new Error(`Model "${sel}" not found`); };
+		expect(await probeModels({ generator: "bad/x", evaluator: "bad/x", judge: "pi/smol", other: null }, { exec }))
+			.toEqual([{ selector: "bad/x", roles: ["generator", "evaluator"], why: 'Model "bad/x" not found' }]);
+		expect(tried.sort()).toEqual(["bad/x", "pi/smol"]);
+		expect(await probeModels({ generator: "ok/a", evaluator: "ok/b", judge: "pi/smol" }, { exec })).toEqual([]);
 	});
 });
 

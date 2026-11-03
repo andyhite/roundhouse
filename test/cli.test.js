@@ -82,12 +82,19 @@ run) shift 2; nohup sh -c "$1" >/dev/null 2>&1 </dev/null & ;;
 esac
 exit 0
 `;
-// omp: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
-// A judge call (omp -p) only records its --model in judge.models and fails with a stderr line, so
-// askModel answers null and the loop warns once.
+// omp: a model probe (omp -p ... "Reply with OK.") logs its --model in probe.log and fails bad/*
+// selectors the way omp does. A judge call (any other omp -p) only records its --model in
+// judge.models and fails with a stderr line, so askModel answers null and the loop warns once.
+// Otherwise: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
 const fakeOmp = `#!/bin/sh
 if [ "$1" = -p ]; then
-	prev=; for a; do [ "$prev" = --model ] && echo "$a" >> "$FAKE_DIR/judge.models"; prev=$a; done
+	prev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done
+	if [ "$prev" = "Reply with OK." ]; then
+		echo "$model" >> "$FAKE_DIR/probe.log"
+		case $model in bad/*) printf 'Model "%s" not found\\n\\nRun \`omp models find <pattern>\` to search.\\n' "$model" >&2; exit 1;; esac
+		echo OK; exit 0
+	fi
+	echo "$model" >> "$FAKE_DIR/judge.models"
 	echo "fake judge is down" >&2
 	exit 1
 fi
@@ -290,12 +297,14 @@ describe("graceful shutdown", () => {
 
 describe("worker model", () => {
 	const hostile = `x'; touch "$FAKE_DIR/pwned"; '$(touch "$FAKE_DIR/pwned")`;
+	// [config, extra args, worker --model, selectors probed (each once)]
 	const cases = {
-		"unset adds no flag": [{}, [], null],
-		"project config is passed": [{ model: "proj/model" }, [], "proj/model"],
-		"--model beats config and is shell-safe": [{ model: "proj/model" }, ["--model", hostile], hostile],
+		"unset adds no flag": [{}, [], null, ["pi/smol"]],
+		"project config is passed": [{ model: "proj/model" }, [], "proj/model", ["pi/smol", "proj/model"]],
+		"--model beats config and is shell-safe": [{ model: "proj/model" }, ["--model", hostile], hostile, ["pi/smol", hostile]],
+		"a selector shared by every role is probed once": [{}, ["--model", "pi/smol"], "pi/smol", ["pi/smol"]],
 	};
-	for (const [name, [config, extra, want]] of Object.entries(cases)) {
+	for (const [name, [config, extra, want, probed]] of Object.entries(cases)) {
 		test(name, async () => {
 			const fx = fixture(config);
 			const loop = startLoop(fx, ["--slots", "1", ...extra]);
@@ -304,10 +313,32 @@ describe("worker model", () => {
 			expect(argv.includes("--model")).toBe(want !== null);
 			if (want !== null) expect(argv[argv.indexOf("--model") + 1]).toBe(want);
 			expect(existsSync(fx.f("pwned"))).toBe(false);
+			expect(fx.lines("probe.log").sort()).toEqual(probed.sort());
 			loop.send("q\n");
 			fx.release();
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		}, 60_000);
+	}
+
+	// [config, extra args, roles named, selectors probed]
+	const refused = {
+		"--model": [{}, ["--model", "bad/typo"], "generator, evaluator", ["bad/typo", "pi/smol"]],
+		"config model": [{ model: "bad/typo" }, [], "generator, evaluator", ["bad/typo", "pi/smol"]],
+		"--judge-model": [{}, ["--judge-model", "bad/typo"], "judge", ["bad/typo"]],
+		"config model.evaluator": [{ model: { evaluator: "bad/typo", judge: "ok/j" } }, [], "evaluator", ["bad/typo", "ok/j"]],
+	};
+	for (const [name, [config, extra, roles, probed]] of Object.entries(refused)) {
+		test(`an unknown ${name} selector exits non-zero before claiming anything, naming it and its roles`, async () => {
+			const fx = fixture(config);
+			const loop = startLoop(fx, ["--slots", "1", ...extra]);
+			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+			expect(loop.err).toContain(`Model bad/typo (${roles}) failed its startup probe: Model "bad/typo" not found`);
+			expect(fx.lines("probe.log").sort()).toEqual(probed);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			expect(fx.count("tern.log", /^tern /)).toBe(0);
+			expect(fx.issue()).toMatchObject({ owner: null, labels: [] });
+			expect(existsSync(fx.lockDir)).toBe(false);
+		}, 30_000);
 	}
 
 	test("role flags pick each role's model, the judge keeps its own, and status and history show them", async () => {
@@ -320,6 +351,7 @@ describe("worker model", () => {
 		await waitFor(fx, "the clash check's judge call", () => fx.lines("judge.models").length > 0);
 		expect(new Set(fx.lines("judge.models"))).toEqual(new Set(["cfg/judge"]));
 		await waitFor(fx, "the judge failure warning", () => loop.out.includes("The judge model cfg/judge failed (fake judge is down)"));
+		expect(fx.lines("probe.log").sort()).toEqual(["cfg/judge", "eval/B", "gen/A"]);
 		const status = fx.spawn(["status"]);
 		await status.p.exited; await status.pumped;
 		expect(status.out).toMatch(/generator g1 .*model gen\/A/);

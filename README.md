@@ -57,6 +57,8 @@ Each role's model, first match wins:
 
 `--model` and the config default/string never change the judge: every small-model call (question routing, collision checks, stuck-session checks) uses the judge model.
 
+At every start (restarts included) the loop sends one short `omp -p` to each distinct selector the three roles resolve to (omp's own default is not probed) and exits 1 before claiming anything if one fails, naming the selector, its roles and omp's error.
+
 ## State
 
 The loop keeps its state in `.git/build-loop/`: run records (`runs/`), counters, main-check results, `verified.json` (the last SHA `merge` published and the check it passed) and `log.jsonl`, one line per finished session with its handoff, `model` (the selector it launched with; `null` for omp's default) and `omp` (the omp session id, its cost in USD including subagents, and its turns; `omp --resume <id>` reopens it). Sessions get `BUILD_LOOP_MANAGED=1`, `BUILD_LOOP_SESSION=<issue>-<work.run>` and `BUILD_LOOP_OMP` (where `omp/one-shot.js` writes the session's id).
