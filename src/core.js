@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const WORKING = ["generating", "evaluating"];
-export const MAX_NO_PROGRESS = 3, MAX_ROUNDS = 3, MAX_INFRA = 3;
+// Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
+// infrastructure failures in a row before the loop drains. .build-loop.json `limits` overrides them.
+export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
 export const usage = `usage: build-loop [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop in a Tern pane at the project's main checkout
@@ -68,6 +70,7 @@ export function pidAlive(pid) {
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
 // budget: { issue?, run? } in USD, see loggedSpend; absent or null means no limit.
+// limits: { noProgress?, rounds?, infra? }, positive integers merged over LIMITS.
 export const CONFIG = ".build-loop.json";
 export function loadConfig(root) {
 	const raw = readJson(join(root, CONFIG), null);
@@ -84,8 +87,10 @@ export function loadConfig(root) {
 		!validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors",
 		typeof c.push !== "boolean" && "push must be true or false",
 		!validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD",
+		!validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer",
 	].filter(Boolean);
 	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
+	c.limits = { ...LIMITS, ...c.limits };
 	return c;
 }
 
@@ -93,6 +98,7 @@ const selector = (v) => v == null || (typeof v === "string" && Boolean(v.trim())
 const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
 const validModel = (m) => selector(m) || (typeof m === "object" && !Array.isArray(m) && Object.entries(m).every(([k, v]) => ROLE_KEYS.includes(k) && selector(v)));
 const validBudget = (b) => b === null || (typeof b === "object" && !Array.isArray(b) && Object.entries(b).every(([k, v]) => ["issue", "run"].includes(k) && (v === null || (Number.isFinite(v) && v > 0))));
+const validLimits = (l) => l === undefined || (l !== null && typeof l === "object" && !Array.isArray(l) && Object.entries(l).every(([k, v]) => k in LIMITS && Number.isInteger(v) && v > 0));
 
 // USD the sessions in log.jsonl spent (their omp.cost): one issue's (id), or those that ended at or
 // after since (ms). A session whose cost is unknown adds nothing; torn lines are skipped.
@@ -205,7 +211,7 @@ export function makeRecords(dir) {
 // ── counters ────────────────────────────────────────────────────────────────────────────────
 // infra: sessions that crashed or whose tab/tern broke (consecutive). rounds: evaluations that sent
 // an issue back to needs-work. noProgress: finished sessions that left HEAD, acceptance and labels as they were.
-export function makeCounters(file) {
+export function makeCounters(file, limits = LIMITS) {
 	const s = readJson(file, null) ?? {}; // only a missing file starts empty; corrupt JSON throws
 	s.infra ??= 0; s.noProgress ??= {}; s.rounds ??= {}; s.counted ??= [];
 	const save = () => atomicWrite(file, JSON.stringify(s));
@@ -233,8 +239,8 @@ export function makeCounters(file) {
 		// Why this role shouldn't start on this issue, or null.
 		blockedReason(role, id) {
 			const n = s.noProgress[`${role} ${id}`] ?? 0;
-			if (n >= MAX_NO_PROGRESS) return `${n} ${role} sessions in a row left ${id} where it was`;
-			if ((s.rounds[id] ?? 0) >= MAX_ROUNDS) return `${s.rounds[id]} evaluation rounds sent ${id} back for work`;
+			if (n >= limits.noProgress) return `${n} ${role} sessions in a row left ${id} where it was`;
+			if ((s.rounds[id] ?? 0) >= limits.rounds) return `${s.rounds[id]} evaluation rounds sent ${id} back for work`;
 			return null;
 		},
 	};
@@ -635,7 +641,7 @@ async function ompPrint(prompt, timeoutMs, model) {
 
 // ── model probe ─────────────────────────────────────────────────────────────────────────────
 // Each distinct selector the loop will run with is tried once before anything is claimed: a typo
-// would otherwise fail every session it launches until MAX_INFRA stops the loop.
+// would otherwise fail every session it launches until limits.infra stops the loop.
 // roles: { role: selector | null } (null: omp's default, nothing to check) → [{ selector, roles, why }]
 export async function probeModels(roles, { exec = ompProbe } = {}) {
 	const bySelector = new Map();

@@ -25,7 +25,7 @@ try {
 
 	const config = loadConfig(root);
 	// Corrupt state throws here and is reported; a missing file reads as empty and is not created.
-	const counters = makeCounters(join(dir, "counters.json")), checks = makeChecks(join(dir, "checks.json"));
+	const counters = makeCounters(join(dir, "counters.json"), config.limits), checks = makeChecks(join(dir, "checks.json"));
 	const { records, unreadable } = loadRecords(join(dir, "runs"));
 	if (unreadable.length) throw new Error(`Unreadable run records (the loop would refuse to start):\n  ${unreadable.join("\n  ")}`);
 	const active = records.filter((r) => !["blocked", "recovery"].includes(r.state)); // what holds a slot

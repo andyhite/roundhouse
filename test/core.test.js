@@ -145,6 +145,15 @@ describe("counters", () => {
 		c.session("c", { role: "generator", id: "x", progressed: true });
 		expect(c.state.infra).toBe(0);
 	});
+	test("configured limits move both thresholds", () => {
+		const c = makeCounters(join(tmp(), "c.json"), { noProgress: 1, rounds: 5, infra: 3 });
+		c.session("a", { role: "generator", id: "x1", progressed: false });
+		expect(c.blockedReason("generator", "x1")).toMatch(/1 generator sessions/);
+		for (const r of ["1", "2", "3", "4"]) c.session(`e${r}`, { role: "evaluator", id: "x2", progressed: true, sentBack: true });
+		expect(c.blockedReason("generator", "x2")).toBeNull();
+		c.session("e5", { role: "evaluator", id: "x2", progressed: true, sentBack: true });
+		expect(c.blockedReason("generator", "x2")).toMatch(/5 evaluation rounds/);
+	});
 });
 
 describe("dry-run skip reasons", () => {
@@ -478,7 +487,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run build-loop init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, limits: { noProgress: 3, rounds: 3, infra: 3 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
@@ -500,6 +509,11 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", budget: {} })).budget).toEqual({});
 		for (const bad of [5, [], { issue: 0 }, { run: -1 }, { issue: "5" }, { total: 5 }, { run: { usd: 1 } }])
 			expect(() => loadConfig(at({ check: "x", budget: bad }))).toThrow(/budget must be/);
+	});
+	test("limits merge positive integers over the defaults; other shapes are refused", () => {
+		expect(loadConfig(at({ check: "x", limits: { rounds: 5 } })).limits).toEqual({ noProgress: 3, rounds: 5, infra: 3 });
+		for (const bad of [null, 3, [], { rounds: 0 }, { infra: -1 }, { noProgress: 1.5 }, { rounds: "5" }, { retries: 2 }])
+			expect(() => loadConfig(at({ check: "x", limits: bad }))).toThrow(/limits must be/);
 	});
 });
 

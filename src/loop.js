@@ -31,7 +31,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
+import { acquireLock, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -149,10 +149,10 @@ const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; 
 const records = makeRecords(join(statusDir, "runs"));
 // Corrupt durable state is reported and left as it is, never reset to zero.
 const strict = (file, make) => { try { return make(file); } catch (e) { return fail(`${file} is unreadable (${e.message}). Left untouched: fix or delete it, then start again.`); } };
-const counters = strict(join(statusDir, "counters.json"), makeCounters);
+const counters = strict(join(statusDir, "counters.json"), (f) => makeCounters(f, config.limits));
 const checks = strict(join(statusDir, "checks.json"), (f) => makeChecks(f));
 const logFile = join(statusDir, "log.jsonl");
-if (counters.state.infra >= MAX_INFRA) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
+if (counters.state.infra >= config.limits.infra) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
 
 const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
 const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
@@ -536,7 +536,7 @@ function clearSteps(rec) {
 		dim(`       5) rm ${quote(file)} only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`)];
 }
 function infraCheck(n, why) {
-	if (n < MAX_INFRA || draining) return;
+	if (n < config.limits.infra || draining) return;
 	drain(`${n} infrastructure failures in a row, the last: ${why}`);
 	notify("The build loop stopped: repeated infrastructure failures.");
 }
@@ -565,7 +565,7 @@ async function finalizeRun(rec) {
 			running.delete(rec.runId);
 			pending.delete(rec.runId);
 			say(...outcomeLines(rec.final));
-			if (counters.state.infra >= MAX_INFRA) infraCheck(counters.state.infra, `the ${rec.role} session on ${rec.id} ended with ${rec.exit}`);
+			if (counters.state.infra >= config.limits.infra) infraCheck(counters.state.infra, `the ${rec.role} session on ${rec.id} ended with ${rec.exit}`);
 			runBudget();
 		} else if (rec.state === "recovery") {
 			running.delete(rec.runId);

@@ -87,7 +87,8 @@ exit 0
 // selectors the way omp does. A judge call (any other omp -p) only records its --model in
 // judge.models and fails with a stderr line, so askModel answers null and the loop warns once.
 // Otherwise: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
-// With cost-<id>, its transcript costs that many USD.
+// With cost-<id>, its transcript costs that many USD. With exit-<id>, it exits with that file's code
+// at once and leaves the issue as it was.
 const fakeOmp = `#!/bin/sh
 if [ "$1" = -p ]; then
 	prev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done
@@ -112,6 +113,7 @@ if [ -e "$FAKE_DIR/cost-$id" ]; then
 	printf '{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":%s}}}}\\n' "$(cat "$FAKE_DIR/cost-$id")" > "$t"
 fi
 printf '{"id":"s-%s","file":"%s"}' "$id" "$t" > "$BUILD_LOOP_OMP"
+[ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"
 i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 [ -e "$FAKE_DIR/release-$id" ] || exit 99
@@ -897,6 +899,42 @@ describe("budget", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.jsonl().slice(1, 3)).toMatchObject([{ role: "generator", omp: { cost: 100 } }, { role: "evaluator", omp: { cost: 100 } }]);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(0);
+	}, 60_000);
+});
+
+// ── limits: the retry thresholds come from .build-loop.json ─────────────────────────────────
+describe("limits", () => {
+	test("limits.noProgress 1: one session that leaves the issue where it was asks you", async () => {
+		const fx = fixture({ limits: { noProgress: 1 } });
+		writeFileSync(fx.f("exit-g1"), "0");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		expect(fx.lines("kata.log").find((l) => /^label add g1 needs-human/.test(l))).toContain("1 generator sessions in a row left g1 where it was");
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.count("tern.log", /^tern run /)).toBe(1);
+	}, 60_000);
+
+	test("limits.infra 1: one crashed session drains the loop and notifies", async () => {
+		const fx = fixture({ limits: { infra: 1 } });
+		writeFileSync(fx.f("exit-g1"), "7");
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+		expect(loop.out).toContain("1 infrastructure failures in a row");
+		expect(fx.lines("osascript.log").some((l) => l.includes("repeated infrastructure failures"))).toBe(true);
+		expect(fx.count("tern.log", /^tern run /)).toBe(1);
+	}, 60_000);
+
+	test("an invalid limits value stops the loop and --dry-run at startup, naming it", async () => {
+		const fx = fixture({ limits: { rounds: 0 } });
+		const loop = startLoop(fx, ["--slots", "1"]);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.out + loop.err).toContain("limits must be an object with only noProgress, rounds and infra, each a positive integer");
+		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
+		const p = Bun.spawn([bun, join(fx.tool, "bin/build-loop"), "--dry-run"], { cwd: fx.repo, env: fx.env, stdout: "pipe", stderr: "pipe" });
+		const [code, out, err] = await Promise.all([within(p.exited, 30_000, "dry run"), new Response(p.stdout).text(), new Response(p.stderr).text()]);
+		expect(code).not.toBe(0);
+		expect(out + err).toContain("limits must be");
 	}, 60_000);
 });
 
