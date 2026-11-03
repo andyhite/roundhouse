@@ -4,10 +4,10 @@
 // /build-loop-next, the prompt every session starts with (a project's .omp/commands/build-loop-next.md
 // overrides it). Never overwrites a file; a link that points nowhere (the tool moved) is relinked.
 // Run it on a branch, then commit what it wrote.
-import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { CONFIG, loadConfig, readJson } from "./core.js";
+import { CONFIG, atomicWrite, loadConfig, readJson } from "./core.js";
 
 const usage = "usage: build-loop init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
@@ -52,6 +52,36 @@ else {
 	done.push(`wrote ${CONFIG} (check: ${check})`);
 }
 try { loadConfig(here); } catch (e) { fail(e.message); }
+
+// Board lanes: tern-kata reads project.metadata['tern.lanes'], then the machine lanes.toml table keyed by
+// the project's uid. Seed the loop's lanes only where neither exists; never touch a table that's there.
+let proj;
+try { proj = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
+if (!proj) fail(".kata.toml names no [project] name: can't seed the board lanes.");
+const shown = Bun.spawnSync(["kata", "projects", "show", proj, "--json"], { cwd: here, stdout: "pipe", stderr: "pipe" });
+if (shown.exitCode) fail(`kata projects show ${proj} failed: ${(shown.stderr.toString() || shown.stdout.toString()).trim()}`);
+let info;
+try { info = JSON.parse(shown.stdout.toString()).project; } catch { fail(`kata projects show ${proj} returned unreadable JSON.`); }
+if (!info?.uid) fail(`kata projects show ${proj} returned no uid.`);
+if (info.metadata?.["tern.lanes"]) done.push(`kept the shared board lanes of ${proj}`);
+else {
+	const lanes = join(homedir(), "Library/Application Support/tern-kata/lanes.toml");
+	let text = "";
+	try { text = readFileSync(lanes, "utf8"); } catch (e) { if (e.code !== "ENOENT") fail(`can't read ${lanes}: ${e.message}`); }
+	const parse = (t) => { try { return Bun.TOML.parse(t); } catch (e) { fail(`${lanes} isn't valid TOML, left untouched: ${e.message}`); } };
+	// The trailing newline surfaces a header cut off at EOF that some parsers accept.
+	const table = parse(text + "\n");
+	if (table[info.uid]) done.push(`kept the board lanes of ${proj} in ${lanes}`);
+	else {
+		const labels = JSON.stringify(["needs-human", "generating", "evaluating", "needs-review", "needs-work"]).replaceAll(",", ", ");
+		const sep = !text ? "" : text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
+		const next = `${text}${sep}[${JSON.stringify(info.uid)}]\nname = ${JSON.stringify(info.name ?? proj)}\nlabels = ${labels}\n`;
+		parse(next);
+		mkdirSync(dirname(lanes), { recursive: true });
+		atomicWrite(lanes, next);
+		done.push(`added board lanes for ${proj} to ${lanes}`);
+	}
+}
 
 function link(src, dest) {
 	let st = null;

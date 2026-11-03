@@ -82,6 +82,8 @@ for a; do last=$a; done
 id=\${last##* }
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
 echo "$(pwd) $BUILD_LOOP_MANAGED $BUILD_LOOP_SESSION" > "$FAKE_DIR/omp-$id.env"
+printf '%s\n' "$@" > "$FAKE_DIR/omp-$id.argv.tmp"
+mv "$FAKE_DIR/omp-$id.argv.tmp" "$FAKE_DIR/omp-$id.argv"
 printf '{"id":"s-%s","file":"%s"}' "$id" "$FAKE_DIR/no-transcript.jsonl" > "$BUILD_LOOP_OMP"
 i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
@@ -227,6 +229,29 @@ describe("graceful shutdown", () => {
 		expect(fx.records()).toEqual([]);
 		expect(fx.jsonl()).toEqual([]);
 	}, 60_000);
+});
+
+describe("worker model", () => {
+	const hostile = `x'; touch "$FAKE_DIR/pwned"; '$(touch "$FAKE_DIR/pwned")`;
+	const cases = {
+		"unset adds no flag": [{}, [], null],
+		"project config is passed": [{ model: "proj/model" }, [], "proj/model"],
+		"--model beats config and is shell-safe": [{ model: "proj/model" }, ["--model", hostile], hostile],
+	};
+	for (const [name, [config, extra, want]] of Object.entries(cases)) {
+		test(name, async () => {
+			const fx = fixture(config);
+			const loop = startLoop(fx, ["--slots", "1", ...extra]);
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
+			const argv = fx.lines("omp-g1.argv");
+			expect(argv.includes("--model")).toBe(want !== null);
+			if (want !== null) expect(argv[argv.indexOf("--model") + 1]).toBe(want);
+			expect(existsSync(fx.f("pwned"))).toBe(false);
+			loop.send("q\n");
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		}, 60_000);
+	}
 });
 
 // ── --stop ──────────────────────────────────────────────────────────────────────────────────
