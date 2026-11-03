@@ -10,9 +10,10 @@
 // Run it in a Tern pane in the project's main checkout: build-loop [--slots N]
 // In this pane: Enter lists the issues waiting on you, a number replies to one (the reply is posted
 // as your comment and needs-human comes off), s shows what's running, q or Ctrl-C drains: no new
-// sessions or hand-offs, running ones finish and are finalized, then it exits. q or Ctrl-C again
-// detaches: it exits now and leaves the sessions running for the next loop. SIGTERM and SIGHUP drain
-// too; `build-loop --stop` asks the running loop to drain. When its own files change it restarts onto
+// sessions or hand-offs, a running main check is stopped (it runs again next loop), running sessions
+// finish and are finalized, then it exits. q or Ctrl-C again detaches: it exits now and leaves the
+// sessions running for the next loop. SIGTERM and SIGHUP drain too (then one q detaches);
+// `build-loop --stop` asks the running loop to drain. When its own files change it restarts onto
 // them at a safe moment (see self-restart below); bin/build-loop runs it and starts it again.
 //
 // Merges aren't the loop's job: the evaluator merges with build-loop merge. A closed issue whose
@@ -172,7 +173,7 @@ const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanS
 // proven idle: the loop's main check when it isn't running, else the main checkout when nothing
 // matching config busy runs. Otherwise the worktree builds from scratch.
 const mainCheck = join(wtDir, ".main-check");
-let checking = false, checkingSha = null, seeding = 0;
+let checking = false, checkingSha = null, seeding = 0, stopCheck = null; // stopCheck: aborts the running main check
 async function idleSource(dir) {
 	if (dir === mainCheck) return !checking;
 	if (!config.busy) return false; // nothing says what a build looks like: never assume it's idle
@@ -262,6 +263,7 @@ async function refreshMainCheck(sha) {
 async function checkMain() {
 	if (checking || seeding || draining || restartPending) return; // a draining or restarting loop exits; the next one checks main
 	checking = true;
+	stopCheck = new AbortController();
 	try {
 		await ensureRepair();
 		const sha = await must(["git", "rev-parse", "main"]);
@@ -278,7 +280,9 @@ async function checkMain() {
 				await refreshMainCheck(sha);
 				checkingSha = sha;
 				trace(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
-				const r = await run(["sh", "-c", check], { cwd: mainCheck, timeout: 0 }); // a project build has no short deadline
+				const r = await run(["sh", "-c", check], { cwd: mainCheck, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline
+				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
+				if (stopCheck.signal.aborted) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
 				if (!r.code) {
 					const drift = await mainCheckDrift(sha);
 					if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
@@ -296,6 +300,7 @@ async function checkMain() {
 	} finally {
 		checking = false;
 		checkingSha = null;
+		stopCheck = null;
 		finishIfDone();
 	}
 }
@@ -813,6 +818,8 @@ async function watch() {
 function drain(why) {
 	if (draining) return;
 	draining = true;
+	interrupts = 1; // whatever started the drain, the next q or Ctrl-C detaches
+	stopCheck?.abort(); // a main check has no deadline: never let it hold the exit
 	say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. q or Ctrl-C again detaches and leaves them running.`));
 	finishIfDone();
 }

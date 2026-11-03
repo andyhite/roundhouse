@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pidAlive } from "../src/core.js";
 
 const bun = process.execPath;
 const fixtures = [];
@@ -235,6 +236,42 @@ describe("graceful shutdown", () => {
 		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
 		expect(fx.records()).toEqual([]);
 		expect(fx.jsonl()).toEqual([]);
+	}, 60_000);
+
+	for (const [name, detach] of Object.entries({ q: (fx, loop) => loop.send("q\n"), "Ctrl-C": (fx) => process.kill(fx.loopPid(), "SIGINT") })) {
+		test(`after a SIGTERM drain, a single ${name} detaches and leaves the session running`, async () => {
+			const fx = fixture();
+			const loop = startLoop(fx);
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+			loop.p.kill("SIGTERM");
+			await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
+			await detach(fx, loop);
+			expect(await exited(fx, loop, "the loop to detach")).toBe(0);
+			expect(loop.out).toContain("Detaching: 1 session left running");
+			const agent = Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]);
+			expect(pidAlive(agent)).toBe(true);
+			expect(fx.records()).toHaveLength(1);
+		}, 60_000);
+	}
+
+	test("a drain stops a hung main check and exits without it; the next loop runs that check again", async () => {
+		const fx = fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
+		const sha = gitIn(fx, "rev-parse", "main");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check.pid")));
+		const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		loop.send("q\n");
+		await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit with the check still hung")).toBe(0);
+		expect(loop.out).toContain("stopped by the drain");
+		expect(pidAlive(check)).toBe(false);
+		expect(checksFile(fx)?.results?.[sha]).toBeUndefined(); // never ok, and nothing to delay the rerun
+
+		rmSync(fx.f("check.pid"));
+		startLoop(fx);
+		await waitFor(fx, "the next loop to run the check again", () => existsSync(fx.f("check.pid")));
 	}, 60_000);
 });
 
