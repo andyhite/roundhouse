@@ -123,6 +123,18 @@ export function releaseLock(dir, token) {
 	if (token && lockOwner(dir)?.token === token) rmSync(dir, { recursive: true, force: true });
 }
 
+// ── own source ──────────────────────────────────────────────────────────────────────────────
+// One digest of the loop's own files (names and contents), so a change under a running loop shows.
+const TOOL_DIRS = ["bin", "src", "libexec", "omp", "prompts"];
+export function toolHash(dir) {
+	const h = new Bun.CryptoHasher("sha1");
+	for (const d of TOOL_DIRS) {
+		if (!existsSync(join(dir, d))) continue;
+		for (const f of [...new Bun.Glob("**").scanSync({ cwd: join(dir, d), dot: true })].sort()) h.update(`${d}/${f}\0`).update(readFileSync(join(dir, d, f))).update("\0");
+	}
+	return h.digest("hex");
+}
+
 // ── run records ─────────────────────────────────────────────────────────────────────────────
 // One file per session run: launching → running → finalizing → (recovery) → removed after its
 // line is in the log. blocked = something is ambiguous and only the human can clear it.

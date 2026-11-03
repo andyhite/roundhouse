@@ -12,7 +12,8 @@
 // as your comment and needs-human comes off), s shows what's running, q or Ctrl-C drains: no new
 // sessions or hand-offs, running ones finish and are finalized, then it exits. q or Ctrl-C again
 // detaches: it exits now and leaves the sessions running for the next loop. SIGTERM and SIGHUP drain
-// too; `build-loop --stop` asks the running loop to drain.
+// too; `build-loop --stop` asks the running loop to drain. When its own files change it restarts onto
+// them at a safe moment (see self-restart below); bin/build-loop runs it and starts it again.
 //
 // Merges aren't the loop's job: the evaluator merges with build-loop merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
@@ -24,13 +25,14 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, askModel, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA, WORKING } from "./core.js";
+import { acquireLock, askModel, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
 if (args.help) { console.log(usage); process.exit(0); }
 const slots = args.slots;
 const tool = resolve(import.meta.dir, "..");
+const startHash = toolHash(tool); // before anything awaits: a change from here on restarts onto it
 const gitDir = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { stdout: "pipe", stderr: "pipe" });
 if (gitDir.exitCode) { console.error("Run build-loop inside the project's git repository."); process.exit(1); }
 const common = gitDir.stdout.toString().trim();
@@ -142,14 +144,14 @@ const running = new Map(); // runId -> record: launching, running or finalizing:
 const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
 const finalizing = new Set();
 const finished = [];
-let draining = false, idle = false, interrupts = 0, ticking = false, watching = false, cancelReply = null, holderNow = "", screenLocked = false;
+let draining = false, idle = false, interrupts = 0, ticking = false, watching = false, cancelReply = null, holderNow = "", screenLocked = false, restartPending = false, replies = 0;
 let initializing = true, admitting = 0; // no exit until startup is done and no claim is in flight
 // Drain handlers go in before anything awaits, so a signal never meets the default action.
 for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signal));
 if (!tty) process.on("SIGINT", interrupt);
 process.on("unhandledRejection", (e) => say(red(`${clock()}  ${e?.message ?? e}`)));
 async function admit() { // every fill, counted until its claim is launched or released
-	if (initializing) return; // recovery is still registering the earlier loop's records: don't start anything beside it
+	if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
 	admitting++;
 	clashes.clear(); // this fill says again what still waits
 	try { await fill(); } finally { admitting--; finishIfDone(); }
@@ -258,7 +260,7 @@ async function refreshMainCheck(sha) {
 	if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
 }
 async function checkMain() {
-	if (checking || seeding || draining) return; // a draining loop exits; the next one checks main
+	if (checking || seeding || draining || restartPending) return; // a draining or restarting loop exits; the next one checks main
 	checking = true;
 	try {
 		await ensureRepair();
@@ -827,6 +829,26 @@ function interrupt() {
 	drain("");
 }
 
+// ── self-restart ────────────────────────────────────────────────────────────────────────────
+// A merge fast-forwards the checkout this loop runs from. When its own files change, it stops
+// admitting and, once nothing is half done (claim, finalization, reply, main check), releases the
+// lock and exits RESTART: bin/build-loop starts it again with the same arguments, and startup
+// recovery picks the running sessions up. A draining loop exits as it would anyway.
+const RESTART = 75; // keep in step with bin/build-loop
+function restartIfChanged() {
+	if (draining) return;
+	if (!restartPending) {
+		try { if (toolHash(tool) === startHash) return; } catch { return; } // mid-checkout (a file vanished): look again next time
+		restartPending = true;
+		say(blue(`${clock()}  ↻ build-loop's own files changed: restarting onto them once nothing is half done`));
+	}
+	if (initializing || admitting || checking || replies || finalizing.size || [...running.values()].some((r) => r.state === "claiming")) return;
+	say(blue(`${clock()}  ↻ restarting: ${running.size} running session${running.size === 1 ? "" : "s"} carr${running.size === 1 ? "ies" : "y"} over`));
+	unpin();
+	rl?.close();
+	process.exit(RESTART);
+}
+
 Bun.spawn(["caffeinate", "-dims", "-w", String(process.pid)]); // the evaluator needs an awake, unlocked screen
 rl = createInterface({ input: process.stdin, output: process.stdout, prompt: dim("› ") });
 rl.on("SIGINT", interrupt);
@@ -836,7 +858,9 @@ rl.on("line", (line) => {
 	if (!cmd || cmd === "l") return listWaiting();
 	if (/^\d+$/.test(cmd)) {
 		const issue = waiting[Number(cmd) - 1];
-		return issue ? reply(issue).catch((e) => say(red(e.message))) : say(dim(`No issue ${cmd}; Enter lists them.`));
+		if (!issue) return say(dim(`No issue ${cmd}; Enter lists them.`));
+		replies++; // from the question until the reply is posted: no restart in between
+		return reply(issue).catch((e) => say(red(e.message))).finally(() => replies--);
 	}
 	if (cmd === "s") return status();
 	if (cmd === "q") return interrupt();
@@ -879,6 +903,7 @@ await run(["git", "worktree", "prune"]);
 if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
 
 setInterval(tick, 60_000);
+setInterval(restartIfChanged, 5_000); // hashing a few dozen small files is cheap; a restart lands well within a tick
 setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
 initializing = false;
 finishIfDone();

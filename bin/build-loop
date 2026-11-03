@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 // build-loop: loop, setup, queue, publication and read-only status/history. Usage: build-loop --help
+// The loop runs as a child sharing this terminal; it exits RESTART when its own files changed and is
+// started again with the same arguments. A restarted loop that fails at startup is not retried.
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -10,5 +12,20 @@ if (script) {
 	const p = Bun.spawn([join(tool, script), ...process.argv.slice(3)], { stdio: ["inherit", "inherit", "inherit"] });
 	process.exit(await p.exited);
 }
-const module = cmd === "init" ? "src/init.js" : ["status", "history"].includes(cmd) ? "src/status.js" : "src/loop.js";
-await import(join(tool, module));
+if (cmd === "init" || cmd === "status" || cmd === "history") await import(join(tool, cmd === "init" ? "src/init.js" : "src/status.js"));
+else {
+	const RESTART = 75, STARTUP_MS = 10_000; // keep RESTART in step with src/loop.js
+	let child = null, stopped = false;
+	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group).
+	for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => { stopped = true; child?.kill(s); });
+	process.on("SIGINT", () => {});
+	for (let restarted = false; ; restarted = true) {
+		const start = Date.now();
+		child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] });
+		const code = await child.exited;
+		if (code === RESTART && !stopped) continue;
+		if (code === RESTART) { console.error("Stopped while restarting: running sessions are left for the next loop."); process.exit(0); }
+		if (restarted && code && Date.now() - start < STARTUP_MS) console.error(`The restarted loop failed at startup (exit ${code}), so it isn't restarted again. Running sessions are untouched: fix the error above, then run build-loop again.`);
+		process.exit(code ?? 1);
+	}
+}
