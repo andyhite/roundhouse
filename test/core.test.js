@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, resolveModels, retry, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, resolveModels, retry, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -567,6 +567,20 @@ describe("askModel", () => {
 		await askModel({}, q, { exec });
 		await askModel({}, q, { exec, model: "x/judge" });
 		expect(seen).toEqual(["pi/smol", "x/judge"]);
+	});
+	test("a failing judge warns once with the failure, and again only after a success in between", async () => {
+		let fail = true;
+		const exec = async () => { if (fail) throw new Error("Model x/judge not found"); return '{"a": 0.5}'; };
+		const warned = [];
+		const judge = makeJudge("x/judge", (line) => warned.push(line), exec);
+		expect(await judge({}, q)).toBeNull();
+		expect(await judge({}, q)).toBeNull();
+		expect(warned).toEqual(["The judge model x/judge failed (Model x/judge not found); plain rules decide until it answers."]);
+		fail = false;
+		expect(await judge({}, q)).toEqual({ a: 0.5 });
+		fail = true;
+		expect(await judge({}, q)).toBeNull();
+		expect(warned).toHaveLength(2);
 	});
 });
 

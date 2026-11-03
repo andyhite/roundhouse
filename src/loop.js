@@ -27,7 +27,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, askModel, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
+import { acquireLock, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -123,7 +123,7 @@ if (args.stop) {
 
 const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
 const models = resolveModels(args, config.model); // read once: a running loop never switches models
-const judge = (state, questions) => askModel(state, questions, { model: models.judge }); // every small-model call
+const judge = makeJudge(models.judge, (line) => say(yellow(line))); // every small-model call
 const wtDir = resolve(root, config.worktrees);
 if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
 let lockToken = null;

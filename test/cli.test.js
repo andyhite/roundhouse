@@ -83,10 +83,12 @@ esac
 exit 0
 `;
 // omp: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
-// A judge call (omp -p) only records its --model in judge.models and fails, so askModel answers null.
+// A judge call (omp -p) only records its --model in judge.models and fails with a stderr line, so
+// askModel answers null and the loop warns once.
 const fakeOmp = `#!/bin/sh
 if [ "$1" = -p ]; then
 	prev=; for a; do [ "$prev" = --model ] && echo "$a" >> "$FAKE_DIR/judge.models"; prev=$a; done
+	echo "fake judge is down" >&2
 	exit 1
 fi
 for a; do last=$a; done
@@ -317,6 +319,7 @@ describe("worker model", () => {
 		expect(argv[argv.indexOf("--model") + 1]).toBe("gen/A");
 		await waitFor(fx, "the clash check's judge call", () => fx.lines("judge.models").length > 0);
 		expect(new Set(fx.lines("judge.models"))).toEqual(new Set(["cfg/judge"]));
+		await waitFor(fx, "the judge failure warning", () => loop.out.includes("The judge model cfg/judge failed (fake judge is down)"));
 		const status = fx.spawn(["status"]);
 		await status.p.exited; await status.pumped;
 		expect(status.out).toMatch(/generator g1 .*model gen\/A/);
@@ -331,6 +334,7 @@ describe("worker model", () => {
 		await history.p.exited; await history.pumped;
 		expect(history.out).toMatch(/evaluator g1 .*model eval\/B/);
 		expect(history.out).toMatch(/generator g1 .*model gen\/A/);
+		expect(loop.out.split("The judge model cfg/judge failed").length - 1).toBe(1);
 	}, 60_000);
 
 	test("a bad model shape stops the loop at startup", async () => {

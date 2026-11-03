@@ -550,13 +550,21 @@ export function clashReason({ linked, mineFiles, theirFiles, score = null, thres
 // ── small model ─────────────────────────────────────────────────────────────────────────────
 // Yes/no questions about some text, answered by the judge model (pi/smol unless configured) as a
 // probability each: { id: question } → { id: p }, or null when it fails or answers out of shape.
-export async function askModel(state, questions, { model = "pi/smol", exec = ompPrint, timeoutMs = 60_000, maxRequest = 100_000 } = {}) {
+// onExec(error | null) hears whether the omp call itself failed, so a broken judge isn't silent.
+export async function askModel(state, questions, { model = "pi/smol", exec = ompPrint, timeoutMs = 60_000, maxRequest = 100_000, onExec = () => {} } = {}) {
 	const prompt = "Answer each question about the state below with the probability, from 0 to 1, that the answer is yes. "
 		+ "Reply with only a JSON object mapping each question id to its number.\n\n"
 		+ `QUESTIONS:\n${JSON.stringify(questions, null, 1)}\n\nSTATE:\n${JSON.stringify(state, null, 1)}`;
 	if (prompt.length > maxRequest) return null;
+	let out;
 	try {
-		const out = await exec(prompt, timeoutMs, model);
+		out = await exec(prompt, timeoutMs, model);
+	} catch (e) {
+		onExec(e);
+		return null;
+	}
+	onExec(null);
+	try {
 		const answers = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
 		for (const k of Object.keys(questions)) if (typeof answers?.[k] !== "number" || !(answers[k] >= 0 && answers[k] <= 1)) return null;
 		return answers;
@@ -564,12 +572,23 @@ export async function askModel(state, questions, { model = "pi/smol", exec = omp
 		return null;
 	}
 }
+// The loop's judge: askModel with the model fixed, warning once when omp starts failing and again
+// only after a call has succeeded in between, not on every call of an outage.
+export function makeJudge(model, warn, exec) {
+	let failing = false;
+	const onExec = (e) => {
+		if (e && !failing) warn(`The judge model ${model} failed (${e.message}); plain rules decide until it answers.`);
+		failing = !!e;
+	};
+	return (state, questions) => askModel(state, questions, { model, exec, onExec });
+}
 async function ompPrint(prompt, timeoutMs, model) {
 	// cwd: a temp dir, so the project's agent context isn't loaded into every call
 	const p = Bun.spawn(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", model, prompt],
-		{ cwd: tmpdir(), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: timeoutMs });
-	const out = await new Response(p.stdout).text();
-	if (await p.exited) throw new Error("omp failed");
+		{ cwd: tmpdir(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+	const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+	const code = await p.exited;
+	if (code) throw new Error(err.split("\n").map((l) => l.trim()).find(Boolean) ?? `omp exited ${p.signalCode ?? code}`);
 	return out;
 }
 
