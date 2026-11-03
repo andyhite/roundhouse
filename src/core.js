@@ -1,6 +1,6 @@
 // Testable core of build-loop: config, durable state, locking, admission, completion. Everything
 // that touches kata, git, tern or the project's lock arrives through injected functions.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,11 +36,19 @@ export function parseArgs(argv) {
 }
 
 // ── files ───────────────────────────────────────────────────────────────────────────────────
-// Readers see the old file or the whole new one, never half of it.
+// Readers see the old file or the whole new one, never half of it. The fsync makes the data durable
+// before the rename, so a power loss can't leave an empty file under the real name; a failed write
+// removes its temp file and leaves the target as it was.
 export function atomicWrite(path, text) {
 	const tmp = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
-	writeFileSync(tmp, text);
-	renameSync(tmp, path);
+	const fd = openSync(tmp, "w");
+	try {
+		try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+		renameSync(tmp, path);
+	} catch (e) {
+		rmSync(tmp, { force: true });
+		throw e;
+	}
 }
 export function readJson(path, fallback = null) {
 	try { return JSON.parse(readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw e; }
@@ -262,10 +270,14 @@ export async function retry(fn, { tries = 3, delay = 1000, sleep = Bun.sleep } =
 }
 
 // ── jsonl ───────────────────────────────────────────────────────────────────────────────────
+// A crash mid-append leaves a partial last line: it doesn't count as written, and the next record
+// starts on a new line instead of gluing onto it.
 export function appendOnce(file, record) {
 	mkdirSync(join(file, ".."), { recursive: true });
-	if (existsSync(file) && readFileSync(file, "utf8").includes(`"runId":${JSON.stringify(record.runId)}`)) return false;
-	appendFileSync(file, JSON.stringify(record) + "\n");
+	const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+	const complete = text.slice(0, text.lastIndexOf("\n") + 1);
+	if (complete.includes(`"runId":${JSON.stringify(record.runId)}`)) return false;
+	appendFileSync(file, (complete === text ? "" : "\n") + JSON.stringify(record) + "\n");
 	return true;
 }
 

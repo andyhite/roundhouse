@@ -829,7 +829,9 @@ async function watch() {
 	try {
 		if (config.lock) holderNow = (await run([config.lock, "holder"])).out;
 		const active = [...running.values()].filter((t) => t.state === "running");
-		if (!active.length) return;
+		// Idle, nothing uses the screen: forget the last lock reading so the first watch after
+		// sessions start alerts for a lock that began (or came back) while idle.
+		if (!active.length) { screenLocked = false; return; }
 		const locked = /"CGSSessionScreenIsLocked"=Yes/.test((await run(["ioreg", "-n", "Root", "-d1"])).out);
 		if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
 		screenLocked = locked;
