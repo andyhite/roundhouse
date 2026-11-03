@@ -938,6 +938,38 @@ describe("limits", () => {
 	}, 60_000);
 });
 
+// ── notify: the optional hook beside the macOS notification ─────────────────────────────────
+describe("notify hook", () => {
+	const title = `say "hi" $(touch "$FAKE_DIR/pwned") \`touch "$FAKE_DIR/pwned2"\`; touch "$FAKE_DIR/pwned3" 'x'`;
+	const waitingOnYou = (fx) => setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = { short_id: "h1", title, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
+
+	test("runs for every notification with the message as one argument, never as shell text", async () => {
+		const fx = fixture({ notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		waitingOnYou(fx);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the waiting notification", () => fx.lines("hook.log").length >= 2);
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		await waitFor(fx, "the stop notification", () => fx.lines("hook.log").includes("The build loop stopped."));
+		const hook = fx.lines("hook.log");
+		expect(hook).toContain(`h1 needs you: ${title}`);
+		expect(hook).toContain("Nothing is ready: waiting on you.");
+		expect(fx.lines("osascript.log").length).toBe(hook.length); // alongside, not instead
+		expect(["pwned", "pwned2", "pwned3"].filter((f) => existsSync(fx.f(f)))).toEqual([]);
+	}, 30_000);
+
+	test("a failing hook is reported once and the loop carries on", async () => {
+		const fx = fixture({ notify: `echo x >> "$FAKE_DIR/hook.log"; exit 3` });
+		waitingOnYou(fx);
+		const loop = startLoop(fx);
+		await waitFor(fx, "two hook runs", () => fx.lines("hook.log").length >= 2);
+		await Bun.sleep(300);
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(loop.out.split("The notify command failed (exit 3)").length - 1).toBe(1);
+	}, 30_000);
+});
+
 describe("dry run", () => {
 	const issue = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: {}, ...more });
 	const seed = (fx, list) => writeFileSync(fx.f("kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));

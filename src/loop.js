@@ -76,8 +76,22 @@ function say(...lines) {
 	rl?.prompt(true);
 }
 const trace = (...lines) => say(...(tty ? [] : lines));
+let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
 function notify(text, sound) {
 	Bun.spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} build loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
+	if (!config.notify) return;
+	const failed = (why) => {
+		if (hookFailed) return;
+		hookFailed = true;
+		say(yellow(`${clock()}  The notify command failed (${why}); the loop goes on, and further failures aren't reported.`));
+	};
+	// The message is $1, an argument of its own: it never becomes shell text.
+	try {
+		Bun.spawn(["sh", "-c", config.notify, "build-loop-notify", text], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+			.exited.then((code) => code && failed(`exit ${code}`), (e) => failed(e.message));
+	} catch (e) {
+		failed(e.message);
+	}
 }
 function alert(text) {
 	say(`${clock()}  ${yellow("⏰")} ${text}`);

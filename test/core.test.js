@@ -487,7 +487,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run build-loop init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, limits: { noProgress: 3, rounds: 3, infra: 3 } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, limits: { noProgress: 3, rounds: 3, infra: 3 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
@@ -514,6 +514,11 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", limits: { rounds: 5 } })).limits).toEqual({ noProgress: 3, rounds: 5, infra: 3 });
 		for (const bad of [null, 3, [], { rounds: 0 }, { infra: -1 }, { noProgress: 1.5 }, { rounds: "5" }, { retries: 2 }])
 			expect(() => loadConfig(at({ check: "x", limits: bad }))).toThrow(/limits must be/);
+	});
+	test("notify is a command or null", () => {
+		expect(loadConfig(at({ check: "x", notify: null })).notify).toBeNull();
+		expect(loadConfig(at({ check: "x", notify: "say \"$1\"" })).notify).toBe("say \"$1\"");
+		for (const bad of ["", " ", 5, ["say"]]) expect(() => loadConfig(at({ check: "x", notify: bad }))).toThrow(/notify must be/);
 	});
 });
 

@@ -71,11 +71,12 @@ export function pidAlive(pid) {
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
 // budget: { issue?, run? } in USD, see loggedSpend; absent or null means no limit.
 // limits: { noProgress?, rounds?, infra? }, positive integers merged over LIMITS.
+// notify: a command run with sh -c for every loop notification, the message as $1; null means none.
 export const CONFIG = ".build-loop.json";
 export function loadConfig(root) {
 	const raw = readJson(join(root, CONFIG), null);
 	if (!raw) throw new Error(`${CONFIG} is missing in ${root}: run build-loop init`);
-	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, ...raw };
+	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, ...raw };
 	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
 	const bad = [
 		(typeof c.check !== "string" || !c.check.trim()) && "check must be a command",
@@ -88,6 +89,7 @@ export function loadConfig(root) {
 		typeof c.push !== "boolean" && "push must be true or false",
 		!validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD",
 		!validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer",
+		c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null",
 	].filter(Boolean);
 	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
 	c.limits = { ...LIMITS, ...c.limits };
