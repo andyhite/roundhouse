@@ -562,6 +562,7 @@ export function makeChecks(file, now = Date.now) {
 			return !r || (r.status === "unknown" && now() - r.at > 5 * 60_000);
 		},
 		record(sha, status, check = null) {
+			delete s.results[sha]; // re-recording moves the SHA to newest: label() reads the last key, eviction drops the oldest
 			s.results[sha] = { status, at: now() };
 			for (const k of Object.keys(s.results).slice(0, -50)) delete s.results[k];
 			if (status === "ok") { s.broken = null; s.repair = null; } else if (status === "fail") s.broken = { sha, at: now(), check };

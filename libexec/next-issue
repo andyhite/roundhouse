@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	--exclude) [ $# -ge 2 ] || { echo "--exclude needs an id" >&2; exit 2; }; exclude=$(printf '%s' "$exclude" | jq -c --arg id "$2" '. + [$id]'); shift 2 ;;
 	--only) [ $# -ge 2 ] || { echo "--only needs an id" >&2; exit 2; }; only=$2; shift 2 ;;
-	--role) [ $# -ge 2 ] || { echo "--role needs generator or evaluator" >&2; exit 2; }; role=$2; shift 2 ;;
+	--role) case ${2-} in generator|evaluator) role=$2; shift 2 ;; *) echo "--role needs generator or evaluator" >&2; exit 2 ;; esac ;;
 	--run) [ $# -ge 2 ] || { echo "--run needs a token" >&2; exit 2; }; token=$2; shift 2 ;;
 	--claim) claim=1; shift ;;
 	*) echo "usage: build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]" >&2; exit 2 ;;

@@ -18,7 +18,7 @@ const argv = process.argv.slice(3);
 for (let i = 0; i < argv.length; i++) {
 	const key = { "--check": "check", "--project": "project", "--worktrees": "worktrees" }[argv[i]];
 	if (argv[i] === "--help" || argv[i] === "-h") { console.log(usage); process.exit(0); }
-	if (!key || !argv[i + 1]) fail(usage, 2);
+	if (!key || !argv[i + 1] || argv[i + 1].startsWith("--")) fail(usage, 2); // `--check --project x` is a mistake, not a check
 	opts[key] = argv[++i];
 }
 
@@ -33,6 +33,17 @@ const done = [], todo = [];
 const missing = ["git", "jq", "kata", "tern", "omp"].filter((b) => !Bun.which(b));
 if (missing.includes("kata")) fail("kata isn't on PATH: install it first.");
 if (missing.length) todo.push(`Install ${missing.join(", ")}: the loop needs ${missing.length === 1 ? "it" : "them"}.`);
+// A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
+const kept = readJson(join(here, CONFIG), null);
+let keptProject;
+if (opts.project && existsSync(join(here, ".kata.toml")))
+	try { keptProject = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
+const ignored = [
+	kept && opts.check && opts.check !== kept.check && `--check (${CONFIG} has ${JSON.stringify(kept.check)})`,
+	kept && opts.worktrees && opts.worktrees !== (kept.worktrees ?? ".worktrees") && `--worktrees (${CONFIG} has ${JSON.stringify(kept.worktrees ?? ".worktrees")})`,
+	keptProject !== undefined && opts.project !== keptProject && `--project (.kata.toml has ${JSON.stringify(keptProject)})`,
+].filter(Boolean);
+if (ignored.length) fail(`build-loop init never overwrites existing files, so these flags would be ignored: ${ignored.join(", ")}. Edit the files instead, or drop the flags. Nothing changed.`);
 // The check is the one thing the loop can't guess; ask for it before changing anything.
 const hasConfig = existsSync(join(here, CONFIG));
 const check = hasConfig ? null : opts.check ?? (existsSync(join(here, "scripts/check")) ? "scripts/check" : null);

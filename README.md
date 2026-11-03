@@ -29,8 +29,8 @@ Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prom
 | `build-loop --stop` | Asks the running loop to drain from another terminal. |
 | `build-loop status [--json]` | Reads saved active/pending runs, current main-check state, and the five most recent outcomes, including session IDs and available costs. Works outside Tern without starting or changing the loop. |
 | `build-loop history [--limit N] [--json]` | Reads finished sessions, newest first (default 10). JSON includes the recorded handoffs and evidence. |
-| `build-loop init` | Binds kata, writes `.build-loop.json`, links the prompt and extension, and seeds missing tern-kata board lanes. Preserves existing files and custom/shared boards; relinks broken links. |
-| `build-loop next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. |
+| `build-loop init` | Binds kata, writes `.build-loop.json`, links the prompt and extension, and seeds missing tern-kata board lanes. Preserves existing files and custom/shared boards; relinks broken links. A rerun with `--check`, `--project` or `--worktrees` that differ from the existing files exits 1 naming them and changes nothing. |
+| `build-loop next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. `--role` takes only `generator` or `evaluator` (anything else exits 2). |
 | `build-loop merge <branch> --verified <sha>` | Pins `main` and runs its committed check (never the branch's) on exactly that candidate. Refuses if `main` changes during verification; otherwise fast-forwards it. Never switches a checkout's branch: if `main` isn't checked out, only the ref moves. |
 
 ## `.build-loop.json`

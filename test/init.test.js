@@ -44,12 +44,32 @@ test("binds kata, writes the config and links kata.js into the project and /buil
 	expect(Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all"], { cwd: f.repo }).stdout.toString()).not.toContain(".omp");
 	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/build-loop-next.md"));
 
-	const again = f.init("--check", "other");
+	const again = f.init("--check", "make test", "--project", "repo", "--worktrees", "../repo-loop");
 	expect(again.code).toBe(0);
 	expect(again.out).toContain("kept .build-loop.json");
 	expect(f.kataInits()).toEqual(["init --project repo"]);
 	expect(JSON.parse(readFileSync(join(f.repo, ".build-loop.json"), "utf8")).check).toBe("make test");
 	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8").split("\n").filter((l) => l === "/.omp/extensions/kata.js")).toHaveLength(1);
+});
+
+test("a rerun with flags that differ from the kept files fails naming each and changes nothing", () => {
+	const f = fixture();
+	expect(f.init("--check", "make test").code).toBe(0);
+	const before = readFileSync(join(f.repo, ".build-loop.json"), "utf8"), log = f.kataLog();
+	const r = f.init("--check", "other", "--project", "elsewhere", "--worktrees", "../wt");
+	expect(r.code).toBe(1);
+	for (const flag of ["--check", "--project", "--worktrees"]) expect(r.out).toContain(flag);
+	expect(readFileSync(join(f.repo, ".build-loop.json"), "utf8")).toBe(before);
+	expect(f.kataLog()).toBe(log);
+	expect(f.init("--worktrees", ".worktrees").code).toBe(0); // the default counts as matching
+});
+
+test("a flag given as another flag's value exits 2 with usage", () => {
+	const f = fixture();
+	const r = f.init("--check", "--project", "x");
+	expect(r.code).toBe(2);
+	expect(r.out).toContain("usage: build-loop init");
+	expect(f.kataLog()).toBe("");
 });
 
 test("a link left pointing nowhere is relinked; a project's own kata.js is kept and flagged", () => {

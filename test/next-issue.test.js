@@ -179,6 +179,16 @@ test("--role skips picks of the other role and claims nothing", () => {
   expect(f.next("--only", "rev", "--role", "evaluator").out).toBe("evaluator rev\n");
 });
 
+test("--role rejects anything but generator|evaluator with exit 2 and claims nothing", () => {
+  const f = fixture();
+  f.set("ready.json", JSON.stringify([issue("a")]));
+  for (const r of [f.next("--role", "generater"), f.next("--claim", "--role", "evaluater"), f.next("--role")]) {
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("--role needs generator or evaluator");
+  }
+  expect(f.has("claimed/a")).toBe(false);
+});
+
 test("--claim --only on an issue someone else owns prints nothing, so the loop skips it", () => {
   const f = fixture();
   f.set("ready.json", JSON.stringify([issue("a")]));
