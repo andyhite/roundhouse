@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, skipReason, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -12,6 +12,7 @@ describe("args", () => {
 		expect(parseArgs([])).toMatchObject({ slots: 8, stop: false, help: false });
 		expect(parseArgs(["--slots", "3"]).slots).toBe(3);
 		expect(parseArgs(["--stop"]).stop).toBe(true);
+		expect(parseArgs(["--dry-run", "--slots", "2"])).toMatchObject({ dryRun: true, slots: 2 });
 		expect(parseArgs(["--help"]).help).toBe(true);
 		for (const bad of [["--slots", "0"], ["--slots", "x"], ["--slots"], ["--nope"]]) expect(parseArgs(bad).error).toBeTruthy();
 		expect(parseArgs(["--model", "openai-codex/gpt-6-astra"]).model).toBe("openai-codex/gpt-6-astra");
@@ -143,6 +144,18 @@ describe("counters", () => {
 		c.infraFail("a"); c.infraFail("b");
 		c.session("c", { role: "generator", id: "x", progressed: true });
 		expect(c.state.infra).toBe(0);
+	});
+});
+
+describe("dry-run skip reasons", () => {
+	const c = (over = {}) => ({ open: [], ready: new Set(["x"]), gate: null, limit: () => null, slots: 1, inUse: 1, ...over });
+	const x = (more = {}) => ({ short_id: "x", labels: null, owner: null, metadata: {}, ...more });
+	test("not ready says why; the gate comes before limits; the evaluator's limit is asked for review", () => {
+		expect(skipReason(x({ metadata: { someday: true } }), c({ ready: new Set() }))).toBe("not ready: someday");
+		expect(skipReason(x(), c({ ready: new Set() }))).toBe("not ready: scheduled for later");
+		expect(skipReason(x(), c({ gate: { block: true }, limit: () => "over" }))).toBe("main fails the check and its repair issue isn't filed yet");
+		expect(skipReason(x(), c({ gate: { only: "x" } }))).toBe("no free slot (1 slot, 1 in use)"); // the repair issue itself isn't gated
+		expect(skipReason(x({ labels: ["acceptance", "needs-review"] }), c({ limit: (role) => role }))).toBe("evaluator");
 	});
 });
 

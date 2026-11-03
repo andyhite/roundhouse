@@ -13,6 +13,7 @@ if (script) {
 	process.exit(await p.exited);
 }
 if (cmd === "init" || cmd === "status" || cmd === "history") await import(join(tool, cmd === "init" ? "src/init.js" : "src/status.js"));
+else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-run.js")); // read-only: no Tern, lock or restart wrapper
 else {
 	const RESTART = 75, STARTUP_MS = 10_000; // keep RESTART in step with src/loop.js
 	let child = null, stopped = false;

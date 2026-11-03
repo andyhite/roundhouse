@@ -1,0 +1,71 @@
+// build-loop --dry-run [--slots N]: what the loop would launch now and why every other open issue is
+// skipped. It runs the loop's own admission (makeFill over build-loop next, never --claim) against the
+// saved state, with launches kept in memory. Read-only: no claims, no kata writes, nothing created or
+// changed in .git/build-loop, no lock, no model calls, no Tern. So clash detection, which needs the
+// judge model, isn't shown: a generator listed here may still wait for a running one.
+import { join, resolve } from "node:path";
+import { loadConfig, loadRecords, loggedSpend, makeChecks, makeCounters, makeFill, parseArgs, skipReason, usage } from "./core.js";
+import { runCommand } from "./command.js";
+
+const args = parseArgs(process.argv.slice(2));
+if (args.error || args.stop) { console.error(usage); process.exit(2); }
+const tool = resolve(import.meta.dir, "..");
+
+try {
+	const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	if (common.code) throw new Error("Run build-loop inside the project's git repository.");
+	const root = resolve(common.out, ".."), dir = join(common.out, "build-loop");
+	const must = async (cmd) => {
+		const r = await runCommand(cmd, { cwd: root });
+		if (r.code) throw new Error(`${cmd.slice(0, 2).join(" ")} failed (${r.code}): ${r.err}`);
+		return r.out;
+	};
+	const kata = async (...a) => JSON.parse(await must(["kata", ...a, "--json"]));
+	const list = (v) => (Array.isArray(v) ? v : v?.issues ?? []);
+
+	const config = loadConfig(root);
+	// Corrupt state throws here and is reported; a missing file reads as empty and is not created.
+	const counters = makeCounters(join(dir, "counters.json")), checks = makeChecks(join(dir, "checks.json"));
+	const { records, unreadable } = loadRecords(join(dir, "runs"));
+	if (unreadable.length) throw new Error(`Unreadable run records (the loop would refuse to start):\n  ${unreadable.join("\n  ")}`);
+	const active = records.filter((r) => !["blocked", "recovery"].includes(r.state)); // what holds a slot
+	const limit = (role, id) => {
+		const cap = config.budget?.issue, spent = cap == null ? 0 : loggedSpend(join(dir, "log.jsonl"), { id });
+		if (cap != null && spent >= cap) return `${id}'s sessions spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} budget (budget.issue)`;
+		return counters.blockedReason(role, id);
+	};
+
+	const launches = [];
+	await makeFill({
+		slots: () => args.slots,
+		occupied: () => active.length + launches.length,
+		busy: () => [...records.map((r) => r.id), ...launches.map((l) => l.id)],
+		draining: () => false,
+		gate: () => checks.gate(),
+		nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
+		reserve: (role, id) => ({ role, id }),
+		unreserve() {},
+		clash: () => null,
+		onClash() {},
+		allowed: (role, id) => !limit(role, id),
+		launch(rec) { launches.push(rec); return true; },
+	})();
+
+	const open = list(await kata("list", "--limit", "0"));
+	const ready = new Set(list(await kata("ready", "--limit", "0")).map((i) => i.short_id));
+	const title = new Map(open.map((i) => [i.short_id, i.title]));
+	const ctx = { open, ready, gate: checks.gate(), limit, slots: args.slots, inUse: active.length };
+	const picked = new Set(launches.map((l) => l.id));
+	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, why: skipReason(i, ctx) }));
+
+	const main = checks.state.broken ? `main fails the check at ${checks.state.broken.sha.slice(0, 8)}` : "main not failing";
+	console.log(`Dry run: ${args.slots} slot${args.slots === 1 ? "" : "s"}, ${active.length} in use${active.length ? ` (${active.map((r) => `${r.role} ${r.id}`).join(", ")})` : ""}; ${main}. Nothing was claimed or changed.`);
+	console.log(launches.length ? "Would launch:" : "Would launch nothing.");
+	for (const l of launches) console.log(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);
+	if (skipped.length) console.log("Skipped:");
+	for (const s of skipped) console.log(`  ${s.id}  ${s.why}`);
+	console.log("Not checked: whether a generator would wait for a running one (clash detection needs the judge model).");
+} catch (e) {
+	console.error(e.message);
+	process.exitCode = 1;
+}

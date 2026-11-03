@@ -11,6 +11,7 @@ export const MAX_NO_PROGRESS = 3, MAX_ROUNDS = 3, MAX_INFRA = 3;
 // ── args ────────────────────────────────────────────────────────────────────────────────────
 export const usage = `usage: build-loop [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop in a Tern pane at the project's main checkout
        build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
+       build-loop --dry-run [--slots N]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped
        build-loop init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
@@ -18,10 +19,11 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
        build-loop --help`;
 export function parseArgs(argv) {
-	const out = { slots: 8, stop: false, help: false };
+	const out = { slots: 8, stop: false, help: false, dryRun: false };
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
 		else if (argv[i] === "--stop") out.stop = true;
+		else if (argv[i] === "--dry-run") out.dryRun = true;
 		else if (argv[i] === "--slots") {
 			const v = argv[++i];
 			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return { error: usage };
@@ -550,6 +552,26 @@ export function makeFill(d) {
 		})();
 		return running;
 	};
+}
+
+// build-loop --dry-run: why an open issue (a kata list entry) wouldn't launch now, first reason wins.
+// c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, slots, inUse }
+export function skipReason(issue, c) {
+	const id = issue.short_id, labels = issue.labels ?? [], has = (l) => labels.includes(l);
+	const working = labels.filter((l) => WORKING.includes(l));
+	if (issue.owner) return `owned by ${issue.owner}${working.length ? ` (${working.join(", ")})` : ""}`;
+	if (working.length) return `labelled ${working.join(", ")} with no owner`;
+	if (has("needs-human")) return "needs-human: waiting on you";
+	if (has("acceptance") && !has("needs-review")) return "acceptance criterion: its parent's evaluator checks it";
+	if (!c.ready.has(id)) {
+		const by = c.open.filter((o) => o.blocks?.some((b) => b.short_id === id)).map((o) => o.short_id);
+		return `not ready: ${by.length ? `blocked by ${by.join(", ")}` : issue.metadata?.someday ? "someday" : "scheduled for later"}`;
+	}
+	if (c.gate?.block) return "main fails the check and its repair issue isn't filed yet";
+	if (c.gate?.only && c.gate.only !== id) return `main fails the check: only its repair issue ${c.gate.only} is admitted`;
+	const why = c.limit(has("needs-review") ? "evaluator" : "generator", id);
+	if (why) return why;
+	return `no free slot (${c.slots} slot${c.slots === 1 ? "" : "s"}, ${c.inUse} in use)`;
 }
 
 // ── parallel work that would collide ────────────────────────────────────────────────────────

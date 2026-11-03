@@ -3,7 +3,7 @@
 // The fake agent is a finite shell that runs the loop's own typed command, so the real status
 // file is written when it exits. Nothing here touches the live loop, kata, tern or defaults.
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pidAlive } from "../src/core.js";
@@ -27,8 +27,9 @@ const fakeKata = async () => {
 	const sub = a[0] === "label" || a[0] === "meta" ? a[2] : a[1];
 	let s = load(), i = s.issues[sub];
 	switch (a[0]) {
-		case "ready": out(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human"))); break;
-		case "list": out({ issues: Object.values(s.issues).filter((x) => x.status === "open" && x.labels.includes(a[a.indexOf("--label") + 1])) }); break;
+		// ready: open issues nothing open blocks, without needs-human (what next-issue's --no-label asks for)
+		case "ready": out(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human") && !Object.values(s.issues).some((o) => o.status === "open" && o.blocks?.some((b) => b.short_id === x.short_id)))); break;
+		case "list": { const l = a.includes("--label") ? a[a.indexOf("--label") + 1] : null; out({ issues: Object.values(s.issues).filter((x) => x.status === "open" && (!l || x.labels.includes(l))) }); break; }
 		case "whoami": out({ actor: "human" }); break;
 		case "show":
 			while (fs.existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
@@ -896,5 +897,82 @@ describe("budget", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.jsonl().slice(1, 3)).toMatchObject([{ role: "generator", omp: { cost: 100 } }, { role: "evaluator", omp: { cost: 100 } }]);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(0);
+	}, 60_000);
+});
+
+describe("dry run", () => {
+	const issue = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: {}, ...more });
+	const seed = (fx, list) => writeFileSync(fx.f("kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
+	// Every file under .git/build-loop with its bytes (null when the folder doesn't exist).
+	const stateOf = (fx) => {
+		const d = join(fx.repo, ".git/build-loop");
+		return existsSync(d) ? readdirSync(d, { recursive: true }).sort().map((f) => [f, existsSync(join(d, f)) && !statSync(join(d, f)).isDirectory() ? readFileSync(join(d, f), "utf8") : "dir"]) : null;
+	};
+	const dryRun = async (fx, args) => {
+		const env = { ...fx.env };
+		delete env.TERN_PANE; // outside a Tern pane
+		const p = Bun.spawn([bun, join(fx.tool, "bin/build-loop"), "--dry-run", ...args], { cwd: fx.repo, env, stdout: "pipe", stderr: "pipe" });
+		const [code, out, err] = await Promise.all([within(p.exited, 30_000, "dry run"), new Response(p.stdout).text(), new Response(p.stderr).text()]);
+		return { code, out, err };
+	};
+	const readOnly = (fx) => {
+		expect(fx.lines("kata.log").every((l) => /^(ready|list)\b/.test(l))).toBe(true); // no claim, label, meta or comment
+		expect(fx.lines("tern.log")).toEqual([]);
+		expect(existsSync(fx.f("judge.models")) || existsSync(fx.f("probe.log"))).toBe(false);
+	};
+
+	test("lists what would launch and why each other open issue is skipped, creating no state", async () => {
+		const fx = fixture();
+		seed(fx, [
+			issue("g1", { priority: 1, blocks: [{ short_id: "b1" }] }),
+			issue("r1", { labels: ["needs-review"] }),
+			issue("g2", { priority: 3 }),
+			issue("o1", { owner: "generator", labels: ["generating"] }),
+			issue("w1", { labels: ["evaluating"] }),
+			issue("h1", { labels: ["needs-human"] }),
+			issue("a1", { labels: ["acceptance"] }),
+			issue("b1"),
+		]);
+		const r = await dryRun(fx, ["--slots", "2"]);
+		expect(r).toMatchObject({ code: 0, err: "" });
+		expect(r.out).toContain("Dry run: 2 slots, 0 in use; main not failing. Nothing was claimed or changed.");
+		expect(r.out).toContain("Would launch:\n  generator g1  Issue g1\n  evaluator r1  Issue r1\n");
+		for (const line of [
+			"g2  no free slot (2 slots, 0 in use)",
+			"o1  owned by generator (generating)",
+			"w1  labelled evaluating with no owner",
+			"h1  needs-human: waiting on you",
+			"a1  acceptance criterion: its parent's evaluator checks it",
+			"b1  not ready: blocked by g1",
+		]) expect(r.out).toContain(`  ${line}\n`);
+		readOnly(fx);
+		expect(stateOf(fx)).toBeNull(); // .git/build-loop isn't created
+	}, 60_000);
+
+	test("counts saved sessions' slots and shows the main-check gate and retry limits, changing nothing", async () => {
+		const fx = fixture();
+		seed(fx, [issue("g1", { priority: 1 }), issue("n1", { priority: 1 }), issue("fix1"), issue("o1", { owner: "generator", labels: ["generating"] })]);
+		const dir = join(fx.repo, ".git/build-loop");
+		mkdirSync(join(dir, "runs"), { recursive: true });
+		writeFileSync(join(dir, "runs/x.json"), JSON.stringify({ runId: "x", id: "o1", role: "generator", state: "running" }));
+		writeFileSync(join(dir, "counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator n1": 3 }, rounds: {}, counted: [] }));
+		const before = stateOf(fx);
+
+		let r = await dryRun(fx, ["--slots", "3"]);
+		expect(r).toMatchObject({ code: 0, err: "" });
+		expect(r.out).toContain("Dry run: 3 slots, 1 in use (generator o1)");
+		expect(r.out).toContain("Would launch:\n  generator g1  Issue g1\n  generator fix1  Issue fix1\n");
+		expect(r.out).toContain("  n1  3 generator sessions in a row left n1 where it was\n");
+		expect(stateOf(fx)).toEqual(before);
+
+		writeFileSync(join(dir, "checks.json"), JSON.stringify({ results: {}, broken: { sha: "a".repeat(40), at: 1 }, repair: { sha: "a".repeat(40), issue: "fix1" } }));
+		const broken = stateOf(fx);
+		r = await dryRun(fx, ["--slots", "3"]);
+		expect(r.out).toContain("main fails the check at aaaaaaaa");
+		expect(r.out).toContain("Would launch:\n  generator fix1  Issue fix1\n");
+		expect(r.out).toContain("  g1  main fails the check: only its repair issue fix1 is admitted\n");
+
+		readOnly(fx);
+		expect(stateOf(fx)).toEqual(broken);
 	}, 60_000);
 });
