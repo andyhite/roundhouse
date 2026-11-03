@@ -15,7 +15,7 @@ function fixture() {
 	const sha = run(["git", "rev-parse", "HEAD"]).out.trim();
 	const state = join(dir, ".git/build-loop");
 	const put = (file, data) => { mkdirSync(join(state, file, ".."), { recursive: true }); writeFileSync(join(state, file), JSON.stringify(data)); };
-	return { dir, state, sha, put, cli: (...args) => run([process.execPath, tool, ...args]) };
+	return { dir, state, sha, put, cli: (...args) => run([process.execPath, tool, ...args]), spawn: (...args) => Bun.spawn([process.execPath, tool, ...args], { cwd: dir, env, stdout: "pipe", stderr: "pipe" }) };
 }
 
 test("status and history need neither initialization nor Tern and create no state", () => {
@@ -61,6 +61,37 @@ test("history returns newest outcomes first and validates its limit", () => {
 	expect(JSON.parse(r.out).map((r) => [r.id, r.handoff.blocker])).toEqual([["g3", "reason-3"], ["g2", "reason-2"]]);
 	for (const value of ["0", "-1", "2.5", "nope", "9007199254740992"]) expect(f.cli("history", "--limit", value).code).toBe(2);
 	expect(f.cli("status", "--limit", "2").code).toBe(2);
+});
+
+test("status --watch redraws until interrupted, picks up new state and writes none", async () => {
+	const f = fixture();
+	const p = f.spawn("status", "--watch", "--interval", "0.1");
+	const reader = p.stdout.getReader(), decoder = new TextDecoder();
+	let out = "";
+	const until = async (pattern) => {
+		while (!pattern.test(out)) {
+			const { value, done } = await reader.read();
+			if (done) throw new Error(`watch exited early:\n${out}`);
+			out += decoder.decode(value);
+		}
+	};
+	await until(/Saved sessions: 0 active/);
+	expect(existsSync(f.state)).toBe(false);
+	f.put("runs/a.json", { runId: "a", id: "g1", role: "generator", state: "running", title: "Appeared", start: 1 });
+	await until(/Appeared/);
+	expect(out.split("\x1b[H\x1b[2J").length).toBeGreaterThan(2);
+	p.kill("SIGINT");
+	expect(await p.exited).not.toBe(0);
+	expect(readdirSync(f.state, { recursive: true })).toEqual(["runs", "runs/a.json"]);
+});
+
+test("status --watch refuses --json, and --interval needs --watch and a positive number", () => {
+	const f = fixture();
+	const r = f.cli("status", "--watch", "--json");
+	expect(r.code).toBe(2);
+	expect(r.err).toContain("can't be combined with --json");
+	for (const args of [["--interval", "1"], ["--watch", "--interval", "0"], ["--watch", "--interval", "x"], ["--watch", "--interval"]]) expect(f.cli("status", ...args).code).toBe(2);
+	expect(f.cli("history", "--watch").code).toBe(2);
 });
 
 test("corrupt run records are reported without hiding intact runs or changing files", () => {
