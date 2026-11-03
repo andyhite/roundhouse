@@ -19,9 +19,10 @@ else {
 	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group).
 	for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => { stopped = true; child?.kill(s); });
 	process.on("SIGINT", () => {});
+	const env = { ...process.env, BUILD_LOOP_RUN_START: String(Date.now()) }; // budget.run counts the whole run, restarts included
 	for (let restarted = false; ; restarted = true) {
 		const start = Date.now();
-		child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] });
+		child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { env, stdio: ["inherit", "inherit", "inherit"] });
 		const code = await child.exited;
 		if (code === RESTART && !stopped) continue;
 		if (code === RESTART) { console.error("Stopped while restarting: running sessions are left for the next loop."); process.exit(0); }

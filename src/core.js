@@ -65,11 +65,12 @@ export function pidAlive(pid) {
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
+// budget: { issue?, run? } in USD, see loggedSpend; absent or null means no limit.
 export const CONFIG = ".build-loop.json";
 export function loadConfig(root) {
 	const raw = readJson(join(root, CONFIG), null);
 	if (!raw) throw new Error(`${CONFIG} is missing in ${root}: run build-loop init`);
-	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, ...raw };
+	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, ...raw };
 	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
 	const bad = [
 		(typeof c.check !== "string" || !c.check.trim()) && "check must be a command",
@@ -80,6 +81,7 @@ export function loadConfig(root) {
 		c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null",
 		!validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors",
 		typeof c.push !== "boolean" && "push must be true or false",
+		!validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD",
 	].filter(Boolean);
 	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
 	return c;
@@ -88,6 +90,23 @@ export function loadConfig(root) {
 const selector = (v) => v == null || (typeof v === "string" && Boolean(v.trim()));
 const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
 const validModel = (m) => selector(m) || (typeof m === "object" && !Array.isArray(m) && Object.entries(m).every(([k, v]) => ROLE_KEYS.includes(k) && selector(v)));
+const validBudget = (b) => b === null || (typeof b === "object" && !Array.isArray(b) && Object.entries(b).every(([k, v]) => ["issue", "run"].includes(k) && (v === null || (Number.isFinite(v) && v > 0))));
+
+// USD the sessions in log.jsonl spent (their omp.cost): one issue's (id), or those that ended at or
+// after since (ms). A session whose cost is unknown adds nothing; torn lines are skipped.
+// ponytail: rereads the whole log per call; index it if the log grows past a few MB.
+export function loggedSpend(logFile, { id, since } = {}) {
+	let text;
+	try { text = readFileSync(logFile, "utf8"); } catch (e) { if (e.code === "ENOENT") return 0; throw e; }
+	let sum = 0;
+	for (const line of text.split("\n")) {
+		let r;
+		try { r = JSON.parse(line); } catch { continue; }
+		if ((id !== undefined && r?.id !== id) || (since !== undefined && !(Date.parse(r?.end) >= since))) continue;
+		if (typeof r?.omp?.cost === "number") sum += r.omp.cost;
+	}
+	return Math.round(sum * 100) / 100;
+}
 
 // The model each role runs with: role flag > --model > config role key > config default/string > omp's
 // own default (null). --model and the config default/string cover generator and evaluator only; the

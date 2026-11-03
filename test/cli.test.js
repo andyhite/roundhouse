@@ -86,6 +86,7 @@ exit 0
 // selectors the way omp does. A judge call (any other omp -p) only records its --model in
 // judge.models and fails with a stderr line, so askModel answers null and the loop warns once.
 // Otherwise: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
+// With cost-<id>, its transcript costs that many USD.
 const fakeOmp = `#!/bin/sh
 if [ "$1" = -p ]; then
 	prev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done
@@ -104,7 +105,12 @@ echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
 echo "$(pwd) $BUILD_LOOP_MANAGED $BUILD_LOOP_SESSION" > "$FAKE_DIR/omp-$id.env"
 printf '%s\n' "$@" > "$FAKE_DIR/omp-$id.argv.tmp"
 mv "$FAKE_DIR/omp-$id.argv.tmp" "$FAKE_DIR/omp-$id.argv"
-printf '{"id":"s-%s","file":"%s"}' "$id" "$FAKE_DIR/no-transcript.jsonl" > "$BUILD_LOOP_OMP"
+t="$FAKE_DIR/no-transcript.jsonl"
+if [ -e "$FAKE_DIR/cost-$id" ]; then
+	t="$FAKE_DIR/t-$id-$$.jsonl"
+	printf '{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":%s}}}}\\n' "$(cat "$FAKE_DIR/cost-$id")" > "$t"
+fi
+printf '{"id":"s-%s","file":"%s"}' "$id" "$t" > "$BUILD_LOOP_OMP"
 i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 [ -e "$FAKE_DIR/release-$id" ] || exit 99
@@ -123,7 +129,8 @@ function fixture(config = {}, { ownTool = false } = {}) {
 	put(join(bin, "kata"), `#!${bun}\n(${fakeKata.toString()})();\n`);
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);
-	for (const name of ["osascript", "caffeinate", "ioreg"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
+	for (const name of ["caffeinate", "ioreg"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
+	put(join(bin, "osascript"), `#!/bin/sh\necho "$*" >> "$FAKE_DIR/osascript.log"\n`);
 	put(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
 	writeFileSync(join(repo, ".build-loop.json"), JSON.stringify({ check: "exit 0", ...config }));
 	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: {} };
@@ -842,4 +849,52 @@ describe("launch and reply failures", () => {
 		expect(h1.labels).toEqual([]);
 		expect(h1.comments.map((c) => c.body)).toEqual(["which one?", "an answer"]);
 	}, 30_000);
+});
+
+// ── budget: spend comes from the omp costs the log recorded ─────────────────────────────────
+describe("budget", () => {
+	const logged = (fx, entries) => { mkdirSync(join(fx.repo, ".git/build-loop"), { recursive: true }); writeFileSync(join(fx.repo, ".git/build-loop/log.jsonl"), entries.map((e) => JSON.stringify(e)).join("\n") + "\n"); };
+
+	test("an issue whose logged sessions reach budget.issue isn't launched again and asks you, stating its spend", async () => {
+		const fx = fixture({ budget: { issue: 2 } });
+		logged(fx, [{ runId: "old", id: "g1", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 0.75 } }]);
+		writeFileSync(fx.f("cost-g1"), "1.5");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.started"))); // $0.75 of $2: it runs
+		fx.release(); // $2.25 logged, and g1 goes to review
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		expect(fx.lines("kata.log").find((l) => /^label add g1 needs-human/.test(l))).toContain("g1's sessions spent $2.25 of its $2.00 budget (budget.issue), so it isn't launched again");
+		expect(loop.out).toContain("g1's sessions spent $2.25 of its $2.00 budget");
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.count("tern.log", /^tern run /)).toBe(1); // no evaluator
+		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review", "needs-human"] });
+	}, 60_000);
+
+	test("when the run's logged cost reaches budget.run the loop drains and notifies; earlier runs don't count", async () => {
+		const fx = fixture({ budget: { run: 1 } });
+		logged(fx, [{ runId: "old", id: "g0", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 50 } }]);
+		writeFileSync(fx.f("cost-g1"), "1.25");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.started")));
+		fx.release(); // g1 goes to review, which an undrained loop would hand to an evaluator
+		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+		expect(loop.out).toContain("This run's sessions spent $1.25 of its $1.00 budget (budget.run). Draining");
+		expect(fx.lines("osascript.log").some((l) => l.includes("draining: this run spent $1.25 of its $1.00 budget"))).toBe(true);
+		expect(fx.count("tern.log", /^tern run /)).toBe(1);
+		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+	}, 60_000);
+
+	test("without budget, logged costs change nothing: the evaluator follows", async () => {
+		const fx = fixture();
+		logged(fx, [{ runId: "old", id: "g1", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 500 } }]);
+		writeFileSync(fx.f("cost-g1"), "100");
+		const loop = startLoop(fx);
+		fx.release();
+		await waitFor(fx, "both sessions", () => fx.jsonl().filter((r) => r.id === "g1").length >= 3);
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.jsonl().slice(1, 3)).toMatchObject([{ role: "generator", omp: { cost: 100 } }, { role: "evaluator", omp: { cost: 100 } }]);
+		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(0);
+	}, 60_000);
 });

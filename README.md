@@ -45,6 +45,7 @@ Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prom
 | `lock` | `null` | Executable guarding a resource one session at a time may use (an app and its settings, say). It takes `acquire`, `release`, `recover` and `holder`, with `BUILD_LOOP_SESSION` set. The loop recovers a lock a finished session still holds. |
 | `push` | `true` | Whether `merge` pushes `main` after publishing. |
 | `model` | `null` | omp model selector(s) (`omp --model`). A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` (each a selector or `null`, all optional, no other keys) sets them per role, `default` covering generator and evaluator. Any other shape stops the loop at startup. Read at loop start: restart to change. See [Models](#models). |
+| `budget` | `null` | Cost limits in USD from the session costs in `log.jsonl` (a session whose cost is unknown adds nothing): `{ "issue": 20, "run": 100 }`, both optional, each a positive number or `null`. An issue whose logged sessions reach `issue` isn't launched again: it gets `needs-human` with a comment stating its spend. Once the sessions this run logged reach `run` (a self-restart is the same run), the loop drains and notifies. Absent or `null`: no limit. Read at loop start: restart to change. |
 
 ## Models
 

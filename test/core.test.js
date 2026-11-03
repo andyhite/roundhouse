@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -465,7 +465,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run build-loop init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
@@ -481,6 +481,12 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", model: {} })).model).toEqual({});
 		for (const bad of [{ planner: "a/b" }, { generator: "" }, { judge: " " }, { evaluator: 3 }, { default: ["a"] }, { generator: { x: 1 } }])
 			expect(() => loadConfig(at({ check: "x", model: bad }))).toThrow(/model must be/);
+	});
+	test("budget takes optional positive issue and run amounts; other shapes are refused", () => {
+		expect(loadConfig(at({ check: "x", budget: { issue: 2.5, run: null } })).budget).toEqual({ issue: 2.5, run: null });
+		expect(loadConfig(at({ check: "x", budget: {} })).budget).toEqual({});
+		for (const bad of [5, [], { issue: 0 }, { run: -1 }, { issue: "5" }, { total: 5 }, { run: { usd: 1 } }])
+			expect(() => loadConfig(at({ check: "x", budget: bad }))).toThrow(/budget must be/);
 	});
 });
 
@@ -630,6 +636,19 @@ describe("jsonl", () => {
 		expect(JSON.parse(lines[0])).toEqual({ runId: "r1" });
 		expect(JSON.parse(lines[2])).toEqual({ runId: "r2", whole: true });
 		expect(appendOnce(f, { runId: "r2" })).toBe(false);
+	});
+});
+
+describe("logged spend", () => {
+	test("sums known costs per issue or since a time; unknown costs and torn lines add nothing", () => {
+		const f = join(tmp(), "log.jsonl");
+		expect(loggedSpend(f, { id: "a" })).toBe(0);
+		const line = (id, end, omp) => JSON.stringify({ runId: `${id}${end}`, id, end, omp });
+		writeFileSync(f, [line("a", "2026-01-01T00:00:00Z", { session: "s", cost: 1.25 }), line("b", "2026-01-02T00:00:00Z", { session: "s", cost: 4 }),
+			line("a", "2026-01-03T00:00:00Z", { session: "s" }), line("a", "2026-01-04T00:00:00Z", null), "{torn", line("a", "2026-01-05T00:00:00Z", { cost: 0.1 })].join("\n"));
+		expect(loggedSpend(f, { id: "a" })).toBe(1.35);
+		expect(loggedSpend(f, { since: Date.parse("2026-01-02T00:00:00Z") })).toBe(4.1);
+		expect(loggedSpend(f)).toBe(5.35);
 	});
 });
 

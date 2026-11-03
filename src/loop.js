@@ -23,13 +23,15 @@
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
 // that SHA unless build-loop merge just ran it there; a failing main admits only its repair issue
 // until a later SHA passes. Finished sessions are logged to .git/build-loop/log.jsonl with their
-// handoff, the model they ran with, and the omp session's id and cost.
+// handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
+// issue whose logged sessions spent it from launching again and asks you about it; budget.run drains
+// the loop once the sessions this run logged spent it (a self-restart is the same run).
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
+import { acquireLock, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -127,6 +129,8 @@ const config = (() => { try { return loadConfig(root); } catch (e) { return fail
 const models = resolveModels(args, config.model); // read once: a running loop never switches models
 const judge = makeJudge(models.judge, (line) => say(yellow(line))); // every small-model call
 const wtDir = resolve(root, config.worktrees);
+const runStart = Number(process.env.BUILD_LOOP_RUN_START) || Date.now(); // bin/build-loop keeps it across self-restarts
+const usd = (n) => `$${n.toFixed(2)}`;
 if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
 let lockToken = null;
 {
@@ -536,7 +540,15 @@ function infraCheck(n, why) {
 	drain(`${n} infrastructure failures in a row, the last: ${why}`);
 	notify("The build loop stopped: repeated infrastructure failures.");
 }
-
+// budget.run: once this run's logged sessions spent it, nothing new starts; running sessions finish.
+function runBudget() {
+	const limit = config.budget?.run;
+	if (limit == null || draining) return;
+	const spent = loggedSpend(logFile, { since: runStart });
+	if (spent < limit) return;
+	drain(`This run's sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.run)`);
+	notify(`The build loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`, "Glass");
+}
 async function ended(rec, code) {
 	rec.exit = code;
 	rec.state = "finalizing";
@@ -554,6 +566,7 @@ async function finalizeRun(rec) {
 			pending.delete(rec.runId);
 			say(...outcomeLines(rec.final));
 			if (counters.state.infra >= MAX_INFRA) infraCheck(counters.state.infra, `the ${rec.role} session on ${rec.id} ended with ${rec.exit}`);
+			runBudget();
 		} else if (rec.state === "recovery") {
 			running.delete(rec.runId);
 			pending.set(rec.runId, rec);
@@ -619,6 +632,13 @@ async function clash(role, id) {
 	return null;
 }
 async function allowed(role, id) {
+	const limit = config.budget?.issue, spent = limit == null ? 0 : loggedSpend(logFile, { id });
+	if (limit != null && spent >= limit) {
+		const why = `${id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
+		await escalate(id, `build-loop: ${why}, so it isn't launched again. To let it continue, raise budget.issue in ${CONFIG} and restart the loop, then reply.`);
+		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+		return false;
+	}
 	const why = counters.blockedReason(role, id);
 	if (!why) return true;
 	await escalate(id, `build-loop: ${why}. Read their comments, then reply.`);
