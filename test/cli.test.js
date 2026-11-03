@@ -34,7 +34,8 @@ const fakeKata = async () => {
 			while (fs.existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
 			s = load(); i = s.issues[a[1]];
 			if (!i) { console.error(JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })); process.exit(4); }
-			out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: [] }); break;
+			out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: i.comments ?? [] }); break;
+		case "comment": i.comments = [...(i.comments ?? []), { author: process.env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 		case "create": out({ issue: { short_id: "fix1" } }); break;
 		case "claim":
 			i = s.issues[a[1]];
@@ -52,6 +53,7 @@ const fakeKata = async () => {
 			i.owner = null; save(s);
 			break;
 		case "label":
+			if (a[1] === "rm" && fs.existsSync(`${dir}/fail-label-rm`)) { console.error("label rm failed"); process.exit(1); }
 			if (a[1] === "add") i.labels = [...new Set([...i.labels, a[3]])];
 			else i.labels = i.labels.filter((l) => l !== a[3]);
 			save(s);
@@ -67,12 +69,15 @@ inspect)
 	for f in "$FAKE_DIR"/tabs/*; do
 		[ -e "$f" ] || continue
 		b=\${f##*/}; gone=null; [ -e "$FAKE_DIR/closed-$b" ] && gone=1
-		blocks="$blocks,{\\"id\\":$b,\\"exited\\":$gone}"
+		blocks="$blocks,{\\"id\\":$b,\\"exited\\":$gone,\\"cwd\\":\\"$(cat "$f")\\"}"
 	done
 	printf '{"sessions":[{"id":7,"tabs":[{"blocks":[%s]}]}]}\\n' "$blocks" ;;
 new)
-	n=$(( $(ls "$FAKE_DIR/tabs" | wc -l) + 101 )); : > "$FAKE_DIR/tabs/$n"; echo "{\\"block\\":$n}" ;;
-close) : > "$FAKE_DIR/closed-$2" ;;
+	# fail-new: tern makes the tab, then fails before answering (as a timeout would)
+	n=$(( $(ls "$FAKE_DIR/tabs" | wc -l) + 101 )); printf '%s' "$5" > "$FAKE_DIR/tabs/$n"
+	[ -e "$FAKE_DIR/fail-new" ] && { echo "timed out" >&2; exit 1; }
+	echo "{\\"block\\":$n}" ;;
+close) [ -e "$FAKE_DIR/fail-close" ] && { echo "no such block" >&2; exit 1; }; : > "$FAKE_DIR/closed-$2" ;;
 run) shift 2; nohup sh -c "$1" >/dev/null 2>&1 </dev/null & ;;
 esac
 exit 0
@@ -714,4 +719,53 @@ describe("main check", () => {
 		await waitFor(fx, "admission to narrow to it", () => loop.out.includes("fix1 is the only work admitted"));
 		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
 	}, 60_000);
+});
+
+// ── failures while launching and replying ──────────────────────────────────────────────────
+describe("launch and reply failures", () => {
+	test("a tab tern made before tern new tab failed is found and closed", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("tabs/50"), "/somewhere/else"); // someone else's tab: never touched
+		writeFileSync(fx.f("fail-new"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the failed launch", () => loop.out.includes("can't start generator g1"));
+		await waitFor(fx, "the stray tab to close", () => existsSync(fx.f("closed-102")));
+		expect(existsSync(fx.f("closed-50"))).toBe(false);
+		expect(fx.count("tern.log", /^tern run /)).toBe(0);
+	}, 30_000);
+
+	test("a tab that won't close while abandoning a launch is reported with its id and the error", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("fail-new"), "");
+		writeFileSync(fx.f("fail-close"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the close failure", () => loop.out.includes("couldn't close tab 101 (g1): no such block"));
+	}, 30_000);
+
+	test("a reply whose needs-human removal failed isn't posted again on retry, and says what failed", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => {
+			delete s.issues.g1; // nothing else to run: only the reply
+			s.issues.h1 = { short_id: "h1", title: "Issue h1", status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {},
+				comments: [{ author: "generator", body: "which one?", created_at: "2026-01-02T00:00:00Z" }] };
+		});
+		writeFileSync(fx.f("fail-label-rm"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the waiting list", () => loop.out.includes("1 waiting on you"));
+		loop.send("1\n");
+		await waitFor(fx, "the reply prompt", () => loop.out.includes("Your reply"));
+		loop.send("an answer\n");
+		await Bun.sleep(500); // each line answers its own prompt
+		loop.send("\n");
+		await waitFor(fx, "the removal failure", () => loop.out.includes("Your reply on h1 is posted, but removing needs-human failed: kata label rm: label rm failed"));
+		rmSync(fx.f("fail-label-rm"));
+		loop.send("1\n");
+		await waitFor(fx, "the retried removal", () => loop.out.includes("Replied on h1"));
+		expect(loop.out).toContain("already posted; removing needs-human again");
+		expect(fx.count("kata.log", /^comment h1 -m an answer/)).toBe(1);
+		expect(fx.count("kata.log", /^label rm h1 needs-human/)).toBe(2);
+		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
+		expect(h1.labels).toEqual([]);
+		expect(h1.comments.map((c) => c.body)).toEqual(["which one?", "an answer"]);
+	}, 30_000);
 });

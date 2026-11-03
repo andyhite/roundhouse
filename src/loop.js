@@ -9,7 +9,8 @@
 //
 // Run it in a Tern pane in the project's main checkout: build-loop [--slots N]
 // In this pane: Enter lists the issues waiting on you, a number replies to one (the reply is posted
-// as your comment and needs-human comes off), s shows what's running, q or Ctrl-C drains: no new
+// as your comment and needs-human comes off; when your comment is already the newest, choosing it
+// only retries taking needs-human off), s shows what's running, q or Ctrl-C drains: no new
 // sessions or hand-offs, a running main check is stopped (it runs again next loop), running sessions
 // finish and are finalized, then it exits. q or Ctrl-C again detaches: it exits now and leaves the
 // sessions running for the next loop. SIGTERM and SIGHUP drain too (then one q detaches);
@@ -328,6 +329,16 @@ async function tabAlive(tab) {
 		return Boolean(block && block.exited == null);
 	} catch { return null; }
 }
+// This session's blocks, as tern inspect lists them.
+async function sessionBlocks() {
+	const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
+	return sessions.find((s) => String(s.id) === ternSession)?.tabs.flatMap((t) => t.blocks) ?? [];
+}
+// Abandoning a launch: a tab that won't close is reported with its id, never dropped.
+async function closeTab(tab, id) {
+	const r = await run(["tern", "close", tab]);
+	if (r.code) alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
+}
 const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim(); return /^-?\d+$/.test(t) ? Number(t) : null; } catch { return null; } };
 // The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came.
 async function exitCode(rec) {
@@ -443,8 +454,17 @@ async function launch(rec) {
 	const { role, id } = rec;
 	rec.state = "launching";
 	records.save(rec);
+	let before = null; // the session's block ids just before tern new tab, while its answer is still owed
 	const clean = async (why) => {
-		if (rec.tab) await run(["tern", "close", rec.tab]);
+		if (rec.tab) await closeTab(rec.tab, id);
+		else if (before) { // tern may have made the tab and then failed: a new block in this worktree is it
+			try {
+				const wt = [rec.wt, realpathSync(rec.wt)];
+				for (const b of await sessionBlocks()) if (!before.has(String(b.id)) && wt.includes(b.cwd)) await closeTab(String(b.id), id);
+			} catch (e) {
+				why += `. tern may have left a tab open for it in session ${ternSession} at ${rec.wt} and couldn't be asked (${e.message}): close it if it's there`;
+			}
+		}
 		rec.tab = null;
 		say(red(`${clock()}  ✗ can't start ${role} ${id}: ${why}`));
 		return false;
@@ -455,8 +475,10 @@ async function launch(rec) {
 		const branch = shown.issue.metadata?.["work.branch"];
 		rec.wt = await worktree(id);
 		rec.pre = snapshot(shown, (await run(["git", "rev-parse", "--verify", "--quiet", branch ? `refs/heads/${branch}` : "HEAD"], { cwd: rec.wt })).out || null);
+		before = new Set((await sessionBlocks()).map((b) => String(b.id)));
 		const tab = JSON.parse(await must(["tern", "new", "tab", ternSession, "--cwd", rec.wt, "--json"])).block;
 		rec.tab = String(tab);
+		before = null;
 		records.save(rec);
 		await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
 		await must(["tern", "rename", rec.tab, `${rec.title} · ${role}`]);
@@ -679,6 +701,12 @@ function listWaiting() {
 async function reply(issue) {
 	const { comments } = await showIssue(issue.short_id);
 	const question = [...comments].reverse().find((c) => c.author !== human);
+	// Newest comment already the human's: the reply went out but needs-human stayed. Don't post it twice.
+	if (comments.at(-1)?.author === human) {
+		say(dim(`Your reply on ${issue.short_id} is already posted; removing needs-human again.`));
+		await unlabel(issue.short_id);
+		return tick();
+	}
 	unpin(); // the reply is typed under the question, not under the board; the next say() pins it again
 	replying = true;
 	for (const line of ["", `${bold(issue.short_id)}  ${issue.title}`,
@@ -701,12 +729,20 @@ async function reply(issue) {
 	}
 	if (lines.length) {
 		await must(["kata", "comment", issue.short_id, "-m", lines.join("\n")], as());
-		await must(["kata", "label", "rm", issue.short_id, "needs-human"], as());
-		counters.clearIssue(issue.short_id);
-		say(green(`Replied on ${issue.short_id}; it's back in the queue.`));
+		await unlabel(issue.short_id);
 	} else say(dim("Not sent."));
 	say(...held.splice(0));
 	tick();
+}
+async function unlabel(id) {
+	try {
+		await must(["kata", "label", "rm", id, "needs-human"], as());
+	} catch (e) {
+		return say(red(`Your reply on ${id} is posted, but removing needs-human failed: ${e.message}`),
+			dim(`Choose ${id} again to retry the removal (the reply isn't posted twice), or: kata label rm ${id} needs-human`));
+	}
+	counters.clearIssue(id);
+	say(green(`Replied on ${id}; it's back in the queue.`));
 }
 
 function status() {
@@ -893,7 +929,7 @@ trace(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "
 		// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.
 		if (rec.state === "claiming") { block(rec, `the loop stopped while next-issue was claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
 		if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.typing)) { // never reached the shell: nothing ran
-			if (rec.tab) await run(["tern", "close", rec.tab]);
+			if (rec.tab) await closeTab(rec.tab, rec.id);
 			await unreserve(rec);
 			continue;
 		}
