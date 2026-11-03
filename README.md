@@ -19,15 +19,17 @@ ln -s ~/Code/build-loop/bin/build-loop ~/.local/bin/build-loop
 
 Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prompts/build-loop-next.md`, which tells a fresh agent its role, the rules, and the handoff the loop reads when the session ends. `init` links it once as a user-level omp prompt (`~/.omp/agent/prompts/build-loop-next.md`), so it also works by hand in any repo. A project that needs different roles keeps its own `.omp/commands/build-loop-next.md`, which omp expands first. `init` also links `omp/kata.js` as a user-level omp extension (`~/.omp/agent/extensions/kata.js`) that adds kata's contract to every omp session; delete any older per-project copy in `.omp/extensions/kata.js`. Project specifics (how to build, test and verify) belong in `AGENTS.md`.
 
+`init` also seeds tern-kata's board lanes on this Mac: `needs-human`, `generating`, `evaluating`, `needs-review`, `needs-work`, in that order. They live in `~/Library/Application Support/tern-kata/lanes.toml`, under the Kata project's UID. Existing local mappings and shared project lanes are left unchanged. The board uses the first matching label, so active evaluation appears before queued review. Reopen the Board page (`b` away and back) to reload a changed mapping; agents do not need restarting.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `build-loop [--slots N]` | Runs the loop (default 8 sessions at once). Enter lists issues waiting on you; a number replies; `s` status; `q` drains, `q` again detaches. |
+| `build-loop [--slots N] [--model <selector>]` | Runs the loop (default 8 sessions at once). `--model` picks the omp model for newly launched generator and evaluator sessions, e.g. `--model openai-codex/gpt-6-astra`; it beats `model` in `.build-loop.json`, which beats omp's own default. The small judge model is unaffected. Restart the loop to change it; running sessions keep theirs. In a terminal, a board pinned at the bottom shows what's happening now: main's check, one row per running session with its elapsed time, idle slots, issues waiting on another session, blocked runs and how many issues wait on you. Finished sessions, questions and errors scroll above it. Piped output has no board and logs every transition instead. Enter lists issues waiting on you; a number replies; `s` shows details, including how to clear a blocked run; `q` drains, `q` again detaches. |
 | `build-loop --stop` | Asks the running loop to drain from another terminal. |
 | `build-loop status [--json]` | Reads saved active/pending runs, current main-check state, and the five most recent outcomes, including session IDs and available costs. Works outside Tern without starting or changing the loop. |
 | `build-loop history [--limit N] [--json]` | Reads finished sessions, newest first (default 10). JSON includes the recorded handoffs and evidence. |
-| `build-loop init` | Binds kata, writes `.build-loop.json` and links `/build-loop-next` and the kata extension, where missing. Never overwrites; relinks a link that points nowhere. |
+| `build-loop init` | Binds kata, writes `.build-loop.json`, links the prompt and extension, and seeds missing tern-kata board lanes. Preserves existing files and custom/shared boards; relinks broken links. |
 | `build-loop next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. |
 | `build-loop merge <branch> --verified <sha>` | Pins `main` and runs its committed check (never the branch's) on exactly that candidate. Refuses if `main` changes during verification; otherwise fast-forwards it. Never switches a checkout's branch: if `main` isn't checked out, only the ref moves. |
 
@@ -42,6 +44,7 @@ Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prom
 | `busy` | `null` | `pgrep -f` pattern meaning the main checkout is building, so its caches aren't copied mid-build. |
 | `lock` | `null` | Executable guarding a resource one session at a time may use (an app and its settings, say). It takes `acquire`, `release`, `recover` and `holder`, with `BUILD_LOOP_SESSION` set. The loop recovers a lock a finished session still holds. |
 | `push` | `true` | Whether `merge` pushes `main` after publishing. |
+| `model` | `null` | omp model selector for generator and evaluator sessions (`omp --model`); `null` or absent uses omp's default. Overridden by `--model`. Read at loop start: restart to change. |
 
 ## State
 

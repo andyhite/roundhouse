@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, retry, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, retry, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -13,6 +13,19 @@ describe("args", () => {
 		expect(parseArgs(["--stop"]).stop).toBe(true);
 		expect(parseArgs(["--help"]).help).toBe(true);
 		for (const bad of [["--slots", "0"], ["--slots", "x"], ["--slots"], ["--nope"]]) expect(parseArgs(bad).error).toBeTruthy();
+		expect(parseArgs(["--model", "openai-codex/gpt-6-astra"]).model).toBe("openai-codex/gpt-6-astra");
+		for (const bad of [["--model"], ["--model", ""], ["--model", " "], ["--model", "--slots"], ["--model", "-x"]]) expect(parseArgs(bad).error).toBeTruthy();
+	});
+});
+
+describe("fit", () => {
+	test("a board line never outgrows the pane: colors don't count, wide characters do", () => {
+		expect(fit("short", 10)).toBe("short");
+		expect(fit("\x1b[1mbold\x1b[0m title", 10)).toBe("\x1b[1mbold\x1b[0m title");
+		const cut = fit("\x1b[36mgenerator\x1b[0m  pst-48  Add CSV export", 16);
+		expect(Bun.stringWidth(cut)).toBe(16);
+		expect(cut.startsWith("\x1b[36mgenerator\x1b[0m")).toBe(true);
+		expect(Bun.stringWidth(fit("日本語のタイトル", 7))).toBeLessThanOrEqual(7);
 	});
 });
 
@@ -415,6 +428,11 @@ describe("loadConfig", () => {
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
+	});
+	test("model is optional; null is unset; bad values are refused", () => {
+		expect(loadConfig(at({ check: "x", model: "a/b" })).model).toBe("a/b");
+		expect(loadConfig(at({ check: "x", model: null })).model).toBeNull();
+		for (const model of ["", "  ", 3, ["a"]]) expect(() => loadConfig(at({ check: "x", model }))).toThrow(/model must be a non-blank/);
 	});
 });
 

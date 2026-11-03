@@ -24,7 +24,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, askModel, CONFIG, claimState, clashReason, finalize, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA, WORKING } from "./core.js";
+import { acquireLock, askModel, CONFIG, claimState, clashReason, finalize, fit, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -46,14 +46,28 @@ const [dim, bold, red, green, yellow, blue, magenta, cyan] = [2, 1, 31, 32, 33, 
 const clock = () => new Date().toTimeString().slice(0, 5);
 const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
 const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
-let rl, replying = false;
+// In a terminal the board (what's happening now) stays pinned under the feed (what happened):
+// say() lifts the board off, prints its lines into the feed and pins the board again. Piped output
+// gets no board, so trace() lines, state the board shows, appear only there.
+let rl, replying = false, drawn = 0, shown = "";
 const held = [];
+function unpin() {
+	if (tty) process.stdout.write(`\r\x1b[K${drawn ? `\x1b[${drawn}A\x1b[J` : ""}`);
+	drawn = 0;
+}
 function say(...lines) {
 	if (replying) return void held.push(...lines);
-	if (tty) process.stdout.write("\r\x1b[K");
+	unpin();
 	for (const line of lines) console.log(line);
+	if (tty && rl) {
+		const b = board();
+		shown = b.join("\n");
+		drawn = b.length;
+		console.log(shown);
+	}
 	rl?.prompt(true);
 }
+const trace = (...lines) => say(...(tty ? [] : lines));
 function notify(text, sound) {
 	Bun.spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} build loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
 }
@@ -104,6 +118,7 @@ if (args.stop) {
 }
 
 const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
+const workerModel = args.model ?? config.model ?? null; // --model beats .build-loop.json; unset keeps omp's own default
 const wtDir = resolve(root, config.worktrees);
 if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
 let lockToken = null;
@@ -136,6 +151,7 @@ process.on("unhandledRejection", (e) => say(red(`${clock()}  ${e?.message ?? e}`
 async function admit() { // every fill, counted until its claim is launched or released
 	if (initializing) return; // recovery is still registering the earlier loop's records: don't start anything beside it
 	admitting++;
+	clashes.clear(); // this fill says again what still waits
 	try { await fill(); } finally { admitting--; finishIfDone(); }
 }
 
@@ -157,7 +173,7 @@ const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanS
 // proven idle: the loop's main check when it isn't running, else the main checkout when nothing
 // matching config busy runs. Otherwise the worktree builds from scratch.
 const mainCheck = join(wtDir, ".main-check");
-let checking = false, seeding = 0;
+let checking = false, checkingSha = null, seeding = 0;
 async function idleSource(dir) {
 	if (dir === mainCheck) return !checking;
 	if (!config.busy) return false; // nothing says what a build looks like: never assume it's idle
@@ -256,15 +272,16 @@ async function checkMain() {
 			const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
 			if (merged?.sha === sha && merged.check === check) {
 				status = "ok";
-				say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (build-loop merge ran it)`);
+				trace(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (build-loop merge ran it)`);
 			} else {
 				await refreshMainCheck(sha);
-				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
+				checkingSha = sha;
+				trace(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
 				const r = await run(["sh", "-c", check], { cwd: mainCheck, timeout: 0 }); // a project build has no short deadline
 				if (!r.code) {
 					const drift = await mainCheckDrift(sha);
 					if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
-					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
+					else { status = "ok"; trace(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
 				} else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
 				else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
 			}
@@ -277,6 +294,7 @@ async function checkMain() {
 		say(red(`${clock()}  checking main: ${e.message}`));
 	} finally {
 		checking = false;
+		checkingSha = null;
 		finishIfDone();
 	}
 }
@@ -438,7 +456,7 @@ async function launch(rec) {
 	records.save(rec);
 	try {
 		// cd first: the tab's shell may sit in a directory that was removed and made again.
-		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} BUILD_LOOP_OMP=${quote(rec.ompFile)} omp -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} BUILD_LOOP_OMP=${quote(rec.ompFile)} omp${workerModel ? ` --model ${quote(workerModel)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 	} catch (e) {
 		block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 		infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
@@ -446,7 +464,8 @@ async function launch(rec) {
 	}
 	rec.state = "running";
 	records.save(rec);
-	say(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
+	clashes.delete(id);
+	trace(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
 	watchExit(rec);
 	return true;
 }
@@ -457,13 +476,18 @@ function block(rec, why) {
 	records.save(rec);
 	running.delete(rec.runId);
 	pending.set(rec.runId, rec);
-	const file = join(records.dir, `${rec.runId}.json`), mine = rec.token ?? "(none)";
 	alert(`${rec.id} (${rec.role}) is blocked: ${why}`);
-	say(dim(`       Nothing is released or deleted for you. To clear it, in order: 1) stop or detach this loop (q, then q again).`),
+	if (tty) say(dim(`       s shows how to clear it.`));
+	else say(...clearSteps(rec));
+}
+// Shown by s (and printed when piped): nothing is released or deleted for the human.
+function clearSteps(rec) {
+	const file = join(records.dir, `${rec.runId}.json`), mine = rec.token ?? "(none)";
+	return [dim(`       Nothing is released or deleted for you. To clear it, in order: 1) stop or detach this loop (q, then q again).`),
 		dim(`       2) Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (ps).`),
 		dim(`       3) kata show ${rec.id}. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`),
 		dim(`       4) Release only a claim you have proven is this run's: kata label rm ${rec.id} ${lane(rec.role)}; kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`),
-		dim(`       5) rm ${quote(file)} only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`));
+		dim(`       5) rm ${quote(file)} only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`)];
 }
 function infraCheck(n, why) {
 	if (n < MAX_INFRA || draining) return;
@@ -491,7 +515,7 @@ async function finalizeRun(rec) {
 		} else if (rec.state === "recovery") {
 			running.delete(rec.runId);
 			pending.set(rec.runId, rec);
-			say(yellow(`${clock()}  ⚑ ${rec.id}: lock recovery pending (${rec.lockPending}); worktree and claim kept`));
+			trace(yellow(`${clock()}  ⚑ ${rec.id}: lock recovery pending (${rec.lockPending}); worktree and claim kept`));
 		}
 	} catch (e) {
 		rec.failures = (rec.failures ?? 0) + 1;
@@ -519,7 +543,7 @@ function outcomeLines(r) {
 }
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────
-const toldClash = new Set(), clashCache = new Map();
+const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why} from the latest fill
 async function branchFiles(branch) {
 	if (!branch || (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code) return [];
 	return (await must(["git", "diff", "--name-only", `main...${branch}`])).split("\n").filter((f) => f && !f.startsWith("docs/"));
@@ -571,7 +595,8 @@ const fill = makeFill({
 	clash,
 	onClash(id, c) {
 		const key = `${id} ${c.with}`;
-		if (!toldClash.has(key)) say(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`);
+		clashes.set(id, c);
+		if (!toldClash.has(key)) trace(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`);
 		toldClash.add(key);
 	},
 	allowed,
@@ -639,10 +664,11 @@ function listWaiting() {
 async function reply(issue) {
 	const { comments } = await showIssue(issue.short_id);
 	const question = [...comments].reverse().find((c) => c.author !== human);
-	say("", `${bold(issue.short_id)}  ${issue.title}`,
-		...(question ? [dim(`${question.author}, ${question.created_at.slice(0, 16).replace("T", " ")}:`), question.body.replace(/^/gm, "  ")] : []),
-		"", dim("Your reply; an empty line ends it, an empty reply cancels:"));
+	unpin(); // the reply is typed under the question, not under the board; the next say() pins it again
 	replying = true;
+	for (const line of ["", `${bold(issue.short_id)}  ${issue.title}`,
+		...(question ? [dim(`${question.author}, ${question.created_at.slice(0, 16).replace("T", " ")}:`), question.body.replace(/^/gm, "  ")] : []),
+		"", dim("Your reply; an empty line ends it, an empty reply cancels:")]) console.log(line);
 	const abort = new AbortController();
 	cancelReply = () => abort.abort();
 	const lines = [];
@@ -670,9 +696,32 @@ async function reply(issue) {
 
 function status() {
 	const lines = [...running.values()].map((t) => `  ${roleTag(t.role)} ${bold(t.id)}  ${dim(`${t.state} ${mins(Date.now() - t.start)}`)}  ${t.title}`);
-	const stuck = [...pending.values()].map((t) => `  ${yellow(t.state)} ${bold(t.id)}  ${dim(t.reason ?? t.lockPending ?? "")}`);
+	const stuck = [...pending.values()].flatMap((t) => [`  ${yellow(t.state)} ${bold(t.id)}  ${dim(t.reason ?? t.lockPending ?? "")}`, ...(t.state === "blocked" ? clearSteps(t) : [])]);
 	say(bold(`${running.size} of ${slots} slots busy${draining ? ", draining" : ""}`), ...lines, ...stuck,
 		dim(`  ${config.lock ? `lock: ${holderNow || "free"} · ` : ""}main: ${checking ? "checking" : checks.label()} · infra failures: ${counters.state.infra} · this run: ${finished.length} sessions · waiting on you: ${waiting.length}`));
+}
+// What's happening now, pinned under the feed in a terminal: one row per running session, then what
+// waits (on another session, on a recovery, on you).
+function board() {
+	const width = (process.stdout.columns || 80) - 1, now = Date.now();
+	const label = checks.label();
+	const main = checkingSha ? yellow(`checking ${checkingSha.slice(0, 8)}…`) : checks.state.broken ? red(label) : label === "ok" ? green("✓ ok") : dim(label);
+	const icon = { running: green("▶"), finalizing: blue("⇢") };
+	const free = slots - running.size;
+	const rows = [
+		dim("─".repeat(width)),
+		[bold(name), `${running.size}/${slots} busy`, draining && yellow("draining"), `main ${main}`, config.lock && `lock ${holderNow || "free"}`, `${finished.length} done`, counters.state.infra && red(`${counters.state.infra} infra failures`)].filter(Boolean).join(dim("  ·  ")),
+		...[...running.values()].map((t) => ` ${icon[t.state] ?? dim("…")} ${roleTag(t.role)} ${bold(t.id)}  ${dim(mins(now - t.start).padStart(5))}  ${t.alerted ? yellow(t.alerted === "approval" ? "⚠ wants approval  " : "⚠ looks stuck  ") : ""}${t.title}`),
+		...(free && !draining ? [` ${dim(`· ${free} idle${idle ? ": nothing is ready" : ""}`)}`] : []),
+		...[...clashes].map(([id, c]) => ` ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`),
+		...[...pending.values()].map((t) => ` ${yellow("⚠")} ${bold(t.id)}  ${yellow(t.state)}  ${dim(t.reason ?? t.lockPending ?? "")}`),
+		`${waiting.length ? `${yellow(`⚑ ${waiting.length} waiting on you`)}  ` : ""}${dim("Enter: list · <n>: reply · s: details · q: drain, again detaches")}`,
+	];
+	return rows.map((r) => fit(r, width));
+}
+if (tty) {
+	setInterval(() => { if (rl && !replying && board().join("\n") !== shown) say(); }, 1000); // elapsed times, and state no say() announced
+	process.stdout.on("resize", () => say()); // ponytail: lines a narrower pane wrapped are left behind; a full redraw if that bothers
 }
 
 function finishIfDone() {
@@ -706,7 +755,7 @@ async function tick() {
 		await admit();
 		if (!running.size && !idle && !draining) {
 			idle = true;
-			say(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}: press Enter.` : ""}`);
+			trace(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}: press Enter.` : ""}`);
 			notify("Nothing is ready: waiting on you.");
 		}
 		finishIfDone();
@@ -783,6 +832,7 @@ Bun.spawn(["caffeinate", "-dims", "-w", String(process.pid)]); // the evaluator 
 rl = createInterface({ input: process.stdin, output: process.stdout, prompt: dim("› ") });
 rl.on("SIGINT", interrupt);
 rl.on("line", (line) => {
+	if (drawn) drawn++; // Enter moved the cursor below the prompt line: lift that line with the board
 	const cmd = line.trim();
 	if (!cmd || cmd === "l") return listWaiting();
 	if (/^\d+$/.test(cmd)) {
@@ -793,7 +843,7 @@ rl.on("line", (line) => {
 	if (cmd === "q") return interrupt();
 	say(dim("Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches"));
 });
-say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches`)}`);
+trace(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches`)}`);
 
 // ── recovery of what an earlier loop left ───────────────────────────────────────────────────
 {
@@ -809,12 +859,12 @@ say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"
 			continue;
 		}
 		running.set(rec.runId, rec);
-		if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
+		if (rec.state === "finalizing") { trace(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
 		const code = readStatus(rec.statusFile);
 		const alive = rec.tab ? await tabAlive(rec.tab) : false;
 		if (rec.state === "launching" && code === null && alive !== true) { block(rec, "launch state unknown and its tab is gone"); continue; }
 		if (rec.state === "launching") { rec.state = "running"; rec.notes.push("launch was interrupted: adopted its running tab"); records.save(rec); }
-		say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
+		trace(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
 		watchExit(rec);
 	}
 }

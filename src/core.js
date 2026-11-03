@@ -9,7 +9,7 @@ export const WORKING = ["generating", "evaluating"];
 export const MAX_NO_PROGRESS = 3, MAX_ROUNDS = 3, MAX_INFRA = 3;
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
-export const usage = `usage: build-loop [--slots N]   run the loop in a Tern pane at the project's main checkout
+export const usage = `usage: build-loop [--slots N] [--model <selector>]   run the loop in a Tern pane at the project's main checkout
        build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
        build-loop init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
@@ -26,6 +26,10 @@ export function parseArgs(argv) {
 			const v = argv[++i];
 			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return { error: usage };
 			out.slots = Number(v);
+		} else if (argv[i] === "--model") {
+			const v = argv[++i];
+			if (!v?.trim() || v.startsWith("-")) return { error: usage };
+			out.model = v;
 		} else return { error: usage };
 	}
 	return out;
@@ -52,7 +56,7 @@ export function pidAlive(pid) {
 // shared: root paths (globs allowed) symlinked into every worktree. caches: paths cloned into a new
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
-// push: whether merge pushes main after publishing.
+// push: whether merge pushes main after publishing. model: optional omp model selector for workers.
 export const CONFIG = ".build-loop.json";
 export function loadConfig(root) {
 	const raw = readJson(join(root, CONFIG), null);
@@ -66,6 +70,7 @@ export function loadConfig(root) {
 		!strings(c.caches) && "caches must be a list of relative paths",
 		c.busy !== null && typeof c.busy !== "string" && "busy must be a pgrep pattern or null",
 		c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null",
+		c.model != null && (typeof c.model !== "string" || !c.model.trim()) && "model must be a non-blank omp model selector or null",
 		typeof c.push !== "boolean" && "push must be true or false",
 	].filter(Boolean);
 	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
@@ -412,6 +417,21 @@ export function ompUsage(statsFile) {
 		}
 	}
 	return { session: s.id, cost: Math.round(cost * 100) / 100, turns };
+}
+
+// ── terminal ────────────────────────────────────────────────────────────────────────────────
+// Cuts s (ANSI colors allowed) to width columns with a trailing …, so a pinned board line never wraps.
+export function fit(s, width) {
+	if (Bun.stringWidth(s) <= width) return s;
+	let out = "", w = 0;
+	for (const [part] of s.matchAll(/\x1b\[[0-9;]*m|\P{M}\p{M}*/gsu)) {
+		if (part[0] === "\x1b") { out += part; continue; }
+		const cw = Bun.stringWidth(part);
+		if (w + cw > width - 1) break;
+		out += part;
+		w += cw;
+	}
+	return `${out}…\x1b[0m`;
 }
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────
