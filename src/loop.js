@@ -21,13 +21,13 @@
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
 // that SHA unless build-loop merge just ran it there; a failing main admits only its repair issue
 // until a later SHA passes. Finished sessions are logged to .git/build-loop/log.jsonl with their
-// handoff and the omp session's id and cost.
+// handoff, the model they ran with, and the omp session's id and cost.
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, askModel, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
+import { acquireLock, askModel, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -122,7 +122,8 @@ if (args.stop) {
 }
 
 const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
-const workerModel = args.model ?? config.model ?? null; // --model beats .build-loop.json; unset keeps omp's own default
+const models = resolveModels(args, config.model); // read once: a running loop never switches models
+const judge = (state, questions) => askModel(state, questions, { model: models.judge }); // every small-model call
 const wtDir = resolve(root, config.worktrees);
 if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
 let lockToken = null;
@@ -490,10 +491,11 @@ async function launch(rec) {
 	// From here a failure is ambiguous: the command may have been typed. Never retried.
 	rec.launch.typing = true;
 	rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
+	rec.model = models[role]; // null: omp's own default
 	records.save(rec);
 	try {
 		// cd first: the tab's shell may sit in a directory that was removed and made again.
-		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} BUILD_LOOP_OMP=${quote(rec.ompFile)} omp${workerModel ? ` --model ${quote(workerModel)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} BUILD_LOOP_OMP=${quote(rec.ompFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 	} catch (e) {
 		block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 		infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
@@ -601,7 +603,7 @@ async function clash(role, id) {
 		let score = null;
 		if (!linked && !mine.files.some((f) => theirs.files.includes(f))) {
 			const work = ({ shown, files }) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
-			const a = await askModel({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
+			const a = await judge({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
 				overlap: "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?",
 			});
 			score = a?.overlap ?? null;
@@ -684,7 +686,7 @@ async function triage(issue) {
 	const question = since.at(-1);
 	if (!question || since.some((c) => c.author === "build-loop")) return false;
 	const questions = { technical: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?", ...humanKinds };
-	const a = await askModel({ "question from a coding agent": question.body.slice(-8000) }, questions);
+	const a = await judge({ "question from a coding agent": question.body.slice(-8000) }, questions);
 	if (!a) return false;
 	const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
 	if (a.technical < 0.8 || yours >= 0.5) return false;
@@ -839,7 +841,7 @@ async function watch() {
 			const state = { "terminal screen of an AI coding agent": screen.slice(-6000) };
 			if (letters !== t.screen) {
 				Object.assign(t, { screen: letters, changed: Date.now() });
-				const a = await askModel(state, { approval: "Is the agent waiting right now for a person to approve, allow or confirm something, such as taking control of the screen?" });
+				const a = await judge(state, { approval: "Is the agent waiting right now for a person to approve, allow or confirm something, such as taking control of the screen?" });
 				if (a?.approval >= 0.8) {
 					if (t.alerted !== "approval") alert(`${t.id} (${t.title}) is waiting for you to approve something in its tab.`);
 					t.alerted = "approval";
@@ -848,7 +850,7 @@ async function watch() {
 			}
 			const still = (Date.now() - t.changed) / 60_000;
 			if (t.alerted || still < 15) continue;
-			const a = await askModel(state, { busy: "Is a long-running command, such as a build, test run, download or training, still in progress?" });
+			const a = await judge(state, { busy: "Is a long-running command, such as a build, test run, download or training, still in progress?" });
 			if ((a?.busy ?? 0) >= 0.5 && still < 45) continue;
 			t.alerted = "stuck";
 			alert(`${t.id} (${t.title}) hasn't changed for ${Math.round(still)} min: it looks stuck.`);

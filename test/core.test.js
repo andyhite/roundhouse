@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, retry, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, releaseLock, resolveModels, retry, snapshot } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -14,7 +14,25 @@ describe("args", () => {
 		expect(parseArgs(["--help"]).help).toBe(true);
 		for (const bad of [["--slots", "0"], ["--slots", "x"], ["--slots"], ["--nope"]]) expect(parseArgs(bad).error).toBeTruthy();
 		expect(parseArgs(["--model", "openai-codex/gpt-6-astra"]).model).toBe("openai-codex/gpt-6-astra");
-		for (const bad of [["--model"], ["--model", ""], ["--model", " "], ["--model", "--slots"], ["--model", "-x"]]) expect(parseArgs(bad).error).toBeTruthy();
+		expect(parseArgs(["--generator-model", "g", "--evaluator-model", "e", "--judge-model", "j"])).toMatchObject({ generatorModel: "g", evaluatorModel: "e", judgeModel: "j" });
+		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"])
+			for (const bad of [[flag], [flag, ""], [flag, " "], [flag, "--slots"], [flag, "-x"]]) expect(parseArgs(bad).error).toBeTruthy();
+	});
+});
+
+describe("resolveModels", () => {
+	const all = { default: "c/default", generator: "c/gen", evaluator: "c/eval", judge: "c/judge" };
+	test("per role: role flag > --model > config role > config default > omp default; judge > pi/smol", () => {
+		expect(resolveModels({ generatorModel: "f/gen", evaluatorModel: "f/eval", judgeModel: "f/judge", model: "f/any" }, all)).toEqual({ generator: "f/gen", evaluator: "f/eval", judge: "f/judge" });
+		expect(resolveModels({ model: "f/any" }, all)).toEqual({ generator: "f/any", evaluator: "f/any", judge: "c/judge" });
+		expect(resolveModels({}, all)).toEqual({ generator: "c/gen", evaluator: "c/eval", judge: "c/judge" });
+		expect(resolveModels({}, { default: "c/default" })).toEqual({ generator: "c/default", evaluator: "c/default", judge: "pi/smol" });
+		expect(resolveModels({}, { generator: null, default: "c/default" })).toEqual({ generator: "c/default", evaluator: "c/default", judge: "pi/smol" });
+		expect(resolveModels({}, null)).toEqual({ generator: null, evaluator: null, judge: "pi/smol" });
+	});
+	test("a config string covers generator and evaluator, never the judge", () => {
+		expect(resolveModels({}, "c/str")).toEqual({ generator: "c/str", evaluator: "c/str", judge: "pi/smol" });
+		expect(resolveModels({ evaluatorModel: "f/eval" }, "c/str")).toEqual({ generator: "c/str", evaluator: "f/eval", judge: "pi/smol" });
 	});
 });
 
@@ -434,6 +452,13 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", model: null })).model).toBeNull();
 		for (const model of ["", "  ", 3, ["a"]]) expect(() => loadConfig(at({ check: "x", model }))).toThrow(/model must be a non-blank/);
 	});
+	test("model may be an object of per-role selectors; other shapes are refused", () => {
+		const model = { default: "a/d", generator: "a/g", evaluator: null, judge: "a/j" };
+		expect(loadConfig(at({ check: "x", model })).model).toEqual(model);
+		expect(loadConfig(at({ check: "x", model: {} })).model).toEqual({});
+		for (const bad of [{ planner: "a/b" }, { generator: "" }, { judge: " " }, { evaluator: 3 }, { default: ["a"] }, { generator: { x: 1 } }])
+			expect(() => loadConfig(at({ check: "x", model: bad }))).toThrow(/model must be/);
+	});
 });
 
 describe("handoff", () => {
@@ -512,6 +537,13 @@ describe("askModel", () => {
 		expect(await askModel({}, q, says("{}"))).toBeNull();
 		expect(await askModel({ big: "x".repeat(200) }, q, { ...says('{"a": 0.5}'), maxRequest: 100 })).toBeNull();
 		expect(await askModel({}, q, { exec: async () => { throw new Error("omp failed"); } })).toBeNull();
+	});
+	test("the call uses the judge model it is given, pi/smol by default", async () => {
+		const seen = [];
+		const exec = async (_prompt, _ms, model) => { seen.push(model); return '{"a": 0.5}'; };
+		await askModel({}, q, { exec });
+		await askModel({}, q, { exec, model: "x/judge" });
+		expect(seen).toEqual(["pi/smol", "x/judge"]);
 	});
 });
 

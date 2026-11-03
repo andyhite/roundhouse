@@ -9,7 +9,7 @@ export const WORKING = ["generating", "evaluating"];
 export const MAX_NO_PROGRESS = 3, MAX_ROUNDS = 3, MAX_INFRA = 3;
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
-export const usage = `usage: build-loop [--slots N] [--model <selector>]   run the loop in a Tern pane at the project's main checkout
+export const usage = `usage: build-loop [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop in a Tern pane at the project's main checkout
        build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
        build-loop init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
@@ -26,10 +26,10 @@ export function parseArgs(argv) {
 			const v = argv[++i];
 			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return { error: usage };
 			out.slots = Number(v);
-		} else if (argv[i] === "--model") {
-			const v = argv[++i];
+		} else if (["--model", "--generator-model", "--evaluator-model", "--judge-model"].includes(argv[i])) {
+			const flag = argv[i], v = argv[++i];
 			if (!v?.trim() || v.startsWith("-")) return { error: usage };
-			out.model = v;
+			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
 		} else return { error: usage };
 	}
 	return out;
@@ -56,7 +56,7 @@ export function pidAlive(pid) {
 // shared: root paths (globs allowed) symlinked into every worktree. caches: paths cloned into a new
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
-// push: whether merge pushes main after publishing. model: optional omp model selector for workers.
+// push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
 export const CONFIG = ".build-loop.json";
 export function loadConfig(root) {
 	const raw = readJson(join(root, CONFIG), null);
@@ -70,11 +70,24 @@ export function loadConfig(root) {
 		!strings(c.caches) && "caches must be a list of relative paths",
 		c.busy !== null && typeof c.busy !== "string" && "busy must be a pgrep pattern or null",
 		c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null",
-		c.model != null && (typeof c.model !== "string" || !c.model.trim()) && "model must be a non-blank omp model selector or null",
+		!validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors",
 		typeof c.push !== "boolean" && "push must be true or false",
 	].filter(Boolean);
 	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
 	return c;
+}
+
+const selector = (v) => v == null || (typeof v === "string" && Boolean(v.trim()));
+const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
+const validModel = (m) => selector(m) || (typeof m === "object" && !Array.isArray(m) && Object.entries(m).every(([k, v]) => ROLE_KEYS.includes(k) && selector(v)));
+
+// The model each role runs with: role flag > --model > config role key > config default/string > omp's
+// own default (null). --model and the config default/string cover generator and evaluator only; the
+// judge (askModel's small calls) stays pi/smol unless --judge-model or config judge names one.
+export function resolveModels(args, configModel) {
+	const c = typeof configModel === "string" ? { default: configModel } : configModel ?? {};
+	const worker = (role) => args[`${role}Model`] ?? args.model ?? c[role] ?? c.default ?? null;
+	return { generator: worker("generator"), evaluator: worker("evaluator"), judge: args.judgeModel ?? c.judge ?? "pi/smol" };
 }
 
 // omp reads kata's contract from each checkout's .omp/extensions/kata.js (never user-level, so only
@@ -405,7 +418,7 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("log", () => {
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, exit: code, status: after.status, labels: after.labels, handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, exit: code, status: after.status, labels: after.labels, handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -523,15 +536,15 @@ export function clashReason({ linked, mineFiles, theirFiles, score = null, thres
 }
 
 // ── small model ─────────────────────────────────────────────────────────────────────────────
-// Yes/no questions about some text, answered by omp's smol model as a probability each:
-// { id: question } → { id: p }, or null when it fails or answers out of shape.
-export async function askModel(state, questions, { exec = ompPrint, timeoutMs = 60_000, maxRequest = 100_000 } = {}) {
+// Yes/no questions about some text, answered by the judge model (pi/smol unless configured) as a
+// probability each: { id: question } → { id: p }, or null when it fails or answers out of shape.
+export async function askModel(state, questions, { model = "pi/smol", exec = ompPrint, timeoutMs = 60_000, maxRequest = 100_000 } = {}) {
 	const prompt = "Answer each question about the state below with the probability, from 0 to 1, that the answer is yes. "
 		+ "Reply with only a JSON object mapping each question id to its number.\n\n"
 		+ `QUESTIONS:\n${JSON.stringify(questions, null, 1)}\n\nSTATE:\n${JSON.stringify(state, null, 1)}`;
 	if (prompt.length > maxRequest) return null;
 	try {
-		const out = await exec(prompt, timeoutMs);
+		const out = await exec(prompt, timeoutMs, model);
 		const answers = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
 		for (const k of Object.keys(questions)) if (typeof answers?.[k] !== "number" || !(answers[k] >= 0 && answers[k] <= 1)) return null;
 		return answers;
@@ -539,9 +552,9 @@ export async function askModel(state, questions, { exec = ompPrint, timeoutMs = 
 		return null;
 	}
 }
-async function ompPrint(prompt, timeoutMs) {
+async function ompPrint(prompt, timeoutMs, model) {
 	// cwd: a temp dir, so the project's agent context isn't loaded into every call
-	const p = Bun.spawn(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", "pi/smol", prompt],
+	const p = Bun.spawn(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", model, prompt],
 		{ cwd: tmpdir(), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: timeoutMs });
 	const out = await new Response(p.stdout).text();
 	if (await p.exited) throw new Error("omp failed");

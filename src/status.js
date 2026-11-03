@@ -39,7 +39,9 @@ function history(dir, count) {
 	return { records, unreadable };
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
-const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.exit ? `exit ${r.exit}` : r.status}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
+// model: null ran on omp's default; absent: recorded before build-loop logged models.
+const model = (r) => r.model === undefined ? "" : `  model ${r.model ?? "omp default"}`;
+const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.exit ? `exit ${r.exit}` : r.status}${model(r)}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
 
 try {
 	const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -76,7 +78,7 @@ try {
 			console.log(`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid})` : "stopped; saved sessions may still be running"}`);
 			console.log(`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`);
 			console.log(`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`);
-			for (const r of sessions) console.log(`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`);
+			for (const r of sessions) console.log(`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`);
 			for (const file of unreadable) console.log(`  Unreadable state: ${file}`);
 			console.log("Recent sessions:");
 			console.log(state.recent.length ? state.recent.map(recentLine).join("\n") : "  None recorded.");

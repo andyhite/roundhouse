@@ -83,7 +83,12 @@ esac
 exit 0
 `;
 // omp: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
+// A judge call (omp -p) only records its --model in judge.models and fails, so askModel answers null.
 const fakeOmp = `#!/bin/sh
+if [ "$1" = -p ]; then
+	prev=; for a; do [ "$prev" = --model ] && echo "$a" >> "$FAKE_DIR/judge.models"; prev=$a; done
+	exit 1
+fi
 for a; do last=$a; done
 id=\${last##* }
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
@@ -302,6 +307,39 @@ describe("worker model", () => {
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		}, 60_000);
 	}
+
+	test("role flags pick each role's model, the judge keeps its own, and status and history show them", async () => {
+		const fx = fixture({ model: { default: "cfg/default", judge: "cfg/judge" } });
+		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
+		const loop = startLoop(fx, ["--slots", "2", "--model", "cli/model", "--generator-model", "gen/A", "--evaluator-model", "eval/B"]);
+		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.argv")));
+		const argv = fx.lines("omp-g1.argv");
+		expect(argv[argv.indexOf("--model") + 1]).toBe("gen/A");
+		await waitFor(fx, "the clash check's judge call", () => fx.lines("judge.models").length > 0);
+		expect(new Set(fx.lines("judge.models"))).toEqual(new Set(["cfg/judge"]));
+		const status = fx.spawn(["status"]);
+		await status.p.exited; await status.pumped;
+		expect(status.out).toMatch(/generator g1 .*model gen\/A/);
+
+		fx.release(); // g1 goes to review: the evaluator takes it
+		await waitFor(fx, "both sessions to finish", () => fx.jsonl().filter((r) => r.id === "g1").length >= 2);
+		loop.send("q\n");
+		fx.release("g2");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.jsonl().filter((r) => r.id === "g1").slice(0, 2)).toMatchObject([{ role: "generator", model: "gen/A" }, { role: "evaluator", model: "eval/B" }]);
+		const history = fx.spawn(["history"]);
+		await history.p.exited; await history.pumped;
+		expect(history.out).toMatch(/evaluator g1 .*model eval\/B/);
+		expect(history.out).toMatch(/generator g1 .*model gen\/A/);
+	}, 60_000);
+
+	test("a bad model shape stops the loop at startup", async () => {
+		const fx = fixture({ model: { generator: "a/b", planner: "c/d" } });
+		const loop = startLoop(fx, ["--slots", "1"]);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain("model must be");
+		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
+	}, 30_000);
 });
 
 // ── --stop ──────────────────────────────────────────────────────────────────────────────────
