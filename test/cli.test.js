@@ -3,7 +3,7 @@
 // The fake agent is a finite shell that runs the loop's own typed command, so the real status
 // file is written when it exits. Nothing here touches the live loop, kata, tern or defaults.
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pidAlive } from "../src/core.js";
@@ -33,6 +33,7 @@ const fakeKata = async () => {
 		case "show":
 			while (fs.existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
 			s = load(); i = s.issues[a[1]];
+			if (!i) { console.error(JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })); process.exit(4); }
 			out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: [] }); break;
 		case "create": out({ issue: { short_id: "fix1" } }); break;
 		case "claim":
@@ -502,6 +503,38 @@ describe("config", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a dangling shared link in an existing worktree is relinked on launch", async () => {
+		const fx = fixture({ shared: [".evidence"] });
+		const wt = join(fx.repo, ".worktrees/g1");
+		gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		symlinkSync(join(fx.dir, "gone"), join(wt, ".evidence")); // its target was removed
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(readlinkSync(join(wt, ".evidence"))).toBe(join(fx.repo, ".evidence"));
+		expect(existsSync(join(wt, ".evidence"))).toBe(true);
+		expect(loop.out + loop.err).not.toContain("EEXIST");
+		loop.send("q\n");
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a cache copy that fails leaves no partial cache in the new worktree", async () => {
+		const fx = fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
+		mkdirSync(join(fx.repo, ".build"));
+		writeFileSync(join(fx.repo, ".build/object"), "");
+		const cp = join(fx.dir, "bin/cp"); // copies part of the cache, then fails
+		writeFileSync(cp, `#!/bin/sh\necho "$*" >> "$FAKE_DIR/cp.log"\nfor last; do :; done\nmkdir -p "$last" && : > "$last/partial"\nexit 1\n`);
+		chmodSync(cp, 0o755);
+		const wt = join(fx.repo, ".worktrees/g1");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(fx.lines("cp.log").some((l) => l.endsWith(` ${join(wt, ".build")}`))).toBe(true); // seeded from the main checkout or .main-check
+		expect(existsSync(join(wt, ".build"))).toBe(false);
+		loop.send("q\n");
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a missing config refuses to start and points at init", async () => {
 		const fx = fixture();
 		rmSync(join(fx.repo, ".build-loop.json"));
@@ -668,5 +701,17 @@ describe("main check", () => {
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("unknown");
 		expect(loop.out).toContain("it has uncommitted or untracked files");
+	}, 60_000);
+
+	test("a deleted repair issue is replaced and admission narrows to the new one", async () => {
+		const fx = fixture({ check: "exit 1" });
+		const sha = gitIn(fx, "rev-parse", "main");
+		mkdirSync(join(fx.repo, ".git/build-loop"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/build-loop/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "gone" } }));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the replacement repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
+		expect(fx.lines("kata.log").join("\n")).toContain(`--idempotency-key main-fail-${sha}-after-gone`); // the body spans lines
+		await waitFor(fx, "admission to narrow to it", () => loop.out.includes("fix1 is the only work admitted"));
+		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
 	}, 60_000);
 });

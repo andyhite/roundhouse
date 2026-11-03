@@ -191,8 +191,9 @@ async function seedCaches(wt) {
 			}
 			if (!from) continue;
 			mkdirSync(dirname(join(wt, cache)), { recursive: true });
-			const r = await run(["cp", "-c", "-R", from, join(wt, cache)], { timeout: 0 }); // sockets in .build can't be copied; the rest is; size has no short deadline
-			if (r.code && !existsSync(from)) rmSync(join(wt, cache), { recursive: true, force: true });
+			const r = await run(["cp", "-c", "-R", from, join(wt, cache)], { timeout: 0 }); // size has no short deadline
+			// A partial copy would be taken for a seeded cache (the existsSync skip above): drop it and build from scratch.
+			if (r.code) rmSync(join(wt, cache), { recursive: true, force: true });
 		}
 	} finally { seeding--; }
 }
@@ -202,7 +203,10 @@ async function worktree(id) {
 		await must(["git", "worktree", "add", "--detach", wt, "main"]);
 		await seedCaches(wt);
 	}
-	for (const path of shared) if (!existsSync(join(wt, path))) symlinkSync(join(root, path), join(wt, path));
+	for (const path of shared) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
+		const link = join(wt, path);
+		if (!existsSync(link)) { rmSync(link, { force: true }); symlinkSync(join(root, path), link); }
+	}
 	const ext = join(wt, KATA_EXT); // a project's own tracked copy wins
 	if (!existsSync(ext)) { rmSync(ext, { force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(join(tool, "omp/kata.js"), ext); }
 	return wt;
@@ -212,15 +216,20 @@ async function worktree(id) {
 // Checked by SHA, saved in checks.json. Failing: a harness issue, and admission narrows to it.
 async function ensureRepair(detail) {
 	const b = checks.state.broken;
-	if (!b || checks.state.repair?.sha === b.sha) return;
-	const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
+	if (!b) return;
+	// A deleted repair issue (kata show: issue_not_found) is replaced even for the same SHA: admission
+	// narrowed to an issue that no longer exists admits nothing. Any other read failure is left to retry.
 	const prev = checks.state.repair?.issue;
-	if (prev && (await showIssue(prev)).issue.status === "open") {
+	const status = prev && (await showIssue(prev).then((s) => s.issue.status, (e) => { if (/issue_not_found/.test(e.message)) return "deleted"; throw e; }));
+	if (checks.state.repair?.sha === b.sha && status !== "deleted") return;
+	const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
+	if (status === "open") {
 		await kataDo(["comment", prev, "-m", body], "build-loop");
 		checks.setRepair(b.sha, prev);
 		return;
 	}
-	const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", `main-fail-${b.sha}`, "--json"], as("build-loop")));
+	const key = `main-fail-${b.sha}${status === "deleted" ? `-after-${prev}` : ""}`; // the old key may still name the deleted issue
+	const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", key, "--json"], as("build-loop")));
 	checks.setRepair(b.sha, created.issue.short_id);
 	alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
 }
