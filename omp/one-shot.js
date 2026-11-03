@@ -8,9 +8,12 @@ export default function oneShot(pi) {
 		const out = process.env.BUILD_LOOP_OMP;
 		if (out && ctx.agent?.kind !== "sub") writeFileSync(out, JSON.stringify({ id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() }));
 	});
+	let timer;
 	pi.on("agent_end", (_event, ctx) => {
-		// The pause lets a mechanical "Continue" nudge start its run before the check.
-		setTimeout(() => {
+		// The pause lets a mechanical "Continue" nudge start its run before the check. A later
+		// agent_end restarts the pause, so only one check is ever pending.
+		clearTimeout(timer);
+		timer = setTimeout(() => {
 			if (ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
 		}, 10_000);
 	});

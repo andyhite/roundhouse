@@ -448,10 +448,6 @@ async function settleClaim(rec) {
 async function unreserve(rec) {
 	running.delete(rec.runId);
 	try {
-		if (!rec.token) { // saved before its token was known: only an issue with no token is surely this claim
-			const s = await showIssue(rec.id);
-			if (s.issue.owner === rec.role && s.issue.metadata?.["work.run"]) return block(rec, `the claim on ${rec.id} has no recorded token; check it, then kata label rm ${rec.id} ${lane(rec.role)} and kata unassign ${rec.id}`);
-		}
 		await retry(async () => { await ctx.release(rec.id, rec.role, rec.token); await ctx.clearWorking(rec.id, rec.role, rec.token); }, ctx.retry);
 		records.remove(rec.runId);
 	} catch (e) {
