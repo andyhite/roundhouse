@@ -2,5 +2,6 @@
 	"check": "bun test",
 	"shared": [
 		".evidence"
-	]
+	],
+	"push": false
 }
