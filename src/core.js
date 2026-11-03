@@ -77,6 +77,16 @@ export function loadConfig(root) {
 	return c;
 }
 
+// omp reads kata's contract from each checkout's .omp/extensions/kata.js (never user-level, so only
+// build-loop projects get it). The link stays out of git status via the repo's info/exclude.
+export const KATA_EXT = ".omp/extensions/kata.js";
+export function excludeFromGit(common, paths) {
+	const exclude = join(common, "info", "exclude");
+	const have = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+	const lines = paths.map((p) => `/${p}`).filter((line) => !have.split("\n").includes(line));
+	if (lines.length) { mkdirSync(join(common, "info"), { recursive: true }); appendFileSync(exclude, (have && !have.endsWith("\n") ? "\n" : "") + lines.join("\n") + "\n"); }
+}
+
 // ── singleton lock ──────────────────────────────────────────────────────────────────────────
 // mkdir is the atomic claim; owner.json carries pid, protocol and a random token, and only the
 // token's holder releases. A lock whose owner is dead is replaced under a second mkdir mutex that is

@@ -1,13 +1,13 @@
 // build-loop init: sets up the working tree it runs in for the loop. Binds kata (kata init) and
-// writes .build-loop.json where it's missing. Two user-level omp files are linked to this tool so
-// every repo runs the current version: the kata extension (kata's contract in every omp prompt) and
+// writes .build-loop.json where it's missing. Links .omp/extensions/kata.js (kata's contract in every
+// omp prompt; kept out of git, and the loop links it into each worktree) and the user-level
 // /build-loop-next, the prompt every session starts with (a project's .omp/commands/build-loop-next.md
-// overrides it). Never overwrites a file; a link that points nowhere (the tool moved) is relinked.
-// Run it on a branch, then commit what it wrote.
+// overrides it), to this tool so every repo runs the current version. Never overwrites a file; a link
+// that points nowhere (the tool moved) is relinked. Run it on a branch, then commit what it wrote.
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { CONFIG, atomicWrite, loadConfig, readJson } from "./core.js";
+import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, readJson } from "./core.js";
 
 const usage = "usage: build-loop init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
@@ -26,7 +26,8 @@ const git = (...a) => Bun.spawnSync(["git", ...a], { stdout: "pipe", stderr: "pi
 const top = git("rev-parse", "--show-toplevel");
 if (top.exitCode) fail("Run build-loop init inside a git repository.");
 const here = top.stdout.toString().trim();
-const main = dirname(git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.toString().trim());
+const common = git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.toString().trim();
+const main = dirname(common);
 const done = [], todo = [];
 
 const missing = ["git", "jq", "kata", "tern", "omp"].filter((b) => !Bun.which(b));
@@ -92,9 +93,10 @@ function link(src, dest) {
 	symlinkSync(src, dest);
 	done.push(`${st ? "relinked" : "linked"} ${dest} → ${src}`);
 }
+link(join(tool, "omp/kata.js"), join(here, KATA_EXT));
+excludeFromGit(common, [KATA_EXT]);
+if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink()) todo.push(`Replace ${KATA_EXT} with build-loop's: git rm it, then rerun build-loop init.`);
 const agentDir = join(homedir(), ".omp/agent");
-link(join(tool, "omp/kata.js"), join(agentDir, "extensions/kata.js"));
-if (existsSync(join(here, ".omp/extensions/kata.js"))) todo.push("Delete .omp/extensions/kata.js: the user-level link replaces it, and with both the kata contract is added twice.");
 if (existsSync(join(here, ".omp/commands/build-loop-next.md"))) done.push("kept .omp/commands/build-loop-next.md (this project's own /build-loop-next)");
 else link(join(tool, "prompts/build-loop-next.md"), join(agentDir, "prompts/build-loop-next.md"));
 

@@ -21,7 +21,7 @@ function fixture() {
 	};
 	const lanes = join(home, "Library/Application Support/tern-kata/lanes.toml");
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
-	return { repo, init, lanes, seed, metadata: (json) => writeFileSync(join(root, "metadata"), json), userNext: join(home, ".omp/agent/prompts/build-loop-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : ""), kataInits: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "").split("\n").filter((l) => l.startsWith("init ")) };
+	return { repo, init, lanes, seed, metadata: (json) => writeFileSync(join(root, "metadata"), json), userNext: join(home, ".omp/agent/prompts/build-loop-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : ""), kataInits: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "").split("\n").filter((l) => l.startsWith("init ")) };
 }
 
 test("without a check it changes nothing and asks for one", () => {
@@ -33,35 +33,36 @@ test("without a check it changes nothing and asks for one", () => {
 	expect(existsSync(join(f.repo, ".build-loop.json"))).toBe(false);
 });
 
-test("binds kata, writes the config and links kata.js and /build-loop-next once; a second run keeps them", () => {
+test("binds kata, writes the config and links kata.js into the project and /build-loop-next once; a second run keeps them", () => {
 	const f = fixture();
 	expect(f.init("--check", "make test", "--worktrees", "../repo-loop").code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
 	expect(JSON.parse(readFileSync(join(f.repo, ".build-loop.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", shared: [".evidence"] });
-	expect(existsSync(join(f.repo, ".omp"))).toBe(false);
-	expect(readlinkSync(f.userKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
+	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
+	expect(existsSync(f.userKata)).toBe(false);
+	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8")).toContain("\n/.omp/extensions/kata.js\n");
+	expect(Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all"], { cwd: f.repo }).stdout.toString()).not.toContain(".omp");
 	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/build-loop-next.md"));
 
-	rmSync(f.userKata);
-	writeFileSync(f.userKata, "mine");
 	const again = f.init("--check", "other");
 	expect(again.code).toBe(0);
 	expect(again.out).toContain("kept .build-loop.json");
 	expect(f.kataInits()).toEqual(["init --project repo"]);
 	expect(JSON.parse(readFileSync(join(f.repo, ".build-loop.json"), "utf8")).check).toBe("make test");
-	expect(readFileSync(f.userKata, "utf8")).toBe("mine");
+	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8").split("\n").filter((l) => l === "/.omp/extensions/kata.js")).toHaveLength(1);
 });
 
-test("a link left pointing nowhere is relinked; a project copy of kata.js is flagged", () => {
+test("a link left pointing nowhere is relinked; a project's own kata.js is kept and flagged", () => {
 	const f = fixture();
 	mkdirSync(join(f.userNext, ".."), { recursive: true });
 	symlinkSync("/nonexistent/build-loop-next.md", f.userNext);
-	mkdirSync(join(f.repo, ".omp/extensions"), { recursive: true });
-	writeFileSync(join(f.repo, ".omp/extensions/kata.js"), "old copy");
+	mkdirSync(join(f.projectKata, ".."), { recursive: true });
+	writeFileSync(f.projectKata, "old copy");
 	const r = f.init("--check", "make test");
 	expect(r.code).toBe(0);
 	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/build-loop-next.md"));
-	expect(r.out).toContain("Delete .omp/extensions/kata.js");
+	expect(readFileSync(f.projectKata, "utf8")).toBe("old copy");
+	expect(r.out).toContain("Replace .omp/extensions/kata.js");
 });
 
 test("a project's own /build-loop-next is left to override the shared one", () => {

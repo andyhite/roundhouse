@@ -19,12 +19,12 @@
 // that SHA unless build-loop merge just ran it there; a failing main admits only its repair issue
 // until a later SHA passes. Finished sessions are logged to .git/build-loop/log.jsonl with their
 // handoff and the omp session's id and cost.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, askModel, CONFIG, claimState, clashReason, finalize, fit, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA, WORKING } from "./core.js";
+import { acquireLock, askModel, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, makeChecks, makeCounters, makeFill, makeRecords, normalizeShow, parseArgs, pidAlive, readJson, releaseLock, retry, snapshot, usage, MAX_INFRA, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -157,16 +157,13 @@ async function admit() { // every fill, counted until its claim is launched or r
 
 // ── worktrees ───────────────────────────────────────────────────────────────────────────────
 // Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
-// worktree. They, and a worktrees folder inside the repo, stay out of git status via info/exclude.
+// worktree. They, the kata extension link and a worktrees folder inside the repo stay out of git
+// status via info/exclude.
 const glob = (p) => /[*?[]/.test(p);
 const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
 {
-	const exclude = join(common, "info", "exclude");
-	const have = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
 	const inRepo = relative(root, wtDir);
-	const want = [...config.shared, ...(inRepo.startsWith("..") ? [] : [inRepo])].map((p) => `/${p}`);
-	const lines = want.filter((line) => !have.split("\n").includes(line));
-	if (lines.length) { mkdirSync(join(common, "info"), { recursive: true }); appendFileSync(exclude, (have && !have.endsWith("\n") ? "\n" : "") + lines.join("\n") + "\n"); }
+	excludeFromGit(common, [...config.shared, KATA_EXT, ...(inRepo.startsWith("..") ? [] : [inRepo])]);
 	for (const p of config.shared) if (!glob(p)) mkdirSync(join(root, p), { recursive: true });
 }
 // Build caches (config caches) cloned (APFS, no extra disk) into a new worktree, only from a source
@@ -203,6 +200,8 @@ async function worktree(id) {
 		await seedCaches(wt);
 	}
 	for (const path of shared) if (!existsSync(join(wt, path))) symlinkSync(join(root, path), join(wt, path));
+	const ext = join(wt, KATA_EXT); // a project's own tracked copy wins
+	if (!existsSync(ext)) { rmSync(ext, { force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(join(tool, "omp/kata.js"), ext); }
 	return wt;
 }
 
