@@ -389,10 +389,10 @@ describe("worker model", () => {
 });
 
 // ── status --json: the running loop's board, saved for readers ─────────────────────────────
+const status = async (fx) => { const r = fx.spawn(["status", "--json"]); await r.p.exited; await r.pumped; return JSON.parse(r.out); };
+const until = async (fx, what, pred) => { const end = Date.now() + 20_000; let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
 describe("status --json", () => {
-	const status = async (fx) => { const r = fx.spawn(["status", "--json"]); await r.p.exited; await r.pumped; return JSON.parse(r.out); };
-	const until = async (fx, what, pred) => { const end = Date.now() + 20_000; let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
-	const board = ["slots", "pane", "draining", "idle", "waits", "checking", "waitingOnYou"];
+	const board = ["slots", "pane", "draining", "paused", "idle", "waits", "checking", "waitingOnYou"];
 
 	test("reports slots, pane, waits, a main check, issues waiting on you and draining while running; null once stopped", async () => {
 		const fx = fixture({ check: `while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done` });
@@ -407,7 +407,7 @@ describe("status --json", () => {
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const s = await until(fx, "the board", (s) => s.waits?.length && s.idle?.slots === 2 && s.checking && s.waitingOnYou?.length); // once g2's claim is given back
 		expect(s).toMatchObject({
-			running: true, slots: 3, pane: 42, draining: false, checking: sha,
+			running: true, slots: 3, pane: 42, draining: false, paused: false, checking: sha,
 			idle: { slots: 2, reason: null }, // g2 waits for g1, so two slots are free with something still to admit
 			waits: [{ id: "g2", with: "g1", why: "no changed files to compare and the model didn't answer" }],
 			waitingOnYou: [{ id: "h1", title: "Question", why: "pick a name" }],
@@ -435,14 +435,117 @@ describe("status --json", () => {
 	}, 30_000);
 });
 
-// ── --stop ──────────────────────────────────────────────────────────────────────────────────
-describe("--stop", () => {
-	test("says so when no loop runs", async () => {
+// ── control from another terminal: --stop [--now], --pause, --resume ────────────────────────
+describe("--stop, --pause and --resume", () => {
+	const ctl = async (fx, ...args) => { const r = fx.spawn(args); const code = await within(r.p.exited, 15_000, args.join(" ")); await r.pumped; return { code, out: r.out.trim(), err: r.err.trim() }; };
+	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l));
+	const pauseFile = (fx) => join(fx.repo, ".git/build-loop/paused");
+
+	test("say so when no loop runs; --now goes only with --stop", async () => {
 		const fx = fixture();
-		const r = await fx.stop();
-		expect(r.code).toBe(1);
-		expect(r.err).toContain("No build loop is running");
+		for (const args of [["--stop"], ["--stop", "--now"], ["--pause"], ["--resume"]]) {
+			const r = await ctl(fx, ...args);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain("No build loop is running");
+		}
+		expect((await ctl(fx, "--now")).code).toBe(2);
 	}, 30_000);
+
+	test("a paused loop finalizes its running generator but launches neither its evaluator nor another ready issue until --resume", async () => {
+		const fx = fixture();
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const pid = fx.loopPid();
+		const r = await ctl(fx, "--pause");
+		expect(r.code).toBe(0);
+		expect(r.out).toContain(`Paused build loop ${pid}`);
+		await waitFor(fx, "the pause notice", () => loop.out.includes("⏸ Paused"));
+		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; }); // ready, with a slot free
+		fx.release(); // g1 ends: it marks itself needs-review, which an unpaused loop hands to an evaluator
+		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
+		await Bun.sleep(3000);
+		expect(runs(fx)).toHaveLength(1);
+		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(await status(fx)).toMatchObject({ running: true, paused: true, idle: { slots: 2, reason: "paused" } });
+
+		expect(await ctl(fx, "--resume")).toMatchObject({ code: 0, out: `Resumed build loop ${pid}.` });
+		const launched = () => runs(fx).slice(1).map((l) => /build-loop-next (\w+ \w+)/.exec(l)[1]);
+		await waitFor(fx, "both to launch", () => launched().includes("evaluator g1") && launched().includes("generator g2")); // the fake evaluator may run again: it leaves g1 in review
+		expect(loop.out).toContain("▶ Resumed");
+		expect((await status(fx)).paused).toBe(false);
+		loop.send("q\n");
+		fx.release("g2");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a pause survives a self-restart and a loop started after the paused one stops starts unpaused", async () => {
+		const fx = fixture({}, { ownTool: true });
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing ready yet
+		const loop = startLoop(fx);
+		await until(fx, "the loop to run", (s) => s.running && s.paused === false);
+		expect((await ctl(fx, "--pause")).code).toBe(0);
+		await until(fx, "paused", (s) => s.paused);
+		setKata(fx, (s) => { s.issues.g1.labels = []; }); // ready: a loop that isn't paused launches it
+		const pid = fx.loopPid();
+		const f = join(fx.tool, "src/loop.js");
+		writeFileSync(f, `${readFileSync(f, "utf8")}\n`);
+		await waitFor(fx, "the loop to restart", () => loop.out.includes("↻ restarting") && fx.loopPid() && fx.loopPid() !== pid);
+		await waitFor(fx, "the restarted loop to say it's paused", () => loop.out.split("⏸ Paused").length === 3);
+		const s = await until(fx, "the restarted loop's board", (s) => s.running && s.pid !== pid && s.paused !== null);
+		expect(s).toMatchObject({ paused: true });
+		await Bun.sleep(3000);
+		expect(runs(fx)).toHaveLength(0);
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the paused loop to exit")).toBe(0);
+		expect(existsSync(pauseFile(fx))).toBe(true); // what a later loop must not obey
+
+		const next = startLoop(fx);
+		await waitFor(fx, "the next loop to launch g1", () => existsSync(fx.f("omp-g1.started")));
+		expect((await status(fx)).paused).toBe(false);
+		expect(existsSync(pauseFile(fx))).toBe(false);
+		next.send("q\n");
+		fx.release();
+		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
+	}, 90_000);
+
+	test("--stop --now exits at once, leaving the running session for the next loop", async () => {
+		const fx = fixture();
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const pid = fx.loopPid();
+		const r = await ctl(fx, "--stop", "--now");
+		expect(r.code).toBe(0);
+		expect(r.out).toContain(`Asked build loop ${pid} to exit now`);
+		expect(await exited(fx, loop, "the loop to exit now", 10_000)).toBe(0);
+		expect(loop.out).toContain("Detaching: 1 session left running");
+		expect(pidAlive(Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
+		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
+		expect(existsSync(fx.lockDir)).toBe(false);
+
+		const next = startLoop(fx);
+		await waitFor(fx, "the next loop to pick the session up", () => next.out.includes("picked up from the last run"));
+		next.send("q\n");
+		fx.release();
+		expect(await exited(fx, next, "the next loop to finalize and exit")).toBe(0);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
+		expect(runs(fx)).toHaveLength(1);
+	}, 60_000);
+
+	test("--stop --now during a claim waits for the claim to be recorded, then exits", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("hold-claim"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+		expect((await ctl(fx, "--stop", "--now")).code).toBe(0);
+		await waitFor(fx, "the deferred exit notice", () => loop.out.includes("Asked to exit now"));
+		await Bun.sleep(1500);
+		expect(loop.p.exitCode).toBeNull(); // the claim is still in flight
+		rmSync(fx.f("hold-claim")); // the claim lands
+		expect(await exited(fx, loop, "the loop to exit after the claim")).toBe(0);
+		expect(loop.out).not.toContain("is blocked");
+		expect(fx.issue()).toMatchObject({ owner: "generator" });
+		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
+	}, 60_000);
 });
 
 // ── restart ─────────────────────────────────────────────────────────────────────────────────

@@ -12,6 +12,10 @@ describe("args", () => {
 		expect(parseArgs([])).toMatchObject({ slots: 8, stop: false, help: false });
 		expect(parseArgs(["--slots", "3"]).slots).toBe(3);
 		expect(parseArgs(["--stop"]).stop).toBe(true);
+		expect(parseArgs(["--stop", "--now"])).toMatchObject({ stop: true, now: true });
+		expect(parseArgs(["--pause"]).pause).toBe(true);
+		expect(parseArgs(["--resume"]).resume).toBe(true);
+		for (const bad of [["--now"], ["--pause", "--resume"], ["--stop", "--pause"]]) expect(parseArgs(bad).error).toBeTruthy();
 		expect(parseArgs(["--dry-run", "--slots", "2"])).toMatchObject({ dryRun: true, slots: 2 });
 		expect(parseArgs(["--help"]).help).toBe(true);
 		for (const bad of [["--slots", "0"], ["--slots", "x"], ["--slots"], ["--nope"]]) expect(parseArgs(bad).error).toBeTruthy();

@@ -15,7 +15,9 @@
 // sessions or hand-offs, a running main check is stopped (it runs again next loop), running sessions
 // finish and are finalized, then it exits. q or Ctrl-C again detaches: it exits now and leaves the
 // sessions running for the next loop. SIGTERM and SIGHUP drain too (then one q detaches);
-// `build-loop --stop` asks the running loop to drain. When its own files change it restarts onto
+// `build-loop --stop` asks the running loop to drain, `--stop --now` to detach (SIGUSR1). `--pause`
+// stops admission (no sessions, hand-offs or repair launch; running ones finish and are finalized)
+// until `--resume`. When its own files change it restarts onto
 // them at a safe moment (see self-restart below); bin/build-loop runs it and starts it again.
 // Each start first probes every distinct omp model selector it will use and exits 1, claiming
 // nothing, if one fails.
@@ -131,14 +133,25 @@ const statusDir = join(common, "build-loop");
 const lockDir = join(statusDir, "loop.lock");
 mkdirSync(statusDir, { recursive: true });
 
-if (args.stop) {
+// Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
+// bin/build-loop keeps across self-restarts) to pauseFile: a loop is paused only while it names its
+// own run, so a self-restart stays paused and a later loop starts unpaused. The loop rereads it.
+const pauseFile = join(statusDir, "paused");
+if (args.stop || args.pause || args.resume) {
 	const owner = readJson(join(lockDir, "owner.json"), null);
-	if (owner?.protocol === 2 && pidAlive(owner.pid)) {
-		process.kill(owner.pid, "SIGTERM");
-		console.log(`Asked build loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
-		process.exit(0);
+	if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No build loop is running.");
+	if (args.stop) {
+		process.kill(owner.pid, args.now ? "SIGUSR1" : "SIGTERM");
+		console.log(args.now ? `Asked build loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked build loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
+	} else if (args.resume) {
+		rmSync(pauseFile, { force: true });
+		console.log(`Resumed build loop ${owner.pid}.`);
+	} else if (owner.run == null) fail(`Build loop ${owner.pid} predates --pause; it understands it once it restarts onto new code.`);
+	else {
+		atomicWrite(pauseFile, JSON.stringify({ run: owner.run }));
+		console.log(`Paused build loop ${owner.pid}: no new sessions or hand-offs; running ones finish and are finalized. build-loop --resume resumes it.`);
 	}
-	fail("No build loop is running.");
+	process.exit(0);
 }
 
 const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
@@ -152,14 +165,19 @@ if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
 // apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
 let woken = () => {};
 process.on("SIGUSR2", () => woken());
+// build-loop --stop --now; acted on once startup is done (detachIfAsked).
+let detachAsked = false, detachSoon = () => {};
+process.on("SIGUSR1", () => { detachAsked = true; detachSoon(); });
 let lockToken = null;
 {
 	const pane = process.env.TERN_PANE;
-	const got = acquireLock(lockDir, { info: { slots, pane: /^\d+$/.test(pane) ? Number(pane) : pane } }); // build-loop status --json reads them
+	const got = acquireLock(lockDir, { info: { slots, pane: /^\d+$/.test(pane) ? Number(pane) : pane, run: runStart } }); // build-loop status --json reads slots and pane; --pause names run
 	if (!got.ok) fail(`Another build loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 	lockToken = got.token;
 }
 process.on("exit", () => releaseLock(lockDir, lockToken));
+const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
+if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 {
 	const failed = await probeModels(models);
 	if (failed.length) fail(failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`).join("\n")
@@ -180,7 +198,7 @@ const running = new Map(); // runId -> record: launching, running or finalizing:
 const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
 const finalizing = new Set();
 const finished = [];
-let draining = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, cancelReply = null, holderNow = "", screenLocked = false, restartPending = false, replies = 0;
+let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, cancelReply = null, holderNow = "", screenLocked = false, restartPending = false, replies = 0;
 let initializing = true, admitting = 0; // no exit until startup is done and no claim is in flight
 // Drain handlers go in before anything awaits, so a signal never meets the default action.
 for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signal));
@@ -190,7 +208,7 @@ async function admit() { // every fill, counted until its claim is launched or r
 	if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
 	admitting++;
 	clashes.clear(); // this fill says again what still waits
-	try { await fill(); } finally { admitting--; finishIfDone(); }
+	try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
 }
 
 // ── worktrees ───────────────────────────────────────────────────────────────────────────────
@@ -517,6 +535,7 @@ async function launch(rec) {
 		return clean(e.message);
 	}
 	if (draining) return clean("the loop is draining");
+	if (checkPause()) return clean("the loop is paused");
 	// From here a failure is ambiguous: the command may have been typed. Never retried.
 	rec.launch.typing = true;
 	rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
@@ -672,7 +691,7 @@ const fill = makeFill({
 	slots: () => slots,
 	occupied,
 	busy: ids,
-	draining: () => draining,
+	draining: () => draining || checkPause(), // paused admits nothing either
 	gate: () => checks.gate(),
 	nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
 	reserve,
@@ -796,7 +815,7 @@ async function unlabel(id) {
 function status() {
 	const lines = [...running.values()].map((t) => `  ${roleTag(t.role)} ${bold(t.id)}  ${dim(`${t.state} ${mins(Date.now() - t.start)}`)}  ${t.title}`);
 	const stuck = [...pending.values()].flatMap((t) => [`  ${yellow(t.state)} ${bold(t.id)}  ${dim(t.reason ?? t.lockPending ?? "")}`, ...(t.state === "blocked" ? clearSteps(t) : [])]);
-	say(bold(`${running.size} of ${slots} slots busy${draining ? ", draining" : ""}`), ...lines, ...stuck,
+	say(bold(`${running.size} of ${slots} slots busy${draining ? ", draining" : ""}${paused ? ", paused" : ""}`), ...lines, ...stuck,
 		dim(`  ${config.lock ? `lock: ${holderNow || "free"} · ` : ""}main: ${checking ? "checking" : checks.label()} · infra failures: ${counters.state.infra} · this run: ${finished.length} sessions · waiting on you: ${waiting.length}`));
 }
 // What's happening now, pinned under the feed in a terminal: one row per running session, then what
@@ -809,9 +828,9 @@ function board() {
 	const free = slots - running.size;
 	const rows = [
 		dim("─".repeat(width)),
-		[bold(name), `${running.size}/${slots} busy`, draining && yellow("draining"), `main ${main}`, config.lock && `lock ${holderNow || "free"}`, `${finished.length} done`, counters.state.infra && red(`${counters.state.infra} infra failures`)].filter(Boolean).join(dim("  ·  ")),
+		[bold(name), `${running.size}/${slots} busy`, draining && yellow("draining"), paused && yellow("paused"), `main ${main}`, config.lock && `lock ${holderNow || "free"}`, `${finished.length} done`, counters.state.infra && red(`${counters.state.infra} infra failures`)].filter(Boolean).join(dim("  ·  ")),
 		...[...running.values()].map((t) => ` ${icon[t.state] ?? dim("…")} ${roleTag(t.role)} ${bold(t.id)}  ${dim(mins(now - t.start).padStart(5))}  ${t.alerted ? yellow(t.alerted === "approval" ? "⚠ wants approval  " : "⚠ looks stuck  ") : ""}${t.title}`),
-		...(free && !draining ? [` ${dim(`· ${free} idle${idle ? ": nothing is ready" : ""}`)}`] : []),
+		...(free && !draining ? [` ${dim(`· ${free} idle${paused ? ": paused" : idle ? ": nothing is ready" : ""}`)}`] : []),
 		...[...clashes].map(([id, c]) => ` ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`),
 		...[...pending.values()].map((t) => ` ${yellow("⚠")} ${bold(t.id)}  ${yellow(t.state)}  ${dim(t.reason ?? t.lockPending ?? "")}`),
 		`${waiting.length ? `${yellow(`⚑ ${waiting.length} waiting on you`)}  ` : ""}${dim("Enter: list · <n>: reply · s: details · q: drain, again detaches")}`,
@@ -825,7 +844,8 @@ function saveBoard() {
 	const free = slots - running.size;
 	const text = JSON.stringify({
 		draining,
-		idle: free && !draining ? { slots: free, reason: idle ? "nothing is ready" : null } : null,
+		paused,
+		idle: free && !draining ? { slots: free, reason: paused ? "paused" : idle ? "nothing is ready" : null } : null,
 		waits: [...clashes].map(([id, c]) => ({ id, with: c.with, why: c.why })),
 		alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
 		checking: checkingSha,
@@ -869,7 +889,7 @@ async function tick() {
 		for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 		if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
 		await admit();
-		if (!running.size && !idle && !draining) {
+		if (!running.size && !idle && !draining && !paused) {
 			idle = true;
 			trace(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}: press Enter.` : ""}`);
 			notify("Nothing is ready: waiting on you.");
@@ -943,10 +963,30 @@ function interrupt() {
 			interrupts = 1;
 			return say(yellow("A claim is being recorded; press q or Ctrl-C again in a moment to detach."));
 		}
-		say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
-		process.exit(0);
+		detach();
 	}
 	drain("");
+}
+function detach() {
+	say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
+	process.exit(0);
+}
+// build-loop --stop --now: a second q from another terminal. A claim in flight (or startup recovery)
+// is let finish instead of refusing: nobody is at the keyboard to press again.
+function detachIfAsked() {
+	if (!detachAsked) return;
+	if (!initializing && !admitting) return detach();
+	if (detachAsked !== "told") say(yellow(`${clock()}  Asked to exit now: once the claim or startup recovery in flight is recorded.`));
+	detachAsked = "told";
+}
+// --pause / --resume take effect here: on every admission check and once a second.
+function checkPause() {
+	const now = pausedNow();
+	if (now === paused) return paused;
+	paused = now;
+	say(paused ? yellow(`${clock()}  ⏸ Paused: no new sessions or hand-offs; running sessions finish and are finalized. build-loop --resume resumes.`) : green(`${clock()}  ▶ Resumed`));
+	if (!paused && !initializing) void tick();
+	return paused;
 }
 
 // ── self-restart ────────────────────────────────────────────────────────────────────────────
@@ -1023,9 +1063,13 @@ await run(["git", "worktree", "prune"]);
 if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
 
 setInterval(tick, 60_000);
+setInterval(checkPause, 1000);
 setInterval(restartIfChanged, 5_000); // hashing a few dozen small files is cheap; a restart lands well within a tick
 setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
 woken = () => { applyClears(statusDir, counters); tick(); };
+checkPause(); // a self-restarted loop says it is still paused
 initializing = false;
+detachSoon = detachIfAsked;
+detachIfAsked();
 finishIfDone();
 tick();

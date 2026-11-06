@@ -12,7 +12,9 @@ export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
 export const usage = `usage: build-loop [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop in a Tern pane at the project's main checkout
-       build-loop --stop        ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end
+       build-loop --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once (as a second q does) and leaves running sessions for the next loop
+       build-loop --pause       the running loop starts no new sessions or hand-offs; running ones finish and are finalized
+       build-loop --resume      a paused loop admits work again
        build-loop --dry-run [--slots N]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped
        build-loop init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
@@ -23,10 +25,10 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
        build-loop --help`;
 export function parseArgs(argv) {
-	const out = { slots: 8, stop: false, help: false, dryRun: false };
+	const out = { slots: 8, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false };
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
-		else if (argv[i] === "--stop") out.stop = true;
+		else if (["--stop", "--now", "--pause", "--resume"].includes(argv[i])) out[argv[i].slice(2)] = true;
 		else if (argv[i] === "--dry-run") out.dryRun = true;
 		else if (argv[i] === "--slots") {
 			const v = argv[++i];
@@ -38,6 +40,7 @@ export function parseArgs(argv) {
 			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
 		} else return { error: usage };
 	}
+	if ((out.now && !out.stop) || out.stop + out.pause + out.resume > 1) return { error: usage };
 	return out;
 }
 
