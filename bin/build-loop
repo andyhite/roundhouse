@@ -12,7 +12,7 @@ if (script) {
 	const p = Bun.spawn([join(tool, script), ...process.argv.slice(3)], { stdio: ["inherit", "inherit", "inherit"] });
 	process.exit(await p.exited);
 }
-if (cmd === "init" || cmd === "status" || cmd === "history") await import(join(tool, cmd === "init" ? "src/init.js" : "src/status.js"));
+if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower") await import(join(tool, { init: "src/init.js", tower: "src/tower.js" }[cmd] ?? "src/status.js"));
 else if (cmd === "waiting" || cmd === "reply") await import(join(tool, "src/reply.js"));
 else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-run.js")); // read-only: no Tern, lock or restart wrapper
 else {

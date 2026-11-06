@@ -2,11 +2,12 @@
 
 Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install.
 
-- `bin/build-loop`: entry; dispatches to `src/` (loop, init, status/history) and `libexec/` (next, merge).
+- `bin/build-loop`: entry; dispatches to `src/` (loop, init, status/history, tower) and `libexec/` (next, merge).
 - `src/loop.js`: the loop (needs a Tern pane). `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/build-loop-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
 - `tern/`: the Tern plugin (`build-loop.loops` block, Build loops palette command). Keep its Luau thin;
-  logic with branches belongs in `src/`, where `bun test` covers it.
+  logic with branches belongs in `src/`, where `bun test` covers it: the block draws what
+  `build-loop tower` (`src/tower.js`, `towerView` in `src/core.js`) returns.
 
 ## Check
 
@@ -28,9 +29,11 @@ same way by `test/next-issue.test.js` and `test/merge.test.js`.
 ### The Tern plugin
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
-plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, under a second)
-exercises `tern/` in a Tern of its own; `TERN_SHOTS=.evidence/<id> bun test test/tern-plugin.test.js`
-keeps its shot. By hand, from the checkout, in a shell with no `TERN_*` variables of the user's:
+plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, about 15 s)
+exercises `tern/` in a Tern of its own, with fake loop state in temp repos and zsh panes cd'd into them
+(zsh, with HOME in the temp dir, is what reports a pane's working directory to Tern without the user's
+rc files); `TERN_SHOTS=.evidence/<id> bun test test/tern-plugin.test.js` keeps its shots and the
+measured update times. By hand, from the checkout, in a shell with no `TERN_*` variables of the user's:
 
 ```sh
 T=$(mktemp -d); W=$T/ws/crates/tern; mkdir -p $W $T/ws/crates/plugins/fixtures

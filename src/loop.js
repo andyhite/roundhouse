@@ -34,7 +34,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, questionOf, readJson, releaseLock, replied, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, parseArgs, pidAlive, probeModels, questionOf, readJson, releaseLock, replied, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -55,7 +55,6 @@ const tty = process.stdout.isTTY;
 const ansi = (n) => (s) => (tty ? `\x1b[${n}m${s}\x1b[0m` : String(s));
 const [dim, bold, red, green, yellow, blue, magenta, cyan] = [2, 1, 31, 32, 33, 34, 35, 36].map(ansi);
 const clock = () => new Date().toTimeString().slice(0, 5);
-const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
 const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
 // In a terminal the board (what's happening now) stays pinned under the feed (what happened):
 // say() lifts the board off, prints its lines into the feed and pins the board again. Piped output

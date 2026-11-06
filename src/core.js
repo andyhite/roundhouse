@@ -20,6 +20,7 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
        build-loop history [--limit N] [--json]   read-only: finished sessions from the log
+       build-loop tower [DIR...]   read-only: what the Tern block Build loops shows for the repos DIRs sit in (JSON)
        build-loop waiting       JSON: the issues waiting on you, each with its question
        build-loop reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
@@ -537,6 +538,49 @@ export function fit(s, width) {
 		w += cw;
 	}
 	return `${out}…\x1b[0m`;
+}
+export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
+
+// ── control tower ───────────────────────────────────────────────────────────────────────────
+// What the Tern block build-loop.loops shows, from each repo's `status --json` (src/tower.js):
+// repos = [{ dir, name, status | null, error | null }]. Returns { title, sections }: a section per repo
+// with its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells}) under the
+// columns state, role, issue, title, time, cost. Sessions that need you lead, then the other
+// sessions, idle slots, waits and blocked runs. The title sums the running loops' slots and alerts.
+export function towerView(repos, now = Date.now()) {
+	let busy = 0, slots = 0, alerts = 0;
+	const sections = repos.map(({ dir, name, status: s, error }) => {
+		const errors = [error, ...(s?.unreadable ?? []).map((f) => `Unreadable state: ${f}`)].filter(Boolean);
+		if (!s) return { dir, name, meta: [], rows: [], error: errors.join("\n") };
+		const active = [...s.active].sort((a, b) => !a.alert - !b.alert || a.start - b.start);
+		const alerted = active.filter((r) => r.alert).length;
+		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += alerted; }
+		const repair = s.main.repair?.issue;
+		const main = s.checking ? { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }
+			: repair || s.main.status === "fail" ? { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }
+			: s.main.status === "ok" ? { t: "main ✓ ok", s: "success" } : { t: "main not verified", s: "muted" };
+		const meta = [
+			s.running ? `${active.length}/${s.slots ?? "?"} busy` : { t: s.running === null ? "loop unknown" : "loop stopped", s: "muted" },
+			...(s.draining ? [{ t: "draining", s: "warning" }] : []),
+			...(alerted ? [{ t: `${alerted} need${alerted === 1 ? "s" : ""} you`, s: "warning" }] : []),
+			main,
+		].flatMap((span, i) => (i ? [{ t: "  ·  ", s: "muted" }, span] : [span]));
+		const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
+		const rows = [
+			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
+				r.alert ? { dot: "warning", text: r.alert === "approval" ? "wants approval" : "looks stuck" } : { dot: r.state === "running" ? "success" : "info", text: r.state },
+				role(r.role), r.id, r.title ?? r.id, mins(now - r.start), typeof r.omp?.cost === "number" ? `$${r.omp.cost.toFixed(2)}` : "",
+			] })),
+			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", s.idle.reason ?? "free", "", ""] })),
+			...(s.waits ?? []).map((w) => ({ id: `wait ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", w.id, `waits for ${w.with}: ${w.why}`, "", ""] })),
+			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
+				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
+			] })),
+		];
+		return { dir, name, meta, rows, error: errors.join("\n") };
+	});
+	const title = ["Build loops", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [`${alerts} need${alerts === 1 ? "s" : ""} you`] : [])].join(" · ");
+	return { title, sections };
 }
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────

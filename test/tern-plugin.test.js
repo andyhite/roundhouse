@@ -7,9 +7,12 @@
 //   daemon and loads no linked plugin. It loads the same tern/ dir through the `plugins fixtures`
 //   dev command instead, from a fixture root whose crates/plugins/fixtures/build-loop links to it.
 //
-// TERN_SHOTS=<dir> keeps the shot there (else it goes with the temp dir).
+// Its shells are zsh with HOME in the temp dir: Tern's zsh integration reports each pane's working
+// directory (the block finds repos by them), and the user's own rc files stay out.
+//
+// TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -24,7 +27,8 @@ const env = {
 	TERN_BLOB_DIR: join(tmp, "blobs"),
 	STENCIL_LOG_DIR: join(tmp, "logs"),
 	STENCIL_FIXTURE_ROOT: ws,
-	SHELL: "/bin/sh",
+	HOME: join(tmp, "home"),
+	SHELL: "/bin/zsh",
 };
 const control = join(tmp, "ctl.sock");
 let daemon, serve;
@@ -43,18 +47,23 @@ const until = async (what, ok, ms = 30_000) => {
 	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (ok()) return;
 	throw new Error(`timed out waiting for ${what}`);
 };
-// Every text node the window shows.
-const texts = () => {
+// Every text node the window shows; inBlock: only those in the shown plugin blocks' main regions.
+const texts = (inBlock = false) => {
 	const out = [];
-	const walk = (n) => {
-		if (Array.isArray(n)) n.forEach(walk);
-		else if (n && typeof n === "object") { if (n.text) out.push(n.text); walk(n.children); }
+	const walk = (n, keep) => {
+		if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+		else if (n && typeof n === "object") {
+			keep ||= /\bsf-main\b/.test(n.class ?? "");
+			if (n.text && keep) out.push(n.text);
+			walk(n.children, keep);
+		}
 	};
-	walk(ctl("tree").tree);
+	walk(ctl("tree").tree, !inBlock);
 	return out;
 };
 
 beforeAll(async () => {
+	mkdirSync(env.HOME);
 	mkdirSync(join(tmp, "ws/crates/plugins/fixtures"), { recursive: true });
 	mkdirSync(ws, { recursive: true });
 	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/build-loop"));
@@ -96,3 +105,84 @@ test("the Build loops command opens the block, which says no loop is running and
 	expect(shown.some((t) => t.startsWith("Start one with") && t.includes("in a Tern pane in the project's main checkout."))).toBe(true);
 	expect(ctl("shot", "loops").png).toBe(join(shots, "serve/loops.png"));
 }, 60_000);
+
+// Fake loop state in temp repos, each with a pane in it: alpha runs 2 of 3 slots (one wanting approval),
+// a blocked run, a session waiting on another and a failing main with its repair issue; beta runs none
+// of 2, its free slots idle because nothing is ready; gamma has a torn run record and delta a runs/ that
+// isn't a directory. The open block then follows changes to that state.
+test("the block shows a section per loop with its slots, sessions, waits and errors, and follows changes", async () => {
+	const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+	const now = Date.now();
+	const repo = (name) => {
+		const dir = join(tmp, "repos", name);
+		mkdirSync(dir, { recursive: true });
+		for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
+		const state = (f) => join(dir, ".git/build-loop", f);
+		const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
+		return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
+	};
+	const [alpha, beta, gamma, delta] = ["alpha", "beta", "gamma", "delta"].map(repo);
+	const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
+	const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
+	const run = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: now - 12 * 60_000, ...rec });
+	owner(alpha, 3);
+	board(alpha, { idle: { slots: 1, reason: null }, waits: [{ id: "a4", with: "a1", why: "both touch the parser" }], alerts: { r2: "approval" } });
+	run(alpha, { runId: "r1", id: "a1", title: "Parse the config", ompFile: alpha.state("runs/r1.omp.json") });
+	alpha.put("runs/r1.omp.json", { id: "s1", file: join(alpha.dir, "s1.jsonl") });
+	writeFileSync(join(alpha.dir, "s1.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 2.25 } } } }) + "\n");
+	run(alpha, { runId: "r2", id: "a2", role: "evaluator", title: "Check the parser", start: now - 3 * 60_000 });
+	run(alpha, { runId: "r3", id: "a3", title: "Old claim", state: "blocked", reason: "claim intent left by a crashed loop" });
+	alpha.put("checks.json", { results: { [alpha.sha]: { status: "fail", at: now } }, repair: { sha: alpha.sha, issue: "fix1" } });
+	owner(beta, 2);
+	board(beta, { idle: { slots: 2, reason: "nothing is ready" } });
+	beta.put("checks.json", { results: { [beta.sha]: { status: "ok", at: now } } });
+	gamma.put("runs/torn.json", "{");
+	delta.put("runs", "not a directory");
+
+	// a tab per repo, its shell cd'd there
+	for (const r of [alpha, beta, gamma, delta]) {
+		ctl("plugins", "run", "new_tab");
+		await until("a new tab's shell", () => ctl("state").focused.prompt);
+		ctl("type", JSON.stringify(`cd ${r.dir}`));
+		ctl("key", "Enter");
+		await until(`a pane in ${r.dir}`, () => ctl("state").focused.cwd === r.dir);
+	}
+	ctl("resize", "1800", "900"); // the block opens beside, at half the width: room for every column
+	ctl("plugins", "run", "plugin.build-loop.loops");
+	const block = () => texts(true), shown = () => block().join("\n");
+	await until("the four sections", () => ["alpha", "beta", "gamma", "delta"].every((n) => block().includes(n)), 10_000);
+	expect(ctl("state").focused.label).toBe("Build loops · 2/5 busy · 1 needs you");
+	const s = shown();
+	for (const t of [
+		"2/3 busy", "main failing · repair fix1", "0/2 busy", "main ✓ ok",
+		"wants approval", "evaluator", "a2", "Check the parser", "3m",
+		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
+		"free", "nothing is ready", "waiting", "a4", "waits for a1: both touch the parser",
+		"blocked", "a3", "claim intent left by a crashed loop",
+		`Unreadable state: ${gamma.state("runs/torn.json")}`,
+	]) expect(s).toContain(t);
+	expect(s).toMatch(/ENOTDIR/); // delta's status --json error
+	// sessions that need you come first
+	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
+	ctl("shot", "sections");
+
+	// each change shows within 5 s, in the block already open
+	const within5s = async (what, change, ok) => {
+		change();
+		const start = Date.now();
+		await until(what, ok, 5_000);
+		return Date.now() - start;
+	};
+	const took = {};
+	took.sessionStarts = await within5s("beta's new session", () => run(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => shown().includes("Fresh session") && shown().includes("1/2 busy"));
+	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => !shown().includes("Fresh session") && shown().includes("0/2 busy"));
+	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !shown().includes("main failing") && block().filter((t) => t === "main ✓ ok").length === 2);
+	took.loopStops = await within5s("beta's section to go", () => unlinkSync(beta.state("loop.lock/owner.json")), () => !block().includes("beta"));
+	took.loopStarts = await within5s("beta's section back", () => owner(beta, 2), () => block().includes("beta") && shown().includes("0/2 busy"));
+	took.draining = await within5s("alpha draining", () => board(alpha, { draining: true, alerts: { r2: "approval" } }), () => block().includes("draining"));
+	// the broken repos kept their errors while the others updated
+	expect(shown()).toContain(`Unreadable state: ${gamma.state("runs/torn.json")}`);
+	expect(shown()).toMatch(/ENOTDIR/);
+	ctl("shot", "changed");
+	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
+}, 120_000);
