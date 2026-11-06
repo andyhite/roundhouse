@@ -5,9 +5,10 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 - `bin/build-loop`: entry; dispatches to `src/` (loop, init, status/history, tower) and `libexec/` (next, merge).
 - `src/loop.js`: the loop (needs a Tern pane). `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/build-loop-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
-- `tern/`: the Tern plugin (`build-loop.loops` block, Build loops palette command). Keep its Luau thin;
-  logic with branches belongs in `src/`, where `bun test` covers it: the block draws what
-  `build-loop tower` (`src/tower.js`, `towerView` in `src/core.js`) returns.
+- `tern/`: the Tern plugin (`build-loop.loops` block, Build loops palette command, status-line segment,
+  toast when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
+  `src/`, where `bun test` covers it: the plugin draws what `build-loop tower` (`src/tower.js`,
+  `towerView` in `src/core.js`) returns.
 
 ## Check
 
@@ -57,6 +58,11 @@ $C quit; kill %1
 `tern serve` always runs an ephemeral in-process session that attaches to no daemon and loads no linked
 plugin, so it gets `tern/` through `plugins fixtures` (`$STENCIL_FIXTURE_ROOT/../plugins/fixtures`).
 `$C tree` and `$C state` read what it shows. `tern plugin list` in the user's Tern stays as it was.
+In `serve`, the window half's timers run only while something draws, so a status line that should follow
+a change made while the pane sits idle is checked after a command in that pane (the test retypes its `cd`).
+`$C plugins run status_bar` shows the status line; its plugin segments are the `.sl-plugins` elements.
+A real agent session is `omp` typed into a tab's shell, as the loop's `tern run` does: Tern lists it as an
+agent under that tab's pane, so the block's rows, the toast and the needs-you count can be watched live.
 
 ## Conventions
 

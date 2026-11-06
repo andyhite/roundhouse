@@ -77,6 +77,49 @@ test("a repo whose state can't be read names the file or the error; the others s
 	expect(t.error).toBe(`Unreadable state: ${join(torn.dir, ".git/build-loop/runs/bad.json")}`);
 });
 
+test("agents' live states show on their sessions' rows; one waiting for input needs you; the status line covers a running loop's repo and its worktrees", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r4: "approval" } });
+	const run = (id, tab, start) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now - start * 60_000, tab });
+	run("r1", "11", 4); run("r2", "12", 3); run("r3", "13", 2); run("r4", "14", 1);
+	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
+	b.put("runs/r9.json", { runId: "r9", id: "b1", role: "evaluator", title: "Left over", state: "running", start: now, tab: "21" });
+	// a worktree outside the repo's folder, and no pane in it: the status line still covers it
+	expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "w1", join(r, "alpha-w1")], { cwd: a.dir, env }).exitCode).toBe(0);
+	const view = (agents) => {
+		const p = Bun.spawnSync([process.execPath, tool, "tower", "--agents", JSON.stringify(agents), a.dir, b.dir], { env });
+		expect(p.exitCode).toBe(0);
+		return JSON.parse(p.stdout.toString());
+	};
+	// r4's approval alert outranks its agent's state and counts once; r1 has no agent listed
+	let v = view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" });
+	expect(v.title).toBe("Build loops · 4/4 busy · 2 need you");
+	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -1).join(" "))).toEqual([
+		"needs you generator ar3 Tr3", "wants approval generator ar4 Tr4", "running generator ar1 Tr1", "working generator ar2 Tr2",
+	]);
+	expect(meta(v.sections[0])).toBe("4/4 busy  ·  2 need you  ·  main ✓ ok");
+	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over 0m"]);
+	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3" });
+	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over" });
+	const segments = [
+		{ text: "alpha 4/4 busy", icon: "repeat", command: "plugin.build-loop.loops" },
+		{ text: "main ✓ ok", tone: "success" },
+		{ text: "2 need you", tone: "warning" },
+	];
+	expect(v.status).toEqual([{ dirs: expect.any(Array), segments }]); // beta runs no loop: nothing
+	// the repo, its worktree, and on macOS the /var spelling an agent's pane reports for /private/var
+	const unresolved = (p) => (p.startsWith("/private/") ? [p.slice(8)] : []);
+	expect(v.status[0].dirs.toSorted()).toEqual([a.dir, join(r, "alpha-w1"), ...unresolved(a.dir), ...unresolved(join(r, "alpha-w1"))].toSorted());
+	// the agent working again stops counting; exited or unknown falls back to the record's state
+	v = view({ 13: "working", 14: "exited" });
+	expect(v.title).toBe("Build loops · 4/4 busy · 1 needs you");
+	expect(v.status[0].segments[2]).toEqual({ text: "1 needs you", tone: "warning" });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
+	expect(view({ 13: "garbage" }).status[0].segments[2]).toEqual({ text: "none need you", tone: "muted" });
+});
+
 test("each section lists the issues waiting on you with their question; the title counts them", () => {
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha"), b = repo(r, "beta"), broken = repo(r, "broken");

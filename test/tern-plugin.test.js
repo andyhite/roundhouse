@@ -34,7 +34,7 @@ const env = {
 	SHELL: "/bin/zsh",
 };
 const control = join(tmp, "ctl.sock");
-let daemon, serve;
+let daemon, serve, fx; // fx: the loop repos the block test made, for the status-line test after it
 
 const run = (argv) => {
 	const p = Bun.spawnSync(argv, { env, cwd: ws });
@@ -158,6 +158,7 @@ const shellIn = async (dir, open = ["plugins", "run", "new_tab"]) => {
 test("the block shows a section per loop with its slots, sessions, waits and errors, and follows changes", async () => {
 	const now = Date.now();
 	const [alpha, beta, gamma, delta] = ["alpha", "beta", "gamma", "delta"].map(repo);
+	fx = { alpha, beta, gamma };
 	owner(alpha, 3);
 	board(alpha, { idle: { slots: 1, reason: null }, waits: [{ id: "a4", with: "a1", why: "both touch the parser" }], alerts: { r2: "approval" } });
 	running(alpha, { runId: "r1", id: "a1", title: "Parse the config", ompFile: alpha.state("runs/r1.omp.json") });
@@ -406,6 +407,59 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		fakeLoop.kill();
 	}
 }, 120_000);
+
+// The status line, for the focused pane: alpha's loop wherever its repo or a worktree of it is (one inside
+// its folder and one beside it), beta's in beta; nothing in gamma (no loop) or a folder outside any repo.
+// It follows the loop's state, with no block needed.
+//
+// The formatter answers from what the host last set; the window's 2 s timer redraws it when that changes.
+// `tern serve` runs the window's timers only while something draws, so each check here retypes the cd
+// until it holds (a finished command is a new input to the formatter): at most 5 s, the host's poll and
+// the tower run included.
+test("panes in a looped repo or its worktrees show that loop in the status line; others show nothing from the plugin", async () => {
+	const { alpha, beta, gamma } = fx;
+	for (const [name, path] of [["w1", join(alpha.dir, ".worktrees/w1")], ["w2", join(tmp, "alpha-w2")]])
+		expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", name, path], { cwd: alpha.dir, env: gitEnv }).exitCode).toBe(0);
+	const outside = join(tmp, "outside");
+	mkdirSync(outside);
+	ctl("plugins", "run", "new_tab");
+	await until("a new tab's shell", () => ctl("state").focused.prompt);
+	if (!ctl("state").status_bar) ctl("plugins", "run", "status_bar");
+	expect(ctl("state").status_bar).toBe(true);
+	const line = () => {
+		const out = [];
+		const walk = (n, keep) => {
+			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+			else if (n && typeof n === "object") {
+				keep ||= /\bsl-plugins\b/.test(n.class ?? "");
+				if (n.text && keep) out.push(n.text);
+				walk(n.children, keep);
+			}
+		};
+		walk(ctl("tree").tree, false);
+		return out.join(" | ");
+	};
+	const shows = async (dir, want) => {
+		const end = Date.now() + 5_000;
+		do {
+			ctl("type", JSON.stringify(`cd ${dir}`));
+			ctl("key", "Enter");
+			await Bun.sleep(400);
+			if (ctl("state").focused.cwd === dir && line() === want) return;
+		} while (Date.now() < end);
+		throw new Error(`the status line in ${dir} reads "${line()}", not "${want}"`);
+	};
+	const alphaLine = "alpha 2/3 busy | main ✓ ok | 1 needs you";
+	await shows(alpha.dir, alphaLine);
+	await shows(outside, "");
+	await shows(join(alpha.dir, ".worktrees/w1"), alphaLine);
+	await shows(gamma.dir, "");
+	await shows(join(tmp, "alpha-w2"), alphaLine);
+	await shows(beta.dir, "beta 0/2 busy | main ✓ ok | none need you");
+	ctl("shot", "status-line");
+	running(beta, { runId: "b2", id: "b2", title: "Another", start: Date.now() });
+	await shows(beta.dir, "beta 1/2 busy | main ✓ ok | none need you");
+}, 60_000);
 
 // The projects the block lists (its tern.kv). Buttons are found by label, in the card headed by a
 // project's name when one is given; the open blocks pile up, and any of them acts on the same list.

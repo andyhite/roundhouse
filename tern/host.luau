@@ -1,10 +1,15 @@
 --!strict
--- Host half (runs in the daemon): the `build-loop.loops` block. Every 2 s it hands the projects it lists
--- and the working directory of every pane on this host to `build-loop tower` (src/tower.js, beside this
--- plugin) and draws what that returns: the title, a card per repo with a table of its sessions, idle slots,
--- waits and blocked runs, then a table of the issues waiting on you, and a dock of the latest finished
--- sessions. What to show, in what order, what each row's actions act on and what deserves a toast are
--- decided there, where `bun test` covers it.
+-- Host half (runs in the daemon). Every 2 s, whether or not a block is open, it hands the working
+-- directory of every pane on this host and the window's agent states (tern.kv `agents`, written by
+-- window.luau) to `build-loop tower` (src/tower.js, beside this plugin). What that returns feeds:
+-- - the `build-loop.loops` blocks: the title, a card per repo with a table of its sessions, idle slots,
+--   waits and blocked runs, then a table of the issues waiting on you, and a dock of the latest finished
+--   sessions;
+-- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast) and
+--   `status` (each running loop's repo and worktree dirs, with its status-line segments), set only when
+--   it changes.
+-- What to show, in what order, what each row's actions act on and what deserves a toast are decided
+-- there, where `bun test` covers it.
 --
 -- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown
 -- whether or not their loop runs. Add project offers `build-loop project candidates` in the window's
@@ -72,14 +77,10 @@ local DOCK_COLS = {
 -- Keys of the notices already toasted, shared by every open block so each toasts once.
 local TOASTED = "toasted"
 
-local function open(cx: BlockCx): boolean
-	for _, p in tern.pane.list() do
-		if p.pane == cx.pane then
-			return true
-		end
-	end
-	return false
-end
+local latest: any = {} -- { data, error } from the last poll; every block draws it
+local blocks: { [BlockCx]: any } = {} -- each open block and its state (selection, drafts, replies)
+local gen = 0 -- polls started; a sent reply hides its issue until a later one answers
+local written: string? = nil
 
 -- A notice toasts when it's new since this block's last poll, its repo was shown then too, and no other
 -- block toasted it. So the first poll after the block opens, or after a repo comes into view, only learns
@@ -129,11 +130,13 @@ local function listed(): { string }
 	return paths
 end
 
--- One poll at a time per block; the next starts 2 s after this one's answer, until the block closes.
-local function poll(state: any, cx: BlockCx)
-	state.gen += 1
-	local gen = state.gen
-	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "tower" }
+-- One poll at a time; the next starts 2 s after this one's answer.
+-- ponytail: polls with no block open too (the status line and toast need it); slow it down when idle if it costs.
+local function poll()
+	gen += 1
+	local at = gen
+	local got, agents = pcall(tern.kv.get, "agents") -- a kv read that fails would end the polling
+	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "tower", "--agents", tern.json.encode(if got and agents then agents else {}) }
 	for _, path in listed() do
 		table.insert(argv, "--project")
 		table.insert(argv, path)
@@ -147,29 +150,43 @@ local function poll(state: any, cx: BlockCx)
 	end
 	-- cwd is the plugin dir as the OS resolves it, so ../bin finds this checkout through a linked dir
 	tern.process.run(argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = 10000 }, function(r)
+		tern.timer(POLL_MS, poll) -- first, so nothing below can end the polling
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if r.status == 0 and ok then
-			state.data, state.error = data, nil
-			-- this poll started after those replies went out: it says whether they're still waiting
-			for key, at in state.hidden do
-				if at < gen then
-					state.hidden[key] = nil
-				end
+			latest = { data = data }
+			local tower = { sessions = data.sessions, status = data.status }
+			local text = tern.json.encode(tower)
+			if text ~= written then
+				written = text
+				tern.kv.set("tower", tower)
 			end
 		else
-			state.error = if r.stderr ~= "" then r.stderr else `build-loop tower exited {r.status}`
+			latest = { data = latest.data, error = if r.stderr ~= "" then r.stderr else `build-loop tower exited {r.status}` }
 		end
-		if open(cx) then
-			if state.error == nil then
-				notify(state, cx, data)
+		local panes = {}
+		for _, p in tern.pane.list() do
+			panes[p.pane] = true
+		end
+		for cx, state in blocks do
+			if panes[cx.pane] then
+				state.data, state.error = latest.data, latest.error
+				if latest.error == nil then
+					-- this poll started after those replies went out: it says whether they're still waiting
+					for key, sent in state.hidden do
+						if sent < at then
+							state.hidden[key] = nil
+						end
+					end
+					notify(state, cx, data)
+				end
+				cx:render()
+			else
+				blocks[cx] = nil
 			end
-			cx:render()
-			tern.timer(POLL_MS, function()
-				poll(state, cx)
-			end)
 		end
 	end)
 end
+tern.timer(0, poll)
 
 -- Runs `build-loop project <args>` and calls done with its JSON answer, or nil and why it failed.
 local function project(args: { string }, timeout: number, done: (any, string?) -> ())
@@ -211,7 +228,7 @@ local function addProject(state: any, cx: BlockCx)
 	end
 	project(args, 20000, function(data, err)
 		state.adding = false
-		if open(cx) then
+		if blocks[cx] then
 			cx:render()
 			ask(cx, "add", { items = if data then data.items else {}, error = err or (data and data.error) })
 		end
@@ -258,7 +275,7 @@ local function setup(state: any, cx: BlockCx, dir: string, check: string)
 	cx:render()
 	project({ "setup", dir, "--check", trim(check) }, 90000, function(data, err)
 		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, error = err }
-		if open(cx) then
+		if blocks[cx] then
 			cx:render()
 		end
 	end)
@@ -303,14 +320,14 @@ local function send(state: any, cx: BlockCx, key: string)
 	tern.process.run(argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r)
 		state.sending[key] = nil
 		if r.status == 0 then
-			state.drafts[key], state.hidden[key] = nil, state.gen
+			state.drafts[key], state.hidden[key] = nil, gen
 			if state.sel == key then
 				state.sel = nil
 			end
 		else
 			state.failed[key] = trim(if r.stderr ~= "" then r.stderr else `build-loop reply exited {r.status}`)
 		end
-		if open(cx) then
+		if blocks[cx] then
 			cx:render()
 		end
 	end)
@@ -414,14 +431,15 @@ tern.block.define("loops", {
 	font = "sans",
 	features = { "edit" },
 	init = function(cx, _args, _saved)
-		local state = { gen = 0, hidden = {}, drafts = {}, sending = {}, failed = {}, setups = {}, adding = false }
-		poll(state, cx)
+		-- the latest poll's answer until the next; that one only learns the notices already there
+		local state = { hidden = {}, drafts = {}, sending = {}, failed = {}, setups = {}, adding = false, data = latest.data, error = latest.error }
+		blocks[cx] = state
 		return state
 	end,
-	title = function(state: any)
+	title = function(state)
 		return if state.data then state.data.title else "Build loops"
 	end,
-	view = function(state: any, _cx)
+	view = function(state, _cx)
 		local cards = {}
 		local opts = { selectable = true, selected = state.sel }
 		if state.error then

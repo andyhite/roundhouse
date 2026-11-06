@@ -1,11 +1,82 @@
 --!strict
--- Window half (runs in the UI): the Build loops palette command, which opens the host's `loops` block, and
--- the routes the block opens for what only the window can do (host.luau says why):
--- - build-loop://focus/<pane>: shows a session's tab (focusing a pane is window-only).
--- - build-loop://add: the Add project picker, from the items the block left in kv ask.<its pane>, with
---   Other folder… for a typed path; the choice goes back to the block as an `add` action.
--- - build-loop://setup: asks for the check command of the project in kv ask.<its pane>, the block's
---   suggestion filled in; the answer goes back as a `setup-run` action.
+-- Window half (runs in the UI):
+-- - the Build loops palette command, which opens the host's `loops` block;
+-- - each agent's live state (`cx.agents:list()`: a session's omp, typed into its tab's shell, is listed
+--   by that tab's pane id) into tern.kv `agents` as { [pane]: state }, for host.luau to hand to
+--   `build-loop tower`; written on every agent_state event and every 2 s, when it changed;
+-- - one toast when a loop session's agent starts waiting for input, named from host.luau's tern.kv `tower`;
+-- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
+-- - the routes the block opens for what only the window can do (host.luau says why):
+--   - build-loop://focus/<pane>: shows a session's tab (focusing a pane is window-only).
+--   - build-loop://add: the Add project picker, from the items the block left in kv ask.<its pane>, with
+--     Other folder… for a typed path; the choice goes back to the block as an `add` action.
+--   - build-loop://setup: asks for the check command of the project in kv ask.<its pane>, the block's
+--     suggestion filled in; the answer goes back as a `setup-run` action.
+
+local TICK_MS = 2000
+local wrote: string? = nil -- the agents this window last wrote
+local drawn: string? = nil -- the loops the status line was last redrawn for
+
+local function get(key: string): any
+	local ok, value = pcall(tern.kv.get, key) -- a torn kv.json raises; it retries on the next call
+	return if ok then value else nil
+end
+
+local function sync(cx: WindowCx)
+	local agents = {}
+	for _, a in cx.agents:list() do
+		if a.state ~= "exited" then
+			agents[tostring(a.pane)] = a.state
+		end
+	end
+	local text = tern.json.encode(agents)
+	if text ~= wrote then
+		wrote = text
+		tern.kv.set("agents", agents)
+	end
+end
+
+-- Every 2 s: the agents for the host, and a redraw of the status line when the loops changed since the
+-- last (its formatter's answers are cached per pane until then).
+local function tick(cx: WindowCx?)
+	tern.timer(TICK_MS, tick) -- first, so nothing below can end the ticking
+	if cx then
+		sync(cx)
+	end
+	local text = tern.json.encode((get("tower") or {}).status or {})
+	if text ~= drawn then
+		drawn = text
+		tern.chrome.refresh()
+	end
+end
+-- From load, not window_start: that runs once per window, and not again when the plugin reloads.
+tern.timer(0, tick)
+
+tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
+	sync(cx)
+	if ev.new == "waiting_input" and ev.old ~= "waiting_input" then
+		local s = ((get("tower") or {}).sessions or {})[tostring(ev.pane)]
+		if s then
+			cx:toast("info", `{s.project}: {s.issue} ({s.role}) needs you`, s.title)
+		end
+	end
+end)
+
+-- The deepest match wins, so a repo inside another's folder shows its own loop.
+tern.chrome.status(function(pane: StatusPaneInfo)
+	local cwd, best, len = pane.cwd, nil, 0
+	if not cwd then
+		return nil
+	end
+	for _, loop in (get("tower") or {}).status or {} do
+		for _, d in loop.dirs do
+			if #d > len and (cwd == d or string.sub(cwd, 1, #d + 1) == d .. "/") then
+				best, len = loop.segments, #d
+			end
+		end
+	end
+	return best
+end)
 
 tern.command({
 	id = "loops",
