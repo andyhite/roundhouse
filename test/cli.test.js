@@ -607,6 +607,24 @@ describe("config", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	for (const [name, shared, link, setup] of [
+		["a nested shared path under an untracked folder links into a new worktree", ["bench/repos"], "bench/repos", () => {}],
+		["a glob shared path whose matches sit in untracked folders links into a new worktree", ["spikes/*/.work"], "spikes/a/.work",
+			(fx) => mkdirSync(join(fx.repo, "spikes/a/.work"), { recursive: true })], // only in the main checkout
+	]) {
+		test(name, async () => {
+			const fx = fixture({ shared });
+			setup(fx);
+			const loop = startLoop(fx);
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+			expect(readlinkSync(join(fx.repo, ".worktrees/g1", link))).toBe(join(fx.repo, link));
+			expect(existsSync(join(fx.repo, ".worktrees/g1", link))).toBe(true);
+			loop.send("q\n");
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		}, 60_000);
+	}
+
 	test("a cache copy that fails leaves no partial cache in the new worktree", async () => {
 		const fx = fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
 		mkdirSync(join(fx.repo, ".build"));

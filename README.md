@@ -40,7 +40,7 @@ Every session starts with `/build-loop-next <role> <issue>`: the prompt in `prom
 |---|---|---|
 | `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. `merge` pins main's committed version before publishing. The loop reads the command from each exact `main` commit it checks, not from the human's working copy. |
 | `worktrees` | `.worktrees` | Where sessions' worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
-| `shared` | `[]` (`init`: `[".evidence"]`) | Paths in the main checkout, globs allowed, symlinked into every worktree. |
+| `shared` | `[]` (`init`: `[".evidence"]`) | Paths in the main checkout, globs allowed, symlinked into every worktree. A link's parent folders are created in the worktree when git doesn't track them. |
 | `caches` | `[]` | Paths cloned (APFS `cp -c`) into a new worktree from an idle source, such as build folders. |
 | `busy` | `null` | `pgrep -f` pattern meaning the main checkout is building, so its caches aren't copied mid-build. |
 | `lock` | `null` | Executable guarding a resource one session at a time may use (an app and its settings, say). It takes `acquire`, `release`, `recover` and `holder`, with `BUILD_LOOP_SESSION` set. The loop recovers a lock a finished session still holds. |

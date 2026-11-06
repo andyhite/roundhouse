@@ -232,7 +232,7 @@ async function worktree(id) {
 	}
 	for (const path of shared) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
 		const link = join(wt, path);
-		if (!existsSync(link)) { rmSync(link, { force: true }); symlinkSync(join(root, path), link); }
+		if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
 	}
 	const ext = join(wt, KATA_EXT); // a project's own tracked copy wins
 	if (!existsSync(ext)) { rmSync(ext, { force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(join(tool, "omp/kata.js"), ext); }
