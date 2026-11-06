@@ -70,15 +70,21 @@ async function status() {
 	const main = { sha: ref.out || null, status: result?.status ?? "unknown", checkedAt: result?.at ?? null, repair: checks.repair ?? null };
 	const recent = history(dir, 5);
 	unreadable.push(...recent.unreadable);
+	// What the running loop saved (owner.json, board.json); null unless it's running, never a stopped loop's leftovers.
+	const board = running ? stateJson(join(dir, "loop.lock/board.json")) : null;
+	const live = (v) => (running ? v ?? null : null);
 	const state = {
-		running, pid: owner?.pid ?? null, main,
-		active: sessions.filter((r) => !["blocked", "recovery"].includes(r.state)),
+		running, pid: owner?.pid ?? null, slots: live(owner?.slots), pane: live(owner?.pane),
+		draining: live(board?.draining), idle: live(board?.idle), waits: live(board?.waits), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
+		main,
+		// a record's own alerted is whatever it was when last saved; alert is the board's, now
+		active: sessions.filter((r) => !["blocked", "recovery"].includes(r.state)).map(({ alerted, ...r }) => ({ ...r, alert: live(board?.alerts?.[r.runId]) })),
 		pending: sessions.filter((r) => ["blocked", "recovery"].includes(r.state)),
 		unreadable, recent: recent.records,
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
 	const lines = [
-		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid})` : "stopped; saved sessions may still be running"}`,
+		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.draining ? ", draining" : ""})` : "stopped; saved sessions may still be running"}`,
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,
 		...sessions.map((r) => `  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`),

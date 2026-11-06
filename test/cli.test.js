@@ -66,7 +66,7 @@ const fakeTern = `#!/bin/sh
 echo "tern $*" >> "$FAKE_DIR/tern.log"
 case $1 in
 inspect)
-	blocks='{"id":1,"exited":null}'
+	blocks="{\\"id\\":\${TERN_PANE:-1},\\"exited\\":null}"
 	for f in "$FAKE_DIR"/tabs/*; do
 		[ -e "$f" ] || continue
 		b=\${f##*/}; gone=null; [ -e "$FAKE_DIR/closed-$b" ] && gone=1
@@ -385,6 +385,53 @@ describe("worker model", () => {
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.err + loop.out).toContain("model must be");
 		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
+	}, 30_000);
+});
+
+// ── status --json: the running loop's board, saved for readers ─────────────────────────────
+describe("status --json", () => {
+	const status = async (fx) => { const r = fx.spawn(["status", "--json"]); await r.p.exited; await r.pumped; return JSON.parse(r.out); };
+	const until = async (fx, what, pred) => { const end = Date.now() + 20_000; let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
+	const board = ["slots", "pane", "draining", "idle", "waits", "checking", "waitingOnYou"];
+
+	test("reports slots, pane, waits, a main check, issues waiting on you and draining while running; null once stopped", async () => {
+		const fx = fixture({ check: `while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done` });
+		writeFileSync(fx.f("hold-check"), "");
+		fx.env.TERN_PANE = "42";
+		setKata(fx, (s) => {
+			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
+			s.issues.h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], metadata: { "work.attention_msg": "pick a name" } };
+		});
+		const sha = gitIn(fx, "rev-parse", "main");
+		const loop = startLoop(fx, ["--slots", "3"]);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const s = await until(fx, "the board", (s) => s.waits?.length && s.idle?.slots === 2 && s.checking && s.waitingOnYou?.length); // once g2's claim is given back
+		expect(s).toMatchObject({
+			running: true, slots: 3, pane: 42, draining: false, checking: sha,
+			idle: { slots: 2, reason: null }, // g2 waits for g1, so two slots are free with something still to admit
+			waits: [{ id: "g2", with: "g1", why: "no changed files to compare and the model didn't answer" }],
+			waitingOnYou: [{ id: "h1", title: "Question", why: "pick a name" }],
+		});
+		expect(s.active.find((a) => a.id === "g1")).toMatchObject({ alert: null }); // g2's record may still be on disk while its claim is given back
+
+		loop.send("q\n");
+		const d = await until(fx, "draining", (s) => s.draining);
+		expect(d).toMatchObject({ draining: true, idle: null });
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const after = await status(fx);
+		expect(after.running).toBe(false);
+		for (const k of board) expect(after[k]).toBeNull();
+	}, 60_000);
+
+	test("says free slots are idle because nothing is ready", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });
+		const loop = startLoop(fx, ["--slots", "2"]);
+		const s = await until(fx, "nothing ready", (s) => s.idle?.reason);
+		expect(s).toMatchObject({ running: true, slots: 2, pane: 1, idle: { slots: 2, reason: "nothing is ready" }, waits: [], checking: null, waitingOnYou: [{ id: "g1" }] });
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 30_000);
 });
 

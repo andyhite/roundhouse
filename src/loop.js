@@ -31,7 +31,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
+import { acquireLock, atomicWrite, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -67,6 +67,7 @@ function say(...lines) {
 	if (replying) return void held.push(...lines);
 	unpin();
 	for (const line of lines) console.log(line);
+	if (rl) saveBoard();
 	if (tty && rl) {
 		const b = board();
 		shown = b.join("\n");
@@ -148,7 +149,8 @@ const usd = (n) => `$${n.toFixed(2)}`;
 if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
 let lockToken = null;
 {
-	const got = acquireLock(lockDir);
+	const pane = process.env.TERN_PANE;
+	const got = acquireLock(lockDir, { info: { slots, pane: /^\d+$/.test(pane) ? Number(pane) : pane } }); // build-loop status --json reads them
 	if (!got.ok) fail(`Another build loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 	lockToken = got.token;
 }
@@ -809,6 +811,23 @@ function board() {
 	];
 	return rows.map((r) => fit(r, width));
 }
+// What the board shows, as data, in loop.lock/board.json for `build-loop status --json`: rewritten
+// when it changes, and gone with the lock when the loop exits.
+let savedBoard = "";
+function saveBoard() {
+	const free = slots - running.size;
+	const text = JSON.stringify({
+		draining,
+		idle: free && !draining ? { slots: free, reason: idle ? "nothing is ready" : null } : null,
+		waits: [...clashes].map(([id, c]) => ({ id, with: c.with, why: c.why })),
+		alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
+		checking: checkingSha,
+		waitingOnYou: waiting.map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),
+	});
+	if (text === savedBoard) return;
+	try { atomicWrite(join(lockDir, "board.json"), text); savedBoard = text; } catch {} // a snapshot for readers only: the next change writes it again
+}
+setInterval(() => rl && saveBoard(), 1000); // state no say() announced (an alert set after it was said)
 if (tty) {
 	setInterval(() => { if (rl && !replying && board().join("\n") !== shown) say(); }, 1000); // elapsed times, and state no say() announced
 	process.stdout.on("resize", () => say()); // ponytail: lines a narrower pane wrapped are left behind; a full redraw if that bothers

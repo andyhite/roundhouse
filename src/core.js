@@ -138,14 +138,15 @@ export function excludeFromGit(common, paths) {
 }
 
 // ── singleton lock ──────────────────────────────────────────────────────────────────────────
-// mkdir is the atomic claim; owner.json carries pid, protocol and a random token, and only the
-// token's holder releases. A lock whose owner is dead is replaced under a second mkdir mutex that is
+// mkdir is the atomic claim; owner.json carries pid, protocol, a random token and the caller's info
+// (the loop's slots and Tern pane), and only the token's holder releases. A lock whose owner is dead
+// is replaced under a second mkdir mutex that is
 // tokenized the same way. Anything unclear (no owner file yet, a mutex left behind) refuses: it never
 // waits out a timeout and steals, because a creator can always be slow. Remove it by hand if it's stale.
 // ponytail: liveness is a pid check; a recycled pid keeps a dead loop's lock until removed by hand.
-export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Date.now } = {}) {
+export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Date.now, info = {} } = {}) {
 	const token = randomBytes(8).toString("hex");
-	const make = () => { mkdirSync(dir); atomicWrite(join(dir, "owner.json"), JSON.stringify({ pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
+	const make = () => { mkdirSync(dir); atomicWrite(join(dir, "owner.json"), JSON.stringify({ ...info, pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
 	try { return make(); } catch (e) { if (e.code !== "EEXIST") throw e; }
 	const owner = readJsonSafe(join(dir, "owner.json"), null);
 	if (!owner?.pid) return { ok: false, pid: null, why: "its owner isn't written yet or is unreadable" };
