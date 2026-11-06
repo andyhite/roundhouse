@@ -34,7 +34,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, parseArgs, pidAlive, probeModels, questionOf, readJson, releaseLock, replied, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, parseArgs, pidAlive, probeModels, questionOf, readJson, releaseLock, replied, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -866,10 +866,7 @@ function finish() {
 	rl?.close();
 	rl = null;
 	const counts = {};
-	for (const r of finished) {
-		const k = r.exit === -1 ? "tab closed" : r.exit ? "failed" : r.status === "closed" ? "closed" : r.labels.includes("needs-human") ? "needs you" : r.labels.includes("needs-review") ? "to review" : r.labels.includes("needs-work") ? "needs work" : "unfinished";
-		counts[k] = (counts[k] ?? 0) + 1;
-	}
+	for (const r of finished) counts[outcomeOf(r)] = (counts[outcomeOf(r)] ?? 0) + 1;
 	say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
 		...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
 	listWaiting();

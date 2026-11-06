@@ -18,13 +18,14 @@ await Promise.all([...new Set(process.argv.slice(3))].map(async (cwd) => {
 }));
 const shown = await Promise.all([...repos].map(async ([common, cwd]) => {
 	const dir = dirname(common), name = basename(dir);
+	const evidence = (id) => existsSync(join(dir, ".evidence", id));
 	const r = await runCommand([process.execPath, bin, "status", "--json"], { cwd, timeout: 3_000 });
 	let s = null;
 	try { s = JSON.parse(r.out); } catch {}
 	// exit 1 with a report names its unreadable files (towerView shows them); anything else is the error
-	if (!s || s.error) return { dir, name, status: null, error: s?.error || r.err || `build-loop status --json exited ${r.code}`, ...(await waiting(cwd)) };
+	if (!s || s.error) return { dir, name, evidence, status: null, error: s?.error || r.err || `build-loop status --json exited ${r.code}`, ...(await waiting(cwd)) };
 	const keep = s.running || s.active.length || s.unreadable.length;
-	return keep ? { dir, name, status: s, error: r.code && !s.unreadable.length ? r.err || `build-loop status --json exited ${r.code}` : null, ...(await waiting(cwd)) } : null;
+	return keep ? { dir, name, evidence, status: s, error: r.code && !s.unreadable.length ? r.err || `build-loop status --json exited ${r.code}` : null, ...(await waiting(cwd)) } : null;
 }));
 async function waiting(cwd) {
 	const r = await runCommand([process.execPath, bin, "waiting"], { cwd, timeout: 5_000 });

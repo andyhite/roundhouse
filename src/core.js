@@ -489,7 +489,7 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("log", () => {
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, exit: code, status: after.status, labels: after.labels, handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, exit: code, status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -542,16 +542,38 @@ export function fit(s, width) {
 export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
 
 // ── control tower ───────────────────────────────────────────────────────────────────────────
+// A finished session's outcome (a log.jsonl record), as the loop's closing summary and the tower's dock name it.
+export const outcomeOf = (r) => r.exit === -1 ? "tab closed" : r.exit ? "failed" : r.status === "closed" ? "closed"
+	: r.labels?.includes("needs-human") ? "needs-human" : r.handoff?.reported?.blocker ? "blocked"
+	: r.labels?.includes("needs-work") ? "sent back" : r.labels?.includes("needs-review") ? "to review" : "unfinished";
+const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", blocked: "error", failed: "error", "tab closed": "error" };
+// Records logged before `landed` was name it only in their notes.
+const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWith(" is in main")));
+const DOCK = 8;
+
 // What the Tern block build-loop.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
-// repos = [{ dir, name, status | null, error | null, waiting: [build-loop waiting entries] | null,
-// waitingError | null }]. Returns { title, sections }: a section per repo with its heading as Tern spans
-// ({t, s}), its rows as Tern table rows ({id, cells}) under the columns state, role, issue, title, time,
-// cost, and what's waiting on you ({id, title, question, from, row}; row under issue, title, question,
-// asked). Sessions that need you lead, then the other sessions, idle slots, waits and blocked runs. The
-// title sums the running loops' slots and alerts, and every section's issues waiting on you.
+// repos = [{ dir, name, status | null, error | null, evidence(id) -> bool, waiting: [build-loop waiting
+// entries] | null, waitingError | null }]. Returns:
+// - title: sums the running loops' slots and alerts, and every section's issues waiting on you.
+// - sections: one per repo, its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells})
+//   under the columns state, role, issue, title, time, cost. Sessions that need you lead, then the other
+//   sessions, idle slots, waits and blocked runs. Its `waiting` lists what's waiting on you
+//   ({id, title, question, from, row}; row under issue, title, question, asked).
+// - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
+//   role, outcome, acceptance, commit, cost.
+// - targets: per session row id (unique across sections and dock), what its row actions act on:
+//   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id) }.
+// - notices: what raises a toast once: a session whose work reached main, an issue waiting on you.
+//   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 export function towerView(repos, now = Date.now()) {
 	let busy = 0, slots = 0, alerts = 0, asks = 0;
-	const sections = repos.map(({ dir, name, status: s, error, waiting: w = null, waitingError = null }) => {
+	const targets = {}, finished = [], notices = [];
+	const target = (row, repo, r, pane = null) => {
+		const evidence = `${repo.dir}/.evidence/${r.id}`;
+		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null };
+	};
+	const sections = repos.map((repo) => {
+		const { dir, name, status: s, error, waiting: w = null, waitingError = null } = repo;
 		const errors = [error, ...(s?.unreadable ?? []).map((f) => `Unreadable state: ${f}`), waitingError && `Can't list what's waiting on you: ${waitingError}`].filter(Boolean);
 		const waiting = (w ?? []).map((i) => {
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
@@ -577,23 +599,40 @@ export function towerView(repos, now = Date.now()) {
 			...asking,
 			main,
 		].flatMap((span, i) => (i ? [{ t: "  ·  ", s: "muted" }, span] : [span]));
-		const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
+		for (const r of s.active) target(`run ${r.runId}`, repo, r, r.tab ? Number(r.tab) : null);
+		for (const r of s.pending) target(`run ${r.runId}`, repo, r);
+		for (const r of s.recent ?? []) {
+			finished.push({ repo, r });
+			if (landedOf(r)) notices.push({ key: `main ${dir} ${r.runId}`, dir, level: "success", text: `${name}: ${r.id} reached main`, sub: r.title ?? "" });
+		}
+		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.id} needs you`, sub: w.why ?? w.title ?? "" });
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
 				r.alert ? { dot: "warning", text: r.alert === "approval" ? "wants approval" : "looks stuck" } : { dot: r.state === "running" ? "success" : "info", text: r.state },
-				role(r.role), r.id, r.title ?? r.id, mins(now - r.start), typeof r.omp?.cost === "number" ? `$${r.omp.cost.toFixed(2)}` : "",
+				role(r.role), r.id, r.title ?? r.id, mins(now - r.start), cost(r.omp),
 			] })),
-			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", s.idle.reason ?? "free", "", ""] })),
-			...(s.waits ?? []).map((w) => ({ id: `wait ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", w.id, `waits for ${w.with}: ${w.why}`, "", ""] })),
+			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", s.idle.reason ?? "free", "", ""] })),
+			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", w.id, `waits for ${w.with}: ${w.why}`, "", ""] })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
 				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
 		return { dir, name, meta, rows, waiting, error: errors.join("\n") };
 	});
+	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
+		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
+		target(id, repo, r);
+		return { id, cells: [
+			ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : r.end.slice(0, 10), repo.name, r.id, role(r.role),
+			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
+			acc?.total ? `${acc.closed}/${acc.total}` : "", landedOf(r) && r.handoff?.commit ? r.handoff.commit.slice(0, 8) : "", cost(r.omp),
+		] };
+	});
 	const title = ["Build loops", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [`${alerts} need${alerts === 1 ? "s" : ""} you`] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
-	return { title, sections };
+	return { title, sections, dock, targets, notices };
 }
+const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
+const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "");
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────
 // The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), gate() -> null | {only} | {block},

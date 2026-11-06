@@ -78,23 +78,6 @@ const node = (ok) => {
 	return found;
 };
 const click = (n) => ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
-const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-const repo = (name) => {
-	const dir = join(tmp, "repos", name);
-	mkdirSync(dir, { recursive: true });
-	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
-	const state = (f) => join(dir, ".git/build-loop", f);
-	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
-	return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
-};
-// A new tab whose shell is cd'd into dir.
-const tabIn = async (dir) => {
-	ctl("plugins", "run", "new_tab");
-	await until("a new tab's shell", () => ctl("state").focused.prompt);
-	ctl("type", JSON.stringify(`cd ${dir}`));
-	ctl("key", "Enter");
-	await until(`a pane in ${dir}`, () => ctl("state").focused.cwd === dir);
-};
 
 beforeAll(async () => {
 	mkdirSync(env.HOME);
@@ -142,23 +125,43 @@ test("the Build loops command opens the block, which says no loop is running and
 	expect(ctl("shot", "loops").png).toBe(join(shots, "serve/loops.png"));
 }, 60_000);
 
-// Fake loop state in temp repos, each with a pane in it: alpha runs 2 of 3 slots (one wanting approval),
-// a blocked run, a session waiting on another and a failing main with its repair issue; beta runs none
-// of 2, its free slots idle because nothing is ready; gamma has a torn run record and delta a runs/ that
-// isn't a directory. The open block then follows changes to that state.
+// Fake loop state in temp repos: each repo's .git/build-loop/ written as the loop writes it.
+const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const repo = (name) => {
+	const dir = join(tmp, "repos", name);
+	mkdirSync(dir, { recursive: true });
+	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
+	const state = (f) => join(dir, ".git/build-loop", f);
+	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
+	return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
+};
+const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
+const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
+const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
+// A shell in a new tab (or what `open` opens), cd'd into dir; returns its pane id.
+const shellIn = async (dir, open = ["plugins", "run", "new_tab"]) => {
+	ctl(...open);
+	await until("a new tab's shell", () => ctl("state").focused.prompt);
+	ctl("type", JSON.stringify(`cd ${dir}`));
+	ctl("key", "Enter");
+	await until(`a pane in ${dir}`, () => ctl("state").focused.cwd === dir);
+	return ctl("state").focused.id;
+};
+
+// Alpha runs 2 of 3 slots (one wanting approval), a blocked run, a session waiting on another and a
+// failing main with its repair issue; beta runs none of 2, its free slots idle because nothing is ready;
+// gamma has a torn run record and delta a runs/ that isn't a directory. Each has a pane in it. The open
+// block then follows changes to that state.
 test("the block shows a section per loop with its slots, sessions, waits and errors, and follows changes", async () => {
 	const now = Date.now();
 	const [alpha, beta, gamma, delta] = ["alpha", "beta", "gamma", "delta"].map(repo);
-	const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
-	const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
-	const run = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: now - 12 * 60_000, ...rec });
 	owner(alpha, 3);
 	board(alpha, { idle: { slots: 1, reason: null }, waits: [{ id: "a4", with: "a1", why: "both touch the parser" }], alerts: { r2: "approval" } });
-	run(alpha, { runId: "r1", id: "a1", title: "Parse the config", ompFile: alpha.state("runs/r1.omp.json") });
+	running(alpha, { runId: "r1", id: "a1", title: "Parse the config", ompFile: alpha.state("runs/r1.omp.json") });
 	alpha.put("runs/r1.omp.json", { id: "s1", file: join(alpha.dir, "s1.jsonl") });
 	writeFileSync(join(alpha.dir, "s1.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 2.25 } } } }) + "\n");
-	run(alpha, { runId: "r2", id: "a2", role: "evaluator", title: "Check the parser", start: now - 3 * 60_000 });
-	run(alpha, { runId: "r3", id: "a3", title: "Old claim", state: "blocked", reason: "claim intent left by a crashed loop" });
+	running(alpha, { runId: "r2", id: "a2", role: "evaluator", title: "Check the parser", start: now - 3 * 60_000 });
+	running(alpha, { runId: "r3", id: "a3", title: "Old claim", state: "blocked", reason: "claim intent left by a crashed loop" });
 	alpha.put("checks.json", { results: { [alpha.sha]: { status: "fail", at: now } }, repair: { sha: alpha.sha, issue: "fix1" } });
 	owner(beta, 2);
 	board(beta, { idle: { slots: 2, reason: "nothing is ready" } });
@@ -166,8 +169,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	gamma.put("runs/torn.json", "{");
 	delta.put("runs", "not a directory");
 
-	// a tab per repo, its shell cd'd there
-	for (const r of [alpha, beta, gamma, delta]) await tabIn(r.dir);
+	for (const r of [alpha, beta, gamma, delta]) await shellIn(r.dir);
 	ctl("resize", "1800", "900"); // the block opens beside, at half the width: room for every column
 	ctl("plugins", "run", "plugin.build-loop.loops");
 	const block = () => texts(true), shown = () => block().join("\n");
@@ -195,7 +197,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		return Date.now() - start;
 	};
 	const took = {};
-	took.sessionStarts = await within5s("beta's new session", () => run(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => shown().includes("Fresh session") && shown().includes("1/2 busy"));
+	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => shown().includes("Fresh session") && shown().includes("1/2 busy"));
 	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => !shown().includes("Fresh session") && shown().includes("0/2 busy"));
 	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !shown().includes("main failing") && block().filter((t) => t === "main ✓ ok").length === 2);
 	took.loopStops = await within5s("beta's section to go", () => unlinkSync(beta.state("loop.lock/owner.json")), () => !block().includes("beta"));
@@ -206,6 +208,126 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(shown()).toMatch(/ENOTDIR/);
 	ctl("shot", "changed");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
+}, 120_000);
+
+// Zeta: a running session whose tab lives in another Tern session ("work"), and finished sessions in its
+// log, one with an evidence folder and an omp session id. The block above is closed and a new one opened
+// beside a shell in zeta: in tern serve, a session made after start-up stops blocks already open from
+// polling, and its own panes have no working directory in the pane list.
+test("rows act: ↵ and double-click show a running session's tab, e opens evidence, o copies omp --resume; the dock lists finished sessions; merges and needs-human toast once", async () => {
+	const zeta = repo("zeta"), now = Date.now();
+	owner(zeta, 1);
+	board(zeta, {});
+	const ended = (ago) => new Date(now - ago * 60_000).toISOString();
+	const logged = (rec) => JSON.stringify({ role: "generator", start: ended(90), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: null, ...rec }) + "\n";
+	zeta.put("log.jsonl", [
+		logged({ runId: "f0", id: "z8", title: "Older", end: ended(40), labels: ["needs-work"], handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
+		logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: ended(20), status: "closed", landed: true, handoff: { commit: "0123456789abcdef".repeat(2) + "01234567", acceptance: { closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 } }),
+	].join(""));
+	mkdirSync(join(zeta.dir, ".evidence/z0"), { recursive: true });
+	writeFileSync(join(zeta.dir, ".evidence/z0/report.txt"), "ok\n");
+	const pane = await shellIn(zeta.dir, ["session", "new", "work"]);
+	running(zeta, { runId: "z1", id: "z1", title: "Zeta at work", tab: String(pane) });
+	ctl("session", "switch", "Default");
+	ctl("focus", "right");
+	expect(ctl("state").focused.label).toStartWith("Build loops");
+	ctl("close");
+	await shellIn(zeta.dir, ["state"]);
+	ctl("plugins", "run", "plugin.build-loop.loops");
+
+	const block = () => texts(true), shown = () => block().join("\n");
+	await until("zeta's session and the dock", () => shown().includes("Zeta at work") && block().includes("z0"), 10_000);
+	const s = shown();
+	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567", "$1.25", "40m ago", "sent back", "1/2"]) expect(s).toContain(t);
+	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
+	ctl("shot", "dock");
+
+	// Clicks go to a text's center in the block; toasts are read from the window's toast.
+	const at = (text) => {
+		let rect;
+		const walk = (n, keep) => {
+			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+			else if (n && typeof n === "object") {
+				keep ||= /\bsf-main\b/.test(n.class ?? "");
+				if (keep && n.text === text) rect ??= n.rect;
+				walk(n.children, keep);
+			}
+		};
+		walk(ctl("tree").tree, false);
+		if (!rect) throw new Error(`no "${text}" in the block`);
+		return [String(rect[0] + rect[2] / 2), String(rect[1] + rect[3] / 2)];
+	};
+	const toast = () => {
+		const out = [];
+		const walk = (n, keep) => {
+			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+			else if (n && typeof n === "object") {
+				keep ||= /\btoast\b/.test(n.class ?? "");
+				if (keep && n.text) out.push(n.text);
+				walk(n.children, keep);
+			}
+		};
+		walk(ctl("tree").tree, false);
+		return out.join(" | ");
+	};
+	const shows = (pane) => { const st = ctl("state"); return st.focused.id === pane && st.sessions.find((x) => x.current).name === "work"; };
+	const backHome = async () => { ctl("session", "switch", "Default"); await until("the block again", () => block().includes("z0")); };
+
+	ctl("click", ...at("Zeta at work"));
+	ctl("key", "Enter");
+	await until("↵ to show z1's tab in the work session", () => shows(pane), 5_000);
+	await backHome();
+	ctl("dblclick", ...at("Zeta at work"));
+	await until("a double-click to show z1's tab in the work session", () => shows(pane), 5_000);
+	await backHome();
+
+	ctl("click", ...at("Zeta at work"));
+	ctl("key", "e");
+	await until("e on a row with no evidence to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
+	ctl("key", "o");
+	await until("o on a row with no omp session to say so", () => toast().includes("z1's omp session isn't known"), 5_000);
+	ctl("click", ...at("z0"));
+	ctl("key", "o");
+	await until("o to copy z0's resume command", () => toast() === "Copied omp --resume sess-z0", 5_000);
+	ctl("key", "e");
+	await until("e to open z0's evidence folder", () => texts().includes("report"), 5_000); // report.txt, its extension apart
+	ctl("shot", "evidence");
+
+	// Toasts other than the copy toast that show while waiting 8 s (four polls), polling the window.
+	const noticesWithin8s = async () => {
+		const seen = [];
+		for (const end = Date.now() + 8_000; Date.now() < end; await Bun.sleep(150)) {
+			const t = toast();
+			if (t && !t.startsWith("Copied") && t !== seen.at(-1)) seen.push(t);
+		}
+		return seen;
+	};
+	// A toast replaces the one showing, so a copy toast in between makes a repeat of the same text show.
+	const copyToast = async () => {
+		ctl("click", ...at("z0"));
+		ctl("key", "o");
+		await until("the copy toast", () => toast().startsWith("Copied"), 5_000);
+	};
+	// Each event toasts once, naming the project and the issue; later polls don't repeat it.
+	const toastsOnce = async (what, change, text) => {
+		await copyToast();
+		change();
+		await until(what, () => toast() === text, 5_000);
+		ctl("shot", what.replaceAll(" ", "-"));
+		await copyToast();
+		expect(await noticesWithin8s()).toEqual([]);
+	};
+	await toastsOnce("merge toast", () => zeta.put("log.jsonl", readFileSync(zeta.state("log.jsonl"), "utf8") + logged({ runId: "f2", id: "z1", title: "Zeta at work", role: "evaluator", end: new Date().toISOString(), status: "closed", landed: true, handoff: { commit: "e".repeat(40), acceptance: { closed: 1, total: 1 } } })),
+		"zeta: z1 reached main | Zeta at work");
+	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
+		"zeta: z5 needs you | which product name?");
+
+	// Reopening the block repeats nothing.
+	await copyToast();
+	ctl("close");
+	ctl("plugins", "run", "plugin.build-loop.loops");
+	await until("the reopened block", () => block().includes("z0"), 10_000);
+	expect(await noticesWithin8s()).toEqual([]);
 }, 120_000);
 
 // epsilon's loop (a shell standing in for it, which logs each SIGUSR2) has two issues waiting on you. The
@@ -222,7 +344,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		writeFileSync(kataFile, JSON.stringify({ issues: { h1: asked("h1", "Which name should the parser use?", 7, "2026-01-01T00:00:00Z"), h2: asked("h2", "Keep the old flag?", 3, "2026-01-02T00:00:00Z") } }));
 		const kata = () => JSON.parse(readFileSync(kataFile, "utf8")).issues;
 		const calls = (re) => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => re.test(l)).length : 0);
-		await tabIn(eps.dir);
+		await shellIn(eps.dir);
 		ctl("plugins", "run", "plugin.build-loop.loops");
 		const block = () => texts(true), shown = () => block().join("\n");
 		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);

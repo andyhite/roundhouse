@@ -107,3 +107,44 @@ test("each section lists the issues waiting on you with their question; the titl
 	expect(br.waiting).toEqual([]);
 	expect(br.error).toStartWith("Can't list what's waiting on you: ");
 });
+
+// log.jsonl records as finalize writes them; end is minutes ago.
+const logged = (runId, id, ago, over = {}) => ({ runId, id, role: "generator", title: `Title ${id}`, start: new Date(Date.now() - (ago + 10) * 60_000).toISOString(), end: new Date(Date.now() - ago * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, notes: [], omp: null, ...over });
+
+test("the dock lists finished sessions across loops, newest first, with outcome, criteria, landed commit and cost; rows carry their actions' targets", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta");
+	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Pick a name", why: "which name?" }] });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/build-loop/runs/r1.omp.json") });
+	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
+	mkdirSync(join(a.dir, ".evidence/a2"), { recursive: true });
+	a.put("log.jsonl", [
+		logged("f1", "a2", 30, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: "abcdef0123456789".repeat(2) + "abcdef01", acceptance: { closed: 3, total: 3 } }, omp: { session: "sess-f1", cost: 1.25 } }),
+		logged("f2", "a3", 5, { labels: ["needs-human"] }),
+		logged("f3", "a4", 50, { exit: 1 }),
+	].map((x) => JSON.stringify(x)).join("\n") + "\n");
+	b.put("log.jsonl", [
+		logged("g1", "b1", 10, { labels: ["needs-work"], handoff: { reported: null, commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
+		logged("g2", "b2", 20, { handoff: { reported: { blocker: "no API key" }, commit: "e".repeat(40), acceptance: { closed: 0, total: 1 } } }),
+		logged("g3", "b3", 40, { status: "closed", landed: undefined, notes: ["build-loop/b3 is in main"] }), // logged before `landed`
+	].map((x) => JSON.stringify(x)).join("\n") + "\n");
+
+	const v = tower(a.dir, b.dir);
+	const cell = (c) => (typeof c === "string" ? c : c.text ?? c.badge.text);
+	expect(v.dock.map((row) => row.cells.map(cell).join(" "))).toEqual([
+		"5m ago alpha a3 generator needs-human   ",
+		"10m ago beta b1 generator sent back 1/2  ",
+		"20m ago beta b2 generator blocked 0/1  ",
+		"30m ago alpha a2 evaluator closed 3/3 abcdef01 $1.25",
+		"40m ago beta b3 generator closed  cccccccc ",
+		"50m ago alpha a4 generator failed   ",
+	]);
+	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1" });
+	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1" });
+	expect(v.notices.map((n) => [n.key, n.dir, n.text])).toEqual([
+		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main"],
+		[`human ${a.dir} a9`, a.dir, "alpha: a9 needs you"],
+		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main"],
+	]);
+});
