@@ -8,6 +8,7 @@ Needs macOS, [bun](https://bun.sh), git, jq, kata, tern and omp. The loop asks a
 
 ```sh
 ln -s ~/Code/build-loop/bin/build-loop ~/.local/bin/build-loop
+tern plugin link ~/Code/build-loop/tern   # once: the Build loops block in Tern's palette
 ```
 
 ## Set up a project

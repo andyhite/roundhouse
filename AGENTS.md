@@ -5,6 +5,8 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 - `bin/build-loop`: entry; dispatches to `src/` (loop, init, status/history) and `libexec/` (next, merge).
 - `src/loop.js`: the loop (needs a Tern pane). `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/build-loop-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
+- `tern/`: the Tern plugin (`build-loop.loops` block, Build loops palette command). Keep its Luau thin;
+  logic with branches belongs in `src/`, where `bun test` covers it.
 
 ## Check
 
@@ -22,6 +24,36 @@ Exercise changes the way `test/cli.test.js` does: a temp git repo, a temp `HOME`
 `tern` and `omp` on `PATH` (see its fixture), driving `bin/build-loop` from your worktree. Keep the
 transcript or output of that run in `.evidence/<id>/`. Shell scripts in `libexec/` are covered the
 same way by `test/next-issue.test.js` and `test/merge.test.js`.
+
+### The Tern plugin
+
+NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
+plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, under a second)
+exercises `tern/` in a Tern of its own; `TERN_SHOTS=.evidence/<id> bun test test/tern-plugin.test.js`
+keeps its shot. By hand, from the checkout, in a shell with no `TERN_*` variables of the user's:
+
+```sh
+T=$(mktemp -d); W=$T/ws/crates/tern; mkdir -p $W $T/ws/crates/plugins/fixtures
+ln -s "$PWD/tern" $T/ws/crates/plugins/fixtures/build-loop
+for v in $(env | sed -n 's/^\(TERN_[A-Z_]*\)=.*/\1/p'); do unset $v; done
+export TERN_CONFIG_DIR=$T/config TERN_DAEMON_SOCKET=$T/daemon.sock TERN_BLOB_DIR=$T/blobs \
+  STENCIL_LOG_DIR=$T/logs STENCIL_FIXTURE_ROOT=$W
+tern daemon --socket $TERN_DAEMON_SOCKET &        # the temp daemon `tern plugin` talks to
+until [ -S $TERN_DAEMON_SOCKET ]; do sleep 0.2; done
+tern plugin link "$PWD/tern" && tern plugin list  # build-loop … 1 blocks … ready
+(cd $W && tern serve --control $T/ctl.sock --out $T/shots &)
+C="tern ctl --control $T/ctl.sock"
+until $C state >/dev/null 2>&1; do sleep 0.2; done
+$C plugins fixtures                                # serve's own session loads tern/ (see below)
+$C plugins run plugin.build-loop.loops             # the Build loops command
+$C plugins expect '"No build loop is running"'     # waits for the block's text
+$C shot loops                                      # $T/shots/serve/loops.png
+$C quit; kill %1
+```
+
+`tern serve` always runs an ephemeral in-process session that attaches to no daemon and loads no linked
+plugin, so it gets `tern/` through `plugins fixtures` (`$STENCIL_FIXTURE_ROOT/../plugins/fixtures`).
+`$C tree` and `$C state` read what it shows. `tern plugin list` in the user's Tern stays as it was.
 
 ## Conventions
 
