@@ -1,8 +1,12 @@
 #!/usr/bin/env bun
-// A fake kata for the tower and plugin tests, enough for `build-loop waiting` and `reply`: its state is
-// fake-kata.json in the nearest folder up from the working directory holding one (none: no issues), and
-// every call is logged to fake-kata.log beside it. While fail-label-rm exists there, `label rm` fails.
+// A fake kata for the tower and plugin tests, enough for `build-loop waiting`, `reply`, `project` and
+// `init`: its state is fake-kata.json in the nearest folder up from the working directory holding one
+// (none: no issues), and every call is logged to fake-kata.log beside it. While fail-label-rm exists
+// there, `label rm` fails. `projects list|show` read $HOME/fake-kata-projects.json, { name: [checkout
+// paths] } (each path a local:// alias). `init --project <name>` writes .kata.toml, and fails while
+// $HOME/fail-kata-init exists.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 let dir = process.cwd();
@@ -22,5 +26,16 @@ switch (a[0]) {
 	case "label":
 		if (existsSync(join(dir, "fail-label-rm"))) { console.error("kata: label rm failed"); process.exit(1); }
 		issue.labels = issue.labels.filter((l) => l !== a[3]); save(); break;
+	case "projects": {
+		const file = join(homedir(), "fake-kata-projects.json");
+		const all = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+		const project = (name) => ({ uid: `uid-${name}`, name, metadata: {}, active: true });
+		if (a[1] === "list") out({ projects: Object.keys(all).map(project) });
+		else out({ project: project(a[2]), aliases: (all[a[2]] ?? []).map((p) => ({ alias_identity: `local://${p}`, alias_kind: "local" })) });
+		break;
+	}
+	case "init":
+		if (existsSync(join(homedir(), "fail-kata-init"))) { console.error("kata: init refused: no daemon"); process.exit(1); }
+		writeFileSync(".kata.toml", `[project]\nname = ${JSON.stringify(a[a.indexOf("--project") + 1])}\n`); break;
 	default: console.error(`fake kata: ${a.join(" ")}`); process.exit(2);
 }

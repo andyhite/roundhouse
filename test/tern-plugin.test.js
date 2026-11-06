@@ -29,6 +29,8 @@ const env = {
 	STENCIL_LOG_DIR: join(tmp, "logs"),
 	STENCIL_FIXTURE_ROOT: ws,
 	HOME: join(tmp, "home"),
+	// the repos here sit in the system's temp folder, which Add project leaves out (a test run's leftovers)
+	TMPDIR: join(tmp, "tmpdir"),
 	SHELL: "/bin/zsh",
 };
 const control = join(tmp, "ctl.sock");
@@ -81,6 +83,7 @@ const click = (n) => ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.re
 
 beforeAll(async () => {
 	mkdirSync(env.HOME);
+	mkdirSync(env.TMPDIR);
 	mkdirSync(join(env.HOME, ".bun/bin"), { recursive: true });
 	mkdirSync(join(tmp, "ws/crates/plugins/fixtures"), { recursive: true });
 	symlinkSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata"));
@@ -402,4 +405,167 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 	} finally {
 		fakeLoop.kill();
 	}
+}, 120_000);
+
+// The projects the block lists (its tern.kv). Buttons are found by label, in the card headed by a
+// project's name when one is given; the open blocks pile up, and any of them acts on the same list.
+const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n && typeof n === "object" && (ok(n) || has(n.children, ok))));
+const isButton = (label) => (n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label;
+const cardOf = (name) => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (h) => /\bsf-card-head\b/.test(h.class ?? "") && has(h, (t) => t.text === name)));
+const button = (label, card = null) => {
+	let found = null;
+	has(card === null ? node(isButton(label)) : cardOf(card), (n) => isButton(label)(n) && (found = n));
+	return found;
+};
+// Every text in the card headed `name`, joined.
+const cardText = (name) => {
+	const out = [];
+	has(cardOf(name), (n) => { if (n.text) out.push(n.text); return false; });
+	return out.join("\n");
+};
+const press = (label, card = null) => click(button(label, card));
+const block = () => texts(true), shown = () => block().join("\n");
+// The picker's rows: each one's label and detail.
+const picker = () => {
+	const out = [];
+	has(ctl("tree").tree, (n) => { if (/\bck-(label|sub)\b/.test(n.class ?? "") && n.text) out.push(n.text); return false; });
+	return out;
+};
+// Add project, then the picker's row matching `typed` (Enter takes the first match).
+const pick = async (typed) => {
+	press("Add project");
+	await until("the picker", () => texts().includes("Other folder…"), 10_000);
+	ctl("type", JSON.stringify(typed));
+	ctl("key", "Enter");
+};
+const addTyped = async (dir) => {
+	await pick("Other folder");
+	await until("the path prompt", () => JSON.stringify(ctl("tree")).includes("Full path of the project's checkout"), 5_000);
+	ctl("type", JSON.stringify(dir));
+	ctl("key", "Enter");
+};
+const listed = (name) => button("Remove", name) !== null;
+const restartTern = async () => {
+	ctl("quit");
+	await serve.exited;
+	serve = Bun.spawn(["tern", "serve", "--control", control, "--out", shots], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
+	await until("tern serve again", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
+	ctl("plugins", "fixtures");
+};
+
+// omega and sigma are kata projects with checkouts here; omega's aliases also name its worktree and a temp
+// folder that's gone. rho is no kata project's: its path is typed.
+test("Add project offers this machine's kata checkouts and takes a typed path; added projects show stopped and stay listed after Tern restarts", async () => {
+	const [omega, sigma, rho] = ["omega", "sigma", "rho"].map(repo);
+	for (const r of [omega, sigma, rho]) writeFileSync(join(r.dir, ".build-loop.json"), "{}\n");
+	expect(Bun.spawnSync(["git", "worktree", "add", "-q", join(omega.dir, ".worktrees/w"), "-b", "w"], { cwd: omega.dir, env: gitEnv }).exitCode).toBe(0);
+	writeFileSync(join(env.HOME, "fake-kata-projects.json"), JSON.stringify({
+		omega: [omega.dir, join(omega.dir, ".worktrees/w"), join(env.TMPDIR, "bl-smoke-gone/repo")],
+		sigma: [sigma.dir],
+	}));
+	await restartTern(); // a fresh window: the blocks the tests above opened would hide this one's buttons
+	ctl("plugins", "run", "plugin.build-loop.loops");
+	await until("the Add project button", () => button("Add project"), 10_000);
+	press("Add project");
+	await until("the picker", () => texts().includes("Other folder…"), 10_000);
+	const offered = picker().join("\n");
+	for (const t of ["omega", `omega · ${omega.dir}`, "sigma", `sigma · ${sigma.dir}`, "Other folder…"]) expect(offered).toContain(t);
+	expect(texts()).toContain("kata projects");
+	expect(offered).not.toContain(".worktrees/w");
+	expect(offered).not.toContain("bl-smoke-gone");
+	expect(offered).not.toContain("rho");
+	ctl("shot", "add-picker");
+	ctl("type", '"sigma"');
+	ctl("key", "Enter");
+	await until("sigma listed", () => listed("sigma"), 10_000);
+	await addTyped(rho.dir);
+	await until("rho listed", () => listed("rho"), 10_000);
+	expect(shown()).toContain("loop stopped");
+	ctl("shot", "added");
+	// omega's checkout is offered until it's listed; listed ones aren't offered again
+	press("Add project");
+	await until("the picker", () => texts().includes("Other folder…"), 10_000);
+	expect(picker()).toContain("omega");
+	expect(picker()).not.toContain("sigma");
+	ctl("key", "Escape");
+
+	await restartTern();
+	ctl("plugins", "run", "plugin.build-loop.loops");
+	await until("sigma and rho after the restart", () => listed("sigma") && listed("rho"), 10_000);
+	expect(listed("omega")).toBe(false);
+	ctl("shot", "after-restart");
+}, 120_000);
+
+// kappa's loop was started by hand (owner.json names this test's pid) in a repo the block doesn't list.
+test("a loop found running in an unlisted project offers Add; once added it stays listed after its loop stops", async () => {
+	const kappa = repo("kappa");
+	writeFileSync(join(kappa.dir, ".build-loop.json"), "{}\n");
+	owner(kappa, 2);
+	board(kappa, {});
+	await shellIn(kappa.dir);
+	ctl("plugins", "run", "plugin.build-loop.loops");
+	await until("kappa's section with Add", () => button("Add", "kappa"), 10_000);
+	expect(listed("kappa")).toBe(false);
+	ctl("shot", "found-running");
+	press("Add", "kappa");
+	await until("kappa listed", () => listed("kappa") && !button("Add", "kappa"), 10_000);
+	unlinkSync(kappa.state("loop.lock/owner.json"));
+	await until("kappa stopped, still listed", () => listed("kappa") && cardText("kappa").includes("loop stopped") && !cardText("kappa").includes("busy"), 10_000);
+	ctl("shot", "added-then-stopped");
+	owner(kappa, 2); // running again, for Remove below
+}, 120_000);
+
+// lambda has scripts/check and mu doesn't; neither has .build-loop.json. mu's init fails (kata refuses).
+test("Set up asks for the check, runs build-loop init with it, lists what init wrote and says to commit it; a failing init shows its error", async () => {
+	const lambda = repo("lambda"), mu = repo("mu");
+	mkdirSync(join(lambda.dir, "scripts"));
+	writeFileSync(join(lambda.dir, "scripts/check"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	await addTyped(lambda.dir);
+	await until("lambda listed", () => listed("lambda"), 10_000);
+	await addTyped(mu.dir);
+	await until("mu listed, not set up", () => listed("mu") && button("Set up", "mu") && button("Set up", "lambda"), 10_000);
+	expect(cardText("mu")).toContain("not set up");
+	ctl("shot", "not-set-up");
+
+	press("Set up", "lambda");
+	await until("the check prompt", () => JSON.stringify(ctl("tree")).includes("Check command for lambda"), 5_000);
+	ctl("shot", "check-prompt");
+	ctl("key", "Enter"); // the suggestion, scripts/check, as it stands
+	await until("what init wrote", () => cardText("lambda").includes("build-loop init wrote:"), 30_000);
+	for (const t of [".build-loop.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)"]) expect(cardText("lambda")).toContain(t);
+	expect(JSON.parse(readFileSync(join(lambda.dir, ".build-loop.json"), "utf8")).check).toBe("scripts/check");
+	expect(Bun.spawnSync(["git", "log", "--oneline"], { cwd: lambda.dir }).stdout.toString().trim().split("\n")).toHaveLength(1); // nothing committed
+	await until("lambda set up", () => !button("Set up", "lambda"), 5_000);
+	ctl("shot", "set-up");
+
+	writeFileSync(join(env.HOME, "fail-kata-init"), "");
+	press("Set up", "mu");
+	await until("the check prompt", () => JSON.stringify(ctl("tree")).includes("Check command for mu"), 5_000);
+	ctl("type", '"make check"');
+	ctl("key", "Enter");
+	await until("init's error", () => cardText("mu").includes("kata init failed: kata: init refused: no daemon"), 30_000);
+	expect(cardText("mu")).toContain("build-loop init failed");
+	expect(existsSync(join(mu.dir, ".build-loop.json"))).toBe(false);
+	expect(button("Set up", "mu")).not.toBe(null);
+	ctl("shot", "set-up-failed");
+	unlinkSync(join(env.HOME, "fail-kata-init"));
+}, 120_000);
+
+// sigma (stopped) and kappa (its loop running) are listed from the tests above.
+test("Remove forgets the project and leaves its checkout, kata project and running loop alone", async () => {
+	const sigma = join(tmp, "repos/sigma"), kappa = join(tmp, "repos/kappa");
+	const status = (dir) => Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all"], { cwd: dir }).stdout.toString();
+	const kataProjects = readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8");
+	const before = { sigma: status(sigma), kappa: status(kappa), owner: readFileSync(join(kappa, ".git/build-loop/loop.lock/owner.json"), "utf8") };
+	await until("both listed", () => listed("sigma") && listed("kappa"), 10_000);
+	press("Remove", "sigma");
+	await until("sigma gone", () => !block().includes("sigma"), 10_000);
+	press("Remove", "kappa");
+	await until("kappa found running again, with Add", () => button("Add", "kappa") && !listed("kappa"), 10_000);
+	expect(cardText("kappa")).toContain("0/2 busy");
+	ctl("shot", "removed");
+	expect({ sigma: status(sigma), kappa: status(kappa), owner: readFileSync(join(kappa, ".git/build-loop/loop.lock/owner.json"), "utf8") }).toEqual(before);
+	expect(readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8")).toBe(kataProjects);
+	await Bun.sleep(2_500); // a poll later, sigma is still gone
+	expect(block()).not.toContain("sigma");
 }, 120_000);

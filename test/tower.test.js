@@ -148,3 +148,31 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main"],
 	]);
 });
+
+// --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without
+// .build-loop.json isn't set up (Set up suggests scripts/check when it exists). A repo the block doesn't list
+// shows only while its loop runs, with Add.
+test("listed projects show stopped, not set up or lost, with Set up and Remove; an unlisted running loop offers Add", () => {
+	const r = root();
+	const fresh = repo(r, "fresh"), ready = repo(r, "ready"), ran = repo(r, "ran"), loose = repo(r, "loose"), idle = repo(r, "idle");
+	mkdirSync(join(fresh.dir, "scripts"));
+	writeFileSync(join(fresh.dir, "scripts/check"), "#!/bin/sh\n");
+	writeFileSync(join(ready.dir, ".build-loop.json"), "{}");
+	writeFileSync(join(ran.dir, ".build-loop.json"), "{}");
+	ran.put("checks.json", {}); // ran once, stopped
+	loose.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	idle.put("checks.json", {}); // unlisted, stopped: no section
+	const gone = join(r, "gone");
+
+	const v = tower("--project", fresh.dir, "--project", ready.dir, "--project", ran.dir, "--project", gone, loose.dir, idle.dir, ready.dir);
+	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
+	expect(Object.keys(by)).toEqual(["fresh", "gone", "loose", "ran", "ready"]);
+	const acts = (s) => s.actions.map((a) => a.label);
+	expect([meta(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["not set up", true, { check: "scripts/check" }, ["Set up", "Remove"]]);
+	expect([meta(by.ready), by.ready.setup, acts(by.ready), by.ready.rows]).toEqual(["loop stopped", null, ["Remove"], []]);
+	expect([meta(by.ran), acts(by.ran)]).toEqual(["loop stopped  ·  main not verified", ["Remove"]]);
+	expect([by.gone.listed, acts(by.gone)]).toEqual([true, ["Remove"]]);
+	expect(by.gone.error).toContain(`${gone} isn't a git checkout`);
+	expect([meta(by.loose), by.loose.listed, acts(by.loose)]).toEqual(["0/1 busy  ·  main not verified", false, ["Add"]]);
+	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
+});

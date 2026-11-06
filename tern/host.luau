@@ -1,10 +1,18 @@
 --!strict
--- Host half (runs in the daemon): the `build-loop.loops` block. Every 2 s it hands the working directory
--- of every pane on this host to `build-loop tower` (src/tower.js, beside this plugin) and draws what that
--- returns: the title, a card per repo with a table of its sessions, idle slots, waits and blocked runs,
--- then a table of the issues waiting on you, and a dock of the latest finished sessions. What to show, in
--- what order, what each row's actions act on and what deserves a toast are decided there, where `bun test`
--- covers it.
+-- Host half (runs in the daemon): the `build-loop.loops` block. Every 2 s it hands the projects it lists
+-- and the working directory of every pane on this host to `build-loop tower` (src/tower.js, beside this
+-- plugin) and draws what that returns: the title, a card per repo with a table of its sessions, idle slots,
+-- waits and blocked runs, then a table of the issues waiting on you, and a dock of the latest finished
+-- sessions. What to show, in what order, what each row's actions act on and what deserves a toast are
+-- decided there, where `bun test` covers it.
+--
+-- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown
+-- whether or not their loop runs. Add project offers `build-loop project candidates` in the window's
+-- picker, Add on a loop it doesn't list adds that repo, and either goes through `project resolve`. Set up
+-- asks for the check in the window's prompt and runs `project setup` (build-loop init), then lists what it
+-- wrote and says to commit it; Remove only drops the entry. Pickers and prompts are window-only: the block
+-- leaves what to ask in tern.kv ASK..<its pane> and opens build-loop://add or build-loop://setup, which
+-- window.luau claims and answers with an action event on this block.
 --
 -- Row actions: a click selects a row, ↑/↓ move the selection. ↵ or a double-click on a running session
 -- shows its Tern tab: focusing is window-only, so the block opens build-loop://focus/<pane>, which
@@ -17,6 +25,8 @@
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it.
 
 local POLL_MS = 2000
+local PROJECTS = "projects"
+local ASK = "ask."
 -- The daemon's environment isn't the login shell's: bun's usual homes go first on PATH.
 -- ponytail: fixed bun locations; read a configured bun path if one turns up elsewhere.
 local PATH = (tern.getenv("HOME") or "") .. "/.bun/bin:/opt/homebrew/bin:/usr/local/bin:" .. (tern.getenv("PATH") or "/usr/bin:/bin")
@@ -107,11 +117,27 @@ local function notify(state: any, cx: BlockCx, data: any)
 	end
 end
 
+-- The listed projects' paths, in the order they were added.
+local function listed(): { string }
+	local ok, list = pcall(tern.kv.get, PROJECTS)
+	local paths = {}
+	for _, p in (if ok and type(list) == "table" then list else {}) do
+		if type(p) == "table" and type(p.path) == "string" then
+			table.insert(paths, p.path)
+		end
+	end
+	return paths
+end
+
 -- One poll at a time per block; the next starts 2 s after this one's answer, until the block closes.
 local function poll(state: any, cx: BlockCx)
 	state.gen += 1
 	local gen = state.gen
 	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "tower" }
+	for _, path in listed() do
+		table.insert(argv, "--project")
+		table.insert(argv, path)
+	end
 	local seen = {}
 	for _, p in tern.pane.list() do
 		if p.cwd and p.cwd ~= "" and not seen[p.cwd] then
@@ -143,6 +169,126 @@ local function poll(state: any, cx: BlockCx)
 			end)
 		end
 	end)
+end
+
+-- Runs `build-loop project <args>` and calls done with its JSON answer, or nil and why it failed.
+local function project(args: { string }, timeout: number, done: (any, string?) -> ())
+	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "project" }
+	for _, a in args do
+		table.insert(argv, a)
+	end
+	tern.process.run(argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = timeout }, function(r)
+		local ok, data = pcall(tern.json.decode, r.stdout)
+		if not ok or type(data) ~= "table" then
+			return done(nil, trim(if r.stderr ~= "" then r.stderr else `build-loop project exited {r.status}`))
+		end
+		done(data, if r.status ~= 0 then data.error or `build-loop project exited {r.status}` else nil)
+	end)
+end
+
+-- Asks the window: what (a table) goes in kv for window.luau, which build-loop://<kind> claims.
+local function ask(cx: BlockCx, kind: string, what: any)
+	what.kind = kind
+	tern.kv.set(ASK .. cx.pane, what)
+	cx:open(`build-loop://{kind}`)
+end
+
+local function addProject(state: any, cx: BlockCx)
+	if state.adding then
+		return
+	end
+	state.adding = true
+	cx:render()
+	local args = { "candidates" }
+	for _, path in listed() do
+		table.insert(args, "--listed")
+		table.insert(args, path)
+	end
+	for _, s in (if state.data then state.data.sections else {}) do
+		if not s.listed then
+			table.insert(args, s.dir)
+		end
+	end
+	project(args, 20000, function(data, err)
+		state.adding = false
+		if open(cx) then
+			cx:render()
+			ask(cx, "add", { items = if data then data.items else {}, error = err or (data and data.error) })
+		end
+	end)
+end
+
+-- path: picked or typed; its repo's main checkout is what's listed.
+local function add(state: any, cx: BlockCx, path: string)
+	project({ "resolve", path }, 10000, function(data, err)
+		if err or not data then
+			cx:toast("error", "Can't add that project", err)
+			return
+		end
+		local list = tern.kv.get(PROJECTS) or {}
+		for _, p in list do
+			if p.path == data.path then
+				cx:toast("info", `{data.name} is listed already`)
+				return
+			end
+		end
+		table.insert(list, { path = data.path })
+		tern.kv.set(PROJECTS, list)
+		cx:toast("success", `Added {data.name}`, data.path)
+	end)
+end
+
+local function remove(state: any, cx: BlockCx, dir: string)
+	local keep = {}
+	for _, p in tern.kv.get(PROJECTS) or {} do
+		if p.path ~= dir then
+			table.insert(keep, p)
+		end
+	end
+	tern.kv.set(PROJECTS, keep)
+	state.setups[dir] = nil
+	cx:render()
+end
+
+local function setup(state: any, cx: BlockCx, dir: string, check: string)
+	if (state.setups[dir] and state.setups[dir].busy) or trim(check) == "" then
+		return
+	end
+	state.setups[dir] = { busy = true }
+	cx:render()
+	project({ "setup", dir, "--check", trim(check) }, 90000, function(data, err)
+		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, error = err }
+		if open(cx) then
+			cx:render()
+		end
+	end)
+end
+
+-- What Set up shows in its section: init running, its error, or the files it wrote and what to do next.
+local function setupNotes(run: any, dir: string): { any }
+	if run.busy then
+		return { tern.ui.text(tern.ui.span("Running build-loop init…", "muted")) }
+	end
+	local nodes = {}
+	if run.error then
+		table.insert(nodes, tern.ui.text({ tern.ui.span("build-loop init failed: ", "error"), tern.ui.span(run.error, "error") }))
+	else
+		local files = {}
+		for _, f in run.wrote do
+			table.insert(files, { label = tern.ui.span(f, "path"), icon = "file" })
+		end
+		table.insert(nodes, tern.ui.text(tern.ui.span(if #files > 0 then "build-loop init wrote:" else "build-loop init wrote no files to commit.")))
+		if #files > 0 then
+			table.insert(nodes, tern.ui.list(files))
+			table.insert(nodes, tern.ui.text({
+				tern.ui.span("Commit them on a branch and merge it to main "),
+				tern.ui.span("(README › Set up a project)", "muted"),
+				tern.ui.span(". The block commits nothing."),
+			}))
+		end
+	end
+	table.insert(nodes, tern.ui.button("Dismiss", { key = "dismiss", size = "sm", variant = "quiet", actions = { click = "setup-done=" .. dir } }))
+	return nodes
 end
 
 -- key: "<repo dir>#<issue id>", the waiting row's id.
@@ -268,7 +414,7 @@ tern.block.define("loops", {
 	font = "sans",
 	features = { "edit" },
 	init = function(cx, _args, _saved)
-		local state = { gen = 0, hidden = {}, drafts = {}, sending = {}, failed = {} }
+		local state = { gen = 0, hidden = {}, drafts = {}, sending = {}, failed = {}, setups = {}, adding = false }
 		poll(state, cx)
 		return state
 	end,
@@ -305,6 +451,20 @@ tern.block.define("loops", {
 			if chosen then
 				table.insert(body, tern.ui.col(replyField(state, chosen)))
 			end
+			if state.setups[s.dir] then
+				table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
+			end
+			local buttons = {}
+			for _, a in s.actions do
+				table.insert(buttons, tern.ui.button(a.label, {
+					key = a.act,
+					size = "sm",
+					variant = if a.act == "remove" then "quiet" else "default",
+					busy = a.act == "setup" and state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true,
+					actions = { click = a.act .. "=" .. s.dir },
+				}))
+			end
+			table.insert(body, 1, tern.ui.row(buttons))
 			table.insert(cards, tern.ui.card(tern.ui.span(s.name, "strong"), body, { meta = s.meta, key = s.dir }))
 		end
 		if #cards == 0 then
@@ -316,6 +476,9 @@ tern.block.define("loops", {
 				}),
 			}))
 		end
+		table.insert(cards, tern.ui.row({
+			tern.ui.button("Add project", { key = "add-project", icon = "plus", busy = state.adding, actions = { click = "add-project" } }),
+		}))
 		local dock = state.data and state.data.dock or {}
 		if #dock > 0 then
 			table.insert(cards, tern.ui.card(tern.ui.span("Recent sessions", "strong"), {
@@ -336,6 +499,26 @@ tern.block.define("loops", {
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "send" and type(ev.value) == "string" then
 			send(state, cx, ev.value)
+		elseif ev.ev == "action" and ev.act == "add-project" then
+			addProject(state, cx)
+		elseif ev.ev == "action" and ev.act == "add" and type(ev.value) == "string" then
+			add(state, cx, ev.value)
+		elseif ev.ev == "action" and ev.act == "remove" and type(ev.value) == "string" then
+			remove(state, cx, ev.value)
+		elseif ev.ev == "action" and ev.act == "setup" and type(ev.value) == "string" then
+			for _, s in (if state.data then state.data.sections else {}) do
+				if s.dir == ev.value and s.setup then
+					ask(cx, "setup", { dir = s.dir, name = s.name, check = s.setup.check })
+				end
+			end
+		elseif ev.ev == "action" and ev.act == "setup-run" and type(ev.value) == "string" then
+			local ok, v = pcall(tern.json.decode, ev.value)
+			if ok and type(v) == "table" and type(v.dir) == "string" and type(v.check) == "string" then
+				setup(state, cx, v.dir, v.check)
+			end
+		elseif ev.ev == "action" and ev.act == "setup-done" and type(ev.value) == "string" then
+			state.setups[ev.value] = nil
+			cx:render()
 		end
 	end,
 	key = function(state: any, key: Key, cx: BlockCx): boolean?

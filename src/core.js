@@ -20,7 +20,8 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
        build-loop history [--limit N] [--json]   read-only: finished sessions from the log
-       build-loop tower [DIR...]   read-only: what the Tern block Build loops shows for the repos DIRs sit in (JSON)
+       build-loop tower [--project DIR]... [DIR...]   read-only: what the Tern block Build loops shows for the listed projects and the repos DIRs sit in (JSON)
+       build-loop project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
        build-loop waiting       JSON: the issues waiting on you, each with its question
        build-loop reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
@@ -553,12 +554,15 @@ const DOCK = 8;
 
 // What the Tern block build-loop.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
 // repos = [{ dir, name, status | null, error | null, evidence(id) -> bool, waiting: [build-loop waiting
-// entries] | null, waitingError | null }]. Returns:
+// entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check } }].
+// Returns:
 // - title: sums the running loops' slots and alerts, and every section's issues waiting on you.
 // - sections: one per repo, its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, issue, title, time, cost. Sessions that need you lead, then the other
 //   sessions, idle slots, waits and blocked runs. Its `waiting` lists what's waiting on you
-//   ({id, title, question, from, row}; row under issue, title, question, asked).
+//   ({id, title, question, from, row}; row under issue, title, question, asked). `listed` and `setup` (the
+//   check to suggest, "" for none, while it has no .build-loop.json) come through; `actions` are its
+//   buttons ({act, label}): Add for a repo the block doesn't list, else Set up (while not set up) and Remove.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   role, outcome, acceptance, commit, cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
@@ -573,7 +577,9 @@ export function towerView(repos, now = Date.now()) {
 		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null };
 	};
 	const sections = repos.map((repo) => {
-		const { dir, name, status: s, error, waiting: w = null, waitingError = null } = repo;
+		const { dir, name, status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null } = repo;
+		const actions = listed ? [...(setup ? [{ act: "setup", label: "Set up" }] : []), { act: "remove", label: "Remove" }] : [{ act: "add", label: "Add" }];
+		const stopped = setup ? { t: "not set up", s: "warning" } : { t: "loop stopped", s: "muted" };
 		const errors = [error, ...(s?.unreadable ?? []).map((f) => `Unreadable state: ${f}`), waitingError && `Can't list what's waiting on you: ${waitingError}`].filter(Boolean);
 		const waiting = (w ?? []).map((i) => {
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
@@ -584,7 +590,7 @@ export function towerView(repos, now = Date.now()) {
 		});
 		asks += waiting.length;
 		const asking = waiting.length ? [{ t: `${waiting.length} waiting on you`, s: "warning" }] : [];
-		if (!s) return { dir, name, meta: asking, rows: [], waiting, error: errors.join("\n") };
+		if (!s) return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, error: errors.join("\n") };
 		const active = [...s.active].sort((a, b) => !a.alert - !b.alert || a.start - b.start);
 		const alerted = active.filter((r) => r.alert).length;
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += alerted; }
@@ -593,7 +599,7 @@ export function towerView(repos, now = Date.now()) {
 			: repair || s.main.status === "fail" ? { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }
 			: s.main.status === "ok" ? { t: "main ✓ ok", s: "success" } : { t: "main not verified", s: "muted" };
 		const meta = [
-			s.running ? `${active.length}/${s.slots ?? "?"} busy` : { t: s.running === null ? "loop unknown" : "loop stopped", s: "muted" },
+			s.running ? `${active.length}/${s.slots ?? "?"} busy` : s.running === null ? { t: "loop unknown", s: "muted" } : stopped,
 			...(s.draining ? [{ t: "draining", s: "warning" }] : []),
 			...(alerted ? [{ t: `${alerted} need${alerted === 1 ? "s" : ""} you`, s: "warning" }] : []),
 			...asking,
@@ -617,7 +623,7 @@ export function towerView(repos, now = Date.now()) {
 				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		return { dir, name, meta, rows, waiting, error: errors.join("\n") };
+		return { dir, name, listed, setup, actions, meta, rows, waiting, error: errors.join("\n") };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
