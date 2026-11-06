@@ -919,6 +919,81 @@ describe("launch and reply failures", () => {
 	}, 30_000);
 });
 
+// ── waiting and reply: the pane's reply from another terminal ───────────────────────────────
+describe("waiting and reply from another terminal", () => {
+	const run = async (fx, args) => { const r = fx.spawn(args); const code = await within(r.p.exited, 15_000, args.join(" ")); await r.pumped; return { code, out: r.out, err: r.err }; };
+	const asked = (id, comments, more = {}) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {}, comments, ...more });
+	const c = (author, body, at) => ({ author, body, created_at: `2026-01-0${at}T00:00:00Z` });
+
+	test("waiting lists every issue waiting on you, oldest first, with its question: the newest comment that isn't yours", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => {
+			s.issues.h2 = asked("h2", [c("build-loop", "build-loop: 3 generator sessions in a row left h2 where it was. Read their comments, then reply.", 4)], { created_at: "2026-01-03T00:00:00Z" });
+			s.issues.h1 = asked("h1", [c("generator", "old question", 2), c("evaluator", "which one?", 3), c("human", "a note of mine", 4)], { metadata: { "work.attention_msg": "pick a name" } });
+		});
+		const r = await run(fx, ["waiting"]);
+		expect(r.code).toBe(0);
+		expect(JSON.parse(r.out)).toEqual([
+			{ id: "h1", title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" } },
+			{ id: "h2", title: "Issue h2", why: null, question: { author: "build-loop", at: "2026-01-04T00:00:00Z", body: "build-loop: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." } },
+		]);
+	});
+
+	test("a reply to an issue the running loop stopped at the no-progress limit is posted as yours, and the loop launches it again", async () => {
+		const fx = fixture({ limits: { noProgress: 1 } });
+		writeFileSync(fx.f("exit-g1"), "0");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		rmSync(fx.f("exit-g1")); // the next session waits for release
+		const r = await run(fx, ["reply", "g1", "-m", "carry on"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("Posted your reply on g1; removed needs-human. It's back in the queue: the running loop picks it up now.");
+		expect(fx.issue().comments.at(-1)).toMatchObject({ author: "human", body: "carry on" });
+		expect(fx.issue().labels).not.toContain("needs-human");
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern run /) === 2, 15_000); // well inside the loop's 60 s tick: the reply woke it
+		expect(JSON.parse(readFileSync(join(fx.repo, ".git/build-loop/counters.json"), "utf8")).noProgress).toEqual({});
+		fx.release();
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a retried reply whose needs-human removal failed posts nothing, says so, and the next loop launches the issue", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("generator", "which one?", 2)]); });
+		mkdirSync(join(fx.repo, ".git/build-loop"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/build-loop/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator h1": 3 }, rounds: {}, counted: [] }));
+		writeFileSync(fx.f("fail-label-rm"), "");
+		let r = await run(fx, ["reply", "h1", "-m", "an answer"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("Posted your reply on h1, but removing needs-human failed: kata label rm: label rm failed");
+		rmSync(fx.f("fail-label-rm"));
+		r = await run(fx, ["reply", "h1", "-m", "an answer"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("Your reply on h1 was already the newest comment, so nothing was posted again; removed needs-human. It's back in the queue: the next loop picks it up.");
+		expect(fx.count("kata.log", /^comment h1 -m/)).toBe(1);
+		expect(fx.count("kata.log", /^label rm h1 needs-human/)).toBe(2);
+		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
+		expect(h1.labels).toEqual([]);
+		expect(h1.comments.map((x) => x.body)).toEqual(["which one?", "an answer"]);
+		const loop = startLoop(fx); // no loop ran: the next one clears h1's counters before admitting it
+		await waitFor(fx, "h1 launched", () => existsSync(fx.f("omp-h1.started")));
+		expect(fx.count("kata.log", /^label add h1 needs-human/)).toBe(0);
+		fx.release("h1");
+		loop.send("q\n");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("reply refuses an issue that isn't waiting on you, and an empty reply", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => { s.issues.h1 = asked("h1", [c("generator", "which one?", 2)]); });
+		let r = await run(fx, ["reply", "g1", "-m", "hi"]);
+		expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on you (no needs-human label): nothing posted."]);
+		r = await run(fx, ["reply", "h1", "-m", "  "]);
+		expect([r.code, r.err.trim()]).toEqual([2, "Empty reply: nothing posted."]);
+		expect(fx.count("kata.log", /^(comment|label)/)).toBe(0);
+	});
+});
+
 // ── budget: spend comes from the omp costs the log recorded ─────────────────────────────────
 describe("budget", () => {
 	const logged = (fx, entries) => { mkdirSync(join(fx.repo, ".git/build-loop"), { recursive: true }); writeFileSync(join(fx.repo, ".git/build-loop/log.jsonl"), entries.map((e) => JSON.stringify(e)).join("\n") + "\n"); };

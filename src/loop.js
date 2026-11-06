@@ -10,7 +10,8 @@
 // Run it in a Tern pane in the project's main checkout: build-loop [--slots N]
 // In this pane: Enter lists the issues waiting on you, a number replies to one (the reply is posted
 // as your comment and needs-human comes off; when your comment is already the newest, choosing it
-// only retries taking needs-human off), s shows what's running, q or Ctrl-C drains: no new
+// only retries taking needs-human off; `build-loop reply` does the same from any terminal and wakes
+// this loop with SIGUSR2), s shows what's running, q or Ctrl-C drains: no new
 // sessions or hand-offs, a running main check is stopped (it runs again next loop), running sessions
 // finish and are finalized, then it exits. q or Ctrl-C again detaches: it exits now and leaves the
 // sessions running for the next loop. SIGTERM and SIGHUP drain too (then one q detaches);
@@ -31,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, atomicWrite, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, parseArgs, pidAlive, probeModels, questionOf, readJson, releaseLock, replied, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -147,6 +148,10 @@ const wtDir = resolve(root, config.worktrees);
 const runStart = Number(process.env.BUILD_LOOP_RUN_START) || Date.now(); // bin/build-loop keeps it across self-restarts
 const usd = (n) => `$${n.toFixed(2)}`;
 if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
+// build-loop reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
+// apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
+let woken = () => {};
+process.on("SIGUSR2", () => woken());
 let lockToken = null;
 {
 	const pane = process.env.TERN_PANE;
@@ -168,13 +173,14 @@ const strict = (file, make) => { try { return make(file); } catch (e) { return f
 const counters = strict(join(statusDir, "counters.json"), (f) => makeCounters(f, config.limits));
 const checks = strict(join(statusDir, "checks.json"), (f) => makeChecks(f));
 const logFile = join(statusDir, "log.jsonl");
+applyClears(statusDir, counters); // replies made while no loop ran
 if (counters.state.infra >= config.limits.infra) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
 
 const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
 const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
 const finalizing = new Set();
 const finished = [];
-let draining = false, idle = false, interrupts = 0, ticking = false, watching = false, cancelReply = null, holderNow = "", screenLocked = false, restartPending = false, replies = 0;
+let draining = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, cancelReply = null, holderNow = "", screenLocked = false, restartPending = false, replies = 0;
 let initializing = true, admitting = 0; // no exit until startup is done and no claim is in flight
 // Drain handlers go in before anything awaits, so a signal never meets the default action.
 for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signal));
@@ -655,6 +661,7 @@ async function allowed(role, id) {
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 		return false;
 	}
+	applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
 	const why = counters.blockedReason(role, id);
 	if (!why) return true;
 	await escalate(id, `build-loop: ${why}. Read their comments, then reply.`);
@@ -741,9 +748,9 @@ function listWaiting() {
 
 async function reply(issue) {
 	const { comments } = await showIssue(issue.short_id);
-	const question = [...comments].reverse().find((c) => c.author !== human);
+	const question = questionOf(comments, human);
 	// Newest comment already the human's: the reply went out but needs-human stayed. Don't post it twice.
-	if (comments.at(-1)?.author === human) {
+	if (replied(comments, human)) {
 		say(dim(`Your reply on ${issue.short_id} is already posted; removing needs-human again.`));
 		await unlabel(issue.short_id);
 		return tick();
@@ -854,7 +861,7 @@ function finish() {
 
 // ── loop ────────────────────────────────────────────────────────────────────────────────────
 async function tick() {
-	if (ticking) return;
+	if (ticking) return void (tickAgain = true); // a reply asked for it mid-tick: once more after this one
 	ticking = true;
 	try {
 		void checkWaiting();
@@ -872,6 +879,7 @@ async function tick() {
 		say(red(`${clock()}  ${e.message}`), dim("       Trying again in a minute."));
 	} finally {
 		ticking = false;
+		if (tickAgain) { tickAgain = false; setTimeout(tick, 0); }
 	}
 }
 
@@ -1017,6 +1025,7 @@ if ((await run(["git", "branch", "--show-current"])).out === "main" && (await mu
 setInterval(tick, 60_000);
 setInterval(restartIfChanged, 5_000); // hashing a few dozen small files is cheap; a restart lands well within a tick
 setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
+woken = () => { applyClears(statusDir, counters); tick(); };
 initializing = false;
 finishIfDone();
 tick();

@@ -18,6 +18,8 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
        build-loop history [--limit N] [--json]   read-only: finished sessions from the log
+       build-loop waiting       JSON: the issues waiting on you, each with its question
+       build-loop reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
        build-loop --help`;
 export function parseArgs(argv) {
@@ -247,6 +249,29 @@ export function makeCounters(file, limits = LIMITS) {
 			return null;
 		},
 	};
+}
+
+// ── replies ─────────────────────────────────────────────────────────────────────────────────
+// An issue waiting on you asks its newest comment that isn't yours. When your comment is already the
+// newest, an earlier reply went out (needs-human may have stayed): it's never posted again.
+export const questionOf = (comments, human) => comments.findLast((c) => c.author !== human) ?? null;
+export const replied = (comments, human) => comments.at(-1)?.author === human;
+// A reply from outside the loop (build-loop reply) puts the issue back in the queue by asking the loop,
+// counters.json's only writer, to clear its retry counters: one empty file per issue in <dir>/replied.
+// The loop applies them before every admission check, so the clear lands before needs-human's removal can count.
+export function requestClear(dir, id) {
+	mkdirSync(join(dir, "replied"), { recursive: true });
+	writeFileSync(join(dir, "replied", encodeURIComponent(id)), "");
+}
+export function applyClears(dir, counters) {
+	let names;
+	try { names = readdirSync(join(dir, "replied")); } catch (e) { if (e.code === "ENOENT") return []; throw e; }
+	const ids = names.filter((n) => !n.startsWith(".")).map(decodeURIComponent);
+	for (const id of ids) {
+		counters.clearIssue(id);
+		rmSync(join(dir, "replied", encodeURIComponent(id)), { force: true });
+	}
+	return ids;
 }
 
 // ── snapshots and handoffs ──────────────────────────────────────────────────────────────────
