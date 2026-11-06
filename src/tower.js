@@ -2,7 +2,9 @@
 // 2 s with the working directory of every pane on its host. Read-only. DIRs are grouped by repo (git
 // common dir); each repo with build-loop state runs `status --json` on its own deadline, so a slow or
 // broken repo costs only its own section. Repos with a running loop, saved active sessions or state
-// that can't be read are kept, by folder name. Prints towerView's JSON (src/core.js).
+// that can't be read are kept, by folder name, and each kept repo's `waiting` list (what's waiting on
+// you) comes with it. Prints towerView's JSON (src/core.js) plus `bin`, this checkout's
+// bin/build-loop, which the block runs `reply` through.
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "./command.js";
@@ -20,8 +22,13 @@ const shown = await Promise.all([...repos].map(async ([common, cwd]) => {
 	let s = null;
 	try { s = JSON.parse(r.out); } catch {}
 	// exit 1 with a report names its unreadable files (towerView shows them); anything else is the error
-	if (!s || s.error) return { dir, name, status: null, error: s?.error || r.err || `build-loop status --json exited ${r.code}` };
+	if (!s || s.error) return { dir, name, status: null, error: s?.error || r.err || `build-loop status --json exited ${r.code}`, ...(await waiting(cwd)) };
 	const keep = s.running || s.active.length || s.unreadable.length;
-	return keep ? { dir, name, status: s, error: r.code && !s.unreadable.length ? r.err || `build-loop status --json exited ${r.code}` : null } : null;
+	return keep ? { dir, name, status: s, error: r.code && !s.unreadable.length ? r.err || `build-loop status --json exited ${r.code}` : null, ...(await waiting(cwd)) } : null;
 }));
-console.log(JSON.stringify(towerView(shown.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)))));
+async function waiting(cwd) {
+	const r = await runCommand([process.execPath, bin, "waiting"], { cwd, timeout: 5_000 });
+	try { if (!r.code) return { waiting: JSON.parse(r.out), waitingError: null }; } catch {}
+	return { waiting: null, waitingError: r.err || `build-loop waiting exited ${r.code}` };
+}
+console.log(JSON.stringify({ ...towerView(shown.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir))), bin }));

@@ -1,13 +1,16 @@
-// build-loop tower: the Tern block's data, from fake loop state in temp repos.
-import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+// build-loop tower: the Tern block's data, from fake loop state in temp repos and a fake kata (test/fake-kata.js).
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const tool = join(import.meta.dir, "../bin/build-loop");
-const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-tower-bin-")));
+symlinkSync(join(import.meta.dir, "fake-kata.js"), join(fakeBin, "kata"));
+const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const roots = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterAll(() => rmSync(fakeBin, { recursive: true, force: true }));
 const root = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-tower-"))); roots.push(d); return d; };
 function repo(parent, name) {
 	const dir = join(parent, name);
@@ -72,4 +75,35 @@ test("a repo whose state can't be read names the file or the error; the others s
 	expect(b.error).toContain("ENOTDIR");
 	expect(meta(o)).toBe(`0/2 busy  ·  draining  ·  checking ${ok.sha.slice(0, 8)}`);
 	expect(t.error).toBe(`Unreadable state: ${join(torn.dir, ".git/build-loop/runs/bad.json")}`);
+});
+
+test("each section lists the issues waiting on you with their question; the title counts them", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta"), broken = repo(r, "broken");
+	for (const x of [a, b, broken]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	const at = (ms) => new Date(now - ms).toISOString();
+	const issue = (id, created, comments, why = null) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], created_at: created, metadata: why ? { "work.attention_msg": why } : {}, comments });
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
+		h2: issue("h2", "2026-01-02T00:00:00Z", [{ author: "human", body: "mine", created_at: at(1_000) }], "pick a name"),
+		h1: issue("h1", "2026-01-01T00:00:00Z", [{ author: "generator", body: "Which\nname?", created_at: at(7 * 60_000) }, { author: "human", body: "older", created_at: at(9 * 60_000) }]),
+		done: { ...issue("done", "2026-01-01T00:00:00Z", []), labels: [] },
+	} }));
+	writeFileSync(join(broken.dir, "fake-kata.json"), "{");
+
+	const v = tower(a.dir, b.dir, broken.dir);
+	expect(v.title).toBe("Build loops · 0/3 busy · 2 waiting on you");
+	expect(v.bin).toBe(realpathSync(tool));
+	const [alpha, beta, br] = v.sections;
+	expect(meta(alpha)).toBe("0/1 busy  ·  2 waiting on you  ·  main not verified");
+	expect(alpha.waiting.map(({ row, ...w }) => w)).toEqual([
+		{ id: "h1", title: "Issue h1", question: "Which\nname?", from: "generator · 7m ago" },
+		{ id: "h2", title: "Issue h2", question: null, from: "" },
+	]);
+	expect(alpha.waiting.map((w) => w.row)).toEqual([
+		{ id: `${a.dir}#h1`, title: "Which\nname?", cells: ["h1", "Issue h1", "Which name?", "generator · 7m ago"] },
+		{ id: `${a.dir}#h2`, title: "pick a name", cells: ["h2", "Issue h2", [{ t: "pick a name", s: "muted" }], ""] },
+	]);
+	expect([beta.waiting, beta.error]).toEqual([[], ""]);
+	expect(br.waiting).toEqual([]);
+	expect(br.error).toStartWith("Can't list what's waiting on you: ");
 });

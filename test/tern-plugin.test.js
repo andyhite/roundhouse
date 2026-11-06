@@ -8,11 +8,12 @@
 //   dev command instead, from a fixture root whose crates/plugins/fixtures/build-loop links to it.
 //
 // Its shells are zsh with HOME in the temp dir: Tern's zsh integration reports each pane's working
-// directory (the block finds repos by them), and the user's own rc files stay out.
+// directory (the block finds repos by them), and the user's own rc files stay out. The block puts
+// $HOME/.bun/bin first on PATH, so test/fake-kata.js there stands in for kata.
 //
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -61,10 +62,45 @@ const texts = (inBlock = false) => {
 	walk(ctl("tree").tree, !inBlock);
 	return out;
 };
+// The first shown text node in the plugin blocks matching ok, and a click at its center.
+const node = (ok) => {
+	let found = null;
+	const walk = (n, keep) => {
+		if (found) return;
+		if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+		else if (n && typeof n === "object") {
+			keep ||= /\bsf-main\b/.test(n.class ?? "");
+			if (keep && ok(n)) found = n;
+			else walk(n.children, keep);
+		}
+	};
+	walk(ctl("tree").tree, false);
+	return found;
+};
+const click = (n) => ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
+const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const repo = (name) => {
+	const dir = join(tmp, "repos", name);
+	mkdirSync(dir, { recursive: true });
+	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
+	const state = (f) => join(dir, ".git/build-loop", f);
+	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
+	return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
+};
+// A new tab whose shell is cd'd into dir.
+const tabIn = async (dir) => {
+	ctl("plugins", "run", "new_tab");
+	await until("a new tab's shell", () => ctl("state").focused.prompt);
+	ctl("type", JSON.stringify(`cd ${dir}`));
+	ctl("key", "Enter");
+	await until(`a pane in ${dir}`, () => ctl("state").focused.cwd === dir);
+};
 
 beforeAll(async () => {
 	mkdirSync(env.HOME);
+	mkdirSync(join(env.HOME, ".bun/bin"), { recursive: true });
 	mkdirSync(join(tmp, "ws/crates/plugins/fixtures"), { recursive: true });
+	symlinkSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata"));
 	mkdirSync(ws, { recursive: true });
 	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/build-loop"));
 	daemon = Bun.spawn(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
@@ -111,16 +147,7 @@ test("the Build loops command opens the block, which says no loop is running and
 // of 2, its free slots idle because nothing is ready; gamma has a torn run record and delta a runs/ that
 // isn't a directory. The open block then follows changes to that state.
 test("the block shows a section per loop with its slots, sessions, waits and errors, and follows changes", async () => {
-	const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 	const now = Date.now();
-	const repo = (name) => {
-		const dir = join(tmp, "repos", name);
-		mkdirSync(dir, { recursive: true });
-		for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
-		const state = (f) => join(dir, ".git/build-loop", f);
-		const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
-		return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
-	};
 	const [alpha, beta, gamma, delta] = ["alpha", "beta", "gamma", "delta"].map(repo);
 	const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
 	const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
@@ -140,13 +167,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	delta.put("runs", "not a directory");
 
 	// a tab per repo, its shell cd'd there
-	for (const r of [alpha, beta, gamma, delta]) {
-		ctl("plugins", "run", "new_tab");
-		await until("a new tab's shell", () => ctl("state").focused.prompt);
-		ctl("type", JSON.stringify(`cd ${r.dir}`));
-		ctl("key", "Enter");
-		await until(`a pane in ${r.dir}`, () => ctl("state").focused.cwd === r.dir);
-	}
+	for (const r of [alpha, beta, gamma, delta]) await tabIn(r.dir);
 	ctl("resize", "1800", "900"); // the block opens beside, at half the width: room for every column
 	ctl("plugins", "run", "plugin.build-loop.loops");
 	const block = () => texts(true), shown = () => block().join("\n");
@@ -185,4 +206,78 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(shown()).toMatch(/ENOTDIR/);
 	ctl("shot", "changed");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
+}, 120_000);
+
+// epsilon's loop (a shell standing in for it, which logs each SIGUSR2) has two issues waiting on you. The
+// block lists them; a reply typed into it goes out as yours and the issue leaves the list; a reply whose
+// label removal fails shows the error, keeps the draft, and sending it again posts nothing twice.
+test("the block lists what's waiting on you and sends your reply; a failed reply keeps it for a retry", async () => {
+	const eps = repo("epsilon"), now = Date.now();
+	const woke = join(eps.dir, "woke.log");
+	const fakeLoop = Bun.spawn(["sh", "-c", `trap 'echo usr2 >> "$0"' USR2; while :; do sleep 0.1; done`, woke]);
+	try {
+		eps.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
+		const asked = (id, body, mins, created) => ({ short_id: id, title: `Name the ${id} thing`, status: "open", labels: ["needs-human"], created_at: created, metadata: {}, comments: [{ author: "evaluator", body, created_at: new Date(now - mins * 60_000).toISOString() }] });
+		const kataFile = join(eps.dir, "fake-kata.json"), kataLog = join(eps.dir, "fake-kata.log");
+		writeFileSync(kataFile, JSON.stringify({ issues: { h1: asked("h1", "Which name should the parser use?", 7, "2026-01-01T00:00:00Z"), h2: asked("h2", "Keep the old flag?", 3, "2026-01-02T00:00:00Z") } }));
+		const kata = () => JSON.parse(readFileSync(kataFile, "utf8")).issues;
+		const calls = (re) => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => re.test(l)).length : 0);
+		await tabIn(eps.dir);
+		ctl("plugins", "run", "plugin.build-loop.loops");
+		const block = () => texts(true), shown = () => block().join("\n");
+		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);
+		expect(ctl("state").focused.label).toContain("2 waiting on you");
+		for (const t of ["Waiting on you", "2 waiting on you", "h1", "Name the h1 thing", "evaluator · 7m ago", "h2", "Keep the old flag?", "evaluator · 3m ago"]) expect(shown()).toContain(t);
+		ctl("shot", "waiting");
+
+		const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
+		const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
+		// selecting h1 opens its reply field; an empty reply sends nothing
+		click(row("h1"));
+		await until("h1's reply field", () => draft() === "");
+		expect(shown()).toContain("Reply to h1");
+		ctl("key", "Meta+Enter");
+		await Bun.sleep(1_000);
+		expect(calls(/^(comment|label)/)).toBe(0);
+		ctl("type", '"Use the short name"');
+		await until("the typed draft", () => draft() === "Use the short name");
+		ctl("shot", "reply");
+		click(node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === "Send"));
+		let start = Date.now();
+		await until("h1 to leave the list", () => !block().includes("Name the h1 thing"), 5_000);
+		const took = { replyLeavesList: Date.now() - start };
+		expect(kata().h1.comments.at(-1)).toMatchObject({ author: "human", body: "Use the short name" });
+		expect(kata().h1.labels).toEqual([]);
+		expect(existsSync(eps.state("replied/h1"))).toBe(true); // the loop clears its counters from this
+		await until("the loop woken", () => existsSync(woke) && readFileSync(woke, "utf8").includes("usr2"));
+		await Bun.sleep(4_500); // polls since: it stays gone, and the title counts one
+		expect(block()).not.toContain("Name the h1 thing");
+		expect(ctl("state").focused.label).toContain("1 waiting on you");
+
+		// the label removal fails: the error shows and the draft stays; sending again posts nothing twice
+		writeFileSync(join(eps.dir, "fail-label-rm"), "");
+		click(row("h2"));
+		await until("h2's reply field", () => draft() === "");
+		ctl("type", '"Drop it"');
+		await until("the typed draft", () => draft() === "Drop it");
+		ctl("key", "Meta+Enter");
+		await until("the failure", () => shown().includes("removing needs-human failed"), 10_000);
+		expect(shown()).toContain("kata: label rm failed");
+		expect(draft()).toBe("Drop it");
+		expect(block()).toContain("Name the h2 thing");
+		ctl("shot", "failed");
+		unlinkSync(join(eps.dir, "fail-label-rm"));
+		ctl("key", "Meta+Enter");
+		start = Date.now();
+		await until("h2 to leave the list", () => !block().includes("Name the h2 thing"), 5_000);
+		took.retryLeavesList = Date.now() - start;
+		expect(calls(/^comment h2 /)).toBe(1);
+		expect(kata().h2.comments.filter((c) => c.author === "human").map((c) => c.body)).toEqual(["Drop it"]);
+		expect(kata().h2.labels).toEqual([]);
+		await until("the waiting count gone", () => !ctl("state").focused.label.includes("waiting on you"));
+		ctl("shot", "answered");
+		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "reply-took.json"), JSON.stringify(took, null, 2));
+	} finally {
+		fakeLoop.kill();
+	}
 }, 120_000);
