@@ -428,7 +428,7 @@ describe("status --json", () => {
 		const fx = fixture();
 		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });
 		const loop = startLoop(fx, ["--slots", "2"]);
-		const s = await until(fx, "nothing ready", (s) => s.idle?.reason);
+		const s = await until(fx, "nothing ready", (s) => s.idle?.reason && !s.checking && s.waitingOnYou?.length); // the startup main check and the waiting list settle on their own schedule
 		expect(s).toMatchObject({ running: true, slots: 2, pane: 1, idle: { slots: 2, reason: "nothing is ready" }, waits: [], checking: null, waitingOnYou: [{ id: "g1" }] });
 		loop.send("q\n");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
