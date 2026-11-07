@@ -1093,7 +1093,7 @@ describe("budget", () => {
 		fx.release(); // $2.25 logged, and g1 goes to review
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
 		expect(fx.lines("kata.log").find((l) => /^label add g1 needs-human/.test(l))).toContain("g1's sessions spent $2.25 of its $2.00 budget (budget.issue), so it isn't launched again");
-		expect(loop.out).toContain("g1's sessions spent $2.25 of its $2.00 budget");
+		await waitFor(fx, "the spend in the loop's output", () => loop.out.includes("g1's sessions spent $2.25 of its $2.00 budget")); // printed after the label lands
 		loop.send("q\n");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern run /)).toBe(1); // no evaluator
