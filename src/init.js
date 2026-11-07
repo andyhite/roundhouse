@@ -116,5 +116,5 @@ if (lock && !existsSync(resolve(here, lock))) todo.push(`${CONFIG} names lock ${
 todo.push("Commit .kata.toml, .gitignore and .build-loop.json on a branch and merge it to main.",
 	"Make sure AGENTS.md says how to build, test and verify the project: every session reads it.",
 	"File work as kata issues (kata create); children labelled acceptance are what the evaluator checks.",
-	`Start the loop in a Tern pane in ${main}: build-loop`);
+	`Start the loop from Tern's Build loops block: Add project (${main}), then Start.`);
 console.log([...done.map((d) => `✓ ${d}`), "", "Next:", ...todo.map((t, i) => `${i + 1}. ${t}`)].join("\n"));

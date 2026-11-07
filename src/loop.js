@@ -7,28 +7,22 @@
 // so a crash or a flaky kata/tern call resumes instead of guessing. A project lock (config lock) that
 // a finished session still holds is recovered, never deleted.
 //
-// It runs one of two ways, both from the project's main checkout:
-// - In a Tern pane: build-loop [--slots N]. Tabs open in the pane's Tern session; the feed scrolls in
-//   the pane above a pinned board, and the pane takes keys.
-// - Headless: build-loop run --session <name> [--slots N], as a supervisor (the Tern plugin) starts it,
-//   with no TTY, stdin or TERN_PANE. Tabs open in Tern session <name>, created by the first launch
-//   when missing. Everything the pane would print is appended to .git/build-loop/feed.jsonl instead
-//   (one JSON object per line: time, level, issue, text) and stdout stays empty; notifications and the
-//   notify hook stay. The keys' jobs are the commands below plus `build-loop waiting` and `reply`.
-//   If Tern can't open a tab while no Tern window is open, it launches nothing, counts no
-//   infrastructure failure and waits (waitingForWindow in board.json) until a window opens.
-// In a pane: Enter lists the issues waiting on you, a number replies to one (the reply is posted
-// as your comment and needs-human comes off; when your comment is already the newest, choosing it
-// only retries taking needs-human off; `build-loop reply` does the same from any terminal and wakes
-// this loop with SIGUSR2), s shows what's running, q or Ctrl-C drains: no new
-// sessions or hand-offs, a running main check is stopped (it runs again next loop), running sessions
-// finish and are finalized, then it exits. q or Ctrl-C again detaches: it exits now and leaves the
-// sessions running for the next loop. SIGTERM and SIGHUP drain too (then one q detaches);
-// `build-loop --stop` asks the running loop to drain, `--stop --now` to detach (SIGUSR1). `--pause`
-// stops admission (no sessions, hand-offs or repair launch; running ones finish and are finalized)
-// until `--resume`. When its own files change it restarts onto
-// them at a safe moment (see self-restart below); bin/build-loop runs it and starts it again.
-// Each start first probes every distinct omp model selector it will use and exits 1, claiming
+// The Tern plugin runs it (Start in the Build loops block) from the project's main checkout as
+// `build-loop run --session <name> [--slots N]`, with no TTY, stdin or pane, and keeps it running (see
+// src/supervise.js); anyone can run that command the same way. Tabs open in Tern session <name>, created
+// by the first launch when missing. What it reports is appended to .git/build-loop/feed.jsonl (one JSON
+// object per line: time, level, issue, text), which the block shows; stdout stays empty. What it shows
+// now is saved in loop.lock/board.json for `build-loop status --json` and the block. Notifications and the
+// notify hook go out as they happen. If Tern can't open a tab while no Tern window is open, it launches
+// nothing, counts no infrastructure failure and waits (waitingForWindow in board.json) until a window opens.
+// Controls come from the block or another terminal: `build-loop waiting` and `reply` answer issues waiting
+// on you (reply wakes this loop with SIGUSR2); SIGTERM, SIGHUP, Ctrl-C (SIGINT) or `build-loop --stop`
+// drain: no new sessions or hand-offs, a running main check is stopped (it runs again next loop), running
+// sessions finish and are finalized, then it exits. `--stop --now` (SIGUSR1), or a second Ctrl-C, detaches:
+// it exits now and leaves the sessions running for the next loop. `--pause` stops admission (no sessions,
+// hand-offs or repair launch; running ones finish and are finalized) until `--resume`. When its own files
+// change it restarts onto them at a safe moment (see self-restart below); bin/build-loop runs it and starts
+// it again. Each start first probes every distinct omp model selector it will use and exits 1, claiming
 // nothing, if one fails.
 //
 // Merges aren't the loop's job: the evaluator merges with build-loop merge. A closed issue whose
@@ -41,9 +35,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearLines, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, parseArgs, pidAlive, probeModels, questionOf, readJson, releaseLock, replied, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearLines, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -59,39 +52,15 @@ process.chdir(root);
 const name = basename(root);
 
 // ── output ──────────────────────────────────────────────────────────────────────────────────
-const headless = Boolean(args.session); // build-loop run
-const tty = !headless && process.stdout.isTTY;
-// Headless output keeps its colour codes until feed() reads a line's level from them.
-const ansi = (n) => (s) => (tty || headless ? `\x1b[${n}m${s}\x1b[0m` : String(s));
+// Lines keep their colour codes until feed() reads a line's level from them.
+const ansi = (n) => (s) => `\x1b[${n}m${s}\x1b[0m`;
 const [dim, bold, red, green, yellow, blue, magenta, cyan] = [2, 1, 31, 32, 33, 34, 35, 36].map(ansi);
 const clock = () => new Date().toTimeString().slice(0, 5);
 const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
-// In a terminal the board (what's happening now) stays pinned under the feed (what happened):
-// say() lifts the board off, prints its lines into the feed and pins the board again. Piped output
-// gets no board, so trace() lines, state the board shows, appear only there.
-let rl, started = false, replying = false, drawn = 0, shown = "";
-const held = [];
-function unpin() {
-	if (tty) process.stdout.write(`\r\x1b[K${drawn ? `\x1b[${drawn}A\x1b[J` : ""}`);
-	drawn = 0;
-}
-function say(...lines) {
-	if (headless) return void (lines.length && feed(lines));
-	if (replying) return void held.push(...lines);
-	unpin();
-	for (const line of lines) console.log(line);
-	if (started) saveBoard();
-	if (tty && rl) {
-		const b = board();
-		shown = b.join("\n");
-		drawn = b.length;
-		console.log(shown);
-	}
-	rl?.prompt(true);
-}
-// Headless: one say() is one feed entry. Its level is its first colour (red error, yellow warn, else
-// info) unless given; its issue is the first word naming an issue the loop knows (running, pending,
-// finished, waiting on you, or waiting on another session).
+let started = false;
+// One say() is one feed entry. Its level is its first colour (red error, yellow warn, else info) unless
+// given; its issue is the first word naming an issue the loop knows (running, pending, finished, waiting
+// on you, or waiting on another session).
 const feedFile = join(common, "build-loop", "feed.jsonl");
 function feed(lines, level) {
 	const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
@@ -101,7 +70,7 @@ function feed(lines, level) {
 	try { appendFileSync(feedFile, `${JSON.stringify(entry)}\n`); } catch {} // ponytail: feed.jsonl only grows; rotate it if long runs make it large
 	if (started) saveBoard();
 }
-const trace = (...lines) => say(...(tty ? [] : lines));
+const say = (...lines) => void (lines.length && feed(lines));
 let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
 function notify(text, sound) {
 	Bun.spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} build loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
@@ -120,18 +89,18 @@ function notify(text, sound) {
 	}
 }
 function alert(text) {
-	if (headless) feed([text], "alert");
-	else say(`${clock()}  ${yellow("⏰")} ${text}`);
+	feed([text], "alert");
 	notify(text, "Glass");
 }
 // Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
 // block shows it on a stopped project), until a loop gets through startup or a running one exits.
 function fail(text) {
-	if (headless) feed([text], "error");
+	if (args.session) feed([text], "error");
 	console.error(text);
-	if (!(args.stop || args.pause || args.resume)) try { atomicWrite(startErrorFile, JSON.stringify({ at: Date.now(), error: text })); } catch {}
+	if (!(args.stop || args.pause || args.resume)) saveStartError(text);
 	process.exit(1);
 }
+function saveStartError(text) { try { atomicWrite(startErrorFile, JSON.stringify({ at: Date.now(), error: text })); } catch {} }
 
 // ── commands ────────────────────────────────────────────────────────────────────────────────
 // Short controls have a deadline (runCommand's default); project checks and cache copies pass timeout: 0.
@@ -143,7 +112,7 @@ async function must(cmd, opts) {
 }
 const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
 const showIssue = async (id) => normalizeShow(await kata("show", id));
-// The human's own writes (replies) and the loop's, whatever the pane's KATA_* says.
+// The human's own writes and the loop's, whatever the starting environment's KATA_* says.
 const as = (author) => {
 	const env = { ...process.env };
 	delete env.KATA_TEAMMATE;
@@ -182,6 +151,17 @@ if (args.stop || args.pause || args.resume) {
 	}
 	process.exit(0);
 }
+// Only a loop a pane started before loops moved into the Build loops block gets here with no --session:
+// its own, older bin/build-loop restarts it onto this code with the pane's arguments (today's bin/build-loop
+// refuses them). It exits 0, since that wrapper reports any other code as a failed start, before touching
+// anything: its sessions keep running, its records and claims stay, and Start in the block runs the loop
+// headless in the Tern session that holds their tabs (src/supervise.js), whose startup recovery picks them up.
+if (!args.session) {
+	const text = `This loop ran in a Tern pane, and build-loop no longer runs loops there, so it stopped when it restarted onto new code. Its running sessions keep running: add ${root} in the Build loops block (Add project) and Start it, and the loop picks them up.`;
+	console.error(`${text}\n${paneless}`);
+	saveStartError(text);
+	process.exit(0);
+}
 
 const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
 const models = resolveModels(args, config.model); // read once: a running loop never switches models
@@ -189,7 +169,6 @@ const judge = makeJudge(models.judge, (line) => say(yellow(line))); // every sma
 const wtDir = resolve(root, config.worktrees);
 const runStart = Number(process.env.BUILD_LOOP_RUN_START) || Date.now(); // bin/build-loop keeps it across self-restarts
 const usd = (n) => `$${n.toFixed(2)}`;
-if (!headless && !process.env.TERN_PANE) fail("Run build-loop in a Tern pane, or with no terminal: build-loop run --session <name>.");
 // build-loop reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
 // apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
 let woken = () => {};
@@ -199,9 +178,8 @@ let detachAsked = false, detachSoon = () => {};
 process.on("SIGUSR1", () => { detachAsked = true; detachSoon(); });
 let lockToken = null, restarting = false;
 {
-	const pane = headless ? null : process.env.TERN_PANE;
 	const wrapper = Number(process.env.BUILD_LOOP_WRAPPER) || undefined; // bin/build-loop, which holds the lock while it restarts this loop
-	const got = acquireLock(lockDir, { info: { slots, pane: /^\d+$/.test(pane) ? Number(pane) : pane, session: args.session, run: runStart, wrapper } }); // build-loop status --json reads slots, pane and session; --pause names run
+	const got = acquireLock(lockDir, { info: { slots, session: args.session, run: runStart, wrapper } }); // build-loop status --json reads slots and session; --pause names run
 	if (!got.ok) fail(`Another build loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 	lockToken = got.token;
 }
@@ -235,11 +213,11 @@ const running = new Map(); // runId -> record: launching, running or finalizing:
 const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
 const finalizing = new Set();
 const finished = [];
-let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, cancelReply = null, holderNow = "", screenLocked = false, restartPending = false, replies = 0;
+let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false, restartPending = false;
 let initializing = true, admitting = 0; // no exit until startup is done and no claim is in flight
 // Drain handlers go in before anything awaits, so a signal never meets the default action.
 for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signal));
-if (!tty) process.on("SIGINT", interrupt);
+process.on("SIGINT", interrupt);
 process.on("unhandledRejection", (e) => say(red(`${clock()}  ${e?.message ?? e}`)));
 async function admit() { // every fill, counted until its claim is launched or released
 	if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
@@ -374,18 +352,18 @@ async function checkMain() {
 			const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
 			if (merged?.sha === sha && merged.check === check) {
 				status = "ok";
-				trace(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (build-loop merge ran it)`);
+				say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (build-loop merge ran it)`);
 			} else {
 				await refreshMainCheck(sha);
 				checkingSha = sha;
-				trace(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
+				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
 				const r = await run(["sh", "-c", check], { cwd: mainCheck, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline
 				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
 				if (stopCheck.signal.aborted) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
 				if (!r.code) {
 					const drift = await mainCheckDrift(sha);
 					if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
-					else { status = "ok"; trace(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
+					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
 				} else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
 				else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
 			}
@@ -405,23 +383,18 @@ async function checkMain() {
 }
 
 // ── tabs ────────────────────────────────────────────────────────────────────────────────────
-// Pane mode: the pane's session, by id. Headless: the session named by --session.
-const ternSession = headless ? args.session : await (async () => {
-	const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
-	const mine = sessions.find((s) => s.tabs.some((t) => t.blocks.some((b) => String(b.id) === process.env.TERN_PANE)));
-	return mine ? String(mine.id) : fail("Can't find this pane's Tern session.");
-})();
-const inSession = (s) => (headless ? s.name === ternSession : String(s.id) === ternSession);
-// A shell tab in the session, its block id. Headless, the first launch makes the session (as tern-kata's
-// worker does); a new session that loses a race to another maker becomes a new tab after all.
+// The session named by --session.
+const ternSession = args.session;
+const inSession = (s) => s.name === ternSession;
+// A shell tab in the session, its block id. The first launch makes the session (as tern-kata's worker
+// does); a new session that loses a race to another maker becomes a new tab after all.
 async function openTab(cwd) {
 	const make = async (what) => String(JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--json"])).block);
-	if (!headless) return make("tab");
 	const exists = async () => JSON.parse(await must(["tern", "inspect", "--json"])).sessions.some(inSession);
 	if (await exists()) return make("tab");
 	try { return await make("session"); } catch (e) { if (await exists()) return make("tab"); throw e; }
 }
-// Headless: Tern windows open now (tern inspect's clients of kind window), or null when tern couldn't say.
+// Tern windows open now (tern inspect's clients of kind window), or null when tern couldn't say.
 async function windows() {
 	try { return JSON.parse(await must(["tern", "inspect", "--json"])).clients.filter((c) => c.kind === "window").length; } catch { return null; }
 }
@@ -550,7 +523,7 @@ async function unreserve(rec) {
 		block(rec, `couldn't release the claim on ${rec.id}: ${e.message}`);
 	}
 }
-// Headless: Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
+// Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
 // checkWindow sees a window, then it ticks.
 let windowWait = false, lookingForWindow = false;
 function waitForWindow(why) {
@@ -598,7 +571,7 @@ async function launch(rec) {
 		await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
 		await must(["tern", "rename", rec.tab, `${rec.title} · ${role}`]);
 	} catch (e) {
-		if (before && headless && (await windows()) === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
+		if (before && (await windows()) === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
 		infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 		return clean(e.message);
 	}
@@ -620,7 +593,7 @@ async function launch(rec) {
 	rec.state = "running";
 	records.save(rec);
 	clashes.delete(id);
-	trace(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
+	say(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
 	watchExit(rec);
 	return true;
 }
@@ -632,10 +605,9 @@ function block(rec, why) {
 	running.delete(rec.runId);
 	pending.set(rec.runId, rec);
 	alert(`${rec.id} (${rec.role}) is blocked: ${why}`);
-	if (tty) say(dim(`       s shows how to clear it.`));
-	else say(...clearSteps(rec));
+	say(...clearSteps(rec));
 }
-// Shown by s (and printed when piped or headless): nothing is released or deleted for the human.
+// Written to the feed (status --json and the block show them too): nothing is released or deleted for the human.
 const clearSteps = (rec) => clearLines(rec, join(records.dir, `${rec.runId}.json`)).map((l) => dim(`       ${l}`));
 function infraCheck(n, why) {
 	if (n < config.limits.infra || draining) return;
@@ -672,7 +644,7 @@ async function finalizeRun(rec) {
 		} else if (rec.state === "recovery") {
 			running.delete(rec.runId);
 			pending.set(rec.runId, rec);
-			trace(yellow(`${clock()}  ⚑ ${rec.id}: lock recovery pending (${rec.lockPending}); worktree and claim kept`));
+			say(yellow(`${clock()}  ⚑ ${rec.id}: lock recovery pending (${rec.lockPending}); worktree and claim kept`));
 		}
 	} catch (e) {
 		rec.failures = (rec.failures ?? 0) + 1;
@@ -695,7 +667,7 @@ function outcomeLines(r) {
 		: r.labels.includes("needs-work") ? magenta("↺ needs work")
 		: r.labels.includes("needs-review") ? blue("→ review")
 		: dim("… unfinished");
-	return [`${clock()}  ${outcome.padEnd(tty ? 22 : 13)} ${roleTag(r.role)} ${bold(r.id)}  ${dim(mins(Date.parse(r.end) - Date.parse(r.start)))}  ${dim(r.labels.join(", "))}`,
+	return [`${clock()}  ${outcome.padEnd(13)} ${roleTag(r.role)} ${bold(r.id)}  ${dim(mins(Date.parse(r.end) - Date.parse(r.start)))}  ${dim(r.labels.join(", "))}`,
 		...r.notes.map((n) => `       ${dim("·")} ${n}`)];
 }
 
@@ -761,7 +733,7 @@ const fill = makeFill({
 	onClash(id, c) {
 		const key = `${id} ${c.with}`;
 		clashes.set(id, c);
-		if (!toldClash.has(key)) trace(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`);
+		if (!toldClash.has(key)) say(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`);
 		toldClash.add(key);
 	},
 	allowed,
@@ -788,7 +760,7 @@ async function checkWaiting() {
 		const news = fresh.filter((i) => !bounced.has(i.short_id));
 		if (news.length) {
 			say(...news.map((i) => `${clock()}  ${yellow("⚑")} ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? dim(` · ${i.metadata["work.attention_msg"]}`) : ""}`),
-				dim(headless ? `       build-loop waiting lists them; build-loop reply <id> answers one.` : `       Enter lists what's waiting on you; type its number to reply.`));
+				dim(`       The Build loops block lists them and takes your reply; so do build-loop waiting and build-loop reply <id>.`));
 			notify(news.length === 1 ? `${news[0].short_id} needs you: ${news[0].title}` : `${news.length} issues need you.`);
 		}
 	} catch (e) {
@@ -823,83 +795,11 @@ async function triage(issue) {
 }
 function listWaiting() {
 	if (!waiting.length) return say(dim("Nothing is waiting on you."));
-	say(bold("Waiting on you:"), ...waiting.map((i, n) => `  ${yellow(`${n + 1}`)}  ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? `\n       ${dim(i.metadata["work.attention_msg"])}` : ""}`));
+	say(bold("Waiting on you:"), ...waiting.map((i) => `  ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? `\n       ${dim(i.metadata["work.attention_msg"])}` : ""}`));
 }
 
-async function reply(issue) {
-	const { comments } = await showIssue(issue.short_id);
-	const question = questionOf(comments, human);
-	// Newest comment already the human's: the reply went out but needs-human stayed. Don't post it twice.
-	if (replied(comments, human)) {
-		say(dim(`Your reply on ${issue.short_id} is already posted; removing needs-human again.`));
-		await unlabel(issue.short_id);
-		return tick();
-	}
-	unpin(); // the reply is typed under the question, not under the board; the next say() pins it again
-	replying = true;
-	for (const line of ["", `${bold(issue.short_id)}  ${issue.title}`,
-		...(question ? [dim(`${question.author}, ${question.created_at.slice(0, 16).replace("T", " ")}:`), question.body.replace(/^/gm, "  ")] : []),
-		"", dim("Your reply; an empty line ends it, an empty reply cancels:")]) console.log(line);
-	const abort = new AbortController();
-	cancelReply = () => abort.abort();
-	const lines = [];
-	try {
-		for (;;) {
-			const line = await rl.question(lines.length ? "  " : "› ", { signal: abort.signal });
-			if (!line.trim()) break;
-			lines.push(line);
-		}
-	} catch {
-		lines.length = 0;
-	} finally {
-		replying = false;
-		cancelReply = null;
-	}
-	if (lines.length) {
-		await must(["kata", "comment", issue.short_id, "-m", lines.join("\n")], as());
-		await unlabel(issue.short_id);
-	} else say(dim("Not sent."));
-	say(...held.splice(0));
-	tick();
-}
-async function unlabel(id) {
-	try {
-		await must(["kata", "label", "rm", id, "needs-human"], as());
-	} catch (e) {
-		return say(red(`Your reply on ${id} is posted, but removing needs-human failed: ${e.message}`),
-			dim(`Choose ${id} again to retry the removal (the reply isn't posted twice), or: kata label rm ${id} needs-human`));
-	}
-	counters.clearIssue(id);
-	say(green(`Replied on ${id}; it's back in the queue.`));
-}
-
-function status() {
-	const lines = [...running.values()].map((t) => `  ${roleTag(t.role)} ${bold(t.id)}  ${dim(`${t.state} ${mins(Date.now() - t.start)}`)}  ${t.title}`);
-	const stuck = [...pending.values()].flatMap((t) => [`  ${yellow(t.state)} ${bold(t.id)}  ${dim(t.reason ?? t.lockPending ?? "")}`, ...(t.state === "blocked" ? clearSteps(t) : [])]);
-	say(bold(`${running.size} of ${slots} slots busy${draining ? ", draining" : ""}${paused ? ", paused" : ""}`), ...lines, ...stuck,
-		dim(`  ${config.lock ? `lock: ${holderNow || "free"} · ` : ""}main: ${checking ? "checking" : checks.label()} · infra failures: ${counters.state.infra} · this run: ${finished.length} sessions · waiting on you: ${waiting.length}`));
-}
-// What's happening now, pinned under the feed in a terminal: one row per running session, then what
-// waits (on another session, on a recovery, on you).
-function board() {
-	const width = (process.stdout.columns || 80) - 1, now = Date.now();
-	const label = checks.label();
-	const main = checkingSha ? yellow(`checking ${checkingSha.slice(0, 8)}…`) : checks.state.broken ? red(label) : label === "ok" ? green("✓ ok") : dim(label);
-	const icon = { running: green("▶"), finalizing: blue("⇢") };
-	const free = slots - running.size;
-	const rows = [
-		dim("─".repeat(width)),
-		[bold(name), `${running.size}/${slots} busy`, draining && yellow("draining"), paused && yellow("paused"), `main ${main}`, config.lock && `lock ${holderNow || "free"}`, `${finished.length} done`, counters.state.infra && red(`${counters.state.infra} infra failures`)].filter(Boolean).join(dim("  ·  ")),
-		...[...running.values()].map((t) => ` ${icon[t.state] ?? dim("…")} ${roleTag(t.role)} ${bold(t.id)}  ${dim(mins(now - t.start).padStart(5))}  ${t.alerted ? yellow(t.alerted === "approval" ? "⚠ wants approval  " : "⚠ looks stuck  ") : ""}${t.title}`),
-		...(free && !draining ? [` ${dim(`· ${free} idle${paused ? ": paused" : idle ? ": nothing is ready" : ""}`)}`] : []),
-		...[...clashes].map(([id, c]) => ` ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`),
-		...[...pending.values()].map((t) => ` ${yellow("⚠")} ${bold(t.id)}  ${yellow(t.state)}  ${dim(t.reason ?? t.lockPending ?? "")}`),
-		`${waiting.length ? `${yellow(`⚑ ${waiting.length} waiting on you`)}  ` : ""}${dim("Enter: list · <n>: reply · s: details · q: drain, again detaches")}`,
-	];
-	return rows.map((r) => fit(r, width));
-}
-// What the board shows, as data, in loop.lock/board.json for `build-loop status --json`: rewritten
-// when it changes, and gone with the lock when the loop exits.
+// What's happening now, as data, in loop.lock/board.json for `build-loop status --json` (and so the
+// block): rewritten when it changes, and gone with the lock when the loop exits.
 let savedBoard = "";
 function saveBoard() {
 	const free = slots - running.size;
@@ -912,22 +812,19 @@ function saveBoard() {
 		alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
 		checking: checkingSha,
 		waitingOnYou: waiting.map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),
+		lock: config.lock ? { holder: holderNow || null } : null,
+		infra: counters.state.infra,
+		done: finished.length,
 	});
 	if (text === savedBoard) return;
 	try { atomicWrite(join(lockDir, "board.json"), text); savedBoard = text; } catch {} // a snapshot for readers only: the next change writes it again
 }
 setInterval(() => started && saveBoard(), 1000); // state no say() announced (an alert set after it was said)
-if (tty) {
-	setInterval(() => { if (rl && !replying && board().join("\n") !== shown) say(); }, 1000); // elapsed times, and state no say() announced
-	process.stdout.on("resize", () => say()); // ponytail: lines a narrower pane wrapped are left behind; a full redraw if that bothers
-}
 
 function finishIfDone() {
 	if (draining && !initializing && !admitting && !running.size && !checking && !finalizing.size) finish();
 }
 function finish() {
-	rl?.close();
-	rl = null;
 	const counts = {};
 	for (const r of finished) counts[outcomeOf(r)] = (counts[outcomeOf(r)] ?? 0) + 1;
 	say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
@@ -941,7 +838,7 @@ function finish() {
 
 // ── loop ────────────────────────────────────────────────────────────────────────────────────
 async function tick() {
-	if (ticking) return void (tickAgain = true); // a reply asked for it mid-tick: once more after this one
+	if (ticking) return void (tickAgain = true); // a reply (SIGUSR2) asked for it mid-tick: once more after this one
 	ticking = true;
 	try {
 		void checkWaiting();
@@ -951,7 +848,7 @@ async function tick() {
 		await admit();
 		if (!running.size && !idle && !draining && !paused && !windowWait) {
 			idle = true;
-			trace(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}${headless ? "" : ": press Enter."}` : ""}`);
+			say(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}` : ""}`);
 			notify("Nothing is ready: waiting on you.");
 		}
 		finishIfDone();
@@ -1005,23 +902,22 @@ async function watch() {
 }
 
 // ── shutdown ────────────────────────────────────────────────────────────────────────────────
-// The first interrupt (q, Ctrl-C), SIGTERM or SIGHUP drains: nothing new starts, no hand-offs,
-// running sessions finish and are finalized (bounded retries, then blocked), then it exits. A
-// second q or Ctrl-C detaches: exit now; every record is already on disk for the next loop.
+// The first interrupt (Ctrl-C), SIGTERM, SIGHUP or --stop drains: nothing new starts, no hand-offs,
+// running sessions finish and are finalized (bounded retries, then blocked), then it exits. A second
+// Ctrl-C, or --stop --now, detaches: exit now; every record is already on disk for the next loop.
 function drain(why) {
 	if (draining) return;
 	draining = true;
-	interrupts = 1; // whatever started the drain, the next q or Ctrl-C detaches
+	interrupts = 1; // whatever started the drain, the next Ctrl-C detaches
 	stopCheck?.abort(); // a main check has no deadline: never let it hold the exit
-	say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. ${headless ? "build-loop --stop --now" : "q or Ctrl-C again"} detaches and leaves them running.`));
+	say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. Stop now in the Build loops block (build-loop --stop --now) detaches and leaves them running.`));
 	finishIfDone();
 }
 function interrupt() {
-	if (cancelReply) return cancelReply();
 	if (++interrupts > 1) {
 		if (admitting) { // a claim may be mid-flight with no record yet: leaving now would orphan it
 			interrupts = 1;
-			return say(yellow("A claim is being recorded; press q or Ctrl-C again in a moment to detach."));
+			return say(yellow("A claim is being recorded; press Ctrl-C again in a moment to detach."));
 		}
 		detach();
 	}
@@ -1032,8 +928,8 @@ function detach() {
 	stopped("detached");
 	process.exit(0);
 }
-// build-loop --stop --now: a second q from another terminal. A claim in flight (or startup recovery)
-// is let finish instead of refusing: nobody is at the keyboard to press again.
+// build-loop --stop --now (the block's Stop now). A claim in flight (or startup recovery) is let finish
+// instead of refusing: nobody is at a keyboard to ask again.
 function detachIfAsked() {
 	if (!detachAsked) return;
 	if (!initializing && !admitting) return detach();
@@ -1052,7 +948,7 @@ function checkPause() {
 
 // ── self-restart ────────────────────────────────────────────────────────────────────────────
 // A merge fast-forwards the checkout this loop runs from. When its own files change, it stops
-// admitting and, once nothing is half done (claim, finalization, reply, main check), exits RESTART
+// admitting and, once nothing is half done (claim, finalization, main check), exits RESTART
 // leaving its lock to bin/build-loop, which starts it again with the same arguments: that loop takes the
 // lock over (acquireLock), so no other loop starts in between, and startup recovery picks the running
 // sessions up. A draining loop exits as it would anyway.
@@ -1064,33 +960,15 @@ function restartIfChanged() {
 		restartPending = true;
 		say(blue(`${clock()}  ↻ build-loop's own files changed: restarting onto them once nothing is half done`));
 	}
-	if (initializing || admitting || checking || replies || finalizing.size || [...running.values()].some((r) => r.state === "claiming")) return;
+	if (initializing || admitting || checking || finalizing.size || [...running.values()].some((r) => r.state === "claiming")) return;
 	say(blue(`${clock()}  ↻ restarting: ${running.size} running session${running.size === 1 ? "" : "s"} carr${running.size === 1 ? "ies" : "y"} over`));
-	unpin();
-	rl?.close();
 	restarting = true;
 	process.exit(RESTART);
 }
 
 Bun.spawn(["caffeinate", "-dims", "-w", String(process.pid)]); // the evaluator needs an awake, unlocked screen
 started = true;
-if (!headless) rl = createInterface({ input: process.stdin, output: process.stdout, prompt: dim("› ") });
-rl?.on("SIGINT", interrupt);
-rl?.on("line", (line) => {
-	if (drawn) drawn++; // Enter moved the cursor below the prompt line: lift that line with the board
-	const cmd = line.trim();
-	if (!cmd || cmd === "l") return listWaiting();
-	if (/^\d+$/.test(cmd)) {
-		const issue = waiting[Number(cmd) - 1];
-		if (!issue) return say(dim(`No issue ${cmd}; Enter lists them.`));
-		replies++; // from the question until the reply is posted: no restart in between
-		return reply(issue).catch((e) => say(red(e.message))).finally(() => replies--);
-	}
-	if (cmd === "s") return status();
-	if (cmd === "q") return interrupt();
-	say(dim("Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches"));
-});
-trace(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · ${headless ? `headless, tabs in Tern session ${ternSession}` : "Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches"}`)}`);
+say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);
 
 // ── recovery of what an earlier loop left ───────────────────────────────────────────────────
 {
@@ -1106,12 +984,12 @@ trace(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "
 			continue;
 		}
 		running.set(rec.runId, rec);
-		if (rec.state === "finalizing") { trace(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
+		if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
 		const code = readStatus(rec.statusFile);
 		const alive = rec.tab ? await tabAlive(rec.tab) : false;
 		if (rec.state === "launching" && code === null && alive !== true) { block(rec, "launch state unknown and its tab is gone"); continue; }
 		if (rec.state === "launching") { rec.state = "running"; rec.notes.push("launch was interrupted: adopted its running tab"); records.save(rec); }
-		trace(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
+		say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
 		watchExit(rec);
 	}
 }
@@ -1125,6 +1003,7 @@ trace(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "
 }
 await run(["git", "worktree", "prune"]);
 if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
+if (config.lock) holderNow = (await run([config.lock, "holder"])).out; // watch() reads it again once a minute
 
 setInterval(tick, 60_000);
 setInterval(checkPause, 1000);

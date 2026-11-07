@@ -74,20 +74,21 @@ async function status() {
 	const board = running ? stateJson(join(dir, "loop.lock/board.json")) : null;
 	const live = (v) => (running ? v ?? null : null);
 	const state = {
-		running, pid: owner?.pid ?? null, slots: live(owner?.slots), pane: live(owner?.pane), session: live(owner?.session),
+		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),
 		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), waits: live(board?.waits), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
+		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
 		// why the last start failed ({at, error}), saved by the loop until one gets through startup; null while one runs
 		startError: running === false ? stateJson(join(dir, "start-error.json")) : null,
 		main,
 		// a record's own alerted is whatever it was when last saved; alert is the board's, now
 		active: sessions.filter((r) => !["blocked", "recovery"].includes(r.state)).map(({ alerted, ...r }) => ({ ...r, alert: live(board?.alerts?.[r.runId]) })),
-		// a blocked run carries the steps that clear it, as the loop's s prints them
+		// a blocked run carries the steps that clear it, as the loop's feed gives them
 		pending: sessions.filter((r) => ["blocked", "recovery"].includes(r.state)).map((r) => (r.state === "blocked" ? { ...r, clear: clearSteps(r, join(dir, "runs", `${r.runId}.json`)) } : r)),
 		unreadable, recent: recent.records,
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
 	const lines = [
-		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, headless in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""})` : "stopped; saved sessions may still be running"}`,
+		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, tabs in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""}${state.lock ? `, lock ${state.lock.holder ?? "free"}` : ""}${state.infra ? `, ${state.infra} infra failures` : ""})` : "stopped; saved sessions may still be running"}`,
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,

@@ -7,9 +7,9 @@
 //   daemon and loads no linked plugin. It loads the same tern/ dir through the `plugins fixtures`
 //   dev command instead, from a fixture root whose crates/plugins/fixtures/build-loop links to it.
 //
-// Its shells are zsh with HOME in the temp dir: Tern's zsh integration reports each pane's working
-// directory (the block finds repos by them), and the user's own rc files stay out. The block puts
-// $HOME/.bun/bin first on PATH, so test/fake-kata.js there stands in for kata.
+// Its shells are zsh with HOME in the temp dir, so the user's own rc files stay out. The block finds
+// loops only in the projects it lists (setProjects below); $HOME/.bun/bin goes first on its PATH, so
+// test/fake-kata.js there stands in for kata.
 //
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -127,8 +127,7 @@ test("the Build loops command opens the block, which says no loop is running and
 	ctl("plugins", "expect", '"No build loop is running"');
 	expect(ctl("state").focused.label).toBe("Build loops");
 	const shown = texts();
-	expect(shown).toContain("build-loop"); // the code span, inside "Start one with … in a Tern pane …"
-	expect(shown.some((t) => t.startsWith("Start one with") && t.includes("in a Tern pane in the project's main checkout."))).toBe(true);
+	expect(shown).toContain("Add a project below, then Start it: its loop runs here, with no terminal pane.");
 	expect(ctl("shot", "loops").png).toBe(join(shots, "serve/loops.png"));
 }, 60_000);
 
@@ -141,6 +140,15 @@ const repo = (name) => {
 	const state = (f) => join(dir, ".git/build-loop", f);
 	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
 	return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
+};
+// The projects the block lists, as `Add project` would write them: the plugin's kv.json, which both
+// halves reread when it changes. Each test sets the ones it needs.
+const setProjects = (...dirs) => {
+	const file = join(tmp, "config/plugin-data/build-loop/kv.json");
+	mkdirSync(join(file, ".."), { recursive: true });
+	let kv = {};
+	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
+	writeFileSync(file, JSON.stringify({ ...kv, projects: dirs.map((path) => ({ path })) }));
 };
 const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
 const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
@@ -157,7 +165,7 @@ const shellIn = async (dir, open = ["plugins", "run", "new_tab"]) => {
 
 // Alpha runs 2 of 3 slots (one wanting approval), a blocked run, a session waiting on another and a
 // failing main with its repair issue; beta runs none of 2, its free slots idle because nothing is ready;
-// gamma has a torn run record and delta a runs/ that isn't a directory. Each has a pane in it. The open
+// gamma has a torn run record and delta a runs/ that isn't a directory. All are listed projects. The open
 // block then follows changes to that state.
 test("the block shows a section per loop with its slots, sessions, waits and errors, and follows changes", async () => {
 	const now = Date.now();
@@ -177,6 +185,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	gamma.put("runs/torn.json", "{");
 	delta.put("runs", "not a directory");
 
+	setProjects(alpha.dir, beta.dir, gamma.dir, delta.dir);
 	for (const r of [alpha, beta, gamma, delta]) await shellIn(r.dir);
 	ctl("resize", "1800", "900"); // the block opens beside, at half the width: room for every column
 	ctl("plugins", "run", "plugin.build-loop.loops");
@@ -208,8 +217,8 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => shown().includes("Fresh session") && shown().includes("1/2 busy"));
 	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => !shown().includes("Fresh session") && shown().includes("0/2 busy"));
 	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !shown().includes("main failing") && block().filter((t) => t === "main ✓ ok").length === 2);
-	took.loopStops = await within5s("beta's section to go", () => unlinkSync(beta.state("loop.lock/owner.json")), () => !block().includes("beta"));
-	took.loopStarts = await within5s("beta's section back", () => owner(beta, 2), () => block().includes("beta") && shown().includes("0/2 busy"));
+	took.loopStops = await within5s("beta's loop to stop", () => unlinkSync(beta.state("loop.lock/owner.json")), () => !shown().includes("0/2 busy"));
+	took.loopStarts = await within5s("beta's loop back", () => owner(beta, 2), () => shown().includes("0/2 busy"));
 	took.draining = await within5s("alpha draining", () => board(alpha, { draining: true, alerts: { r2: "approval" } }), () => block().includes("draining"));
 	// the broken repos kept their errors while the others updated
 	expect(shown()).toContain(`Unreadable state: ${gamma.state("runs/torn.json")}`);
@@ -227,7 +236,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 // Zeta: a running session whose tab lives in another Tern session ("work"), and finished sessions in its
 // log, one with an evidence folder and an omp session id. The block above is closed and a new one opened
 // beside a shell in zeta: in tern serve, a session made after start-up stops blocks already open from
-// polling, and its own panes have no working directory in the pane list.
+// polling.
 test("rows act: ↵ and double-click show a running session's tab, e opens evidence, o copies omp --resume; the dock lists finished sessions; merges and needs-human toast once", async () => {
 	const zeta = repo("zeta"), now = Date.now();
 	owner(zeta, 1);
@@ -240,6 +249,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	].join(""));
 	mkdirSync(join(zeta.dir, ".evidence/z0"), { recursive: true });
 	writeFileSync(join(zeta.dir, ".evidence/z0/report.txt"), "ok\n");
+	setProjects(zeta.dir);
 	const pane = await shellIn(zeta.dir, ["session", "new", "work"]);
 	running(zeta, { runId: "z1", id: "z1", title: "Zeta at work", tab: String(pane) });
 	ctl("session", "switch", "Default");
@@ -394,6 +404,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		writeFileSync(kataFile, JSON.stringify({ issues: { h1: asked("h1", "Which name should the parser use?", 7, "2026-01-01T00:00:00Z"), h2: asked("h2", "Keep the old flag?", 3, "2026-01-02T00:00:00Z") } }));
 		const kata = () => JSON.parse(readFileSync(kataFile, "utf8")).issues;
 		const calls = (re) => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => re.test(l)).length : 0);
+		setProjects(eps.dir);
 		await shellIn(eps.dir);
 		ctl("plugins", "run", "plugin.build-loop.loops");
 		const block = () => texts(true), shown = () => block().join("\n");
@@ -464,6 +475,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 // the tower run included.
 test("panes in a looped repo or its worktrees show that loop in the status line; others show nothing from the plugin", async () => {
 	const { alpha, beta, gamma } = fx;
+	setProjects(alpha.dir, beta.dir);
 	for (const [name, path] of [["w1", join(alpha.dir, ".worktrees/w1")], ["w2", join(tmp, "alpha-w2")]])
 		expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", name, path], { cwd: alpha.dir, env: gitEnv }).exitCode).toBe(0);
 	const outside = join(tmp, "outside");
@@ -529,6 +541,7 @@ test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask f
 	try {
 		const loop = startLoop(lf, ["--slots", "2"]);
 		await waitFor(lf, "g1 to start", () => existsSync(lf.f("omp-g1.started")));
+		setProjects(lf.repo, lf2.repo);
 		await shellIn(lf.repo);
 		ctl("plugins", "run", "plugin.build-loop.loops");
 		const A = () => section("aardvark"), B = () => section("aardvark2");
@@ -613,7 +626,7 @@ test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask f
 		ctl("shot", "stopped-now");
 		const loop3 = startLoop(lf2);
 		await until("a new loop adopting it", () => !B().includes("1 running without a loop") && B().includes("1/1 busy") && B().includes("Pause"), 10_000);
-		loop3.send("q\n");
+		loop3.stop();
 		lf2.release();
 		expect(await exited(lf2, loop3, "the new loop to exit")).toBe(0);
 		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "controls-took.json"), JSON.stringify(took, null, 2));
@@ -679,6 +692,7 @@ const restartTern = async (more = {}) => {
 // omega and sigma are kata projects with checkouts here; omega's aliases also name its worktree and a temp
 // folder that's gone. rho is no kata project's: its path is typed.
 test("Add project offers this machine's kata checkouts and takes a typed path; added projects show stopped and stay listed after Tern restarts", async () => {
+	setProjects();
 	const [omega, sigma, rho] = ["omega", "sigma", "rho"].map(repo);
 	for (const r of [omega, sigma, rho]) writeFileSync(join(r.dir, ".build-loop.json"), "{}\n");
 	expect(Bun.spawnSync(["git", "worktree", "add", "-q", join(omega.dir, ".worktrees/w"), "-b", "w"], { cwd: omega.dir, env: gitEnv }).exitCode).toBe(0);
@@ -719,25 +733,6 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	ctl("shot", "after-restart");
 }, 120_000);
 
-// kappa's loop was started by hand (owner.json names this test's pid) in a repo the block doesn't list.
-test("a loop found running in an unlisted project offers Add; once added it stays listed after its loop stops", async () => {
-	const kappa = repo("kappa");
-	writeFileSync(join(kappa.dir, ".build-loop.json"), "{}\n");
-	owner(kappa, 2);
-	board(kappa, {});
-	await shellIn(kappa.dir);
-	ctl("plugins", "run", "plugin.build-loop.loops");
-	await until("kappa's section with Add", () => button("Add", "kappa"), 10_000);
-	expect(listed("kappa")).toBe(false);
-	ctl("shot", "found-running");
-	press("Add", "kappa");
-	await until("kappa listed", () => listed("kappa") && !button("Add", "kappa"), 10_000);
-	unlinkSync(kappa.state("loop.lock/owner.json"));
-	await until("kappa stopped, still listed", () => listed("kappa") && cardText("kappa").includes("loop stopped") && !cardText("kappa").includes("busy"), 10_000);
-	ctl("shot", "added-then-stopped");
-	owner(kappa, 2); // running again, for Remove below
-}, 120_000);
-
 // lambda has scripts/check and mu doesn't; neither has .build-loop.json. mu's init fails (kata refuses).
 test("Set up asks for the check, runs build-loop init with it, lists what init wrote and says to commit it; a failing init shows its error", async () => {
 	const lambda = repo("lambda"), mu = repo("mu");
@@ -774,20 +769,23 @@ test("Set up asks for the check, runs build-loop init with it, lists what init w
 	unlinkSync(join(env.HOME, "fail-kata-init"));
 }, 120_000);
 
-// sigma (stopped) and kappa (its loop running) are listed from the tests above.
 test("Remove forgets the project and leaves its checkout, kata project and running loop alone", async () => {
-	const sigma = join(tmp, "repos/sigma"), kappa = join(tmp, "repos/kappa");
+	const kappa = repo("kappa"), sigma = join(tmp, "repos/sigma");
+	writeFileSync(join(kappa.dir, ".build-loop.json"), "{}\n");
+	owner(kappa, 2);
+	board(kappa, {});
+	setProjects(sigma, kappa.dir);
 	const status = (dir) => Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all"], { cwd: dir }).stdout.toString();
 	const kataProjects = readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8");
-	const before = { sigma: status(sigma), kappa: status(kappa), owner: readFileSync(join(kappa, ".git/build-loop/loop.lock/owner.json"), "utf8") };
+	const before = { sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/build-loop/loop.lock/owner.json"), "utf8") };
+	await reopenBlock();
 	await until("both listed", () => listed("sigma") && listed("kappa"), 10_000);
 	press("Remove", "sigma");
 	await until("sigma gone", () => !block().includes("sigma"), 10_000);
 	press("Remove", "kappa");
-	await until("kappa found running again, with Add", () => button("Add", "kappa") && !listed("kappa"), 10_000);
-	expect(cardText("kappa")).toContain("0/2 busy");
+	await until("kappa gone", () => !block().includes("kappa"), 10_000);
 	ctl("shot", "removed");
-	expect({ sigma: status(sigma), kappa: status(kappa), owner: readFileSync(join(kappa, ".git/build-loop/loop.lock/owner.json"), "utf8") }).toEqual(before);
+	expect({ sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/build-loop/loop.lock/owner.json"), "utf8") }).toEqual(before);
 	expect(readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8")).toBe(kataProjects);
 	await Bun.sleep(2_500); // a poll later, sigma is still gone
 	expect(block()).not.toContain("sigma");
@@ -904,7 +902,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		const took = Date.now() - clicked;
 		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "start-took.json"), JSON.stringify({ nuRunningMsAfterStartLoop: took }, null, 2));
 		const owner = ownerOf(nu);
-		expect(owner).toMatchObject({ slots: 2, pane: null, session: "nu-work" }); // headless, its sessions in nu-work
+		expect(owner).toMatchObject({ slots: 2, session: "nu-work" }); // headless, its sessions in nu-work
 		expect(Bun.spawnSync(["lsof", "-a", "-p", String(owner.pid), "-d", "cwd", "-Fn"]).stdout.toString()).toContain(`n${nu.dir}\n`);
 		// the wrapper's parent is the Tern that runs the plugin, not a shell in a pane
 		const parent = Bun.spawnSync(["ps", "-o", "ppid=", "-p", String(owner.wrapper)]).stdout.toString().trim();
@@ -951,18 +949,3 @@ test("a loop that exits at startup shows its error on the stopped project and is
 	ctl("shot", "start-failed");
 }, 120_000);
 
-// tau's loop (owner.json, as the loop writes it; tau isn't listed) runs in a pane of the session "tau-loop".
-test("Show loop shows and focuses a running loop's own pane, switching sessions", async () => {
-	const tau = repo("tau");
-	const pane = await shellIn(tau.dir, ["session", "new", "tau-loop"]);
-	await shellIn(tau.dir, ["plugins", "run", "new_tab"]); // the loop's pane isn't the one focused there
-	ctl("session", "switch", "Default");
-	tau.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 4, pane });
-	await reopenBlock();
-	await until("tau's Show loop", () => button("Show loop", "tau"), 10_000);
-	press("Show loop", "tau");
-	await until("tau's loop pane shown and focused", () => { const st = ctl("state"); return st.focused.id === pane && st.sessions.find((s) => s.current).name === "tau-loop"; }, 5_000);
-	ctl("shot", "show-loop");
-	ctl("session", "switch", "Default");
-	unlinkSync(tau.state("loop.lock/owner.json"));
-}, 60_000);

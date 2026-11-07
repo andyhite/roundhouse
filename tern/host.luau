@@ -1,7 +1,7 @@
 --!strict
--- Host half (runs in the daemon). Every 2 s, whether or not a block is open, it hands the working
--- directory of every pane on this host and the window's agent states (tern.kv `agents`, written by
--- window.luau) to `build-loop tower` (src/tower.js, beside this plugin). What that returns feeds:
+-- Host half (runs in the daemon). Every 2 s, whether or not a block is open, it hands the projects the
+-- block lists and the window's agent states (tern.kv `agents`, written by window.luau) to
+-- `build-loop tower` (src/tower.js, beside this plugin). What that returns feeds:
 -- - the `build-loop.loops` blocks: the title, a card per repo with a table of its sessions, idle slots,
 --   waits and blocked runs, then a table of the issues waiting on you, and a dock of the latest finished
 --   sessions; a project's Feed button selects it (one at a time) and shows its loop's latest feed entries;
@@ -24,7 +24,6 @@
 -- each change. Start loop keeps the count and marks the project to keep running: the host half runs its
 -- loop headless, with no tab or pane of its own, and keeps it running (see "keeping loops running" below).
 -- Its section shows it starting (Cancel start drops the mark), then running or the loop's startup error.
--- Show loop opens build-loop://focus/<the loop's own pane> for a loop that runs in one.
 --
 -- Row actions: a click selects a row, ↑/↓ move the selection. ↵ or a double-click on a running session
 -- shows its Tern tab: focusing is window-only, so the block opens build-loop://focus/<pane>, which
@@ -325,13 +324,7 @@ local function poll()
 		table.insert(argv, "--keep")
 		table.insert(argv, dir)
 	end
-	local seen = {}
-	for _, p in tern.pane.list() do
-		if p.cwd and p.cwd ~= "" and not seen[p.cwd] then
-			seen[p.cwd] = true
-			table.insert(argv, p.cwd)
-		end
-	end
+	-- the project list is what finds loops: no pane's working directory is passed
 	-- cwd is the plugin dir as the OS resolves it, so ../bin finds this checkout through a linked dir
 	tern.process.run(argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = 10000 }, function(r)
 		tern.timer(POLL_MS, poll) -- first, so nothing below can end the polling
@@ -1014,9 +1007,7 @@ tern.block.define("loops", {
 		if #cards == 0 then
 			table.insert(cards, tern.ui.card({ tern.ui.span("No build loop is running") }, {
 				tern.ui.text({
-					tern.ui.span("Start one with "),
-					tern.ui.span("build-loop", "code"),
-					tern.ui.span(" in a Tern pane in the project's main checkout."),
+					tern.ui.span("Add a project below, then Start it: its loop runs here, with no terminal pane."),
 				}),
 			}))
 		end
@@ -1100,12 +1091,6 @@ tern.block.define("loops", {
 			setEntry(ev.value, { run = false })
 			due[ev.value] = nil
 			cx:render()
-		elseif ev.ev == "action" and ev.act == "show" and type(ev.value) == "string" then
-			for _, s in (if state.data then state.data.sections else {}) do
-				if s.dir == ev.value and s.pane then
-					cx:open(`build-loop://focus/{s.pane}`)
-				end
-			end
 		elseif ev.ev == "action" and ev.act == "feed" and type(ev.value) == "string" then
 			state.project = if state.project == ev.value then nil else ev.value
 			cx:render()

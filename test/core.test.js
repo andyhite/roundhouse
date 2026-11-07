@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, skipReason, snapshot, supervision } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, skipReason, snapshot, supervision } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -42,17 +42,6 @@ describe("resolveModels", () => {
 	test("a config string covers generator and evaluator, never the judge", () => {
 		expect(resolveModels({}, "c/str")).toEqual({ generator: "c/str", evaluator: "c/str", judge: "pi/smol" });
 		expect(resolveModels({ evaluatorModel: "f/eval" }, "c/str")).toEqual({ generator: "c/str", evaluator: "f/eval", judge: "pi/smol" });
-	});
-});
-
-describe("fit", () => {
-	test("a board line never outgrows the pane: colors don't count, wide characters do", () => {
-		expect(fit("short", 10)).toBe("short");
-		expect(fit("\x1b[1mbold\x1b[0m title", 10)).toBe("\x1b[1mbold\x1b[0m title");
-		const cut = fit("\x1b[36mgenerator\x1b[0m  pst-48  Add CSV export", 16);
-		expect(Bun.stringWidth(cut)).toBe(16);
-		expect(cut.startsWith("\x1b[36mgenerator\x1b[0m")).toBe(true);
-		expect(Bun.stringWidth(fit("日本語のタイトル", 7))).toBeLessThanOrEqual(7);
 	});
 });
 

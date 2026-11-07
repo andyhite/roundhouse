@@ -3,7 +3,7 @@
 Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install.
 
 - `bin/build-loop`: entry; dispatches to `src/` (loop, init, status/history, tower) and `libexec/` (next, merge).
-- `src/loop.js`: the loop (needs a Tern pane). `src/core.js`: pure-ish logic the tests cover directly.
+- `src/loop.js`: the loop, as the Tern plugin runs it (`build-loop run --session <name>`, no pane). `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/build-loop-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
 - `tern/`: the Tern plugin (`build-loop.loops` block, Build loops palette command, status-line segment,
   toast when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
@@ -23,18 +23,22 @@ running loop's state in `.git/build-loop/` (`status` and `history` are read-only
 Only `build-loop merge <branch> --verified <sha>` (the evaluator's publish step) runs for real.
 
 Exercise changes the way `test/cli.test.js` does: a temp git repo, a temp `HOME`, and fake `kata`,
-`tern` and `omp` on `PATH` (`test/loop-fixture.js`), driving `bin/build-loop` from your worktree. Keep the
-transcript or output of that run in `.evidence/<id>/`. Shell scripts in `libexec/` are covered the
+`tern` and `omp` on `PATH` (`test/loop-fixture.js`), driving the headless loop from your worktree:
+`bin/build-loop run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
+fixture). It prints nothing: read what it reports in the temp repo's `.git/build-loop/feed.jsonl` and
+`build-loop status --json`, and stop it with `build-loop --stop` (drain) or `--stop --now` (detach). Keep
+the transcript or output of that run in `.evidence/<id>/`. Shell scripts in `libexec/` are covered the
 same way by `test/next-issue.test.js` and `test/merge.test.js`.
 
 ### The Tern plugin
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
 plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, about 15 s)
-exercises `tern/` in a Tern of its own, with fake loop state in temp repos and zsh panes cd'd into them
-(zsh, with HOME in the temp dir, is what reports a pane's working directory to Tern without the user's
-rc files); `TERN_SHOTS=.evidence/<id> bun test test/tern-plugin.test.js` keeps its shots and the
-measured update times. By hand, from the checkout, in a shell with no `TERN_*` variables of the user's:
+exercises `tern/` in a Tern of its own, with fake loop state in temp repos listed as its projects and
+zsh panes cd'd into them (zsh, with HOME in the temp dir, is what reports a pane's working directory to
+Tern without the user's rc files); `TERN_SHOTS=.evidence/<id> bun test test/tern-plugin.test.js`
+keeps its shots and the measured update times. By hand, from the checkout, in a shell with no `TERN_*`
+variables of the user's:
 
 ```sh
 T=$(mktemp -d); W=$T/ws/crates/tern; mkdir -p $W $T/ws/crates/plugins/fixtures

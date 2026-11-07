@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // build-loop: loop, setup, queue, publication, replies and read-only status/history. Usage: build-loop --help
-// The loop runs as a child sharing this terminal; it exits RESTART when its own files changed and is
-// started again with the same arguments. A restarted loop that fails at startup is not retried.
+// `build-loop run --session <name>` runs the loop (the Tern plugin's Start does) as a child; it exits RESTART
+// when its own files changed and is started again with the same arguments. A restarted loop that fails at
+// startup is not retried. Bare `build-loop` starts nothing: loops are started from the Build loops block.
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -16,6 +17,9 @@ if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower" |
 else if (cmd === "waiting" || cmd === "reply") await import(join(tool, "src/reply.js"));
 else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-run.js")); // read-only: no Tern, lock or restart wrapper
 else {
+	const { paneless, parseArgs } = await import(join(tool, "src/core.js"));
+	const a = parseArgs(process.argv.slice(2)); // a usage error or --help is src/loop.js's to print
+	if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume) { console.error(paneless); process.exit(2); }
 	const RESTART = 75, STARTUP_MS = 10_000; // keep RESTART in step with src/loop.js
 	let child = null, stopped = false;
 	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group).
@@ -29,7 +33,7 @@ else {
 		const code = await child.exited;
 		if (code === RESTART && !stopped) continue;
 		if (code === RESTART) { console.error("Stopped while restarting: running sessions are left for the next loop."); process.exit(0); }
-		if (restarted && code && Date.now() - start < STARTUP_MS) console.error(`The restarted loop failed at startup (exit ${code}), so it isn't restarted again. Running sessions are untouched: fix the error above, then run build-loop again.`);
+		if (restarted && code && Date.now() - start < STARTUP_MS) console.error(`The restarted loop failed at startup (exit ${code}), so it isn't restarted again. Running sessions are untouched: fix the error above, then start the loop again.`);
 		process.exit(code ?? 1);
 	}
 }

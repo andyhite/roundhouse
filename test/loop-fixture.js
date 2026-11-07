@@ -1,7 +1,7 @@
 // The loop's test fixture: a scratch git repo and fake kata, tern, omp and macOS commands on PATH, for
 // child-process tests that run the real bin/build-loop (test/cli.test.js, test/tern-plugin.test.js).
 // cleanup() kills what a test left running and removes its fixtures; call it after each test.
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -64,9 +64,10 @@ const fakeKata = async () => {
 		case "meta": i.metadata[a[3]] = a[4]; save(s); break;
 	}
 };
-// Sessions: 7 holds the pane ($TERN_PANE) and its tabs; `new session NAME` makes one more (named/NAME),
-// and where/<block> says which session a tab is in. inspect lists a window among its clients unless
-// no-window exists; refuse-new makes tern new fail before it makes anything.
+// Sessions: 7 is named "pane" (the session fixture loops open their tabs in) and holds block $TERN_PANE (1
+// when unset) beside its tabs; `new session NAME` makes one more (named/NAME), and where/<block> says which
+// session a tab is in. inspect lists a window among its clients unless no-window exists; refuse-new makes
+// tern new fail before it makes anything.
 const fakeTern = `#!/bin/sh
 echo "tern $*" >> "$FAKE_DIR/tern.log"
 case $1 in
@@ -76,7 +77,7 @@ inspect)
 		blocks=; [ "$s" = 7 ] && blocks="{\\"id\\":\${TERN_PANE:-1},\\"exited\\":null}"
 		for f in "$FAKE_DIR"/tabs/*; do
 			[ -e "$f" ] || continue
-			b=\${f##*/}; w=7; [ -e "$FAKE_DIR/where/$b" ] && w=$(cat "$FAKE_DIR/where/$b")
+			b=\${f##*/}; w=7; [ -e "$FAKE_DIR/where/$b" ] && w=$(cat "$FAKE_DIR/where/$b"); [ "$w" = pane ] && w=7
 			[ "$w" = "$s" ] || continue
 			gone=null; [ -e "$FAKE_DIR/closed-$b" ] && gone=1
 			blocks="$blocks\${blocks:+,}{\\"id\\":$b,\\"exited\\":$gone,\\"cwd\\":\\"$(cat "$f")\\"}"
@@ -160,7 +161,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
 	const env = {
-		PATH: `${bin}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake, TERN_PANE: "1",
+		PATH: `${bin}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 	};
@@ -192,7 +193,17 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 			fx.procs.push(p);
 			return run;
 		},
-		loop: (args = ["--slots", "1"]) => fx.spawn(args, "pipe"),
+		// A loop as the plugin runs it, its tabs in session "pane". Its `out` is what it printed and then what it
+		// fed to feed.jsonl from its start on, one entry's text per line; stop() drains it, as --stop does.
+		loop(args = ["--slots", "1"]) {
+			const file = join(repo, ".git/build-loop/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
+			const run = fx.spawn(["run", "--session", "pane", ...args]);
+			let printed = run.out;
+			const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");
+			Object.defineProperty(run, "out", { get: () => printed + fed(), set: (v) => { printed = v; } });
+			run.stop = () => run.p.kill("SIGTERM");
+			return run;
+		},
 		async stop() { const run = fx.spawn(["--stop"]); const code = await within(run.p.exited, 15_000, "--stop"); await run.pumped; return { code, out: run.out.trim(), err: run.err.trim() }; },
 		dump: () => `\n--- loop stdout/stderr ---\n${fx.loops.map((l) => `${l.out}${l.err}`).join("\n=====\n")}\n--- kata.log ---\n${fx.lines("kata.log").join("\n")}\n--- tern.log ---\n${fx.lines("tern.log").join("\n")}`,
 	};

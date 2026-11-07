@@ -1,5 +1,5 @@
-// The pane's "waiting on you" and reply, from any terminal (the Build loops block calls them).
-// build-loop waiting: open needs-human issues, oldest first as the pane numbers them, as JSON:
+// What's waiting on you, and replying, from any terminal (the Build loops block calls them).
+// build-loop waiting: open needs-human issues, oldest first, as JSON:
 //   [{ id, title, why, question: { author, at, body } | null }], why being work.attention_msg and
 //   question the newest comment that isn't yours (core questionOf).
 // build-loop reply <id> [-m <text>]: posts the reply (stdin without -m) as your comment, then takes
@@ -13,7 +13,7 @@ import { lockOwner, normalizeShow, pidAlive, questionOf, replied, requestClear }
 
 const [command, ...rest] = process.argv.slice(2);
 const usage = command === "waiting" ? "usage: build-loop waiting" : "usage: build-loop reply <id> [-m <text>]";
-// Your own reads and writes, whatever this terminal's KATA_* says, as in the loop's pane.
+// Your own reads and writes, whatever this terminal's KATA_* says.
 const env = { ...process.env };
 delete env.KATA_TEAMMATE;
 delete env.KATA_AUTHOR;

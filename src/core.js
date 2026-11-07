@@ -11,9 +11,8 @@ export const WORKING = ["generating", "evaluating"];
 export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
-export const usage = `usage: build-loop [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop in a Tern pane at the project's main checkout
-       build-loop run --session <name> [--slots N] [--model <selector>] [...-model <selector>]   run the loop with no terminal (as the Tern plugin does): sessions open in Tern session <name>, output goes to .git/build-loop/feed.jsonl
-       build-loop --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once (as a second q does) and leaves running sessions for the next loop
+export const usage = `usage: build-loop run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/build-loop/feed.jsonl
+       build-loop --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop
        build-loop --pause       the running loop starts no new sessions or hand-offs; running ones finish and are finalized
        build-loop --resume      a paused loop admits work again
        build-loop --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped (--json: as one object, for the block's Start)
@@ -21,13 +20,15 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
        build-loop history [--limit N] [--json]   read-only: finished sessions from the log
-      build-loop tower [--agents JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [DIR...]   read-only: what the Tern block Build loops shows for the listed projects, the loops it stopped and the repos DIRs sit in (JSON)
+      build-loop tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...   read-only: what the Tern block Build loops shows for the listed projects and the loops it stopped (JSON)
       build-loop project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
       build-loop supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
        build-loop waiting       JSON: the issues waiting on you, each with its question
        build-loop reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
        build-loop --help`;
+// Bare `build-loop` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
+export const paneless = `build-loop no longer runs a loop in a terminal pane. Loops are started from the Build loops block in Tern: open it from the palette (Build loops), Add project, then Start. With no block, run one headless: build-loop run --session <name> [--slots N].`;
 export function parseArgs(argv) {
 	const out = { slots: 8, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
 	const headless = argv[0] === "run";
@@ -90,12 +91,11 @@ export function readFeed(file, n = 20) {
 		return out;
 	} catch { return []; } finally { if (fd !== undefined) closeSync(fd); }
 }
-// How to clear a blocked run (file: its record), in order, as plain lines: the pane's s shows them, a piped
-// or headless loop prints them, status --json gives them as `clear` and the block shows them. Nothing is
-// released or deleted for the human.
+// How to clear a blocked run (file: its record), in order, as plain lines: the loop writes them to its feed,
+// status --json gives them as `clear` and the block shows them. Nothing is released or deleted for the human.
 export function clearSteps(rec, file) {
 	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
-	return [`Nothing is released or deleted for you. To clear it, in order: 1) stop or detach this loop (q, then q again in its pane; build-loop --stop --now with no pane).`,
+	return [`Nothing is released or deleted for you. To clear it, in order: 1) stop the loop now (Stop now in the Build loops block, or build-loop --stop --now).`,
 		`2) Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (ps).`,
 		`3) kata show ${rec.id}. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`,
 		`4) Release only a claim you have proven is this run's: kata label rm ${rec.id} ${lane}; kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`,
@@ -182,7 +182,7 @@ export function excludeFromGit(common, paths) {
 
 // ── singleton lock ──────────────────────────────────────────────────────────────────────────
 // mkdir is the atomic claim; owner.json carries pid, protocol, a random token and the caller's info
-// (the loop's slots and Tern pane, and `wrapper`: the bin/build-loop that runs it), and only the token's
+// (the loop's slots and Tern session, and `wrapper`: the bin/build-loop that runs it), and only the token's
 // holder releases. A lock whose owner is dead is replaced under a second mkdir mutex that is
 // tokenized the same way. Anything unclear (no owner file yet, a mutex left behind) refuses: it never
 // waits out a timeout and steals, because a creator can always be slow. Remove it by hand if it's stale.
@@ -569,20 +569,7 @@ export function ompUsage(statsFile) {
 	return { session: s.id, cost: Math.round(cost * 100) / 100, turns };
 }
 
-// ── terminal ────────────────────────────────────────────────────────────────────────────────
-// Cuts s (ANSI colors allowed) to width columns with a trailing …, so a pinned board line never wraps.
-export function fit(s, width) {
-	if (Bun.stringWidth(s) <= width) return s;
-	let out = "", w = 0;
-	for (const [part] of s.matchAll(/\x1b\[[0-9;]*m|\P{M}\p{M}*/gsu)) {
-		if (part[0] === "\x1b") { out += part; continue; }
-		const cw = Bun.stringWidth(part);
-		if (w + cw > width - 1) break;
-		out += part;
-		w += cw;
-	}
-	return `${out}…\x1b[0m`;
-}
+// ── time ────────────────────────────────────────────────────────────────────────────────────
 export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
 
 // ── supervision ─────────────────────────────────────────────────────────────────────────────
@@ -637,8 +624,8 @@ const DOCK = 8;
 //   blocked runs. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
 //   issue, title, question, asked). `listed` and `setup` (the check to suggest, "" for none, while it has
 //   no .build-loop.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
-//   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, Show loop for a running loop with a known `pane` (its own Tern pane, else
-//   null), then Add for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped,
+//   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, then Add
+//   for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped,
 //   unwanted loop's failed start (status startError) is in its `error`. A running loop's section has `controls`, its
 //   loop buttons ({act, label, args: the build-loop flags it runs, confirm?: {text, yes}: what Stop and
 //   Stop now ask first}): Pause or Resume, Stop and Stop now; while it drains, only Stop now. `feed` is its
@@ -668,13 +655,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [] } = repo;
 		// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
-		// (wanted: it keeps the loop running, so a stopped one is about to start). Show loop: a running loop's own pane.
+		// (wanted: it keeps the loop running, so a stopped one is about to start).
 		const canStart = listed && !setup && !error && !wanted && (s ? s.running === false : true);
-		const pane = s?.running ? s.pane ?? null : null;
 		const actions = [
 			...(canStart ? [{ act: "start", label: "Start" }] : []),
 			...(wanted && !s?.running ? [{ act: "unwant", label: "Cancel start" }] : []),
-			...(pane != null ? [{ act: "show", label: "Show loop" }] : []),
 			...(listed ? [...(setup ? [{ act: "setup", label: "Set up" }] : []), { act: "remove", label: "Remove" }] : [{ act: "add", label: "Add" }]),
 		];
 		const stopped = setup ? { t: "not set up", s: "warning" } : wanted ? { t: "loop starting", s: "info" } : { t: "loop stopped", s: "muted" };
@@ -696,7 +681,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 				{ dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
 			] };
 		});
-		if (!s) return { dir, name, listed, setup, actions, pane, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, error: errors.join("\n"), controls: [] };
+		if (!s) return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, error: errors.join("\n"), controls: [] };
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; }
@@ -712,6 +697,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			...(needing ? [{ t: plural(needing), s: "warning" }] : []),
 			...asking,
 			main,
+			// the project lock's holder (with a lock configured), infrastructure failures in a row, sessions this run finished
+			...(s.lock ? [{ t: `lock ${s.lock.holder ?? "free"}`, s: "muted" }] : []),
+			...(s.infra ? [{ t: `${s.infra} infra failure${s.infra === 1 ? "" : "s"}`, s: "error" }] : []),
+			...(s.done ? [{ t: `${s.done} done this run`, s: "muted" }] : []),
 		].flatMap((span, i) => (i ? [{ t: "  ·  ", s: "muted" }, span] : [span]));
 		if (s.running) status.push({ dirs, segments: [
 			{ text: `${name} ${active.length}/${s.slots ?? "?"} busy`, icon: "repeat", command: "plugin.build-loop.loops" },
@@ -739,7 +728,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		return { dir, name, listed, setup, actions, pane, meta, rows, waiting, feed, error: errors.join("\n"), controls: s.running ? controls(name, s, active) : [] };
+		return { dir, name, listed, setup, actions, meta, rows, waiting, feed, error: errors.join("\n"), controls: s.running ? controls(name, s, active) : [] };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
