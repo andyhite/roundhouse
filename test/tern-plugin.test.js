@@ -623,3 +623,182 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	await Bun.sleep(2_500); // a poll later, sigma is still gone
 	expect(block()).not.toContain("sigma");
 }, 120_000);
+
+// Start runs the real bin/build-loop in the tab it opens, from its shell. tern serve's shells start with the
+// login environment (the real HOME) and, with no daemon behind them, no TERN_PANE. So a second fixture
+// plugin's spawn hook gives each new shell this test's HOME and a TERN_PANE of its own, and $HOME/.zshrc puts
+// loopbin first on PATH: a fake `tern` that answers `inspect` with one session holding that pane (all the
+// loop asks Tern while nothing launches), fake omp (its model probe fails bad/* selectors), osascript and
+// caffeinate, and the fake kata. Each project's issues are fake-kata.json in its checkout.
+const loopShells = () => {
+	const bin = join(env.HOME, "loopbin"), hook = join(tmp, "ws/crates/plugins/fixtures/loop-shell");
+	if (existsSync(bin)) return;
+	mkdirSync(bin);
+	const put = (name, text) => writeFileSync(join(bin, name), text, { mode: 0o755 });
+	put("tern", `#!/bin/sh\n[ "$1" = inspect ] && printf '{"sessions":[{"id":1,"tabs":[{"blocks":[{"id":%s,"exited":null}]}]}]}\\n' "$TERN_PANE"\nexit 0\n`);
+	put("omp", `#!/bin/sh\nprev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done\ncase $model in bad/*) printf 'Model "%s" not found\\n' "$model" >&2; exit 1;; esac\necho OK\n`);
+	for (const name of ["osascript", "caffeinate"]) put(name, "#!/bin/sh\nexit 0\n");
+	symlinkSync(resolve(import.meta.dir, "fake-kata.js"), join(bin, "kata"));
+	// bun runs bin/build-loop, jq next-issue: where they are here, as the user's own rc files would say
+	const tools = [process.execPath, Bun.which("jq")].map((p) => resolve(p, "..")).join(":");
+	writeFileSync(join(env.HOME, ".zshrc"), `export PATH="$HOME/loopbin:${tools}:$PATH"\n`);
+	mkdirSync(hook);
+	writeFileSync(join(hook, "plugin.toml"), `schema = 1\nid = "loop-shell"\nname = "Loop shells"\nversion = "0.1.0"\ndescription = "build-loop's plugin test: shells for the loops Start runs"\nhost = "host.luau"\n`);
+	writeFileSync(join(hook, "host.luau"), `local n = 0\ntern.on("spawn", function(spec)\n\tn += 1\n\tspec.env.HOME = ${JSON.stringify(env.HOME)}\n\tspec.env.TERN_PANE = tostring(9000 + n)\n\treturn spec\nend)\n`);
+	ctl("plugins", "fixtures");
+};
+// A set-up project: .build-loop.json committed (with `extra`), its fake issues beside it.
+const project = (name, extra = {}, issues = {}) => {
+	const r = repo(name);
+	writeFileSync(join(r.dir, ".build-loop.json"), JSON.stringify({ check: "true", ...extra }));
+	writeFileSync(join(r.dir, ".git/info/exclude"), "fake-kata.*\n");
+	writeFileSync(join(r.dir, "fake-kata.json"), JSON.stringify({ issues }));
+	for (const args of [["add", ".build-loop.json"], ["commit", "-qm", "set up"]]) expect(Bun.spawnSync(["git", ...args], { cwd: r.dir, env: gitEnv }).exitCode).toBe(0);
+	return r;
+};
+const stopLoop = (dir) => Bun.spawnSync(["bun", resolve(import.meta.dir, "../bin/build-loop"), "--stop"], { cwd: dir, env: gitEnv });
+const slotsShown = (name) => (cardText(name).match(/With (\d+) slots/) ?? [])[1];
+// The panel's own count (the text between − and +), and whether the preview shows that count, settled.
+const counter = (name) => Number((cardText(name).match(/\n−\n(\d+)\n\+\n/) ?? [])[1]);
+const settled = (name, n) => counter(name) === n && slotsShown(name) === String(n) && !/Updating…|Working out/.test(cardText(name));
+// Opens Start's panel on `name` (unless open) and sets its slot count with − and +, waiting for each preview.
+const startPanel = async (name, slots) => {
+	const seen = async (what, ok) => {
+		try { await until(what, ok, 30_000); } catch (e) { throw new Error(`${e.message}; ${name}'s card:\n${cardText(name)}`); }
+	};
+	if (!button("Start loop", name)) {
+		press("Start", name);
+		await seen(`${name}'s preview`, () => counter(name) > 0 && settled(name, counter(name)));
+	}
+	while (counter(name) !== slots) {
+		const at = counter(name), next = at > slots ? at - 1 : at + 1;
+		press(at > slots ? "−" : "+", name);
+		await seen(`${name}'s preview for ${next} slots`, () => settled(name, next));
+	}
+};
+const sessions = () => ctl("state").sessions.map((s) => `${s.name}:${s.tabs}${s.current ? "*" : ""}`);
+// In tern serve, a session made after start-up stops the blocks already open from polling (see zeta's test):
+// a new block, opened beside the focused shell, takes over.
+const reopenBlock = async () => {
+	if (ctl("state").focused.label.startsWith("Build loops")) ctl("close");
+	ctl("plugins", "run", "plugin.build-loop.loops");
+	await until("the reopened block", () => button("Add project"), 10_000);
+};
+
+// xi has three ready issues, one needing you and one blocked: the preview names what each slot count launches.
+test("Start's panel shows what the loop would launch with the chosen slots and why the rest is skipped, and follows the slot count", async () => {
+	loopShells();
+	const issue = (id, more = {}) => ({ short_id: id, title: `Xi ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: {}, comments: [], ...more });
+	const xi = project("xi", {}, { x1: issue("x1"), x2: issue("x2"), x3: issue("x3"), x4: issue("x4", { labels: ["needs-human"] }), x5: issue("x5", { blocked: true }) });
+	await restartTern();
+	ctl("plugins", "run", "plugin.build-loop.loops");
+	await until("the block", () => button("Add project"), 10_000);
+	await addTyped(xi.dir);
+	await until("xi listed with Start", () => button("Start", "xi"), 10_000);
+	press("Start", "xi");
+	await until("xi's preview at the default 8 slots", () => cardText("xi").includes("With 8 slots it would launch now:"), 15_000);
+	let t = cardText("xi");
+	for (const s of ["x1", "Xi x1", "x2", "x3", "Skipped:", "x4", "needs-human: waiting on you", "x5", "Not checked: whether a generator would wait"]) expect(t).toContain(s);
+	ctl("shot", "start-preview-8");
+	await startPanel("xi", 2);
+	t = cardText("xi");
+	expect(t).toContain("With 2 slots it would launch now:");
+	expect(t).toContain("no free slot (2 slots, 0 in use)"); // x3
+	expect(t.indexOf("x3")).toBeGreaterThan(t.indexOf("Skipped:"));
+	ctl("shot", "start-preview-2");
+	await startPanel("xi", 3);
+	expect(cardText("xi")).not.toContain("no free slot");
+	expect(existsSync(xi.state("loop.lock"))).toBe(false); // a preview starts nothing
+	press("Cancel", "xi");
+	await until("the panel closed", () => !cardText("xi").includes("With 3 slots"), 5_000);
+}, 120_000);
+
+// nu has a shell in the Tern session "nu-work": Start puts the loop's tab there, with focus staying in the
+// block. omicron has no pane anywhere: Start makes a session named omicron for it.
+test("Start runs the project's loop with the chosen slots in a tab of the session holding a pane in its repo, else a new session named after it, keeping focus", async () => {
+	loopShells();
+	const nu = project("nu"), omicron = project("omicron");
+	await restartTern();
+	await shellIn(nu.dir, ["session", "new", "nu-work"]);
+	ctl("session", "switch", "Default");
+	ctl("plugins", "run", "plugin.build-loop.loops");
+	await until("the block", () => button("Add project"), 10_000);
+	await addTyped(nu.dir);
+	await addTyped(omicron.dir);
+	await until("nu and omicron listed with Start", () => button("Start", "nu") && button("Start", "omicron"), 10_000);
+	try {
+		await startPanel("nu", 2);
+		const before = { focused: ctl("state").focused.id, sessions: sessions() };
+		expect(before.sessions).toEqual(["Default:1*", "nu-work:1"]);
+		press("Start loop", "nu");
+		const clicked = Date.now();
+		await until("nu running at 0/2 busy", () => cardText("nu").includes("0/2 busy"), 5_000);
+		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "start-took.json"), JSON.stringify({ nuRunningMsAfterStartLoop: Date.now() - clicked }, null, 2));
+		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual({ focused: before.focused, sessions: ["Default:1*", "nu-work:2"] });
+		expect(button("Show loop", "nu")).not.toBe(null);
+		const owner = JSON.parse(readFileSync(nu.state("loop.lock/owner.json"), "utf8"));
+		expect(owner.slots).toBe(2);
+		expect(Bun.spawnSync(["lsof", "-a", "-p", String(owner.pid), "-d", "cwd", "-Fn"]).stdout.toString()).toContain(`n${nu.dir}\n`);
+		ctl("shot", "started");
+
+		await startPanel("omicron", 1);
+		press("Start loop", "omicron");
+		await until("the omicron session", () => sessions().includes("omicron:1"), 5_000);
+		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual({ focused: before.focused, sessions: ["Default:1*", "nu-work:2", "omicron:1"] });
+		await reopenBlock();
+		await until("omicron running at 0/1 busy", () => cardText("omicron").includes("0/1 busy"), 10_000);
+		// the tab's shell ran the plugin's own bin/build-loop with the slots chosen, and the next Start offers them
+		ctl("session", "switch", "omicron");
+		await until("omicron's tab shows the loop", () => texts().some((x) => x.includes("bin/build-loop' --slots 1")), 5_000);
+		ctl("shot", "omicron-tab");
+		ctl("session", "switch", "Default");
+	} finally {
+		for (const r of [nu, omicron]) stopLoop(r.dir);
+	}
+	await until("both loops stopped", () => cardText("nu").includes("loop stopped") && cardText("omicron").includes("loop stopped"), 15_000);
+	press("Start", "nu"); // offers the slots nu last started with
+	await until("nu's panel at 2 slots", () => slotsShown("nu") === "2", 15_000);
+	press("Cancel", "nu");
+}, 120_000);
+
+// pi's .build-loop.json names a model the probe refuses.
+test("a loop that exits at startup shows its error on the stopped project and keeps its tab open to read", async () => {
+	loopShells();
+	const pi = project("pi", { model: "bad/nope" });
+	await reopenBlock();
+	await addTyped(pi.dir);
+	await until("pi listed with Start", () => button("Start", "pi"), 10_000);
+	await startPanel("pi", 3);
+	const before = ctl("state").focused.id;
+	press("Start loop", "pi");
+	await until("the pi session", () => sessions().includes("pi:1"), 5_000);
+	expect(ctl("state").focused.id).toBe(before);
+	await reopenBlock();
+	await until("pi's startup error", () => cardText("pi").includes("The loop exited at startup: Model bad/nope (generator, evaluator) failed its startup probe"), 15_000);
+	expect(cardText("pi")).toContain("loop stopped");
+	expect(button("Start", "pi")).not.toBe(null);
+	expect(ctl("state").sessions.find((s) => s.current).name).toBe("Default");
+	ctl("shot", "start-failed");
+	ctl("session", "switch", "pi");
+	// its shell is still there, its last command the plugin's bin/build-loop, which exited 1 (the shot shows the error)
+	await until("the loop's tab, still open after the loop exited", () => /bin\/build-loop' --slots 3$/.test(ctl("state").focused.last?.line ?? ""), 5_000);
+	expect(ctl("state").focused).toMatchObject({ exited: null, last: { status: 1 } });
+	ctl("shot", "start-failed-tab");
+	ctl("session", "switch", "Default");
+}, 120_000);
+
+// tau's loop (owner.json, as the loop writes it; tau isn't listed) runs in a pane of the session "tau-loop".
+test("Show loop shows and focuses a running loop's own pane, switching sessions", async () => {
+	const tau = repo("tau");
+	const pane = await shellIn(tau.dir, ["session", "new", "tau-loop"]);
+	await shellIn(tau.dir, ["plugins", "run", "new_tab"]); // the loop's pane isn't the one focused there
+	ctl("session", "switch", "Default");
+	tau.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 4, pane });
+	await reopenBlock();
+	await until("tau's Show loop", () => button("Show loop", "tau"), 10_000);
+	press("Show loop", "tau");
+	await until("tau's loop pane shown and focused", () => { const st = ctl("state"); return st.focused.id === pane && st.sessions.find((s) => s.current).name === "tau-loop"; }, 5_000);
+	ctl("shot", "show-loop");
+	ctl("session", "switch", "Default");
+	unlinkSync(tau.state("loop.lock/owner.json"));
+}, 60_000);

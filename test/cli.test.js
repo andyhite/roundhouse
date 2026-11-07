@@ -351,6 +351,33 @@ describe("worker model", () => {
 		}, 30_000);
 	}
 
+	// The Tern block shows a stopped project's failed start from status --json; a lock held elsewhere is one too.
+	test("a failed start leaves its error for status --json until a loop gets through startup", async () => {
+		const fx = fixture({ model: "bad/typo" });
+		const statusJson = async () => { const s = fx.spawn(["status", "--json"]); await s.p.exited; await s.pumped; return JSON.parse(s.out); };
+		expect(await exited(fx, startLoop(fx), "the loop to refuse")).toBe(1);
+		const failed = await statusJson();
+		expect(failed.running).toBe(false);
+		expect(failed.startError.error).toContain("Model bad/typo (generator, evaluator) failed its startup probe");
+		const text = fx.spawn(["status"]);
+		await text.p.exited; await text.pumped;
+		expect(text.out).toContain("Last start failed: Model bad/typo (generator, evaluator) failed its startup probe");
+
+		writeFileSync(join(fx.repo, ".build-loop.json"), JSON.stringify({ check: "exit 0" }));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the loop to launch", () => existsSync(fx.f("omp-g1.argv")));
+		expect(existsSync(join(fx.repo, ".git/build-loop/start-error.json"))).toBe(false);
+		expect((await statusJson()).startError).toBe(null);
+		const second = startLoop(fx);
+		expect(await exited(fx, second, "the second loop to refuse")).toBe(1);
+		expect(second.err).toContain("Another build loop is running");
+		expect((await statusJson()).startError).toBe(null); // not shown while one runs
+		loop.send("q\n");
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect((await statusJson()).startError).toBe(null); // the loop that ran took the second one's error with it
+	}, 60_000);
+
 	test("role flags pick each role's model, the judge keeps its own, and status and history show them", async () => {
 		const fx = fixture({ model: { default: "cfg/default", judge: "cfg/judge" } });
 		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
@@ -1287,5 +1314,25 @@ describe("dry run", () => {
 
 		readOnly(fx);
 		expect(stateOf(fx)).toEqual(broken);
+	}, 60_000);
+
+	test("--json gives the same as one object, and an error as { error }", async () => {
+		const fx = fixture();
+		seed(fx, [issue("g1", { priority: 1 }), issue("r1", { labels: ["needs-review"] }), issue("g2", { priority: 3 }), issue("h1", { labels: ["needs-human"] })]);
+		let r = await dryRun(fx, ["--slots", "2", "--json"]);
+		expect(r).toMatchObject({ code: 0, err: "" });
+		expect(JSON.parse(r.out)).toEqual({
+			slots: 2, inUse: [], main: { broken: null },
+			launch: [{ role: "generator", id: "g1", title: "Issue g1" }, { role: "evaluator", id: "r1", title: "Issue r1" }],
+			skipped: [{ id: "g2", title: "Issue g2", why: "no free slot (2 slots, 0 in use)" }, { id: "h1", title: "Issue h1", why: "needs-human: waiting on you" }],
+			notChecked: "whether a generator would wait for a running one (clash detection needs the judge model)",
+		});
+		r = await dryRun(fx, ["--slots", "3", "--json"]);
+		expect(JSON.parse(r.out).launch.map((l) => l.id)).toEqual(["g1", "r1", "g2"]);
+		readOnly(fx);
+		writeFileSync(join(fx.repo, ".build-loop.json"), "{ not json");
+		r = await dryRun(fx, ["--json"]);
+		expect(r.code).toBe(1);
+		expect(JSON.parse(r.out).error).toBeTruthy();
 	}, 60_000);
 });

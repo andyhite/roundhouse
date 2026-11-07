@@ -15,7 +15,7 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once (as a second q does) and leaves running sessions for the next loop
        build-loop --pause       the running loop starts no new sessions or hand-offs; running ones finish and are finalized
        build-loop --resume      a paused loop admits work again
-       build-loop --dry-run [--slots N]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped
+       build-loop --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped (--json: as one object, for the block's Start)
        build-loop init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
@@ -27,11 +27,12 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
        build-loop --help`;
 export function parseArgs(argv) {
-	const out = { slots: 8, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false };
+	const out = { slots: 8, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false };
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
 		else if (["--stop", "--now", "--pause", "--resume"].includes(argv[i])) out[argv[i].slice(2)] = true;
 		else if (argv[i] === "--dry-run") out.dryRun = true;
+		else if (argv[i] === "--json") out.json = true;
 		else if (argv[i] === "--slots") {
 			const v = argv[++i];
 			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return { error: usage };
@@ -42,7 +43,7 @@ export function parseArgs(argv) {
 			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
 		} else return { error: usage };
 	}
-	if ((out.now && !out.stop) || out.stop + out.pause + out.resume > 1) return { error: usage };
+	if ((out.now && !out.stop) || out.stop + out.pause + out.resume > 1 || (out.json && !out.dryRun)) return { error: usage };
 	return out;
 }
 
@@ -563,8 +564,10 @@ const DOCK = 8;
 //   loop's watch, or an agent waiting for input) lead, then the other sessions, idle slots, waits and
 //   blocked runs. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
 //   issue, title, question, asked). `listed` and `setup` (the check to suggest, "" for none, while it has
-//   no .build-loop.json) come through; `actions` are its buttons ({act, label}): Add for a repo the block
-//   doesn't list, else Set up (while not set up) and Remove.
+//   no .build-loop.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
+//   project whose loop is stopped, Show loop for a running loop with a known `pane` (its own Tern pane, else
+//   null), then Add for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped
+//   loop's failed start (status startError) is in its `error`.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   role, outcome, acceptance, commit, cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
@@ -585,9 +588,16 @@ export function towerView(repos, now = Date.now(), agents = {}) {
 	};
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null } = repo;
-		const actions = listed ? [...(setup ? [{ act: "setup", label: "Set up" }] : []), { act: "remove", label: "Remove" }] : [{ act: "add", label: "Add" }];
+		// Start: a listed, set-up project whose loop is known to be stopped. Show loop: a running loop's own pane.
+		const canStart = listed && !setup && !error && (s ? s.running === false : true);
+		const pane = s?.running ? s.pane ?? null : null;
+		const actions = [
+			...(canStart ? [{ act: "start", label: "Start" }] : []),
+			...(pane != null ? [{ act: "show", label: "Show loop" }] : []),
+			...(listed ? [...(setup ? [{ act: "setup", label: "Set up" }] : []), { act: "remove", label: "Remove" }] : [{ act: "add", label: "Add" }]),
+		];
 		const stopped = setup ? { t: "not set up", s: "warning" } : { t: "loop stopped", s: "muted" };
-		const errors = [error, ...(s?.unreadable ?? []).map((f) => `Unreadable state: ${f}`), waitingError && `Can't list what's waiting on you: ${waitingError}`].filter(Boolean);
+		const errors = [error, s?.startError && `The loop exited at startup: ${s.startError.error}`, ...(s?.unreadable ?? []).map((f) => `Unreadable state: ${f}`), waitingError && `Can't list what's waiting on you: ${waitingError}`].filter(Boolean);
 		const waiting = (w ?? []).map((i) => {
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
 			const question = i.question?.body ?? null;
@@ -597,7 +607,7 @@ export function towerView(repos, now = Date.now(), agents = {}) {
 		});
 		asks += waiting.length;
 		const asking = waiting.length ? [{ t: `${waiting.length} waiting on you`, s: "warning" }] : [];
-		if (!s) return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, error: errors.join("\n") };
+		if (!s) return { dir, name, listed, setup, actions, pane, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, error: errors.join("\n") };
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; }
@@ -638,7 +648,7 @@ export function towerView(repos, now = Date.now(), agents = {}) {
 				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		return { dir, name, listed, setup, actions, meta, rows, waiting, error: errors.join("\n") };
+		return { dir, name, listed, setup, actions, pane, meta, rows, waiting, error: errors.join("\n") };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);

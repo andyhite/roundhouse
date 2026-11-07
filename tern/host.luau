@@ -19,6 +19,13 @@
 -- leaves what to ask in tern.kv ASK..<its pane> and opens build-loop://add or build-loop://setup, which
 -- window.luau claims and answers with an action event on this block.
 --
+-- Start (a listed, set-up, stopped project) opens a panel in its section: the slot count (the project's
+-- kv entry keeps the last one used; else 8), −/+, and `build-loop --dry-run --json` for that count, rerun on
+-- each change. Start loop keeps the count and asks the window (build-loop://start) for a tab that types this
+-- checkout's bin/build-loop --slots N into its shell; the window answers `started` or `start-failed`. What
+-- happens next (running, or the loop's startup error) comes from the polls. Show loop opens
+-- build-loop://focus/<the loop's own pane>.
+--
 -- Row actions: a click selects a row, ↑/↓ move the selection. ↵ or a double-click on a running session
 -- shows its Tern tab: focusing is window-only, so the block opens build-loop://focus/<pane>, which
 -- window.luau claims. `e` opens the issue's .evidence/<id>/ in the repo's main checkout, `o` copies
@@ -263,7 +270,7 @@ local function remove(state: any, cx: BlockCx, dir: string)
 		end
 	end
 	tern.kv.set(PROJECTS, keep)
-	state.setups[dir] = nil
+	state.setups[dir], state.starts[dir] = nil, nil
 	cx:render()
 end
 
@@ -305,6 +312,121 @@ local function setupNotes(run: any, dir: string): { any }
 		end
 	end
 	table.insert(nodes, tern.ui.button("Dismiss", { key = "dismiss", size = "sm", variant = "quiet", actions = { click = "setup-done=" .. dir } }))
+	return nodes
+end
+
+-- The last slot count Start used for a project, else 8.
+local function slotsOf(dir: string): number
+	for _, p in tern.kv.get(PROJECTS) or {} do
+		if p.path == dir and type(p.slots) == "number" then
+			return p.slots
+		end
+	end
+	return 8
+end
+
+-- What the loop would launch with the panel's slots: `build-loop --dry-run --json` in the project. Only the
+-- answer to the latest count is kept.
+local function preview(state: any, cx: BlockCx, dir: string)
+	local st = state.starts[dir]
+	if not st or not state.data then
+		return
+	end
+	st.seq += 1
+	local seq = st.seq
+	st.busy = true
+	local argv = { "/usr/bin/env", "bun", state.data.bin, "--dry-run", "--json", "--slots", tostring(st.slots) }
+	tern.process.run(argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r)
+		if state.starts[dir] ~= st or st.seq ~= seq then
+			return
+		end
+		local ok, data = pcall(tern.json.decode, r.stdout)
+		st.busy = false
+		if ok and type(data) == "table" and r.status == 0 then
+			st.plan, st.error = data, nil
+		else
+			st.plan = nil
+			st.error = if ok and type(data) == "table" and data.error then data.error else trim(if r.stderr ~= "" then r.stderr else `build-loop --dry-run exited {r.status}`)
+		end
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+end
+
+local function openStart(state: any, cx: BlockCx, dir: string)
+	state.starts[dir] = { slots = slotsOf(dir), seq = 0, busy = true }
+	preview(state, cx, dir)
+	cx:render()
+end
+
+-- Start loop: keeps the slot count in the project's kv entry and asks the window for the tab (window.luau).
+local function start(state: any, cx: BlockCx, dir: string)
+	local st = state.starts[dir]
+	if not st or not state.data then
+		return
+	end
+	local list = tern.kv.get(PROJECTS) or {}
+	local name = dir
+	for _, p in list do
+		if p.path == dir then
+			p.slots = st.slots
+		end
+	end
+	tern.kv.set(PROJECTS, list)
+	for _, s in state.data.sections do
+		if s.dir == dir then
+			name = s.name
+		end
+	end
+	st.launching = true
+	cx:render()
+	ask(cx, "start", { dir = dir, name = name, command = `'{(string.gsub(state.data.bin, "'", "'\\''"))}' --slots {st.slots}` })
+end
+
+-- The Start panel: the slot count, what the loop would launch with it and why the rest is skipped.
+local function startPanel(st: any, dir: string): { any }
+	local nodes = {
+		tern.ui.row({
+			tern.ui.text(tern.ui.span("Slots", "muted")),
+			tern.ui.button("−", { key = "fewer", size = "sm", disabled = if st.slots <= 1 then "At least one slot" else nil, actions = { click = "fewer=" .. dir } }),
+			tern.ui.text(tern.ui.span(tostring(st.slots), "strong")),
+			tern.ui.button("+", { key = "more", size = "sm", actions = { click = "more=" .. dir } }),
+			tern.ui.button("Start loop", { key = "start-loop", size = "sm", variant = "primary", busy = st.launching == true, actions = { click = "start-loop=" .. dir } }),
+			tern.ui.button("Cancel", { key = "start-cancel", size = "sm", variant = "quiet", actions = { click = "start-cancel=" .. dir } }),
+		}),
+	}
+	if st.failed then
+		table.insert(nodes, tern.ui.text(tern.ui.span(st.failed, "error")))
+	end
+	if st.error then
+		table.insert(nodes, tern.ui.text({ tern.ui.span("Can't tell what it would launch: ", "error"), tern.ui.span(st.error, "error") }))
+	elseif not st.plan then
+		table.insert(nodes, tern.ui.text(tern.ui.span("Working out what it would launch…", "muted")))
+	else
+		local p = st.plan
+		local launch = {}
+		for _, l in p.launch do
+			table.insert(launch, { label = { tern.ui.span(l.role .. " ", "muted"), tern.ui.span(l.id, "code"), tern.ui.span("  " .. l.title) } })
+		end
+		local inUse = if #p.inUse > 0 then `, {#p.inUse} in use` else ""
+		table.insert(nodes, tern.ui.text(tern.ui.span(if #launch > 0 then `With {p.slots} slots{inUse} it would launch now:` else `With {p.slots} slots{inUse} it would launch nothing now.`)))
+		if #launch > 0 then
+			table.insert(nodes, tern.ui.list(launch))
+		end
+		local skipped = {}
+		for _, s in p.skipped do
+			table.insert(skipped, { label = { tern.ui.span(s.id, "code"), tern.ui.span("  " .. s.why, "muted") } })
+		end
+		if #skipped > 0 then
+			table.insert(nodes, tern.ui.text(tern.ui.span("Skipped:")))
+			table.insert(nodes, tern.ui.list(skipped))
+		end
+		table.insert(nodes, tern.ui.text(tern.ui.span(`Not checked: {p.notChecked}.`, "muted")))
+	end
+	if st.busy and st.plan then
+		table.insert(nodes, tern.ui.text(tern.ui.span("Updating…", "muted")))
+	end
 	return nodes
 end
 
@@ -432,7 +554,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, _args, _saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
-		local state = { hidden = {}, drafts = {}, sending = {}, failed = {}, setups = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { hidden = {}, drafts = {}, sending = {}, failed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
 		blocks[cx] = state
 		return state
 	end,
@@ -471,6 +593,16 @@ tern.block.define("loops", {
 			end
 			if state.setups[s.dir] then
 				table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
+			end
+			local st = state.starts[s.dir]
+			if st then
+				local offered = st.launching
+				for _, a in s.actions do
+					offered = offered or a.act == "start"
+				end
+				if offered then
+					table.insert(body, tern.ui.col(startPanel(st, s.dir)))
+				end
 			end
 			local buttons = {}
 			for _, a in s.actions do
@@ -537,6 +669,42 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "setup-done" and type(ev.value) == "string" then
 			state.setups[ev.value] = nil
 			cx:render()
+		elseif ev.ev == "action" and ev.act == "start" and type(ev.value) == "string" then
+			if not (state.starts[ev.value] and state.starts[ev.value].launching) then -- a fresh panel: a hidden one may be stale
+				openStart(state, cx, ev.value)
+			end
+		elseif ev.ev == "action" and (ev.act == "fewer" or ev.act == "more") and type(ev.value) == "string" then
+			local st = state.starts[ev.value]
+			if st and not st.launching then
+				st.slots = math.max(1, st.slots + (if ev.act == "more" then 1 else -1))
+				preview(state, cx, ev.value)
+				cx:render()
+			end
+		elseif ev.ev == "action" and ev.act == "start-loop" and type(ev.value) == "string" then
+			local st = state.starts[ev.value]
+			if st and not st.launching then
+				st.failed = nil
+				start(state, cx, ev.value)
+			end
+		elseif ev.ev == "action" and ev.act == "start-cancel" and type(ev.value) == "string" then
+			state.starts[ev.value] = nil
+			cx:render()
+		elseif ev.ev == "action" and (ev.act == "started" or ev.act == "start-failed") and type(ev.value) == "string" then
+			-- the window's answer: the loop's command was typed into its tab, or why no tab could take it
+			local ok, v = pcall(tern.json.decode, ev.value)
+			local st = ok and type(v) == "table" and state.starts[v.dir]
+			if st and ev.act == "started" then
+				state.starts[v.dir] = nil
+			elseif st then
+				st.launching, st.failed = false, `Couldn't start the loop: {v.error}`
+			end
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "show" and type(ev.value) == "string" then
+			for _, s in (if state.data then state.data.sections else {}) do
+				if s.dir == ev.value and s.pane then
+					cx:open(`build-loop://focus/{s.pane}`)
+				end
+			end
 		end
 	end,
 	key = function(state: any, key: Key, cx: BlockCx): boolean?

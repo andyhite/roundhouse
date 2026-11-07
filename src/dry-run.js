@@ -1,8 +1,11 @@
-// build-loop --dry-run [--slots N]: what the loop would launch now and why every other open issue is
-// skipped. It runs the loop's own admission (makeFill over build-loop next, never --claim) against the
+// build-loop --dry-run [--slots N] [--json]: what the loop would launch now and why every other open issue
+// is skipped. It runs the loop's own admission (makeFill over build-loop next, never --claim) against the
 // saved state, with launches kept in memory. Read-only: no claims, no kata writes, nothing created or
 // changed in .git/build-loop, no lock, no model calls, no Tern. So clash detection, which needs the
 // judge model, isn't shown: a generator listed here may still wait for a running one.
+// --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
+// main: { broken: sha | null }, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked }, or
+// { error } with exit 1.
 import { join, resolve } from "node:path";
 import { loadConfig, loadRecords, loggedSpend, makeChecks, makeCounters, makeFill, parseArgs, skipReason, usage } from "./core.js";
 import { runCommand } from "./command.js";
@@ -56,16 +59,24 @@ try {
 	const title = new Map(open.map((i) => [i.short_id, i.title]));
 	const ctx = { open, ready, gate: checks.gate(), limit, slots: args.slots, inUse: active.length };
 	const picked = new Set(launches.map((l) => l.id));
-	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, why: skipReason(i, ctx) }));
-
-	const main = checks.state.broken ? `main fails the check at ${checks.state.broken.sha.slice(0, 8)}` : "main not failing";
-	console.log(`Dry run: ${args.slots} slot${args.slots === 1 ? "" : "s"}, ${active.length} in use${active.length ? ` (${active.map((r) => `${r.role} ${r.id}`).join(", ")})` : ""}; ${main}. Nothing was claimed or changed.`);
-	console.log(launches.length ? "Would launch:" : "Would launch nothing.");
-	for (const l of launches) console.log(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);
-	if (skipped.length) console.log("Skipped:");
-	for (const s of skipped) console.log(`  ${s.id}  ${s.why}`);
-	console.log("Not checked: whether a generator would wait for a running one (clash detection needs the judge model).");
+	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, title: i.title ?? "", why: skipReason(i, ctx) }));
+	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)";
+	if (args.json) {
+		console.log(JSON.stringify({
+			slots: args.slots, inUse: active.map((r) => ({ role: r.role, id: r.id })), main: { broken: checks.state.broken?.sha ?? null },
+			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "" })), skipped, notChecked,
+		}));
+	} else {
+		const main = checks.state.broken ? `main fails the check at ${checks.state.broken.sha.slice(0, 8)}` : "main not failing";
+		console.log(`Dry run: ${args.slots} slot${args.slots === 1 ? "" : "s"}, ${active.length} in use${active.length ? ` (${active.map((r) => `${r.role} ${r.id}`).join(", ")})` : ""}; ${main}. Nothing was claimed or changed.`);
+		console.log(launches.length ? "Would launch:" : "Would launch nothing.");
+		for (const l of launches) console.log(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);
+		if (skipped.length) console.log("Skipped:");
+		for (const s of skipped) console.log(`  ${s.id}  ${s.why}`);
+		console.log(`Not checked: ${notChecked}.`);
+	}
 } catch (e) {
-	console.error(e.message);
+	if (args.json) console.log(JSON.stringify({ error: e.message }));
+	else console.error(e.message);
 	process.exitCode = 1;
 }

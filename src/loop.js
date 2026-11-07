@@ -100,8 +100,11 @@ function alert(text) {
 	say(`${clock()}  ${yellow("⏰")} ${text}`);
 	notify(text, "Glass");
 }
+// Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
+// block shows it on a stopped project), until a loop gets through startup or a running one exits.
 function fail(text) {
 	console.error(text);
+	if (!(args.stop || args.pause || args.resume)) try { atomicWrite(startErrorFile, JSON.stringify({ at: Date.now(), error: text })); } catch {}
 	process.exit(1);
 }
 
@@ -131,6 +134,8 @@ const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 const statusDir = join(common, "build-loop");
 const lockDir = join(statusDir, "loop.lock");
 mkdirSync(statusDir, { recursive: true });
+const startErrorFile = join(statusDir, "start-error.json");
+let started = false; // through startup: from then on exit clears start-error.json
 
 // Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
 // bin/build-loop keeps across self-restarts) to pauseFile: a loop is paused only while it names its
@@ -174,7 +179,10 @@ let lockToken = null;
 	if (!got.ok) fail(`Another build loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 	lockToken = got.token;
 }
-process.on("exit", () => releaseLock(lockDir, lockToken));
+process.on("exit", () => {
+	releaseLock(lockDir, lockToken);
+	if (started) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
+});
 const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
 if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 {
@@ -1065,6 +1073,8 @@ setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_0
 woken = () => { applyClears(statusDir, counters); tick(); };
 checkPause(); // a self-restarted loop says it is still paused
 initializing = false;
+started = true;
+rmSync(startErrorFile, { force: true });
 detachSoon = detachIfAsked;
 detachIfAsked();
 finishIfDone();

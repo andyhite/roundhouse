@@ -193,9 +193,9 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 });
 
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without
-// .build-loop.json isn't set up (Set up suggests scripts/check when it exists). A repo the block doesn't list
-// shows only while its loop runs, with Add.
-test("listed projects show stopped, not set up or lost, with Set up and Remove; an unlisted running loop offers Add", () => {
+// .build-loop.json isn't set up (Set up suggests scripts/check when it exists). A set-up one whose loop is
+// stopped offers Start. A repo the block doesn't list shows only while its loop runs, with Add.
+test("listed projects show stopped, not set up or lost, with Start, Set up and Remove; an unlisted running loop offers Add", () => {
 	const r = root();
 	const fresh = repo(r, "fresh"), ready = repo(r, "ready"), ran = repo(r, "ran"), loose = repo(r, "loose"), idle = repo(r, "idle");
 	mkdirSync(join(fresh.dir, "scripts"));
@@ -212,10 +212,29 @@ test("listed projects show stopped, not set up or lost, with Set up and Remove; 
 	expect(Object.keys(by)).toEqual(["fresh", "gone", "loose", "ran", "ready"]);
 	const acts = (s) => s.actions.map((a) => a.label);
 	expect([meta(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["not set up", true, { check: "scripts/check" }, ["Set up", "Remove"]]);
-	expect([meta(by.ready), by.ready.setup, acts(by.ready), by.ready.rows]).toEqual(["loop stopped", null, ["Remove"], []]);
-	expect([meta(by.ran), acts(by.ran)]).toEqual(["loop stopped  ·  main not verified", ["Remove"]]);
+	expect([meta(by.ready), by.ready.setup, acts(by.ready), by.ready.rows]).toEqual(["loop stopped", null, ["Start", "Remove"], []]);
+	expect([meta(by.ran), acts(by.ran)]).toEqual(["loop stopped  ·  main not verified", ["Start", "Remove"]]);
 	expect([by.gone.listed, acts(by.gone)]).toEqual([true, ["Remove"]]);
 	expect(by.gone.error).toContain(`${gone} isn't a git checkout`);
 	expect([meta(by.loose), by.loose.listed, acts(by.loose)]).toEqual(["0/1 busy  ·  main not verified", false, ["Add"]]);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
+});
+
+// A running loop's own pane (owner.json, as status --json reports it) is what Show loop shows; a loop that
+// exited at startup left its error, shown on the stopped project until a loop gets through startup.
+test("a running loop offers Show loop with its pane; a failed start shows its error on the stopped project, which offers Start again", () => {
+	const r = root();
+	const up = repo(r, "up"), down = repo(r, "down");
+	for (const x of [up, down]) writeFileSync(join(x.dir, ".build-loop.json"), "{}");
+	up.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2, pane: 17 });
+	down.put("start-error.json", { at: 1, error: "Model bad/x (generator) failed its startup probe: not found" });
+	const v = tower("--project", up.dir, "--project", down.dir);
+	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
+	const acts = (s) => s.actions.map((a) => a.label);
+	expect([meta(by.up), acts(by.up), by.up.pane, by.up.error]).toEqual(["0/2 busy  ·  main not verified", ["Show loop", "Remove"], 17, ""]);
+	expect([meta(by.down), acts(by.down), by.down.pane]).toEqual(["loop stopped  ·  main not verified", ["Start", "Remove"], null]);
+	expect(by.down.error).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found");
+	// while a loop runs, an error a failed second start left (the lock was held) isn't shown
+	up.put("start-error.json", { at: 2, error: "Another build loop is running (pid 1)." });
+	expect(tower("--project", up.dir).sections[0].error).toBe("");
 });

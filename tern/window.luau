@@ -12,6 +12,8 @@
 --     Other folder… for a typed path; the choice goes back to the block as an `add` action.
 --   - build-loop://setup: asks for the check command of the project in kv ask.<its pane>, the block's
 --     suggestion filled in; the answer goes back as a `setup-run` action.
+--   - build-loop://start: opens the tab a project's loop runs in and types its command (startTab says
+--     where); answered with a `started` or `start-failed` action.
 
 local TICK_MS = 2000
 local wrote: string? = nil -- the agents this window last wrote
@@ -89,6 +91,82 @@ tern.command({
 	end,
 })
 
+-- The tab a loop starts in: in the session holding a pane at or under the project's checkout, else the one
+-- named after the project, else a new one by that name. Focus stays where it was. Once its shell shows a
+-- prompt, the loop's command is typed into it, so the loop gets the user's shell environment and a loop
+-- that exits leaves its output and the shell to read. done(cx, pane) or done(cx, nil, why).
+local PROMPT_MS = 15000
+local function startTab(cx: WindowCx, a: any, done: (WindowCx, number?, string?) -> ())
+	local dir = a.dir
+	local tabSession = {}
+	for _, t in cx.session:tabs() do
+		tabSession[t.id] = t.session
+	end
+	local session = nil
+	for _, p in cx.session:panes() do
+		local cwd = p.cwd or ""
+		if p.tab and tabSession[p.tab] and (cwd == dir or string.sub(cwd, 1, #dir + 1) == dir .. "/") then
+			session = tabSession[p.tab]
+			break
+		end
+	end
+	session = session or cx.session:find_session(a.name)
+	local current, focused = cx.sessions:current(), cx.session:focused()
+	local pane: number? = nil
+	if session then
+		pane = cx.layout:new_tab({ cwd = dir }, { focus = false })
+		if pane and session ~= current.id then
+			local moved, why = cx.layout:move_to_new_tab(pane, session, { focus = false })
+			if not moved then
+				cx.layout:close(pane)
+				return done(cx, nil, why or "the tab couldn't be moved to its session")
+			end
+		end
+	else
+		-- create shows the new session; the user's session and focused pane come back at once
+		local s = cx.sessions:create({ name = a.name, cwd = dir })
+		for _, info in cx.session:sessions() do
+			if info.id == s.id and info.tabs[1] then
+				pane = (cx.session:layout(info.tabs[1]) or {}).focus
+			end
+		end
+		cx.sessions:switch(current.id)
+		if focused then
+			cx.layout:focus(focused)
+		end
+	end
+	if not pane then
+		return done(cx, nil, "no tab opened")
+	end
+	local opened, at = pane, tern.now()
+	local function typed(cx2: WindowCx?)
+		if not cx2 then
+			return
+		end
+		-- a shell still starting can raise ("no program runs in that pane"): that's retried like no prompt yet
+		local ok, state = pcall(function(): string
+			local p = cx2.session:pane(opened)
+			if not p then
+				return "gone"
+			elseif p.at_prompt then
+				cx2:run(opened, a.command .. "\r")
+				return "typed"
+			end
+			return "waiting"
+		end)
+		if ok and state == "typed" then
+			done(cx2, opened)
+		elseif ok and state == "gone" then
+			done(cx2, nil, "its tab closed before its shell was ready")
+		elseif tern.now() - at > PROMPT_MS then
+			done(cx2, nil, if ok then "its tab's shell showed no prompt within 15 s" else tostring(state))
+		else
+			tern.timer(100, typed)
+		end
+	end
+	typed(cx)
+end
+
 local function claimAsk(req: any, cx: WindowCx, kind: string)
 	local key = "ask." .. req.pane
 	local a = tern.kv.get(key)
@@ -99,6 +177,16 @@ local function claimAsk(req: any, cx: WindowCx, kind: string)
 	end
 	local function answer(cx2: WindowCx, act: string, value: string)
 		cx2.session:event(req.pane, { ev = "action", act = act, value = value })
+	end
+	if kind == "start" then
+		startTab(cx, a, function(cx2, pane, why)
+			if pane then
+				answer(cx2, "started", tern.json.encode({ dir = a.dir, pane = pane }))
+			else
+				answer(cx2, "start-failed", tern.json.encode({ dir = a.dir, error = why }))
+			end
+		end)
+		return
 	end
 	if kind == "setup" then
 		cx:prompt({ value = a.check, placeholder = `Check command for {a.name}: exits 0 when it builds and its tests pass`, icon = "check", action = "set up" }):next(function(text, _, cx2)
@@ -133,7 +221,7 @@ end
 
 tern.route.link(function(req, cx)
 	local kind = string.match(req.url, "^build%-loop://(%a+)$")
-	if kind == "add" or kind == "setup" then
+	if kind == "add" or kind == "setup" or kind == "start" then
 		claimAsk(req, cx, kind)
 		return { handled = true }
 	end

@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
-// A fake kata for the tower and plugin tests, enough for `build-loop waiting`, `reply`, `project` and
-// `init`: its state is fake-kata.json in the nearest folder up from the working directory holding one
-// (none: no issues), and every call is logged to fake-kata.log beside it. While fail-label-rm exists
+// A fake kata for the tower and plugin tests, enough for `build-loop waiting`, `reply`, `project`, `init`,
+// `--dry-run` and a loop with nothing to launch: its state is fake-kata.json in the nearest folder up from
+// the working directory holding one (none: no issues), and every call is logged to fake-kata.log beside
+// it. `ready` is the open issues without needs-human and no `blocked` field. While fail-label-rm exists
 // there, `label rm` fails. `projects list|show` read $HOME/fake-kata-projects.json, { name: [checkout
 // paths] } (each path a local:// alias). `init --project <name>` writes .kata.toml, and fails while
 // $HOME/fail-kata-init exists.
@@ -20,7 +21,8 @@ const out = (v) => console.log(JSON.stringify(v));
 const issue = s.issues[a[0] === "label" ? a[2] : a[1]];
 switch (a[0]) {
 	case "whoami": out({ actor: "human" }); break;
-	case "list": out({ issues: Object.values(s.issues).filter((i) => i.status === "open" && i.labels.includes(a[a.indexOf("--label") + 1])) }); break;
+	case "list": out({ issues: Object.values(s.issues).filter((i) => i.status === "open" && (!a.includes("--label") || i.labels.includes(a[a.indexOf("--label") + 1]))) }); break;
+	case "ready": out({ issues: Object.values(s.issues).filter((i) => i.status === "open" && !i.labels.includes("needs-human") && !i.blocked) }); break;
 	case "show": out({ issue, labels: issue.labels.map((label) => ({ label })), comments: issue.comments }); break;
 	case "comment": issue.comments.push({ author: "human", body: a[a.indexOf("-m") + 1], created_at: new Date().toISOString() }); save(); break;
 	case "label":
