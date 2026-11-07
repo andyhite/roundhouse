@@ -378,9 +378,9 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		expect(kata().h1.labels).toEqual([]);
 		expect(existsSync(eps.state("replied/h1"))).toBe(true); // the loop clears its counters from this
 		await until("the loop woken", () => existsSync(woke) && readFileSync(woke, "utf8").includes("usr2"));
-		await Bun.sleep(4_500); // polls since: it stays gone, and the title counts one
-		expect(block()).not.toContain("Name the h1 thing");
-		expect(ctl("state").focused.label).toContain("1 waiting on you");
+		// a poll since the reply turns the title to one; under load that can take well past the 2 s poll
+		await until("the title to count one", () => ctl("state").focused.label.includes("1 waiting on you"));
+		expect(block()).not.toContain("Name the h1 thing"); // and that poll left it gone
 
 		// the label removal fails: the error shows and the draft stays; sending again posts nothing twice
 		writeFileSync(join(eps.dir, "fail-label-rm"), "");
