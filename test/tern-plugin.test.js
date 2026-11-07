@@ -601,10 +601,21 @@ const picker = () => {
 	has(ctl("tree").tree, (n) => { if (/\bck-(label|sub)\b/.test(n.class ?? "") && n.text) out.push(n.text); return false; });
 	return out;
 };
-// Add project, then the picker's row matching `typed` (Enter takes the first match).
+// Add project, then the picker's row matching `typed` (Enter takes the first match). Right after the block
+// opens, its first poll can add cards above the button between reading its place and clicking there, so the
+// click lands elsewhere: press again (fresh place) while no picker shows. A press while the first one's
+// candidates still run is ignored by the block (it's busy), so this never asks twice.
 const pick = async (typed) => {
-	press("Add project");
-	await until("the picker", () => texts().includes("Other folder…"), 10_000);
+	const shows = () => texts().includes("Other folder…");
+	for (let tries = 1; ; tries++) {
+		press("Add project");
+		try {
+			await until("the picker", shows, 5_000);
+			break;
+		} catch (e) {
+			if (tries === 3) throw e;
+		}
+	}
 	ctl("type", JSON.stringify(typed));
 	ctl("key", "Enter");
 };
