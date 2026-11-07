@@ -8,13 +8,13 @@
 // stopped or not set up (no .build-loop.json) included, and so does a listed folder that isn't a repo any
 // more (its error says so). An unlisted repo is kept, by folder name, while it has a running loop, saved
 // active sessions or state that can't be read, or while it is the repo of a --keep DIR (a loop the block
-// stopped, shown as stopped). Each kept repo's `waiting` list (what's waiting on you) comes with it. Prints
-// towerView's JSON (src/core.js) plus `bin`, this checkout's bin/build-loop, which the block runs `reply`,
-// `project` and the loop controls through.
+// stopped, shown as stopped). Each kept repo's `waiting` list (what's waiting on you) comes with it, and so
+// does the tail of its loop's feed.jsonl (readFeed). Prints towerView's JSON (src/core.js) plus `bin`, this
+// checkout's bin/build-loop, which the block runs `reply`, `project` and the loop controls through.
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "./command.js";
-import { towerView } from "./core.js";
+import { readFeed, towerView } from "./core.js";
 
 const bin = join(import.meta.dir, "../bin/build-loop");
 const listed = new Set(), dirs = new Set(), keep = new Set();
@@ -44,7 +44,7 @@ const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]
 	const dir = dirname(common), name = basename(dir), cwd = cwds[0];
 	const evidence = (id) => existsSync(join(dir, ".evidence", id));
 	const setup = !listed || existsSync(join(dir, ".build-loop.json")) ? null : { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "" };
-	const base = { dir, name, evidence, listed, setup };
+	const base = { dir, name, evidence, listed, setup, feed: readFeed(join(common, "build-loop/feed.jsonl")) };
 	if (!existsSync(join(common, "build-loop"))) return { ...base, status: null, error: null, waiting: [] }; // listed, never run
 	const r = await runCommand([process.execPath, bin, "status", "--json"], { cwd, timeout: 3_000 });
 	let s = null;

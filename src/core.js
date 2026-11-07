@@ -1,6 +1,6 @@
 // Testable core of build-loop: config, durable state, locking, admission, completion. Everything
 // that touches kata, git, tern or the project's lock arrives through injected functions.
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,6 +73,33 @@ export function readJson(path, fallback = null) {
 	try { return JSON.parse(readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw e; }
 }
 const readJsonSafe = (path, fallback) => { try { return readJson(path, fallback); } catch { return fallback; } };
+// The newest n entries of a headless loop's feed.jsonl ({time, level, issue, text}), newest first; [] when
+// there's none. Only the file's last 64 KiB are read; a torn or partial line is skipped.
+export function readFeed(file, n = 20) {
+	let fd;
+	try {
+		fd = openSync(file, "r");
+		const size = statSync(file).size, start = Math.max(0, size - 65_536), buf = Buffer.alloc(size - start);
+		readSync(fd, buf, 0, buf.length, start);
+		const lines = buf.toString("utf8").split("\n").slice(start ? 1 : 0);
+		const out = [];
+		for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
+			try { const e = JSON.parse(lines[i]); if (e && typeof e.text === "string") out.push(e); } catch {}
+		}
+		return out;
+	} catch { return []; } finally { if (fd !== undefined) closeSync(fd); }
+}
+// How to clear a blocked run (file: its record), in order, as plain lines: the pane's s shows them, a piped
+// or headless loop prints them, status --json gives them as `clear` and the block shows them. Nothing is
+// released or deleted for the human.
+export function clearSteps(rec, file) {
+	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
+	return [`Nothing is released or deleted for you. To clear it, in order: 1) stop or detach this loop (q, then q again in its pane; build-loop --stop --now with no pane).`,
+		`2) Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (ps).`,
+		`3) kata show ${rec.id}. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`,
+		`4) Release only a claim you have proven is this run's: kata label rm ${rec.id} ${lane}; kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`,
+		`5) rm '${file.replaceAll("'", `'\\''`)}' only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`];
+}
 export function pidAlive(pid) {
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
 }
@@ -562,7 +589,8 @@ const DOCK = 8;
 
 // What the Tern block build-loop.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
 // repos = [{ dir, name, dirs, status | null, error | null, evidence(id) -> bool, waiting: [build-loop waiting
-// entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check } }], dirs
+// entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check }, feed:
+// readFeed's entries }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
 // as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
 // asked = { [pane]: what a waiting agent asked } (window.luau). Returns:
@@ -577,29 +605,32 @@ const DOCK = 8;
 //   null), then Add for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped
 //   loop's failed start (status startError) is in its `error`. A running loop's section has `controls`, its
 //   loop buttons ({act, label, args: the build-loop flags it runs, confirm?: {text, yes}: what Stop and
-//   Stop now ask first}): Pause or Resume, Stop and Stop now; while it drains, only Stop now.
+//   Stop now ask first}): Pause or Resume, Stop and Stop now; while it drains, only Stop now. `feed` is its
+//   loop's feed, newest first, as rows under time, level, issue, text.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   role, outcome, acceptance, commit, cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
-//   asked: what its agent asked while it waits for input ("" when nothing was said), else null }.
-// - notices: what raises a toast once: a session whose work reached main, an issue waiting on you.
+//   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
+//   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null }.
+// - notices: what raises a toast once: an alert in a loop's feed (first, as an error), a session whose work
+//   reached main, an issue waiting on you.
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 // - sessions: { [pane]: { project, issue, role, title } } names each session's tab for the window's toast.
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
 //   under any of dirs.
 export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 	let busy = 0, slots = 0, alerts = 0, asks = 0;
-	const targets = {}, finished = [], notices = [], sessions = {}, status = [];
+	const targets = {}, finished = [], notices = [], alerted = [], sessions = {}, status = [];
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
 	const target = (row, repo, r, pane = null) => {
 		const evidence = `${repo.dir}/.evidence/${r.id}`;
 		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null,
-			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null };
+			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, reason: r.reason ?? null, clear: r.clear ?? null };
 	};
 	const sections = repos.map((repo) => {
-		const { dir, name, dirs = [dir], status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null } = repo;
+		const { dir, name, dirs = [dir], status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null, feed: entries = [] } = repo;
 		// Start: a listed, set-up project whose loop is known to be stopped. Show loop: a running loop's own pane.
 		const canStart = listed && !setup && !error && (s ? s.running === false : true);
 		const pane = s?.running ? s.pane ?? null : null;
@@ -619,7 +650,15 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		});
 		asks += waiting.length;
 		const asking = waiting.length ? [{ t: `${waiting.length} waiting on you`, s: "warning" }] : [];
-		if (!s) return { dir, name, listed, setup, actions, pane, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, error: errors.join("\n"), controls: [] };
+		const feed = entries.map((e, i) => {
+			const ago = now - Date.parse(e.time);
+			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: "" });
+			return { id: `feed ${dir} ${i}`, cells: [
+				ago < 86_400_000 ? `${mins(Math.max(0, ago))} ago` : String(e.time).slice(0, 10),
+				{ dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
+			] };
+		});
+		if (!s) return { dir, name, listed, setup, actions, pane, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, error: errors.join("\n"), controls: [] };
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; }
@@ -662,7 +701,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		return { dir, name, listed, setup, actions, pane, meta, rows, waiting, error: errors.join("\n"), controls: s.running ? controls(name, s, active) : [] };
+		return { dir, name, listed, setup, actions, pane, meta, rows, waiting, feed, error: errors.join("\n"), controls: s.running ? controls(name, s, active) : [] };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
@@ -674,7 +713,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		] };
 	});
 	const title = ["Build loops", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
-	return { title, sections, dock, targets, notices, sessions, status };
+	return { title, sections, dock, targets, notices: [...alerted, ...notices], sessions, status };
 }
 
 // A running loop's buttons; Stop and Stop now say first what happens to its running sessions.
@@ -695,6 +734,7 @@ function controls(name, s, active) {
 }
 const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
 const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "");
+const FEED_TONE = { alert: "error", error: "error", warn: "warning", info: "muted" };
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────
 // The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), gate() -> null | {only} | {block},

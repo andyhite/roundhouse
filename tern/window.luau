@@ -228,8 +228,13 @@ local function claimAsk(req: any, cx: WindowCx, kind: string)
 		cx:toast("error", "That request came from no Build loops block")
 		return
 	end
+	-- The block that asked may be gone by now (closed, or its session replaced): nothing takes the answer
+	-- then, and a raise here would toast "timer failed" from Tern. A Start's result still shows in the
+	-- next tower poll.
 	local function answer(cx2: WindowCx, act: string, value: string)
-		cx2.session:event(req.pane, { ev = "action", act = act, value = value })
+		pcall(function()
+			cx2.session:event(req.pane, { ev = "action", act = act, value = value })
+		end)
 	end
 	if kind == "start" then
 		startTab(cx, a, function(cx2, pane, why)

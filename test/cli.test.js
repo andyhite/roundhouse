@@ -309,6 +309,20 @@ describe("build-loop run (no terminal)", () => {
 		expect(loop.out).toBe("");
 	}, 30_000);
 
+	test("a run it blocks feeds the alert and the steps to clear it, and status --json carries the steps", async () => {
+		const fx = fixture();
+		mkdirSync(runsDir(fx), { recursive: true });
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx)));
+		const loop = headless(fx);
+		await waitFor(fx, "the alert and the steps in the feed", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("g1 (generator) is blocked")) && feed(fx).some((e) => e.text.includes("4) Release only a claim")));
+		const s = await status(fx);
+		expect(s.pending.map((r) => [r.id, r.state])).toEqual([["g1", "blocked"]]);
+		const steps = feed(fx).find((e) => e.text.includes("4) Release only a claim")).text;
+		expect(steps.split("\n").map((l) => l.trim())).toEqual(s.pending[0].clear);
+		expect((await fx.stop()).code).toBe(0);
+		expect(await exited(fx, loop, "the loop to exit")).toBe(1); // a run left blocked for you
+	}, 30_000);
+
 	test("when Tern can't open a tab with no window open it waits, counting no infrastructure failure, and launches once a window opens", async () => {
 		const fx = fixture({ limits: { infra: 1 } }); // one counted failure would drain it
 		writeFileSync(fx.f("no-window"), "");

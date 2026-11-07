@@ -43,7 +43,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, parseArgs, pidAlive, probeModels, questionOf, readJson, releaseLock, replied, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearLines, excludeFromGit, finalize, fit, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, parseArgs, pidAlive, probeModels, questionOf, readJson, releaseLock, replied, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -57,7 +57,6 @@ const common = gitDir.stdout.toString().trim();
 const root = dirname(common); // the main checkout, wherever in the repo this was started
 process.chdir(root);
 const name = basename(root);
-const lane = (role) => (role === "evaluator" ? "evaluating" : "generating");
 
 // ── output ──────────────────────────────────────────────────────────────────────────────────
 const headless = Boolean(args.session); // build-loop run
@@ -631,19 +630,12 @@ function block(rec, why) {
 	if (tty) say(dim(`       s shows how to clear it.`));
 	else say(...clearSteps(rec));
 }
-// Shown by s (and printed when piped): nothing is released or deleted for the human.
-function clearSteps(rec) {
-	const file = join(records.dir, `${rec.runId}.json`), mine = rec.token ?? "(none)";
-	return [dim(`       Nothing is released or deleted for you. To clear it, in order: 1) stop or detach this loop (q, then q again).`),
-		dim(`       2) Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (ps).`),
-		dim(`       3) kata show ${rec.id}. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`),
-		dim(`       4) Release only a claim you have proven is this run's: kata label rm ${rec.id} ${lane(rec.role)}; kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`),
-		dim(`       5) rm ${quote(file)} only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`)];
-}
+// Shown by s (and printed when piped or headless): nothing is released or deleted for the human.
+const clearSteps = (rec) => clearLines(rec, join(records.dir, `${rec.runId}.json`)).map((l) => dim(`       ${l}`));
 function infraCheck(n, why) {
 	if (n < config.limits.infra || draining) return;
 	drain(`${n} infrastructure failures in a row, the last: ${why}`);
-	notify("The build loop stopped: repeated infrastructure failures.");
+	alert("The build loop stopped: repeated infrastructure failures.");
 }
 // budget.run: once this run's logged sessions spent it, nothing new starts; running sessions finish.
 function runBudget() {

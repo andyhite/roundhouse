@@ -4,7 +4,7 @@
 -- window.luau) to `build-loop tower` (src/tower.js, beside this plugin). What that returns feeds:
 -- - the `build-loop.loops` blocks: the title, a card per repo with a table of its sessions, idle slots,
 --   waits and blocked runs, then a table of the issues waiting on you, and a dock of the latest finished
---   sessions;
+--   sessions; a project's Feed button selects it (one at a time) and shows its loop's latest feed entries;
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast) and
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments), set only when
 --   it changes.
@@ -44,6 +44,9 @@
 -- that above an answer field, edited the same way. cx.agents is window-only, so Send leaves the answer in
 -- kv ASK..<its pane> and opens build-loop://answer; window.luau delivers it and answers with an `answered`
 -- action: the draft goes, or stays with the reason under the field.
+--
+-- Selecting a blocked run shows why it's blocked and the steps to clear it (clearSteps in src/core.js).
+-- A loop's alerts toast once, as error toasts naming the project, like the other notices (notify below).
 
 local POLL_MS = 2000
 local PROJECTS = "projects"
@@ -89,6 +92,12 @@ local DOCK_COLS = {
 	{ id = "acceptance", head = "Criteria", align = "end", mono = true, priority = 1 },
 	{ id = "commit", head = "Commit", mono = true, priority = 1 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
+} :: { any }
+local FEED_COLS = {
+	{ id = "time", head = "Time", mono = true, priority = 2 },
+	{ id = "level", head = "Level", priority = 3 },
+	{ id = "issue", head = "Issue", mono = true, priority = 2 },
+	{ id = "text", head = "Text", grow = 1, priority = 4 },
 } :: { any }
 -- Keys of the notices already toasted, shared by every open block so each toasts once.
 local TOASTED = "toasted"
@@ -754,6 +763,15 @@ local function hint(rows: boolean, loops: boolean): any
 	return tern.ui.text(spans)
 end
 
+-- Why the selected blocked run is blocked and, in order, what clears it.
+local function clearNotes(t: any): { any }
+	local nodes = { tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span("  blocked: " .. (t.reason or ""), "error") }) }
+	for _, step in t.clear do
+		table.insert(nodes, tern.ui.text(tern.ui.span(step)))
+	end
+	return nodes
+end
+
 tern.block.define("loops", {
 	font = "sans",
 	features = { "edit" },
@@ -798,6 +816,10 @@ tern.block.define("loops", {
 					if asking and r.id == state.sel then
 						table.insert(body, tern.ui.col(answerField(state, asking)))
 					end
+					local t = r.id == state.sel and state.data.targets[r.id]
+					if t and type(t.clear) == "table" then
+						table.insert(body, tern.ui.col(clearNotes(t)))
+					end
 				end
 			end
 			local rows, chosen = {}, nil
@@ -836,6 +858,16 @@ tern.block.define("loops", {
 					busy = a.act == "setup" and state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true,
 					actions = { click = a.act .. "=" .. s.dir },
 				}))
+			end
+			table.insert(buttons, tern.ui.button(if state.project == s.dir then "Hide feed" else "Feed", {
+				key = "feed",
+				size = "sm",
+				variant = "quiet",
+				actions = { click = "feed=" .. s.dir },
+			}))
+			if state.project == s.dir then
+				table.insert(body, tern.ui.rule("Feed"))
+				table.insert(body, if #s.feed > 0 then tern.ui.table(FEED_COLS, s.feed) else tern.ui.text(tern.ui.span("Nothing in its feed yet", "muted")))
 			end
 			table.insert(body, 1, tern.ui.row(buttons))
 			table.insert(cards, tern.ui.card(tern.ui.span(s.name, "strong"), body, { meta = s.meta, key = s.dir }))
@@ -946,6 +978,9 @@ tern.block.define("loops", {
 					cx:open(`build-loop://focus/{s.pane}`)
 				end
 			end
+		elseif ev.ev == "action" and ev.act == "feed" and type(ev.value) == "string" then
+			state.project = if state.project == ev.value then nil else ev.value
+			cx:render()
 		end
 	end,
 	key = function(state: any, key: Key, cx: BlockCx): boolean?

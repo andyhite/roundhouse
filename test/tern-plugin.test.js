@@ -13,7 +13,7 @@
 //
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
 import { cleanup, exited, fixture, startLoop, waitFor } from "./loop-fixture.js";
 import { tmpdir } from "node:os";
@@ -213,6 +213,12 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(shown()).toContain(`Unreadable state: ${gamma.state("runs/torn.json")}`);
 	expect(shown()).toMatch(/ENOTDIR/);
 	ctl("shot", "changed");
+	// selecting the blocked run shows its reason and the steps to clear it
+	click(node((n) => n.text === "claim intent left by a crashed loop"));
+	await until("a3's steps", () => shown().includes("4) Release only a claim you have proven is this run's: kata label rm a3 generating"), 5_000);
+	expect(shown()).toContain("Nothing is released or deleted for you.");
+	expect(shown()).toContain(`5) rm '${alpha.state("runs/r3.json")}'`);
+	ctl("shot", "blocked-steps");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
 }, 120_000);
 
@@ -327,6 +333,42 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 		"zeta: z1 reached main | Zeta at work");
 	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
 		"zeta: z5 needs you | which product name?");
+
+	// Feed selects zeta and shows its feed newest first; a new entry shows within 5 s; an alert toasts once,
+	// naming the project, and stays in the feed.
+	const entry = (ago, level, issue, text) => JSON.stringify({ time: new Date(Date.now() - ago * 60_000).toISOString(), level, issue, text }) + "\n";
+	zeta.put("feed.jsonl", entry(9, "info", "z1", "launched generator z1") + entry(4, "warn", null, "main isn't verified yet"));
+	// zeta's card is the last section (by name), so its Feed button is the last one
+	const lastFeed = () => {
+		const feeds = [];
+		const walk = (n, keep) => {
+			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+			else if (n && typeof n === "object") {
+				keep ||= /\bsf-main\b/.test(n.class ?? "");
+				if (keep && n.text === "Feed") feeds.push(n);
+				walk(n.children, keep);
+			}
+		};
+		walk(ctl("tree").tree, false);
+		return feeds.at(-1);
+	};
+	click(lastFeed());
+	await until("zeta's feed", () => shown().includes("main isn't verified yet"), 5_000);
+	expect(shown().indexOf("main isn't verified yet")).toBeLessThan(shown().indexOf("launched generator z1"));
+	const fed = Date.now();
+	zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "info", "z1", "z1 finalized"));
+	await until("the new feed entry", () => shown().includes("z1 finalized"), 5_000);
+	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "feed-took.json"), JSON.stringify({ newEntry: Date.now() - fed }));
+	ctl("shot", "feed");
+	ctl("click", ...at("Hide feed")); // the open feed pushes the dock's rows, which copyToast clicks, off screen
+	await until("zeta's feed to close", () => !shown().includes("z1 finalized"), 5_000);
+	await toastsOnce("alert toast", () => zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "alert", "z1", "z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.")),
+		"zeta: z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.");
+	click(lastFeed());
+	await until("the alert in zeta's feed", () => shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
+	ctl("shot", "feed-alert");
+	ctl("click", ...at("Hide feed"));
+	await until("zeta's feed to close again", () => !shown().includes("z1 finalized"), 5_000);
 
 	// Reopening the block repeats nothing.
 	await copyToast();
@@ -601,21 +643,18 @@ const picker = () => {
 	has(ctl("tree").tree, (n) => { if (/\bck-(label|sub)\b/.test(n.class ?? "") && n.text) out.push(n.text); return false; });
 	return out;
 };
-// Add project, then the picker's row matching `typed` (Enter takes the first match). Right after the block
-// opens, its first poll can add cards above the button between reading its place and clicking there, so the
-// click lands elsewhere: press again (fresh place) while no picker shows. A press while the first one's
-// candidates still run is ignored by the block (it's busy), so this never asks twice.
+// Add project, then the picker's row matching `typed` (Enter takes the first match). A block just opened
+// draws before its first poll, whose cards then push Add project down: the click waits for it to stay put
+// a poll long, or it lands where the button was.
 const pick = async (typed) => {
-	const shows = () => texts().includes("Other folder…");
-	for (let tries = 1; ; tries++) {
-		press("Add project");
-		try {
-			await until("the picker", shows, 5_000);
-			break;
-		} catch (e) {
-			if (tries === 3) throw e;
-		}
-	}
+	let at = null, since = 0;
+	await until("Add project in place", () => {
+		const r = JSON.stringify(button("Add project")?.rect);
+		if (r !== at) [at, since] = [r, Date.now()];
+		return r !== undefined && Date.now() - since >= 2_200;
+	}, 10_000);
+	press("Add project");
+	await until("the picker", () => texts().includes("Other folder…"), 10_000);
 	ctl("type", JSON.stringify(typed));
 	ctl("key", "Enter");
 };
@@ -874,6 +913,10 @@ test("Start runs the project's loop with the chosen slots in a tab of the sessio
 		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual({ focused: before.focused, sessions: ["Default:1*", "nu-work:2", "omicron:1"] });
 		await reopenBlock();
 		await until("omicron running at 0/1 busy", () => cardText("omicron").includes("0/1 busy"), 10_000);
+		// omicron's new session left the asking block unable to take the `started` answer: that's no error
+		const logs = join(tmp, "logs");
+		const logged = readdirSync(logs, { recursive: true }).map((f) => join(logs, f)).filter((f) => statSync(f).isFile()).map((f) => readFileSync(f, "utf8")).join("\n");
+		expect(logged).not.toContain("no program runs in that pane");
 		// the tab's shell ran the plugin's own bin/build-loop with the slots chosen, and the next Start offers them
 		ctl("session", "switch", "omicron");
 		await until("omicron's tab shows the loop", () => texts().some((x) => x.includes("bin/build-loop' --slots 1")), 5_000);

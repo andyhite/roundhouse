@@ -186,8 +186,8 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		"40m ago beta b3 generator closed  cccccccc ",
 		"50m ago alpha a4 generator failed   ",
 	]);
-	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null });
-	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null });
+	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, reason: null, clear: null });
+	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, reason: null, clear: null });
 	expect(v.notices.map((n) => [n.key, n.dir, n.text])).toEqual([
 		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main"],
 		[`human ${a.dir} a9`, a.dir, "alpha: a9 needs you"],
@@ -274,4 +274,38 @@ test("a running loop offers Show loop with its pane; a failed start shows its er
 	// while a loop runs, an error a failed second start left (the lock was held) isn't shown
 	up.put("start-error.json", { at: 2, error: "Another build loop is running (pid 1)." });
 	expect(tower("--project", up.dir).sections[0].error).toBe("");
+});
+
+// A headless loop's feed.jsonl: its latest entries newest first (a torn line skipped), its alerts as
+// error notices naming the project, ahead of the others; a blocked run's row carries its reason and steps.
+test("each section carries its loop's feed newest first; an alert in it is an error notice; a blocked run's target has the steps to clear it", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Name it", why: "which name?" }] });
+	const at = (ago) => new Date(now - ago * 60_000).toISOString();
+	a.put("feed.jsonl", [
+		{ time: at(30), level: "info", issue: "a1", text: "launched generator a1" },
+		{ time: at(20), level: "alert", issue: "a1", text: "a1 (First) hasn't changed for 20 min: it looks stuck." },
+	].map((e) => JSON.stringify(e)).join("\n") + "\n{torn\n" + JSON.stringify({ time: at(5), level: "warn", issue: null, text: "Draining:\n  no new sessions" }) + "\n");
+	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "evaluator", title: "Third", state: "blocked", reason: "tab vanished", session: "s3", token: "tok3", start: now });
+
+	const v = tower(a.dir);
+	const [alpha] = v.sections;
+	expect(texts({ rows: alpha.feed })).toEqual([
+		"5m ago warn Draining: no new sessions",
+		"20m ago alert a1 a1 (First) hasn't changed for 20 min: it looks stuck.",
+		"30m ago info a1 launched generator a1",
+	]);
+	expect(v.notices.map((n) => [n.level, n.text])).toEqual([
+		["error", "alpha: a1 (First) hasn't changed for 20 min: it looks stuck."],
+		["info", "alpha: a9 needs you"],
+	]);
+	const t = v.targets["run r3"];
+	expect(t.reason).toBe("tab vanished");
+	expect(t.clear).toHaveLength(5);
+	expect(t.clear[0]).toStartWith("Nothing is released or deleted for you.");
+	expect(t.clear[2]).toContain("work.run is tok3");
+	expect(t.clear[3]).toContain("kata label rm a3 evaluating; kata --as evaluator unassign a3 --expect-owner evaluator");
+	expect(t.clear[4]).toContain(`rm '${join(a.dir, ".git/build-loop/runs/r3.json")}'`);
 });

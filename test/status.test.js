@@ -42,12 +42,16 @@ test("status separates saved active and blocked runs, ignores sidecars and repor
 	expect(s.running).toBe(true);
 	expect(s.active.map((r) => [r.id, r.omp.session])).toEqual([["g1", "session-a"]]);
 	expect(s.pending.map((r) => [r.id, r.reason])).toEqual([["g2", "ambiguous launch"]]);
+	// a blocked run's steps, in order, naming its record
+	expect(s.pending[0].clear.map((l) => l.slice(0, 2))).toEqual(["No", "2)", "3)", "4)", "5)"]);
+	expect(s.pending[0].clear[4]).toContain(join(f.state, "runs/b.json"));
 	expect(s.main).toEqual({ sha: f.sha, status: "fail", checkedAt: 10, repair: { sha: f.sha, issue: "fix1" } });
 	expect(s.recent).toEqual([done]);
 	expect(readFileSync(join(f.state, "runs/a.json"), "utf8")).toBe(before);
 	expect(readdirSync(join(f.state, "runs")).sort()).toEqual(["a.json", "a.omp.json", "b.json"]);
 	const text = f.cli("status").out;
 	expect(text).toContain("ambiguous launch");
+	expect(text).toContain("4) Release only a claim you have proven is this run's: kata label rm g2 evaluating");
 	expect(text).toContain("$1.25");
 	expect(text).toContain("finished-session");
 });

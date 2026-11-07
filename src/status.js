@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadRecords, ompUsage, pidAlive, readJson } from "./core.js";
+import { clearSteps, loadRecords, ompUsage, pidAlive, readJson } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -81,7 +81,8 @@ async function status() {
 		main,
 		// a record's own alerted is whatever it was when last saved; alert is the board's, now
 		active: sessions.filter((r) => !["blocked", "recovery"].includes(r.state)).map(({ alerted, ...r }) => ({ ...r, alert: live(board?.alerts?.[r.runId]) })),
-		pending: sessions.filter((r) => ["blocked", "recovery"].includes(r.state)),
+		// a blocked run carries the steps that clear it, as the loop's s prints them
+		pending: sessions.filter((r) => ["blocked", "recovery"].includes(r.state)).map((r) => (r.state === "blocked" ? { ...r, clear: clearSteps(r, join(dir, "runs", `${r.runId}.json`)) } : r)),
 		unreadable, recent: recent.records,
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
@@ -90,7 +91,8 @@ async function status() {
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,
-		...sessions.map((r) => `  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`),
+		...sessions.flatMap((r) => [`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`,
+			...(r.state === "blocked" ? clearSteps(r, join(dir, "runs", `${r.runId}.json`)).map((l) => `      ${l}`) : [])]),
 		...unreadable.map((file) => `  Unreadable state: ${file}`),
 		"Recent sessions:",
 		state.recent.length ? state.recent.map(recentLine).join("\n") : "  None recorded.",
