@@ -13,7 +13,9 @@ const fixtures = [];
 
 // ── fake commands ───────────────────────────────────────────────────────────────────────────
 // kata: state in $FAKE_DIR/kata.json, every call logged to kata.log. While hold-claim exists a
-// claim blocks (and writes claim-started), so a test can stop the loop mid-claim.
+// claim blocks (and writes claim-started), so a test can stop the loop mid-claim. Calls run one
+// at a time under kata.json.lock (taken after the holds): the loop and a test's own `kata` call
+// write concurrently, and an unlocked load → save would drop the other's change.
 const fakeKata = async () => {
 	const fs = require("node:fs");
 	const dir = process.env.FAKE_DIR, file = `${dir}/kata.json`;
@@ -25,31 +27,34 @@ const fakeKata = async () => {
 	const save = (s) => { const tmp = `${file}.${process.pid}`; fs.writeFileSync(tmp, JSON.stringify(s)); fs.renameSync(tmp, file); };
 	const out = (v) => console.log(JSON.stringify(v));
 	const sub = a[0] === "label" || a[0] === "meta" ? a[2] : a[1];
-	let s = load(), i = s.issues[sub];
+	if (a[0] === "show") while (fs.existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
+	if (a[0] === "claim" && fs.existsSync(`${dir}/hold-claim`)) {
+		fs.appendFileSync(`${dir}/claim-started`, `${a[1]}\n`);
+		while (fs.existsSync(`${dir}/hold-claim`)) await Bun.sleep(50);
+	}
+	const lock = `${file}.lock`;
+	for (;;) {
+		try { fs.mkdirSync(lock); break; } catch {}
+		try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmSync(lock, { recursive: true, force: true }); } catch {} // a killed holder
+		await Bun.sleep(5);
+	}
+	process.on("exit", () => fs.rmSync(lock, { recursive: true, force: true }));
+	const s = load(), i = s.issues[sub];
 	switch (a[0]) {
 		// ready: open issues nothing open blocks, without needs-human (what next-issue's --no-label asks for)
 		case "ready": out(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human") && !Object.values(s.issues).some((o) => o.status === "open" && o.blocks?.some((b) => b.short_id === x.short_id)))); break;
 		case "list": { const l = a.includes("--label") ? a[a.indexOf("--label") + 1] : null; out({ issues: Object.values(s.issues).filter((x) => x.status === "open" && (!l || x.labels.includes(l))) }); break; }
 		case "whoami": out({ actor: "human" }); break;
 		case "show":
-			while (fs.existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
-			s = load(); i = s.issues[a[1]];
 			if (!i) { console.error(JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })); process.exit(4); }
 			out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: i.comments ?? [] }); break;
 		case "comment": i.comments = [...(i.comments ?? []), { author: process.env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 		case "create": out({ issue: { short_id: "fix1" } }); break;
 		case "claim":
-			i = s.issues[a[1]];
-			if (fs.existsSync(`${dir}/hold-claim`)) {
-				fs.appendFileSync(`${dir}/claim-started`, `${a[1]}\n`);
-				while (fs.existsSync(`${dir}/hold-claim`)) await Bun.sleep(50);
-				s = load(); i = s.issues[a[1]];
-			}
 			if (i.owner) { console.error("already owned"); process.exit(5); }
 			i.owner = role; save(s);
 			break;
 		case "unassign":
-			i = s.issues[a[1]];
 			if (i.owner !== a[a.indexOf("--expect-owner") + 1]) process.exit(4);
 			i.owner = null; save(s);
 			break;
@@ -62,20 +67,37 @@ const fakeKata = async () => {
 		case "meta": i.metadata[a[3]] = a[4]; save(s); break;
 	}
 };
+// Sessions: 7 holds the pane ($TERN_PANE) and its tabs; `new session NAME` makes one more (named/NAME),
+// and where/<block> says which session a tab is in. inspect lists a window among its clients unless
+// no-window exists; refuse-new makes tern new fail before it makes anything.
 const fakeTern = `#!/bin/sh
 echo "tern $*" >> "$FAKE_DIR/tern.log"
 case $1 in
 inspect)
-	blocks="{\\"id\\":\${TERN_PANE:-1},\\"exited\\":null}"
-	for f in "$FAKE_DIR"/tabs/*; do
-		[ -e "$f" ] || continue
-		b=\${f##*/}; gone=null; [ -e "$FAKE_DIR/closed-$b" ] && gone=1
-		blocks="$blocks,{\\"id\\":$b,\\"exited\\":$gone,\\"cwd\\":\\"$(cat "$f")\\"}"
+	out=
+	for s in 7 $(ls "$FAKE_DIR/named" 2>/dev/null); do
+		blocks=; [ "$s" = 7 ] && blocks="{\\"id\\":\${TERN_PANE:-1},\\"exited\\":null}"
+		for f in "$FAKE_DIR"/tabs/*; do
+			[ -e "$f" ] || continue
+			b=\${f##*/}; w=7; [ -e "$FAKE_DIR/where/$b" ] && w=$(cat "$FAKE_DIR/where/$b")
+			[ "$w" = "$s" ] || continue
+			gone=null; [ -e "$FAKE_DIR/closed-$b" ] && gone=1
+			blocks="$blocks\${blocks:+,}{\\"id\\":$b,\\"exited\\":$gone,\\"cwd\\":\\"$(cat "$f")\\"}"
+		done
+		name=pane; [ "$s" = 7 ] || name=$s
+		out="$out\${out:+,}{\\"id\\":\\"$s\\",\\"name\\":\\"$name\\",\\"tabs\\":[{\\"blocks\\":[$blocks]}]}"
 	done
-	printf '{"sessions":[{"id":7,"tabs":[{"blocks":[%s]}]}]}\\n' "$blocks" ;;
+	clients='{"kind":"cli"}'; [ -e "$FAKE_DIR/no-window" ] || clients="$clients,{\\"kind\\":\\"window\\"}"
+	printf '{"sessions":[%s],"clients":[%s]}\\n' "$out" "$clients" ;;
 new)
+	[ -e "$FAKE_DIR/refuse-new" ] && { echo "no window to open a tab in" >&2; exit 1; }
+	if [ "$2" = session ]; then
+		[ -e "$FAKE_DIR/named/$3" ] && { echo "a session is already called $3" >&2; exit 1; }
+		mkdir -p "$FAKE_DIR/named" && : > "$FAKE_DIR/named/$3"
+	fi
 	# fail-new: tern makes the tab, then fails before answering (as a timeout would)
 	n=$(( $(ls "$FAKE_DIR/tabs" | wc -l) + 101 )); printf '%s' "$5" > "$FAKE_DIR/tabs/$n"
+	mkdir -p "$FAKE_DIR/where" && printf '%s' "$3" > "$FAKE_DIR/where/$n"
 	[ -e "$FAKE_DIR/fail-new" ] && { echo "timed out" >&2; exit 1; }
 	echo "{\\"block\\":$n}" ;;
 close) [ -e "$FAKE_DIR/fail-close" ] && { echo "no such block" >&2; exit 1; }; : > "$FAKE_DIR/closed-$2" ;;
@@ -419,7 +441,7 @@ describe("worker model", () => {
 const status = async (fx) => { const r = fx.spawn(["status", "--json"]); await r.p.exited; await r.pumped; return JSON.parse(r.out); };
 const until = async (fx, what, pred) => { const end = Date.now() + 20_000; let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
 describe("status --json", () => {
-	const board = ["slots", "pane", "draining", "paused", "idle", "waits", "checking", "waitingOnYou"];
+	const board = ["slots", "pane", "session", "draining", "paused", "idle", "waitingForWindow", "waits", "checking", "waitingOnYou"];
 
 	test("reports slots, pane, waits, a main check, issues waiting on you and draining while running; null once stopped", async () => {
 		const fx = fixture({ check: `while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done` });
@@ -460,6 +482,74 @@ describe("status --json", () => {
 		loop.send("q\n");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 30_000);
+});
+
+// ── headless: build-loop run, as a supervisor starts it ─────────────────────────────────────
+describe("build-loop run (no terminal)", () => {
+	// Piped stdout and stderr, no stdin and no TERN_PANE: what a supervisor gives it.
+	const headless = (fx, args = []) => { delete fx.env.TERN_PANE; const l = fx.spawn(["run", "--session", "T", ...args]); fx.loops.push(l); return l; };
+	const feed = (fx) => { const f = join(fx.repo, ".git/build-loop/feed.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
+	const sessionOf = (fx) => (existsSync(fx.f("where")) ? readdirSync(fx.f("where")).map((b) => readFileSync(fx.f(`where/${b}`), "utf8")) : []);
+
+	test("takes the lock, launches the ready issues in Tern session T (made by the first launch) and feeds feed.jsonl, never stdout", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("no-window"), ""); // no Tern window: tern still opens tabs, so it launches as usual
+		setKata(fx, (s) => { s.issues.e1 = { ...s.issues.g1, short_id: "e1", title: "Issue e", labels: ["needs-review"] }; });
+		const loop = headless(fx, ["--slots", "2"]);
+		await waitFor(fx, "both agents to start", () => existsSync(fx.f("omp-g1.started")) && existsSync(fx.f("omp-e1.started")));
+		expect(await status(fx)).toMatchObject({ running: true, slots: 2, pane: null, session: "T", waitingForWindow: false });
+		expect(fx.lines("tern.log").filter((l) => /^tern new /.test(l))).toEqual([expect.stringMatching(/^tern new session T --cwd .*\/e1 --json$/), expect.stringMatching(/^tern new tab T --cwd .*\/g1 --json$/)]);
+		expect(sessionOf(fx)).toEqual(["T", "T"]); // no other session got a tab
+		await waitFor(fx, "both launches in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("▶"))));
+		fx.release("g1");
+		fx.release("e1");
+		await waitFor(fx, "both outcomes in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("→ review"))));
+		expect((await fx.stop()).code).toBe(0);
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const entries = feed(fx);
+		for (const e of entries) expect(Object.keys(e)).toEqual(["time", "level", "issue", "text"]);
+		expect(entries.some((e) => e.text.includes("Draining") && e.level === "warn")).toBe(true);
+		expect(entries.some((e) => /\x1b\[/.test(e.text))).toBe(false);
+		expect(loop.out).toBe("");
+		expect(loop.err).toBe("");
+	}, 60_000);
+
+	test("an alert goes to the feed, the macOS notification and the notify hook", async () => {
+		const fx = fixture({ check: "exit 1", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		setKata(fx, (s) => { delete s.issues.g1; });
+		const loop = headless(fx);
+		await waitFor(fx, "the alert in the feed", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("main fails the check")));
+		await waitFor(fx, "the hook", () => fx.lines("hook.log").some((l) => l.startsWith("main fails the check")));
+		expect(fx.lines("osascript.log").some((l) => l.includes("main fails the check"))).toBe(true);
+		expect((await fx.stop()).code).toBe(0);
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(loop.out).toBe("");
+	}, 30_000);
+
+	test("when Tern can't open a tab with no window open it waits, counting no infrastructure failure, and launches once a window opens", async () => {
+		const fx = fixture({ limits: { infra: 1 } }); // one counted failure would drain it
+		writeFileSync(fx.f("no-window"), "");
+		writeFileSync(fx.f("refuse-new"), "");
+		const loop = headless(fx, ["--slots", "1"]);
+		const s = await until(fx, "waiting for a window", (s) => s.waitingForWindow && s.idle?.slots === 1); // once the claim is given back
+		expect(s).toMatchObject({ running: true, draining: false, idle: { slots: 1, reason: "waiting for a Tern window" } });
+		await waitFor(fx, "the claim given back", () => fx.issue().owner === null && !fx.issue().labels.includes("generating"));
+		expect(feed(fx).some((e) => e.text.includes("Waiting for a Tern window"))).toBe(true);
+		await Bun.sleep(3000); // a few window checks: still nothing launched or claimed again
+		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+		const counters = join(fx.repo, ".git/build-loop/counters.json");
+		expect(existsSync(counters) ? JSON.parse(readFileSync(counters, "utf8")).infra : 0).toBe(0);
+		rmSync(fx.f("refuse-new"));
+		rmSync(fx.f("no-window"));
+		await waitFor(fx, "the agent to start once a window opens", () => existsSync(fx.f("omp-g1.started")));
+		expect((await status(fx)).waitingForWindow).toBe(false);
+		expect(sessionOf(fx)).toEqual(["T"]);
+		fx.release();
+		expect((await fx.stop()).code).toBe(0);
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(loop.out).toBe("");
+	}, 60_000);
 });
 
 // ── control from another terminal: --stop [--now], --pause, --resume ────────────────────────

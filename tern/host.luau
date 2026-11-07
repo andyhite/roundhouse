@@ -35,6 +35,11 @@
 -- edit its draft; Send (or ⌘↵) runs `build-loop reply <id> -m <draft>` in the repo, which posts it as
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it.
+--
+-- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
+-- that above an answer field, edited the same way. cx.agents is window-only, so Send leaves the answer in
+-- kv ASK..<its pane> and opens build-loop://answer; window.luau delivers it and answers with an `answered`
+-- action: the draft goes, or stays with the reason under the field.
 
 local POLL_MS = 2000
 local PROJECTS = "projects"
@@ -143,7 +148,8 @@ local function poll()
 	gen += 1
 	local at = gen
 	local got, agents = pcall(tern.kv.get, "agents") -- a kv read that fails would end the polling
-	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "tower", "--agents", tern.json.encode(if got and agents then agents else {}) }
+	local gotAsked, asked = pcall(tern.kv.get, "asked")
+	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "tower", "--agents", tern.json.encode(if got and agents then agents else {}), "--asked", tern.json.encode(if gotAsked and asked then asked else {}) }
 	for _, path in listed() do
 		table.insert(argv, "--project")
 		table.insert(argv, path)
@@ -430,8 +436,81 @@ local function startPanel(st: any, dir: string): { any }
 	return nodes
 end
 
--- key: "<repo dir>#<issue id>", the waiting row's id.
+-- The target of the selected session row while its answer field shows: its agent waits for input, or
+-- there's a draft or a failed answer to keep. Nil otherwise, and while a sent answer awaits the next poll.
+local function answering(state: any): any
+	local key = state.sel
+	local t = key and string.sub(key, 1, 4) == "run " and state.data and state.data.targets[key]
+	if not t or type(t.pane) ~= "number" or state.hidden[key] then
+		return nil
+	end
+	return if type(t.asked) == "string" or (state.drafts[key] or "") ~= "" or state.failed[key] then t else nil
+end
+
+-- key: "run <run id>", the session's row id. The window answers with an `answered` action (event below);
+-- with no answer in 10 s (no window has this plugin) the field says so and Send works again.
+local function answerSend(state: any, cx: BlockCx, key: string)
+	local t = state.data and state.data.targets[key]
+	local text = trim(state.drafts[key] or "")
+	if not t or type(t.pane) ~= "number" or text == "" or state.sending[key] then
+		return
+	end
+	state.sending[key], state.failed[key] = gen, nil
+	local at = gen
+	ask(cx, "answer", { key = key, pane = t.pane, text = text })
+	cx:render()
+	tern.timer(10000, function()
+		if state.sending[key] == at and blocks[cx] then
+			state.sending[key], state.failed[key] = nil, "No Tern window answered: is the build-loop plugin loaded there?"
+			cx:render()
+		end
+	end)
+end
+
+local function answered(state: any, cx: BlockCx, key: string, err: string?)
+	state.sending[key] = nil
+	if err then
+		state.failed[key] = err
+	else
+		state.drafts[key], state.failed[key], state.hidden[key] = nil, nil, gen
+	end
+	cx:render()
+end
+
+local function answerField(state: any, t: any): { any }
+	local key = state.sel
+	local draft = state.drafts[key] or ""
+	local said = type(t.asked) == "string" and string.find(t.asked, "%S")
+	local nodes = {
+		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span(if type(t.asked) == "string" then "  its agent asks" else "  its agent isn't waiting now", "muted") }),
+		if said then tern.ui.md(t.asked)
+			elseif type(t.asked) == "string" then tern.ui.text(tern.ui.span("It said nothing before waiting: its tab has the whole conversation.", "muted"))
+			else tern.ui.text(tern.ui.span("Send tries again; its tab has the whole conversation.", "muted")),
+		tern.ui.node("editor", { key = "answer", text = draft, cursor = u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8 }),
+		tern.ui.row({
+			tern.ui.button("Send", {
+				key = "send",
+				variant = "primary",
+				keys = { "⌘", "↵" },
+				busy = state.sending[key] ~= nil,
+				disabled = if trim(draft) == "" then "Type an answer first" else nil,
+				actions = { click = "send=" .. key },
+			}),
+			tern.ui.button("Show its tab", { key = "reveal", variant = "quiet", actions = { click = "reveal" } }),
+			tern.ui.text(tern.ui.span("Esc closes", "muted")),
+		}),
+	}
+	if state.failed[key] then
+		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
+	end
+	return nodes
+end
+
+-- key: "<repo dir>#<issue id>", the waiting row's id, or a session's "run <run id>" (answerSend).
 local function send(state: any, cx: BlockCx, key: string)
+	if string.sub(key, 1, 4) == "run " then
+		return answerSend(state, cx, key)
+	end
 	local dir, id = string.match(key, "^(.*)#([^#]+)$")
 	local text = state.drafts[key] or ""
 	if not dir or not id or not state.data or trim(text) == "" or state.sending[key] then
@@ -564,6 +643,7 @@ tern.block.define("loops", {
 	view = function(state, _cx)
 		local cards = {}
 		local opts = { selectable = true, selected = state.sel }
+		local asking = answering(state)
 		if state.error then
 			table.insert(cards, tern.ui.card({ tern.ui.span("Can't read the build loops", "error") }, {
 				tern.ui.text(tern.ui.span(state.error, "muted")),
@@ -576,6 +656,11 @@ tern.block.define("loops", {
 			end
 			if #s.rows > 0 then
 				table.insert(body, tern.ui.table(COLS, s.rows, opts))
+				for _, r in s.rows do
+					if asking and r.id == state.sel then
+						table.insert(body, tern.ui.col(answerField(state, asking)))
+					end
+				end
 			end
 			local rows, chosen = {}, nil
 			for _, w in s.waiting do
@@ -666,6 +751,13 @@ tern.block.define("loops", {
 			if ok and type(v) == "table" and type(v.dir) == "string" and type(v.check) == "string" then
 				setup(state, cx, v.dir, v.check)
 			end
+		elseif ev.ev == "action" and ev.act == "answered" and type(ev.value) == "string" then
+			local ok, v = pcall(tern.json.decode, ev.value)
+			if ok and type(v) == "table" and type(v.key) == "string" then
+				answered(state, cx, v.key, if type(v.error) == "string" then v.error else nil)
+			end
+		elseif ev.ev == "action" and ev.act == "reveal" then
+			reveal(state, cx)
 		elseif ev.ev == "action" and ev.act == "setup-done" and type(ev.value) == "string" then
 			state.setups[ev.value] = nil
 			cx:render()
@@ -708,10 +800,10 @@ tern.block.define("loops", {
 		end
 	end,
 	key = function(state: any, key: Key, cx: BlockCx): boolean?
-		-- While an issue waiting on you is selected (its row id holds "#"), typing edits its draft; keys
-		-- the draft doesn't take (↑/↓) fall through to the row actions.
+		-- While an issue waiting on you, or a session whose answer field shows, is selected, typing edits
+		-- its draft; keys the draft doesn't take (↑/↓) fall through to the row actions.
 		local sel = state.sel
-		if sel and string.find(sel, "#", 1, true) then
+		if sel and (string.find(sel, "#", 1, true) or answering(state)) then
 			if key.name == "escape" then
 				state.sel = nil
 				return true

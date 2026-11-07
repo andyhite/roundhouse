@@ -1,14 +1,23 @@
 // Works through kata unattended, up to --slots N issues at once (default 8). Each session gets a
-// git worktree (<worktrees>/<id>, see .build-loop.json) and a tab in this pane's Tern session, named
-// "<title> · <role>", with `/build-loop-next <role> <id>` typed into the tab's shell. Every start goes through
+// git worktree (<worktrees>/<id>, see .build-loop.json) and a Tern tab named "<title> · <role>", with
+// `/build-loop-next <role> <id>` typed into the tab's shell. Every start goes through
 // one admission (fill): build-loop next picks (read-only), the run's token is saved, then next --claim claims it; the loop checks it won't collide
 // with work in flight, then launches. A finished session is finalized step by step (stash, check the
 // branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/build-loop/runs/,
 // so a crash or a flaky kata/tern call resumes instead of guessing. A project lock (config lock) that
 // a finished session still holds is recovered, never deleted.
 //
-// Run it in a Tern pane in the project's main checkout: build-loop [--slots N]
-// In this pane: Enter lists the issues waiting on you, a number replies to one (the reply is posted
+// It runs one of two ways, both from the project's main checkout:
+// - In a Tern pane: build-loop [--slots N]. Tabs open in the pane's Tern session; the feed scrolls in
+//   the pane above a pinned board, and the pane takes keys.
+// - Headless: build-loop run --session <name> [--slots N], as a supervisor (the Tern plugin) starts it,
+//   with no TTY, stdin or TERN_PANE. Tabs open in Tern session <name>, created by the first launch
+//   when missing. Everything the pane would print is appended to .git/build-loop/feed.jsonl instead
+//   (one JSON object per line: time, level, issue, text) and stdout stays empty; notifications and the
+//   notify hook stay. The keys' jobs are the commands below plus `build-loop waiting` and `reply`.
+//   If Tern can't open a tab while no Tern window is open, it launches nothing, counts no
+//   infrastructure failure and waits (waitingForWindow in board.json) until a window opens.
+// In a pane: Enter lists the issues waiting on you, a number replies to one (the reply is posted
 // as your comment and needs-human comes off; when your comment is already the newest, choosing it
 // only retries taking needs-human off; `build-loop reply` does the same from any terminal and wakes
 // this loop with SIGUSR2), s shows what's running, q or Ctrl-C drains: no new
@@ -29,7 +38,7 @@
 // handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
 // issue whose logged sessions spent it from launching again and asks you about it; budget.run drains
 // the loop once the sessions this run logged spent it (a self-restart is the same run).
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -51,25 +60,28 @@ const name = basename(root);
 const lane = (role) => (role === "evaluator" ? "evaluating" : "generating");
 
 // ── output ──────────────────────────────────────────────────────────────────────────────────
-const tty = process.stdout.isTTY;
-const ansi = (n) => (s) => (tty ? `\x1b[${n}m${s}\x1b[0m` : String(s));
+const headless = Boolean(args.session); // build-loop run
+const tty = !headless && process.stdout.isTTY;
+// Headless output keeps its colour codes until feed() reads a line's level from them.
+const ansi = (n) => (s) => (tty || headless ? `\x1b[${n}m${s}\x1b[0m` : String(s));
 const [dim, bold, red, green, yellow, blue, magenta, cyan] = [2, 1, 31, 32, 33, 34, 35, 36].map(ansi);
 const clock = () => new Date().toTimeString().slice(0, 5);
 const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
 // In a terminal the board (what's happening now) stays pinned under the feed (what happened):
 // say() lifts the board off, prints its lines into the feed and pins the board again. Piped output
 // gets no board, so trace() lines, state the board shows, appear only there.
-let rl, replying = false, drawn = 0, shown = "";
+let rl, started = false, replying = false, drawn = 0, shown = "";
 const held = [];
 function unpin() {
 	if (tty) process.stdout.write(`\r\x1b[K${drawn ? `\x1b[${drawn}A\x1b[J` : ""}`);
 	drawn = 0;
 }
 function say(...lines) {
+	if (headless) return void (lines.length && feed(lines));
 	if (replying) return void held.push(...lines);
 	unpin();
 	for (const line of lines) console.log(line);
-	if (rl) saveBoard();
+	if (started) saveBoard();
 	if (tty && rl) {
 		const b = board();
 		shown = b.join("\n");
@@ -77,6 +89,18 @@ function say(...lines) {
 		console.log(shown);
 	}
 	rl?.prompt(true);
+}
+// Headless: one say() is one feed entry. Its level is its first colour (red error, yellow warn, else
+// info) unless given; its issue is the first word naming an issue the loop knows (running, pending,
+// finished, waiting on you, or waiting on another session).
+const feedFile = join(common, "build-loop", "feed.jsonl");
+function feed(lines, level) {
+	const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
+	const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
+	const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waiting].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
+	const entry = { time: new Date().toISOString(), level: level ?? (colour === "31" ? "error" : colour === "33" ? "warn" : "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: plain.trim() };
+	try { appendFileSync(feedFile, `${JSON.stringify(entry)}\n`); } catch {} // ponytail: feed.jsonl only grows; rotate it if long runs make it large
+	if (started) saveBoard();
 }
 const trace = (...lines) => say(...(tty ? [] : lines));
 let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
@@ -97,12 +121,14 @@ function notify(text, sound) {
 	}
 }
 function alert(text) {
-	say(`${clock()}  ${yellow("⏰")} ${text}`);
+	if (headless) feed([text], "alert");
+	else say(`${clock()}  ${yellow("⏰")} ${text}`);
 	notify(text, "Glass");
 }
 // Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
 // block shows it on a stopped project), until a loop gets through startup or a running one exits.
 function fail(text) {
+	if (headless) feed([text], "error");
 	console.error(text);
 	if (!(args.stop || args.pause || args.resume)) try { atomicWrite(startErrorFile, JSON.stringify({ at: Date.now(), error: text })); } catch {}
 	process.exit(1);
@@ -135,7 +161,7 @@ const statusDir = join(common, "build-loop");
 const lockDir = join(statusDir, "loop.lock");
 mkdirSync(statusDir, { recursive: true });
 const startErrorFile = join(statusDir, "start-error.json");
-let started = false; // through startup: from then on exit clears start-error.json
+let throughStartup = false; // from then on exit clears start-error.json
 
 // Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
 // bin/build-loop keeps across self-restarts) to pauseFile: a loop is paused only while it names its
@@ -164,7 +190,7 @@ const judge = makeJudge(models.judge, (line) => say(yellow(line))); // every sma
 const wtDir = resolve(root, config.worktrees);
 const runStart = Number(process.env.BUILD_LOOP_RUN_START) || Date.now(); // bin/build-loop keeps it across self-restarts
 const usd = (n) => `$${n.toFixed(2)}`;
-if (!process.env.TERN_PANE) fail("Run build-loop in a Tern pane.");
+if (!headless && !process.env.TERN_PANE) fail("Run build-loop in a Tern pane, or with no terminal: build-loop run --session <name>.");
 // build-loop reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
 // apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
 let woken = () => {};
@@ -174,14 +200,14 @@ let detachAsked = false, detachSoon = () => {};
 process.on("SIGUSR1", () => { detachAsked = true; detachSoon(); });
 let lockToken = null;
 {
-	const pane = process.env.TERN_PANE;
-	const got = acquireLock(lockDir, { info: { slots, pane: /^\d+$/.test(pane) ? Number(pane) : pane, run: runStart } }); // build-loop status --json reads slots and pane; --pause names run
+	const pane = headless ? null : process.env.TERN_PANE;
+	const got = acquireLock(lockDir, { info: { slots, pane: /^\d+$/.test(pane) ? Number(pane) : pane, session: args.session, run: runStart } }); // build-loop status --json reads slots, pane and session; --pause names run
 	if (!got.ok) fail(`Another build loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 	lockToken = got.token;
 }
 process.on("exit", () => {
 	releaseLock(lockDir, lockToken);
-	if (started) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
+	if (throughStartup) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
 });
 const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
 if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
@@ -375,11 +401,26 @@ async function checkMain() {
 }
 
 // ── tabs ────────────────────────────────────────────────────────────────────────────────────
-const ternSession = await (async () => {
+// Pane mode: the pane's session, by id. Headless: the session named by --session.
+const ternSession = headless ? args.session : await (async () => {
 	const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
 	const mine = sessions.find((s) => s.tabs.some((t) => t.blocks.some((b) => String(b.id) === process.env.TERN_PANE)));
 	return mine ? String(mine.id) : fail("Can't find this pane's Tern session.");
 })();
+const inSession = (s) => (headless ? s.name === ternSession : String(s.id) === ternSession);
+// A shell tab in the session, its block id. Headless, the first launch makes the session (as tern-kata's
+// worker does); a new session that loses a race to another maker becomes a new tab after all.
+async function openTab(cwd) {
+	const make = async (what) => String(JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--json"])).block);
+	if (!headless) return make("tab");
+	const exists = async () => JSON.parse(await must(["tern", "inspect", "--json"])).sessions.some(inSession);
+	if (await exists()) return make("tab");
+	try { return await make("session"); } catch (e) { if (await exists()) return make("tab"); throw e; }
+}
+// Headless: Tern windows open now (tern inspect's clients of kind window), or null when tern couldn't say.
+async function windows() {
+	try { return JSON.parse(await must(["tern", "inspect", "--json"])).clients.filter((c) => c.kind === "window").length; } catch { return null; }
+}
 // true / false, or null when tern couldn't say: that never means the tab is gone.
 async function tabAlive(tab) {
 	try {
@@ -391,7 +432,7 @@ async function tabAlive(tab) {
 // This session's blocks, as tern inspect lists them.
 async function sessionBlocks() {
 	const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
-	return sessions.find((s) => String(s.id) === ternSession)?.tabs.flatMap((t) => t.blocks) ?? [];
+	return sessions.find(inSession)?.tabs.flatMap((t) => t.blocks) ?? [];
 }
 // Abandoning a launch: a tab that won't close is reported with its id, never dropped.
 async function closeTab(tab, id) {
@@ -505,6 +546,21 @@ async function unreserve(rec) {
 		block(rec, `couldn't release the claim on ${rec.id}: ${e.message}`);
 	}
 }
+// Headless: Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
+// checkWindow sees a window, then it ticks.
+let windowWait = false, lookingForWindow = false;
+function waitForWindow(why) {
+	if (!windowWait) say(yellow(`${clock()}  Waiting for a Tern window: Tern couldn't open a tab while none is open (${why}). Nothing launches until one opens.`));
+	windowWait = true;
+}
+async function checkWindow() {
+	if (!windowWait || lookingForWindow) return;
+	lookingForWindow = true;
+	try { if (!((await windows()) > 0)) return; } finally { lookingForWindow = false; }
+	windowWait = false;
+	say(green(`${clock()}  A Tern window is open: launching again`));
+	void tick();
+}
 async function launch(rec) {
 	const { role, id } = rec;
 	rec.state = "launching";
@@ -531,13 +587,14 @@ async function launch(rec) {
 		rec.wt = await worktree(id);
 		rec.pre = snapshot(shown, (await run(["git", "rev-parse", "--verify", "--quiet", branch ? `refs/heads/${branch}` : "HEAD"], { cwd: rec.wt })).out || null);
 		before = new Set((await sessionBlocks()).map((b) => String(b.id)));
-		const tab = JSON.parse(await must(["tern", "new", "tab", ternSession, "--cwd", rec.wt, "--json"])).block;
+		const tab = await openTab(rec.wt);
 		rec.tab = String(tab);
 		before = null;
 		records.save(rec);
 		await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
 		await must(["tern", "rename", rec.tab, `${rec.title} · ${role}`]);
 	} catch (e) {
+		if (before && headless && (await windows()) === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
 		infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 		return clean(e.message);
 	}
@@ -698,7 +755,7 @@ const fill = makeFill({
 	slots: () => slots,
 	occupied,
 	busy: ids,
-	draining: () => draining || checkPause(), // paused admits nothing either
+	draining: () => draining || checkPause() || windowWait, // paused, or waiting for a Tern window, admits nothing either
 	gate: () => checks.gate(),
 	nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
 	reserve,
@@ -734,7 +791,7 @@ async function checkWaiting() {
 		const news = fresh.filter((i) => !bounced.has(i.short_id));
 		if (news.length) {
 			say(...news.map((i) => `${clock()}  ${yellow("⚑")} ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? dim(` · ${i.metadata["work.attention_msg"]}`) : ""}`),
-				dim(`       Enter lists what's waiting on you; type its number to reply.`));
+				dim(headless ? `       build-loop waiting lists them; build-loop reply <id> answers one.` : `       Enter lists what's waiting on you; type its number to reply.`));
 			notify(news.length === 1 ? `${news[0].short_id} needs you: ${news[0].title}` : `${news.length} issues need you.`);
 		}
 	} catch (e) {
@@ -852,7 +909,8 @@ function saveBoard() {
 	const text = JSON.stringify({
 		draining,
 		paused,
-		idle: free && !draining ? { slots: free, reason: paused ? "paused" : idle ? "nothing is ready" : null } : null,
+		idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait ? "waiting for a Tern window" : idle ? "nothing is ready" : null } : null,
+		waitingForWindow: windowWait,
 		waits: [...clashes].map(([id, c]) => ({ id, with: c.with, why: c.why })),
 		alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
 		checking: checkingSha,
@@ -861,7 +919,7 @@ function saveBoard() {
 	if (text === savedBoard) return;
 	try { atomicWrite(join(lockDir, "board.json"), text); savedBoard = text; } catch {} // a snapshot for readers only: the next change writes it again
 }
-setInterval(() => rl && saveBoard(), 1000); // state no say() announced (an alert set after it was said)
+setInterval(() => started && saveBoard(), 1000); // state no say() announced (an alert set after it was said)
 if (tty) {
 	setInterval(() => { if (rl && !replying && board().join("\n") !== shown) say(); }, 1000); // elapsed times, and state no say() announced
 	process.stdout.on("resize", () => say()); // ponytail: lines a narrower pane wrapped are left behind; a full redraw if that bothers
@@ -893,9 +951,9 @@ async function tick() {
 		for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 		if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
 		await admit();
-		if (!running.size && !idle && !draining && !paused) {
+		if (!running.size && !idle && !draining && !paused && !windowWait) {
 			idle = true;
-			trace(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}: press Enter.` : ""}`);
+			trace(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}${headless ? "" : ": press Enter."}` : ""}`);
 			notify("Nothing is ready: waiting on you.");
 		}
 		finishIfDone();
@@ -957,7 +1015,7 @@ function drain(why) {
 	draining = true;
 	interrupts = 1; // whatever started the drain, the next q or Ctrl-C detaches
 	stopCheck?.abort(); // a main check has no deadline: never let it hold the exit
-	say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. q or Ctrl-C again detaches and leaves them running.`));
+	say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. ${headless ? "build-loop --stop --now" : "q or Ctrl-C again"} detaches and leaves them running.`));
 	finishIfDone();
 }
 function interrupt() {
@@ -1014,9 +1072,10 @@ function restartIfChanged() {
 }
 
 Bun.spawn(["caffeinate", "-dims", "-w", String(process.pid)]); // the evaluator needs an awake, unlocked screen
-rl = createInterface({ input: process.stdin, output: process.stdout, prompt: dim("› ") });
-rl.on("SIGINT", interrupt);
-rl.on("line", (line) => {
+started = true;
+if (!headless) rl = createInterface({ input: process.stdin, output: process.stdout, prompt: dim("› ") });
+rl?.on("SIGINT", interrupt);
+rl?.on("line", (line) => {
 	if (drawn) drawn++; // Enter moved the cursor below the prompt line: lift that line with the board
 	const cmd = line.trim();
 	if (!cmd || cmd === "l") return listWaiting();
@@ -1030,7 +1089,7 @@ rl.on("line", (line) => {
 	if (cmd === "q") return interrupt();
 	say(dim("Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches"));
 });
-trace(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches`)}`);
+trace(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · ${headless ? `headless, tabs in Tern session ${ternSession}` : "Enter: what's waiting on you · <number>: reply · s: status · q: drain and exit, again detaches"}`)}`);
 
 // ── recovery of what an earlier loop left ───────────────────────────────────────────────────
 {
@@ -1068,12 +1127,13 @@ if ((await run(["git", "branch", "--show-current"])).out === "main" && (await mu
 
 setInterval(tick, 60_000);
 setInterval(checkPause, 1000);
+setInterval(checkWindow, 2000);
 setInterval(restartIfChanged, 5_000); // hashing a few dozen small files is cheap; a restart lands well within a tick
 setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
 woken = () => { applyClears(statusDir, counters); tick(); };
 checkPause(); // a self-restarted loop says it is still paused
 initializing = false;
-started = true;
+throughStartup = true;
 rmSync(startErrorFile, { force: true });
 detachSoon = detachIfAsked;
 detachIfAsked();

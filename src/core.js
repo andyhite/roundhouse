@@ -12,6 +12,7 @@ export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
 export const usage = `usage: build-loop [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop in a Tern pane at the project's main checkout
+       build-loop run --session <name> [--slots N] [--model <selector>] [...-model <selector>]   run the loop with no terminal (as the Tern plugin does): sessions open in Tern session <name>, output goes to .git/build-loop/feed.jsonl
        build-loop --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once (as a second q does) and leaves running sessions for the next loop
        build-loop --pause       the running loop starts no new sessions or hand-offs; running ones finish and are finalized
        build-loop --resume      a paused loop admits work again
@@ -27,11 +28,16 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
        build-loop --help`;
 export function parseArgs(argv) {
-	const out = { slots: 8, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false };
-	for (let i = 0; i < argv.length; i++) {
+	const out = { slots: 8, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
+	const headless = argv[0] === "run";
+	for (let i = headless ? 1 : 0; i < argv.length; i++) {
 		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
 		else if (["--stop", "--now", "--pause", "--resume"].includes(argv[i])) out[argv[i].slice(2)] = true;
-		else if (argv[i] === "--dry-run") out.dryRun = true;
+		else if (argv[i] === "--session" && headless) {
+			const v = argv[++i];
+			if (!v?.trim() || v.startsWith("-")) return { error: usage };
+			out.session = v;
+		} else if (argv[i] === "--dry-run") out.dryRun = true;
 		else if (argv[i] === "--json") out.json = true;
 		else if (argv[i] === "--slots") {
 			const v = argv[++i];
@@ -44,6 +50,7 @@ export function parseArgs(argv) {
 		} else return { error: usage };
 	}
 	if ((out.now && !out.stop) || out.stop + out.pause + out.resume > 1 || (out.json && !out.dryRun)) return { error: usage };
+	if (headless && !out.help && (!out.session || out.stop || out.pause || out.resume || out.dryRun)) return { error: usage };
 	return out;
 }
 
@@ -557,7 +564,8 @@ const DOCK = 8;
 // repos = [{ dir, name, dirs, status | null, error | null, evidence(id) -> bool, waiting: [build-loop waiting
 // entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check } }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
-// as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab. Returns:
+// as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
+// asked = { [pane]: what a waiting agent asked } (window.luau). Returns:
 // - title: sums the running loops' slots and sessions needing you, and every section's issues waiting on you.
 // - sections: one per repo, its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, issue, title, time, cost. Sessions that need you (an alert from the
@@ -571,20 +579,22 @@ const DOCK = 8;
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   role, outcome, acceptance, commit, cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
-//   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id) }.
+//   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
+//   asked: what its agent asked while it waits for input ("" when nothing was said), else null }.
 // - notices: what raises a toast once: a session whose work reached main, an issue waiting on you.
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 // - sessions: { [pane]: { project, issue, role, title } } names each session's tab for the window's toast.
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
 //   under any of dirs.
-export function towerView(repos, now = Date.now(), agents = {}) {
+export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 	let busy = 0, slots = 0, alerts = 0, asks = 0;
 	const targets = {}, finished = [], notices = [], sessions = {}, status = [];
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
 	const target = (row, repo, r, pane = null) => {
 		const evidence = `${repo.dir}/.evidence/${r.id}`;
-		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null };
+		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null,
+			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null };
 	};
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null } = repo;

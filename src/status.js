@@ -74,8 +74,8 @@ async function status() {
 	const board = running ? stateJson(join(dir, "loop.lock/board.json")) : null;
 	const live = (v) => (running ? v ?? null : null);
 	const state = {
-		running, pid: owner?.pid ?? null, slots: live(owner?.slots), pane: live(owner?.pane),
-		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waits: live(board?.waits), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
+		running, pid: owner?.pid ?? null, slots: live(owner?.slots), pane: live(owner?.pane), session: live(owner?.session),
+		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), waits: live(board?.waits), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		// why the last start failed ({at, error}), saved by the loop until one gets through startup; null while one runs
 		startError: running === false ? stateJson(join(dir, "start-error.json")) : null,
 		main,
@@ -86,7 +86,7 @@ async function status() {
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
 	const lines = [
-		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""})` : "stopped; saved sessions may still be running"}`,
+		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, headless in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""})` : "stopped; saved sessions may still be running"}`,
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,

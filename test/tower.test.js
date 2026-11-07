@@ -88,13 +88,13 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	b.put("runs/r9.json", { runId: "r9", id: "b1", role: "evaluator", title: "Left over", state: "running", start: now, tab: "21" });
 	// a worktree outside the repo's folder, and no pane in it: the status line still covers it
 	expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "w1", join(r, "alpha-w1")], { cwd: a.dir, env }).exitCode).toBe(0);
-	const view = (agents) => {
-		const p = Bun.spawnSync([process.execPath, tool, "tower", "--agents", JSON.stringify(agents), a.dir, b.dir], { env });
+	const view = (agents, asked = {}) => {
+		const p = Bun.spawnSync([process.execPath, tool, "tower", "--agents", JSON.stringify(agents), "--asked", JSON.stringify(asked), a.dir, b.dir], { env });
 		expect(p.exitCode).toBe(0);
 		return JSON.parse(p.stdout.toString());
 	};
 	// r4's approval alert outranks its agent's state and counts once; r1 has no agent listed
-	let v = view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" });
+	let v = view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
 	expect(v.title).toBe("Build loops · 4/4 busy · 2 need you");
 	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -1).join(" "))).toEqual([
 		"needs you generator ar3 Tr3", "wants approval generator ar4 Tr4", "running generator ar1 Tr1", "working generator ar2 Tr2",
@@ -103,6 +103,8 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over 0m"]);
 	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3" });
 	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over" });
+	// what a waiting agent asked goes to its row's target ("" when it said nothing); others have none
+	expect([v.targets["run r3"].asked, v.targets["run r4"].asked, v.targets["run r2"].asked, v.targets["run r1"].asked]).toEqual(["Pick one", "", null, null]);
 	const segments = [
 		{ text: "alpha 4/4 busy", icon: "repeat", command: "plugin.build-loop.loops" },
 		{ text: "main ✓ ok", tone: "success" },
@@ -113,7 +115,8 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	const unresolved = (p) => (p.startsWith("/private/") ? [p.slice(8)] : []);
 	expect(v.status[0].dirs.toSorted()).toEqual([a.dir, join(r, "alpha-w1"), ...unresolved(a.dir), ...unresolved(join(r, "alpha-w1"))].toSorted());
 	// the agent working again stops counting; exited or unknown falls back to the record's state
-	v = view({ 13: "working", 14: "exited" });
+	v = view({ 13: "working", 14: "exited" }, { 13: "Pick one" });
+	expect(v.targets["run r3"].asked).toBe(null);
 	expect(v.title).toBe("Build loops · 4/4 busy · 1 needs you");
 	expect(v.status[0].segments[2]).toEqual({ text: "1 needs you", tone: "warning" });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
@@ -183,8 +186,8 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		"40m ago beta b3 generator closed  cccccccc ",
 		"50m ago alpha a4 generator failed   ",
 	]);
-	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1" });
-	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1" });
+	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null });
+	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null });
 	expect(v.notices.map((n) => [n.key, n.dir, n.text])).toEqual([
 		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main"],
 		[`human ${a.dir} a9`, a.dir, "alpha: a9 needs you"],

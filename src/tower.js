@@ -1,7 +1,8 @@
-// build-loop tower [--agents JSON] [--project DIR]... [DIR...]: what the Tern plugin shows (the
+// build-loop tower [--agents JSON] [--asked JSON] [--project DIR]... [DIR...]: what the Tern plugin shows (the
 // build-loop.loops block, the status line, the toast for a session waiting on you); tern/host.luau runs it
 // every 2 s with the projects listed in the block (--project, each a main checkout), the working directory
-// of every pane on its host and, as --agents, the window's { [pane]: agent state }. Read-only. Dirs are
+// of every pane on its host and, as --agents and --asked, the window's { [pane]: agent state } and
+// { [pane]: what a waiting agent asked }. Read-only. Dirs are
 // grouped by repo (git common dir); each repo with build-loop state runs `status --json` on its own
 // deadline, so a slow or broken repo costs only its own section. A listed project always gets a section,
 // stopped or not set up (no .build-loop.json) included, and so does a listed folder that isn't a repo any
@@ -16,10 +17,11 @@ import { towerView } from "./core.js";
 
 const bin = join(import.meta.dir, "../bin/build-loop");
 const listed = new Set(), dirs = new Set();
-let agents = {};
+let agents = {}, asked = {};
 for (let a = process.argv.slice(3), i = 0; i < a.length; i++) {
 	if (a[i] === "--project") listed.add(a[++i]);
 	else if (a[i] === "--agents") { try { agents = JSON.parse(a[++i]) ?? {}; } catch {} } // a torn kv value only costs the live states
+	else if (a[i] === "--asked") { try { asked = JSON.parse(a[++i]) ?? {}; } catch {} }
 	else dirs.add(a[i]);
 }
 const repos = new Map(); // git common dir -> { cwds: the dirs inside it, a listed one first; listed }
@@ -57,4 +59,4 @@ async function waiting(cwd) {
 	try { if (!r.code) return { waiting: JSON.parse(r.out), waitingError: null }; } catch {}
 	return { waiting: null, waitingError: r.err || `build-loop waiting exited ${r.code}` };
 }
-console.log(JSON.stringify({ ...towerView([...shown.filter(Boolean), ...lost].sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Date.now(), agents), bin }));
+console.log(JSON.stringify({ ...towerView([...shown.filter(Boolean), ...lost].sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Date.now(), agents, asked), bin }));

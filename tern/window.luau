@@ -2,8 +2,9 @@
 -- Window half (runs in the UI):
 -- - the Build loops palette command, which opens the host's `loops` block;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, typed into its tab's shell, is listed
---   by that tab's pane id) into tern.kv `agents` as { [pane]: state }, for host.luau to hand to
---   `build-loop tower`; written on every agent_state event and every 2 s, when it changed;
+--   by that tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
+--   asked into kv `asked` as { [pane]: text }, for host.luau to hand to `build-loop tower`; written on
+--   every agent_state event and every 2 s, when they changed;
 -- - one toast when a loop session's agent starts waiting for input, named from host.luau's tern.kv `tower`;
 -- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
 -- - the routes the block opens for what only the window can do (host.luau says why):
@@ -14,9 +15,11 @@
 --     suggestion filled in; the answer goes back as a `setup-run` action.
 --   - build-loop://start: opens the tab a project's loop runs in and types its command (startTab says
 --     where); answered with a `started` or `start-failed` action.
+--   - build-loop://answer: sends the answer in kv ask.<its pane> to the agent waiting in that session's
+--     pane, and tells the block `answered` with the error, if any.
 
 local TICK_MS = 2000
-local wrote: string? = nil -- the agents this window last wrote
+local wrote: string? = nil -- the agents and asked texts this window last wrote
 local drawn: string? = nil -- the loops the status line was last redrawn for
 
 local function get(key: string): any
@@ -24,17 +27,39 @@ local function get(key: string): any
 	return if ok then value else nil
 end
 
+-- What a waiting agent asked: its last message, and the question of an ask tool it waits in (omp's ask
+-- tool leaves last_message empty; the transcript names the open question).
+local function askedOf(cx: WindowCx, a: AgentBlock): string
+	local parts = {}
+	if type(a.last_message) == "string" and string.find(a.last_message, "%S") then
+		table.insert(parts, a.last_message)
+	end
+	local ok, t = pcall(cx.agents.transcript, cx.agents, a.pane, { last = 1 })
+	for _, m in if ok then t else {} do
+		for _, tool in m.tools or {} do
+			if tool.name == "ask" and tool.status == "running" and type(tool.target) == "string" then
+				table.insert(parts, tool.target)
+			end
+		end
+	end
+	return table.concat(parts, "\n\n")
+end
+
 local function sync(cx: WindowCx)
-	local agents = {}
+	local agents, asked = {}, {}
 	for _, a in cx.agents:list() do
 		if a.state ~= "exited" then
 			agents[tostring(a.pane)] = a.state
+			if a.state == "waiting_input" then
+				asked[tostring(a.pane)] = askedOf(cx, a)
+			end
 		end
 	end
-	local text = tern.json.encode(agents)
+	local text = tern.json.encode({ agents, asked })
 	if text ~= wrote then
 		wrote = text
 		tern.kv.set("agents", agents)
+		tern.kv.set("asked", asked)
 	end
 end
 
@@ -167,6 +192,34 @@ local function startTab(cx: WindowCx, a: any, done: (WindowCx, number?, string?)
 	typed(cx)
 end
 
+-- Sends a.text to the agent in pane a.pane while it waits for input. omp's ask tool keeps a prompt queued
+-- until its question closes, so once Tern takes the answer the open question is interrupted and the answer
+-- goes in as the agent's next message. An agent that isn't waiting is left alone: its turn isn't cut.
+local function answerAgent(cx: WindowCx, a: any, done: (string?) -> ())
+	local state = "exited"
+	for _, ag in cx.agents:list() do
+		if ag.pane == a.pane then
+			state = ag.state
+		end
+	end
+	if state == "exited" then
+		return done("The agent has exited, so it can't take the answer.")
+	elseif state ~= "waiting_input" then
+		return done(`The agent isn't waiting for an answer now (it's {string.gsub(state, "_", " ")}).`)
+	end
+	local function why(err: any): string
+		-- Tern's error without the Luau prefix and traceback: "agent already has a pending prompt"
+		local s = string.gsub(string.match(tostring(err), "^[^\n]*") or "", "^runtime error: ", "")
+		return (string.gsub(s, "^.-:%d+: ", ""))
+	end
+	local ok, err = pcall(cx.agents.ask, cx.agents, a.pane, a.text)
+	if not ok then
+		return done(`The agent can't take the answer: {why(err)}.`)
+	end
+	ok, err = pcall(cx.agents.interrupt, cx.agents, a.pane)
+	done(if ok then nil else `The answer is queued, but the agent's question didn't close: {why(err)}.`)
+end
+
 local function claimAsk(req: any, cx: WindowCx, kind: string)
 	local key = "ask." .. req.pane
 	local a = tern.kv.get(key)
@@ -196,6 +249,12 @@ local function claimAsk(req: any, cx: WindowCx, kind: string)
 		end)
 		return
 	end
+	if kind == "answer" then
+		answerAgent(cx, a, function(err: string?)
+			answer(cx, "answered", tern.json.encode({ key = a.key, error = err }))
+		end)
+		return
+	end
 	if type(a.error) == "string" and a.error ~= "" then
 		cx:toast("error", "kata's projects aren't listed", a.error)
 	end
@@ -221,7 +280,7 @@ end
 
 tern.route.link(function(req, cx)
 	local kind = string.match(req.url, "^build%-loop://(%a+)$")
-	if kind == "add" or kind == "setup" or kind == "start" then
+	if kind == "add" or kind == "setup" or kind == "start" or kind == "answer" then
 		claimAsk(req, cx, kind)
 		return { handled = true }
 	end

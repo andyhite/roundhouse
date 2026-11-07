@@ -23,6 +23,9 @@ describe("args", () => {
 		expect(parseArgs(["--generator-model", "g", "--evaluator-model", "e", "--judge-model", "j"])).toMatchObject({ generatorModel: "g", evaluatorModel: "e", judgeModel: "j" });
 		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"])
 			for (const bad of [[flag], [flag, ""], [flag, " "], [flag, "--slots"], [flag, "-x"]]) expect(parseArgs(bad).error).toBeTruthy();
+		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2 });
+		expect(parseArgs(["--slots", "2"]).session).toBeNull();
+		for (const bad of [["run"], ["run", "--session"], ["run", "--session", "--slots"], ["--session", "T"], ["run", "--session", "T", "--stop"], ["run", "--session", "T", "--dry-run"], ["--slots", "1", "run", "--session", "T"]]) expect(parseArgs(bad).error).toBeTruthy();
 	});
 });
 
