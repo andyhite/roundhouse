@@ -36,6 +36,10 @@
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it.
 --
+-- A running loop's card has its controls (towerView's `controls`) under its heading: Pause or Resume, Stop
+-- and Stop now, each running `build-loop <flags>` in the repo; `p`, `s` and `S` do the same for the
+-- selected row's loop. Stop and Stop now first show what they'll do (confirm with ↵ or the button, cancel
+-- with Esc or Cancel). A loop stopped from here stays shown, as stopped, until it runs again (`--keep`).
 -- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
 -- that above an answer field, edited the same way. cx.agents is window-only, so Send leaves the answer in
 -- kv ASK..<its pane> and opens build-loop://answer; window.luau delivers it and answers with an `answered`
@@ -93,6 +97,9 @@ local latest: any = {} -- { data, error } from the last poll; every block draws 
 local blocks: { [BlockCx]: any } = {} -- each open block and its state (selection, drafts, replies)
 local gen = 0 -- polls started; a sent reply hides its issue until a later one answers
 local written: string? = nil
+-- Repos whose loop was stopped from a block: false until a poll shows it stopped, then true until a poll
+-- shows it running again, when it's dropped.
+local kept: { [string]: boolean } = {}
 
 -- A notice toasts when it's new since this block's last poll, its repo was shown then too, and no other
 -- block toasted it. So the first poll after the block opens, or after a repo comes into view, only learns
@@ -154,6 +161,10 @@ local function poll()
 		table.insert(argv, "--project")
 		table.insert(argv, path)
 	end
+	for dir in kept do
+		table.insert(argv, "--keep")
+		table.insert(argv, dir)
+	end
 	local seen = {}
 	for _, p in tern.pane.list() do
 		if p.cwd and p.cwd ~= "" and not seen[p.cwd] then
@@ -167,6 +178,12 @@ local function poll()
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if r.status == 0 and ok then
 			latest = { data = data }
+			for _, s in data.sections do
+				local running = #s.controls > 0
+				if kept[s.dir] ~= nil and running == kept[s.dir] then
+					kept[s.dir] = if running then nil else true
+				end
+			end
 			local tower = { sessions = data.sessions, status = data.status }
 			local text = tern.json.encode(tower)
 			if text ~= written then
@@ -534,6 +551,109 @@ local function send(state: any, cx: BlockCx, key: string)
 	end)
 end
 
+local function section(state: any, dir: string): any
+	for _, s in (if state.data then state.data.sections else {}) do
+		if s.dir == dir then
+			return s
+		end
+	end
+	return nil
+end
+
+-- Runs a control (towerView's controls entry) of the loop in dir; one at a time per loop.
+local function control(state: any, cx: BlockCx, dir: string, act: string)
+	local s = section(state, dir)
+	local c = nil
+	for _, x in (if s then s.controls else {}) do
+		c = if x.act == act then x else c
+	end
+	if not c or state.running[dir] then
+		return
+	end
+	state.confirm, state.running[dir], state.ctlFailed[dir] = nil, act, nil
+	local argv = { "/usr/bin/env", "bun", state.data.bin }
+	for _, a in c.args do
+		table.insert(argv, a)
+	end
+	tern.process.run(argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r)
+		state.running[dir] = nil
+		if r.status == 0 then
+			if act == "stop" or act == "stop-now" then
+				kept[dir] = kept[dir] or false
+			end
+		else
+			state.ctlFailed[dir] = trim(if r.stderr ~= "" then r.stderr else `build-loop {table.concat(c.args, " ")} exited {r.status}`)
+		end
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+end
+
+-- A click or key on a control: Stop and Stop now ask first.
+local function press(state: any, cx: BlockCx, dir: string, act: string)
+	local s = section(state, dir)
+	for _, c in (if s then s.controls else {}) do
+		if c.act == act then
+			if c.confirm then
+				state.confirm = { dir = dir, act = act }
+				cx:render()
+			else
+				control(state, cx, dir, act)
+			end
+		end
+	end
+end
+
+local function controlNodes(state: any, s: any): any
+	local buttons = {}
+	for _, c in s.controls do
+		table.insert(buttons, tern.ui.button(c.label, {
+			key = c.act,
+			size = "sm",
+			variant = if c.confirm then "danger" else "default",
+			busy = state.running[s.dir] == c.act,
+			actions = { click = `ctl={c.act} {s.dir}` },
+		}))
+	end
+	return tern.ui.row(buttons)
+end
+
+local function confirmNodes(state: any, s: any): any?
+	local want = state.confirm
+	if not want or want.dir ~= s.dir then
+		return nil
+	end
+	for _, c in s.controls do
+		if c.act == want.act and c.confirm then
+			return tern.ui.col({
+				tern.ui.text(tern.ui.span(c.confirm.text, "warning")),
+				tern.ui.row({
+					tern.ui.button(c.confirm.yes, { key = "yes", variant = "danger", keys = { "↵" }, actions = { click = "confirm=" .. s.dir } }),
+					tern.ui.button("Cancel", { key = "no", keys = { "Esc" }, actions = { click = "cancel=" .. s.dir } }),
+				}),
+			})
+		end
+	end
+	return nil
+end
+
+-- The loop of the selected row's section, else the only running one.
+local function selectedLoop(state: any): string?
+	local only, count = nil, 0
+	for _, s in (if state.data then state.data.sections else {}) do
+		if #s.controls > 0 then
+			only, count = s.dir, count + 1
+			for _, r in s.rows do
+				if r.id == state.sel then
+					return s.dir
+				end
+			end
+		end
+	end
+	return if count == 1 then only else nil
+end
+
 local function replyField(state: any, w: any): { any }
 	local key = w.row.id
 	local draft = state.drafts[key] or ""
@@ -615,12 +735,18 @@ local function resume(state: any, cx: BlockCx): boolean
 	return true
 end
 
-local function hint(): any
+local function hint(rows: boolean, loops: boolean): any
 	local k = function(key: string, what: string)
 		return { tern.ui.span(key, "key"), tern.ui.span(` {what}   `, "muted") }
 	end
 	local spans = {}
-	for _, part in { k("↵", "show its tab"), k("e", "evidence"), k("o", "copy omp --resume") } do
+	local parts = if rows then { k("↵", "show its tab"), k("e", "evidence"), k("o", "copy omp --resume") } else {}
+	if loops then
+		for _, part in { k("p", "pause / resume"), k("s", "stop"), k("S", "stop now") } do
+			table.insert(parts, part)
+		end
+	end
+	for _, part in parts do
 		for _, s in part do
 			table.insert(spans, s)
 		end
@@ -633,7 +759,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, _args, _saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
-		local state = { hidden = {}, drafts = {}, sending = {}, failed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { hidden = {}, drafts = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
 		blocks[cx] = state
 		return state
 	end,
@@ -649,8 +775,20 @@ tern.block.define("loops", {
 				tern.ui.text(tern.ui.span(state.error, "muted")),
 			}))
 		end
+		local loops = false
 		for _, s in (if state.data then state.data.sections else {}) do
 			local body = {}
+			if #s.controls > 0 then
+				loops = true
+				table.insert(body, controlNodes(state, s))
+			end
+			local confirming = confirmNodes(state, s)
+			if confirming then
+				table.insert(body, confirming)
+			end
+			if state.ctlFailed[s.dir] then
+				table.insert(body, tern.ui.text(tern.ui.span(state.ctlFailed[s.dir], "error")))
+			end
 			if s.error ~= "" then
 				table.insert(body, tern.ui.text(tern.ui.span(s.error, "error")))
 			end
@@ -720,8 +858,8 @@ tern.block.define("loops", {
 				tern.ui.table(DOCK_COLS, dock, opts),
 			}, { key = "dock" }))
 		end
-		if #order(state) > 0 then
-			table.insert(cards, hint())
+		if #order(state) > 0 or loops then
+			table.insert(cards, hint(#order(state) > 0, loops))
 		end
 		return { main = tern.ui.col(cards) }
 	end,
@@ -734,6 +872,17 @@ tern.block.define("loops", {
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "send" and type(ev.value) == "string" then
 			send(state, cx, ev.value)
+		elseif ev.ev == "action" and ev.act == "ctl" and type(ev.value) == "string" then
+			local act, dir = string.match(ev.value, "^(%S+) (.+)$")
+			if act and dir then
+				press(state, cx, dir, act)
+			end
+		elseif ev.ev == "action" and ev.act == "confirm" and state.confirm and state.confirm.dir == ev.value then
+			control(state, cx, state.confirm.dir, state.confirm.act)
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "cancel" then
+			state.confirm = nil
+			cx:render()
 		elseif ev.ev == "action" and ev.act == "add-project" then
 			addProject(state, cx)
 		elseif ev.ev == "action" and ev.act == "add" and type(ev.value) == "string" then
@@ -800,6 +949,16 @@ tern.block.define("loops", {
 		end
 	end,
 	key = function(state: any, key: Key, cx: BlockCx): boolean?
+		-- While Stop or Stop now asks, ↵ confirms and Esc cancels; other keys leave it asking.
+		if state.confirm then
+			if key.name == "enter" then
+				control(state, cx, state.confirm.dir, state.confirm.act)
+				return true
+			elseif key.name == "escape" then
+				state.confirm = nil
+				return true
+			end
+		end
 		-- While an issue waiting on you, or a session whose answer field shows, is selected, typing edits
 		-- its draft; keys the draft doesn't take (↑/↓) fall through to the row actions.
 		local sel = state.sel
@@ -848,6 +1007,15 @@ tern.block.define("loops", {
 			return evidence(state, cx)
 		elseif key.text == "o" then
 			return resume(state, cx)
+		elseif key.text == "p" or key.text == "s" or key.text == "S" then
+			local dir = selectedLoop(state)
+			local s = dir and section(state, dir)
+			if not s then
+				return false
+			end
+			local act = if key.text == "s" then "stop" elseif key.text == "S" then "stop-now" else (if s.controls[1].act == "resume" then "resume" else "pause")
+			press(state, cx, s.dir, act)
+			return true
 		end
 		return false
 	end,

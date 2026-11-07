@@ -21,8 +21,8 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
        build-loop history [--limit N] [--json]   read-only: finished sessions from the log
-       build-loop tower [--project DIR]... [DIR...]   read-only: what the Tern block Build loops shows for the listed projects and the repos DIRs sit in (JSON)
-       build-loop project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
+      build-loop tower [--agents JSON] [--project DIR]... [--keep DIR]... [DIR...]   read-only: what the Tern block Build loops shows for the listed projects, the loops it stopped and the repos DIRs sit in (JSON)
+      build-loop project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
        build-loop waiting       JSON: the issues waiting on you, each with its question
        build-loop reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
@@ -575,7 +575,9 @@ const DOCK = 8;
 //   no .build-loop.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
 //   project whose loop is stopped, Show loop for a running loop with a known `pane` (its own Tern pane, else
 //   null), then Add for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped
-//   loop's failed start (status startError) is in its `error`.
+//   loop's failed start (status startError) is in its `error`. A running loop's section has `controls`, its
+//   loop buttons ({act, label, args: the build-loop flags it runs, confirm?: {text, yes}: what Stop and
+//   Stop now ask first}): Pause or Resume, Stop and Stop now; while it drains, only Stop now.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   role, outcome, acceptance, commit, cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
@@ -617,7 +619,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		});
 		asks += waiting.length;
 		const asking = waiting.length ? [{ t: `${waiting.length} waiting on you`, s: "warning" }] : [];
-		if (!s) return { dir, name, listed, setup, actions, pane, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, error: errors.join("\n") };
+		if (!s) return { dir, name, listed, setup, actions, pane, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, error: errors.join("\n"), controls: [] };
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; }
@@ -627,7 +629,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			: s.main.status === "ok" ? { t: "main ✓ ok", s: "success" } : { t: "main not verified", s: "muted" };
 		const meta = [
 			s.running ? `${active.length}/${s.slots ?? "?"} busy` : s.running === null ? { t: "loop unknown", s: "muted" } : stopped,
+			...(s.running === false && active.length ? [{ t: `${active.length} running without a loop`, s: "warning" }] : []),
 			...(s.draining ? [{ t: "draining", s: "warning" }] : []),
+			...(s.paused ? [{ t: "paused", s: "warning" }] : []),
 			...(needing ? [{ t: plural(needing), s: "warning" }] : []),
 			...asking,
 			main,
@@ -658,7 +662,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		return { dir, name, listed, setup, actions, pane, meta, rows, waiting, error: errors.join("\n") };
+		return { dir, name, listed, setup, actions, pane, meta, rows, waiting, error: errors.join("\n"), controls: s.running ? controls(name, s, active) : [] };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
@@ -671,6 +675,23 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 	});
 	const title = ["Build loops", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
 	return { title, sections, dock, targets, notices, sessions, status };
+}
+
+// A running loop's buttons; Stop and Stop now say first what happens to its running sessions.
+function controls(name, s, active) {
+	const n = active.length, list = active.map((r) => `${r.id} (${r.role})`);
+	const them = n === 1 ? `its running session ${list[0]}` : `its ${n} running sessions ${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
+	const now = { act: "stop-now", label: "Stop now", args: ["--stop", "--now"], confirm: { yes: "Yes, stop now", text: n
+		? `Stop ${name}'s loop now? It exits at once; ${them} keep${n === 1 ? "s" : ""} running without a loop until a loop is started again.`
+		: `Stop ${name}'s loop now? It exits at once; no session is running.` } };
+	if (s.draining) return [now];
+	return [
+		s.paused ? { act: "resume", label: "Resume", args: ["--resume"] } : { act: "pause", label: "Pause", args: ["--pause"] },
+		{ act: "stop", label: "Stop", args: ["--stop"], confirm: { yes: "Yes, stop", text: n
+			? `Stop ${name}'s loop? It starts nothing new, lets ${them} finish first, then exits.`
+			: `Stop ${name}'s loop? It starts nothing new and exits; no session is running.` } },
+		now,
+	];
 }
 const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
 const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "");

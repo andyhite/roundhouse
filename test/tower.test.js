@@ -57,7 +57,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"recovery generator a3 tab vanished 0m",
 	]);
 	expect(alpha.error).toBe("");
-	expect(meta(beta)).toBe("loop stopped  ·  main not verified");
+	expect(meta(beta)).toBe("loop stopped  ·  1 running without a loop  ·  main not verified");
 	expect(texts(beta)).toEqual(["running generator b1 Left over 0m"]);
 });
 
@@ -193,6 +193,40 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		[`human ${a.dir} a9`, a.dir, "alpha: a9 needs you"],
 		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main"],
 	]);
+});
+
+test("a running loop's section has Pause or Resume, Stop and Stop now, the stops asking first; draining keeps Stop now; a stopped loop has none, and --keep shows it", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta"), gone = repo(r, "gone");
+	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+	board(a, {});
+	for (const [id, role, ago] of [["a1", "generator", 2], ["a2", "evaluator", 1]]) a.put(`runs/${id}.json`, { runId: id, id, role, title: id, state: "running", start: now - ago * 60_000 });
+	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	board(b, { paused: true, idle: { slots: 1, reason: "paused" } });
+	gone.put("runs/g1.json", { runId: "g1", id: "g1", role: "generator", title: "g1", state: "running", start: now }); // no loop
+	let [sa, sb, sg] = tower(a.dir, b.dir, gone.dir).sections;
+	expect(sa.controls.map((c) => [c.act, c.label, c.args.join(" "), c.confirm?.yes ?? null])).toEqual([
+		["pause", "Pause", "--pause", null],
+		["stop", "Stop", "--stop", "Yes, stop"],
+		["stop-now", "Stop now", "--stop --now", "Yes, stop now"],
+	]);
+	expect(sa.controls[1].confirm.text).toBe("Stop alpha's loop? It starts nothing new, lets its 2 running sessions a1 (generator) and a2 (evaluator) finish first, then exits.");
+	expect(sa.controls[2].confirm.text).toBe("Stop alpha's loop now? It exits at once; its 2 running sessions a1 (generator) and a2 (evaluator) keep running without a loop until a loop is started again.");
+	expect(meta(sb)).toBe("0/1 busy  ·  paused  ·  main not verified");
+	expect(sb.controls.map((c) => c.act)).toEqual(["resume", "stop", "stop-now"]);
+	expect(sb.controls[1].confirm.text).toBe("Stop beta's loop? It starts nothing new and exits; no session is running.");
+	expect(sg.controls).toEqual([]);
+	expect(meta(sg)).toBe("loop stopped  ·  1 running without a loop  ·  main not verified");
+
+	board(a, { draining: true });
+	[sa] = tower(a.dir).sections;
+	expect(sa.controls.map((c) => c.act)).toEqual(["stop-now"]);
+
+	b.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, slots: 1 }); // its loop exited
+	expect(tower(b.dir).sections).toEqual([]);
+	const [kept] = tower("--keep", b.dir).sections;
+	expect([kept.name, meta(kept), kept.controls]).toEqual(["beta", "loop stopped  ·  main not verified", []]);
 });
 
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without

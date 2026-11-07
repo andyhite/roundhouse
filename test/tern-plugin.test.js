@@ -14,6 +14,8 @@
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { pidAlive } from "../src/core.js";
+import { cleanup, exited, fixture, startLoop, waitFor } from "./loop-fixture.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -461,6 +463,120 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await shows(beta.dir, "beta 1/2 busy | main ✓ ok | none need you");
 }, 60_000);
 
+// Real loops (test/loop-fixture.js: the real bin/build-loop with fake kata, tern and omp) in "aardvark" and
+// "aardvark2", named to sort first so their sections' buttons are the first the block shows, each with a
+// shell in it. The block's controls drive them as `build-loop --pause/--resume/--stop [--now]` would.
+test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask first, then drain or exit it", async () => {
+	const block = () => texts(true);
+	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
+	const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
+	// what one section shows: from its heading to the next card's (this file's repos and the dock)
+	const heads = ["aardvark", "aardvark2", "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "Recent sessions"];
+	const section = (name) => {
+		const b = block(), at = b.indexOf(name);
+		if (at < 0) return [];
+		const end = b.findIndex((t, i) => i > at && heads.includes(t));
+		return b.slice(at, end < 0 ? b.length : end);
+	};
+	const took = {};
+	const lf = fixture({}, { name: "aardvark" }), lf2 = fixture({}, { name: "aardvark2" });
+	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l)).map((l) => /build-loop-next (\w+ \w+)/.exec(l)[1]);
+	const kata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
+	try {
+		const loop = startLoop(lf, ["--slots", "2"]);
+		await waitFor(lf, "g1 to start", () => existsSync(lf.f("omp-g1.started")));
+		await shellIn(lf.repo);
+		ctl("plugins", "run", "plugin.build-loop.loops");
+		const A = () => section("aardvark"), B = () => section("aardvark2");
+		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop now"), 10_000);
+		ctl("shot", "controls");
+
+		// Pause: the section says paused and the loop launches nothing: not g1's evaluator, not the ready g2
+		click(button("Pause"));
+		await until("aardvark paused", () => A().includes("paused") && A().includes("Resume"), 5_000);
+		expect(existsSync(join(lf.repo, ".git/build-loop/paused"))).toBe(true);
+		kata(lf, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
+		lf.release();
+		await waitFor(lf, "g1 to be finalized", () => lf.jsonl().length === 1);
+		unlinkSync(lf.f("release-g1")); // g1's evaluator, once launched, waits
+		await Bun.sleep(3_000);
+		expect(launches(lf)).toEqual(["generator g1"]);
+		expect(A()).toContain("paused");
+		ctl("shot", "paused");
+
+		// Resume: the loop launches again and the section stops saying paused
+		let start = Date.now();
+		click(button("Resume"));
+		await until("aardvark resumed", () => !A().includes("paused") && A().includes("Pause") && launches(lf).length === 3, 10_000);
+		took.resumeLaunches = Date.now() - start;
+		expect(launches(lf).slice(1).sort()).toEqual(["evaluator g1", "generator g2"]);
+		await until("both sessions shown", () => A().includes("2/2 busy"), 5_000);
+
+		// Stop asks first, naming the sessions that finish first; Cancel changes nothing
+		click(button("Stop"));
+		const asks = () => block().find((t) => t.startsWith("Stop aardvark's loop?"));
+		await until("Stop's question", () => asks(), 5_000);
+		for (const t of ["g1 (evaluator)", "g2 (generator)", "finish first", "then exits"]) expect(asks()).toContain(t);
+		ctl("shot", "stop-asks");
+		click(button("Cancel"));
+		await until("the question gone", () => !asks(), 5_000);
+		await Bun.sleep(2_500);
+		expect(A()).not.toContain("draining");
+		expect(loop.p.exitCode).toBeNull();
+		expect(existsSync(lf.f("omp-g2.started"))).toBe(true);
+
+		// s on a selected row asks the same; ↵ confirms: the section says draining until the loop exits,
+		// then shows the project as stopped
+		click(row("g2"));
+		ctl("type", '"s"');
+		await until("Stop's question again", () => asks(), 5_000);
+		ctl("key", "Enter");
+		await until("aardvark draining", () => A().includes("draining"), 5_000);
+		ctl("shot", "draining");
+		await Bun.sleep(2_500);
+		expect(loop.p.exitCode).toBeNull(); // its sessions finish first
+		expect(A()).toContain("draining");
+		lf.release("g1");
+		lf.release("g2");
+		expect(await exited(lf, loop, "the drained loop to exit")).toBe(0);
+		await until("aardvark shown as stopped", () => !A().includes("draining") && A().includes("loop stopped"), 5_000);
+		expect(A()).not.toContain("Stop now");
+		ctl("shot", "stopped");
+
+		// Stop now asks, saying the sessions keep running without a loop; then the loop exits within 5 s
+		// and its session shows as running with no loop until a loop starts again
+		const loop2 = startLoop(lf2);
+		await waitFor(lf2, "aardvark2's g1 to start", () => existsSync(lf2.f("omp-g1.started")));
+		await shellIn(lf2.repo);
+		ctl("plugins", "run", "plugin.build-loop.loops");
+		await until("aardvark2's controls", () => B().includes("Stop now"), 10_000);
+		click(button("Stop now"));
+		const asksNow = () => block().find((t) => t.startsWith("Stop aardvark2's loop now?"));
+		await until("Stop now's question", () => asksNow(), 5_000);
+		for (const t of ["g1 (generator)", "keeps running without a loop until a loop is started again"]) expect(asksNow()).toContain(t);
+		ctl("shot", "stop-now-asks");
+		ctl("key", "Escape");
+		await until("the question gone", () => !asksNow(), 5_000);
+		click(row("g1"));
+		ctl("type", '"S"');
+		await until("Stop now's question again", () => asksNow(), 5_000);
+		start = Date.now();
+		click(button("Yes, stop now"));
+		expect(await exited(lf2, loop2, "the loop to exit now", 5_000)).toBe(0);
+		took.stopNowExits = Date.now() - start;
+		await until("aardvark2's session running without a loop", () => B().includes("1 running without a loop") && B().includes("loop stopped") && B().includes("running"), 5_000);
+		expect(pidAlive(Number(readFileSync(lf2.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
+		ctl("shot", "stopped-now");
+		const loop3 = startLoop(lf2);
+		await until("a new loop adopting it", () => !B().includes("1 running without a loop") && B().includes("1/1 busy") && B().includes("Pause"), 10_000);
+		loop3.send("q\n");
+		lf2.release();
+		expect(await exited(lf2, loop3, "the new loop to exit")).toBe(0);
+		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "controls-took.json"), JSON.stringify(took, null, 2));
+	} finally {
+		cleanup();
+	}
+}, 180_000);
 // The projects the block lists (its tern.kv). Buttons are found by label, in the card headed by a
 // project's name when one is given; the open blocks pile up, and any of them acts on the same list.
 const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n && typeof n === "object" && (ok(n) || has(n.children, ok))));
