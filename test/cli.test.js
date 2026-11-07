@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pidAlive } from "../src/core.js";
+import { lockOwner, ownerAlive, pidAlive } from "../src/core.js";
 import { cleanup, exited, fixture, startLoop, waitFor, within } from "./loop-fixture.js";
 
 const bun = process.execPath;
@@ -462,6 +462,68 @@ describe("--stop, --pause and --resume", () => {
 	}, 60_000);
 });
 
+// ── supervise: what the Tern plugin does about a project it keeps running ───────────────────
+describe("supervise", () => {
+	const ask = async (fx, p = {}) => {
+		const r = fx.spawn(["supervise", "--projects", JSON.stringify([{ dir: fx.repo, slots: 2, own: false, exit: null, since: null, backoff: 0, ...p }])]);
+		expect(await within(r.p.exited, 15_000, "supervise")).toBe(0);
+		await r.pumped;
+		const a = JSON.parse(r.out);
+		return { now: a.now, ...a.projects[0] };
+	};
+	// what the plugin gives it: no stdin, no TERN_PANE
+	const headless = (fx, args) => { delete fx.env.TERN_PANE; const l = fx.spawn(args); fx.loops.push(l); return l; };
+	const ended = async (fx, loop, what) => { const code = await exited(fx, loop, what); return { status: code, stderr: loop.err, timedOut: false }; };
+
+	test("Start runs it headless in the Tern session holding a pane in the repo, else one named after it; a running loop is adopted, never started twice; a detach is a stop", async () => {
+		const fx = fixture({}, { name: "proj" });
+		expect(await ask(fx)).toMatchObject({ act: "start", delay: 0, args: ["run", "--session", "proj", "--slots", "2"] });
+		writeFileSync(fx.f("tabs/150"), join(fx.repo, "sub")); // a pane in the repo, in fake tern's session "pane"
+		const a = await ask(fx);
+		expect(a.args).toEqual(["run", "--session", "pane", "--slots", "2"]);
+		rmSync(fx.f("tabs/150"));
+		const loop = headless(fx, a.args);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		expect(await ask(fx, { since: a.now, own: true })).toMatchObject({ act: "running" });
+		expect(await ask(fx, { since: null })).toMatchObject({ act: "running" }); // after a reload, or started by hand
+		const stop = fx.spawn(["--stop", "--now"]);
+		await stop.p.exited;
+		const exit = await ended(fx, loop, "the loop to detach");
+		expect(exit.status).toBe(0);
+		expect(await ask(fx, { since: a.now, exit: { ...exit, ms: 5_000 } })).toMatchObject({ act: "stopped" });
+		expect(await ask(fx, { since: a.now })).toMatchObject({ act: "stopped" }); // what a reload sees: stopped.json
+		expect(JSON.parse(readFileSync(join(fx.repo, ".git/build-loop/stopped.json"), "utf8"))).toMatchObject({ how: "detached" });
+	}, 60_000);
+
+	test("a killed loop is started again, backing off; one that fails at startup, or exits at once saying why, is stopped with its error shown", async () => {
+		const fx = fixture();
+		const since = (await ask(fx)).now;
+		const loop = headless(fx, ["run", "--session", "T"]);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		process.kill(fx.loopPid(), "SIGKILL");
+		const killed = await ended(fx, loop, "the wrapper to exit");
+		expect(killed.stderr).toBe(""); // nothing said: a kill, not a failed start
+		expect(await ask(fx, { since, exit: { ...killed, ms: 3_000 }, backoff: 4_000 })).toMatchObject({ act: "start", delay: 8_000 });
+		expect(await ask(fx, { since, exit: { ...killed, ms: 90_000 }, backoff: 4_000 })).toMatchObject({ act: "start", delay: 1_000 });
+
+		writeFileSync(join(fx.repo, ".build-loop.json"), JSON.stringify({ check: "exit 0", model: "bad/x" }));
+		const again = (await ask(fx, { since })).now;
+		const bad = await ended(fx, headless(fx, ["run", "--session", "T"]), "the model probe to fail");
+		expect(bad.status).toBe(1);
+		const failed = await ask(fx, { since: again, exit: { ...bad, ms: 2_000 } });
+		expect(failed).toMatchObject({ act: "failed" });
+		expect(failed.error).toContain("Model bad/x (generator, evaluator) failed its startup probe");
+
+		const late = (await ask(fx)).now;
+		expect(await ask(fx, { since: late, exit: { status: 127, ms: 40, stderr: "env: bun: No such file or directory\n", timedOut: false } }))
+			.toMatchObject({ act: "failed", error: "env: bun: No such file or directory" });
+		const s = fx.spawn(["status", "--json"]);
+		await s.p.exited;
+		await s.pumped;
+		expect(JSON.parse(s.out).startError).toMatchObject({ error: "env: bun: No such file or directory" }); // the block shows it
+	}, 60_000);
+});
+
 // ── restart ─────────────────────────────────────────────────────────────────────────────────
 describe("restart", () => {
 	test("a run that finished while no loop ran is finalized once", async () => {
@@ -508,7 +570,14 @@ describe("self-restart", () => {
 		const pid = fx.loopPid();
 		setKata(fx, (s) => { s.issues.g2 = issue("g2"); });
 		change(fx, `console.log("new code running");`);
+		// the lock never looks free between the two loops: its wrapper holds it, so no other loop could start
+		const seen = [];
+		const watch = setInterval(() => seen.push(lockOwner(fx.lockDir)), 1);
 		await restarted(fx, loop, pid);
+		clearInterval(watch);
+		expect(seen.filter((o) => !ownerAlive(o))).toEqual([]);
+		expect(new Set(seen.map((o) => o.wrapper))).toEqual(new Set([loop.p.pid]));
+		expect(new Set(seen.map((o) => o.pid)).size).toBe(2);
 		await waitFor(fx, "the new loop to pick the session up", () => loop.out.includes("picked up from the last run") && loop.out.includes("new code running"));
 		expect(loop.p.exitCode).toBeNull();
 		expect(loop.out).not.toContain("is blocked");

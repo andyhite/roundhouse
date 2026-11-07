@@ -197,17 +197,22 @@ process.on("SIGUSR2", () => woken());
 // build-loop --stop --now; acted on once startup is done (detachIfAsked).
 let detachAsked = false, detachSoon = () => {};
 process.on("SIGUSR1", () => { detachAsked = true; detachSoon(); });
-let lockToken = null;
+let lockToken = null, restarting = false;
 {
 	const pane = headless ? null : process.env.TERN_PANE;
-	const got = acquireLock(lockDir, { info: { slots, pane: /^\d+$/.test(pane) ? Number(pane) : pane, session: args.session, run: runStart } }); // build-loop status --json reads slots, pane and session; --pause names run
+	const wrapper = Number(process.env.BUILD_LOOP_WRAPPER) || undefined; // bin/build-loop, which holds the lock while it restarts this loop
+	const got = acquireLock(lockDir, { info: { slots, pane: /^\d+$/.test(pane) ? Number(pane) : pane, session: args.session, run: runStart, wrapper } }); // build-loop status --json reads slots, pane and session; --pause names run
 	if (!got.ok) fail(`Another build loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 	lockToken = got.token;
 }
 process.on("exit", () => {
-	releaseLock(lockDir, lockToken);
+	if (!restarting) releaseLock(lockDir, lockToken); // restarting: the wrapper's next loop takes it over (acquireLock)
 	if (throughStartup) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
 });
+// Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
+// (build-loop supervise) tells it from a crash by this, written as the loop exits.
+const stoppedFile = join(statusDir, "stopped.json");
+const stopped = (how) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: Date.now(), how })); } catch {} };
 const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
 if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 {
@@ -930,6 +935,7 @@ function finish() {
 	listWaiting();
 	for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
 	notify("The build loop stopped.");
+	stopped("drained");
 	process.exit(pending.size ? 1 : 0);
 }
 
@@ -1023,6 +1029,7 @@ function interrupt() {
 }
 function detach() {
 	say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
+	stopped("detached");
 	process.exit(0);
 }
 // build-loop --stop --now: a second q from another terminal. A claim in flight (or startup recovery)
@@ -1045,9 +1052,10 @@ function checkPause() {
 
 // ── self-restart ────────────────────────────────────────────────────────────────────────────
 // A merge fast-forwards the checkout this loop runs from. When its own files change, it stops
-// admitting and, once nothing is half done (claim, finalization, reply, main check), releases the
-// lock and exits RESTART: bin/build-loop starts it again with the same arguments, and startup
-// recovery picks the running sessions up. A draining loop exits as it would anyway.
+// admitting and, once nothing is half done (claim, finalization, reply, main check), exits RESTART
+// leaving its lock to bin/build-loop, which starts it again with the same arguments: that loop takes the
+// lock over (acquireLock), so no other loop starts in between, and startup recovery picks the running
+// sessions up. A draining loop exits as it would anyway.
 const RESTART = 75; // keep in step with bin/build-loop
 function restartIfChanged() {
 	if (draining) return;
@@ -1060,6 +1068,7 @@ function restartIfChanged() {
 	say(blue(`${clock()}  ↻ restarting: ${running.size} running session${running.size === 1 ? "" : "s"} carr${running.size === 1 ? "ies" : "y"} over`));
 	unpin();
 	rl?.close();
+	restarting = true;
 	process.exit(RESTART);
 }
 

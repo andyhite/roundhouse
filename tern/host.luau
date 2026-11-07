@@ -21,10 +21,10 @@
 --
 -- Start (a listed, set-up, stopped project) opens a panel in its section: the slot count (the project's
 -- kv entry keeps the last one used; else 8), −/+, and `build-loop --dry-run --json` for that count, rerun on
--- each change. Start loop keeps the count and asks the window (build-loop://start) for a tab that types this
--- checkout's bin/build-loop --slots N into its shell; the window answers `started` or `start-failed`. What
--- happens next (running, or the loop's startup error) comes from the polls. Show loop opens
--- build-loop://focus/<the loop's own pane>.
+-- each change. Start loop keeps the count and marks the project to keep running: the host half runs its
+-- loop headless, with no tab or pane of its own, and keeps it running (see "keeping loops running" below).
+-- Its section shows it starting (Cancel start drops the mark), then running or the loop's startup error.
+-- Show loop opens build-loop://focus/<the loop's own pane> for a loop that runs in one.
 --
 -- Row actions: a click selects a row, ↑/↓ move the selection. ↵ or a double-click on a running session
 -- shows its Tern tab: focusing is window-only, so the block opens build-loop://focus/<pane>, which
@@ -51,9 +51,38 @@
 local POLL_MS = 2000
 local PROJECTS = "projects"
 local ASK = "ask."
--- The daemon's environment isn't the login shell's: bun's usual homes go first on PATH.
--- ponytail: fixed bun locations; read a configured bun path if one turns up elsewhere.
-local PATH = (tern.getenv("HOME") or "") .. "/.bun/bin:/opt/homebrew/bin:/usr/local/bin:" .. (tern.getenv("PATH") or "/usr/bin:/bin")
+-- The daemon's environment isn't the login shell's (it takes the PATH of whatever started Tern): every
+-- process here gets bun's usual homes (~/.bun/bin, mise's install), ~/.local/bin and Tern's omp first, then
+-- the daemon's PATH, then Homebrew's and /usr/local/bin, the folders that exist when the plugin loads.
+-- ponytail: fixed folders, read once; read a configured bun path if one turns up elsewhere.
+local function buildPath(): string
+	local home = tern.getenv("HOME") or ""
+	local dirs, seen = {}, {}
+	local function add(dir: string)
+		local ok, there = pcall(tern.fs.exists, dir)
+		if ok and there and not seen[dir] then
+			seen[dir] = true
+			table.insert(dirs, dir)
+		end
+	end
+	add(home .. "/.bun/bin")
+	-- mise keeps each bun version in installs/bun/<version>: its `latest` link, else the last version listed
+	local mise = home .. "/.local/share/mise/installs/bun"
+	local ok, versions = pcall(tern.fs.list, mise)
+	if ok and #versions > 0 then
+		local version = if table.find(versions, "latest") then "latest" else versions[#versions]
+		add(`{mise}/{version}/bin`)
+	end
+	add(home .. "/.local/bin")
+	add(home .. "/Library/Application Support/Tern/omp/bin")
+	for dir in string.gmatch(tern.getenv("PATH") or "/usr/bin:/bin", "[^:]+") do
+		add(dir)
+	end
+	add("/opt/homebrew/bin")
+	add("/usr/local/bin")
+	return table.concat(dirs, ":")
+end
+local PATH = buildPath()
 -- When narrow, the role hides first, then the title, then time and cost.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
@@ -158,6 +187,124 @@ local function listed(): { string }
 	return paths
 end
 
+-- ── keeping loops running ──────────────────────────────────────────────────────────────────────
+-- A listed project's kv entry has run = true from Start until a stop: Stop or Stop now from the block, or
+-- `build-loop supervise` finding the loop stopped or failed at startup. Every 2 s, while any has it, this
+-- asks `build-loop supervise` (src/supervise.js; the rule is supervision() in src/core.js, where bun test
+-- covers it) what to do about each, and starts `bun <this checkout's bin/build-loop> run --session S --slots N`
+-- in the main checkout when it says start, waiting the delay it gives. A loop that's already running (its
+-- lock's owner lives: one this VM started, one an earlier load of the plugin or daemon left running, or one
+-- started by hand) is adopted: watched through its lock, never started twice. The entry's `since` is when
+-- its loop was last launched, or first adopted (supervise's clock), so a loop that stops after it, a reload in between or not, isn't
+-- taken for a crash. What only this VM can know (its process, how it ended, the backoff) is lost on reload.
+local SUPERVISE_MS = 2000
+local RUN_LIMIT_MS = 7 * 24 * 3600 * 1000 -- tern.process.run kills only by timeout; a killed loop is started again
+local procs: { [string]: boolean } = {} -- dirs whose loop process this VM started and that still runs
+local exits: { [string]: any } = {} -- how that process ended ({ status, ms, stderr, timedOut }), until the next launch
+local backoff: { [string]: number } = {} -- the delay its last restart waited
+local due: { [string]: number } = {} -- tern.now() at which a start supervise answered may launch
+local supervising = false
+
+local function entries(): { any }
+	local ok, list = pcall(tern.kv.get, PROJECTS)
+	return if ok and type(list) == "table" then list else {}
+end
+
+-- Sets fields (false clears one) on dir's kv entry, if it's still listed.
+local function setEntry(dir: string, fields: { [string]: any })
+	local list = entries()
+	for _, p in list do
+		if type(p) == "table" and p.path == dir then
+			for k, v in fields do
+				p[k] = if v == false then nil else v
+			end
+		end
+	end
+	tern.kv.set(PROJECTS, list)
+end
+
+local function wanted(): { any }
+	local out = {}
+	for _, p in entries() do
+		if type(p) == "table" and type(p.path) == "string" and p.run == true then
+			table.insert(out, p)
+		end
+	end
+	return out
+end
+
+local function launch(p: any, args: { string }, since: number, delay: number)
+	local dir, started = p.path, tern.now()
+	local argv = { "/usr/bin/env", "bun", tern.plugin.dir .. "/../bin/build-loop" }
+	for _, a in args do
+		table.insert(argv, a)
+	end
+	procs[dir], exits[dir], due[dir], backoff[dir] = true, nil, nil, delay
+	setEntry(dir, { since = since })
+	local ok, err = pcall(tern.process.run, argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = RUN_LIMIT_MS }, function(r)
+		procs[dir] = nil
+		exits[dir] = { status = r.status, ms = tern.now() - started, stderr = string.sub(r.stderr, -4000), timedOut = r.timed_out }
+	end)
+	if not ok then
+		procs[dir] = nil
+		exits[dir] = { status = 127, ms = 0, stderr = tostring(err), timedOut = false }
+	end
+end
+
+local function supervise()
+	local want = wanted()
+	if supervising or #want == 0 then
+		return
+	end
+	supervising = true
+	local ask = {}
+	for _, p in want do
+		table.insert(ask, { dir = p.path, slots = p.slots, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0 })
+	end
+	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "supervise", "--projects", tern.json.encode(ask) }
+	local ok = pcall(tern.process.run, argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r)
+		supervising = false
+		local decoded, answer = pcall(tern.json.decode, r.stdout)
+		if r.status ~= 0 or not decoded or type(answer) ~= "table" then
+			tern.log.warn(`build-loop: supervise exited {r.status}: {r.stderr}`)
+			return
+		end
+		local still = {}
+		for _, p in wanted() do
+			still[p.path] = p
+		end
+		for _, d in answer.projects do
+			local p = still[d.dir]
+			if not p then
+				continue -- stopped from the block meanwhile
+			end
+			if d.act == "stopped" or d.act == "failed" then
+				setEntry(d.dir, { run = false })
+				exits[d.dir], due[d.dir], backoff[d.dir] = nil, nil, nil
+			elseif d.act == "start" then
+				due[d.dir] = due[d.dir] or tern.now() + d.delay
+				if tern.now() >= due[d.dir] then
+					launch(p, d.args, answer.now, d.delay)
+				end
+			else
+				due[d.dir] = nil
+				if d.act == "running" and p.since == nil then
+					setEntry(d.dir, { since = answer.now }) -- adopted before any launch: a stop from now on is a stop
+				end
+			end
+		end
+	end)
+	if not ok then
+		supervising = false
+	end
+end
+
+local function superviseTick()
+	tern.timer(SUPERVISE_MS, superviseTick) -- first, so nothing below can end it
+	supervise()
+end
+tern.timer(500, superviseTick)
+
 -- One poll at a time; the next starts 2 s after this one's answer.
 -- ponytail: polls with no block open too (the status line and toast need it); slow it down when idle if it costs.
 local function poll()
@@ -169,6 +316,10 @@ local function poll()
 	for _, path in listed() do
 		table.insert(argv, "--project")
 		table.insert(argv, path)
+	end
+	for _, p in wanted() do
+		table.insert(argv, "--wanted")
+		table.insert(argv, p.path)
 	end
 	for dir in kept do
 		table.insert(argv, "--keep")
@@ -392,28 +543,18 @@ local function openStart(state: any, cx: BlockCx, dir: string)
 	cx:render()
 end
 
--- Start loop: keeps the slot count in the project's kv entry and asks the window for the tab (window.luau).
+-- Start loop: keeps the slot count in the project's kv entry and marks it to keep running; the supervisor
+-- above launches it at once. The panel closes: the polls show the loop starting, then running or its error.
 local function start(state: any, cx: BlockCx, dir: string)
 	local st = state.starts[dir]
-	if not st or not state.data then
+	if not st then
 		return
 	end
-	local list = tern.kv.get(PROJECTS) or {}
-	local name = dir
-	for _, p in list do
-		if p.path == dir then
-			p.slots = st.slots
-		end
-	end
-	tern.kv.set(PROJECTS, list)
-	for _, s in state.data.sections do
-		if s.dir == dir then
-			name = s.name
-		end
-	end
-	st.launching = true
+	setEntry(dir, { slots = st.slots, run = true, since = false })
+	exits[dir], backoff[dir], due[dir] = nil, nil, nil
+	state.starts[dir] = nil
+	supervise()
 	cx:render()
-	ask(cx, "start", { dir = dir, name = name, command = `'{(string.gsub(state.data.bin, "'", "'\\''"))}' --slots {st.slots}` })
 end
 
 -- The Start panel: the slot count, what the loop would launch with it and why the rest is skipped.
@@ -424,13 +565,10 @@ local function startPanel(st: any, dir: string): { any }
 			tern.ui.button("−", { key = "fewer", size = "sm", disabled = if st.slots <= 1 then "At least one slot" else nil, actions = { click = "fewer=" .. dir } }),
 			tern.ui.text(tern.ui.span(tostring(st.slots), "strong")),
 			tern.ui.button("+", { key = "more", size = "sm", actions = { click = "more=" .. dir } }),
-			tern.ui.button("Start loop", { key = "start-loop", size = "sm", variant = "primary", busy = st.launching == true, actions = { click = "start-loop=" .. dir } }),
+			tern.ui.button("Start loop", { key = "start-loop", size = "sm", variant = "primary", actions = { click = "start-loop=" .. dir } }),
 			tern.ui.button("Cancel", { key = "start-cancel", size = "sm", variant = "quiet", actions = { click = "start-cancel=" .. dir } }),
 		}),
 	}
-	if st.failed then
-		table.insert(nodes, tern.ui.text(tern.ui.span(st.failed, "error")))
-	end
 	if st.error then
 		table.insert(nodes, tern.ui.text({ tern.ui.span("Can't tell what it would launch: ", "error"), tern.ui.span(st.error, "error") }))
 	elseif not st.plan then
@@ -589,6 +727,7 @@ local function control(state: any, cx: BlockCx, dir: string, act: string)
 		if r.status == 0 then
 			if act == "stop" or act == "stop-now" then
 				kept[dir] = kept[dir] or false
+				setEntry(dir, { run = false }) -- asked to stop: not started again
 			end
 		else
 			state.ctlFailed[dir] = trim(if r.stderr ~= "" then r.stderr else `build-loop {table.concat(c.args, " ")} exited {r.status}`)
@@ -841,7 +980,7 @@ tern.block.define("loops", {
 			end
 			local st = state.starts[s.dir]
 			if st then
-				local offered = st.launching
+				local offered = false
 				for _, a in s.actions do
 					offered = offered or a.act == "start"
 				end
@@ -943,34 +1082,23 @@ tern.block.define("loops", {
 			state.setups[ev.value] = nil
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "start" and type(ev.value) == "string" then
-			if not (state.starts[ev.value] and state.starts[ev.value].launching) then -- a fresh panel: a hidden one may be stale
-				openStart(state, cx, ev.value)
-			end
+			openStart(state, cx, ev.value)
 		elseif ev.ev == "action" and (ev.act == "fewer" or ev.act == "more") and type(ev.value) == "string" then
 			local st = state.starts[ev.value]
-			if st and not st.launching then
+			if st then
 				st.slots = math.max(1, st.slots + (if ev.act == "more" then 1 else -1))
 				preview(state, cx, ev.value)
 				cx:render()
 			end
 		elseif ev.ev == "action" and ev.act == "start-loop" and type(ev.value) == "string" then
-			local st = state.starts[ev.value]
-			if st and not st.launching then
-				st.failed = nil
-				start(state, cx, ev.value)
-			end
+			start(state, cx, ev.value)
 		elseif ev.ev == "action" and ev.act == "start-cancel" and type(ev.value) == "string" then
 			state.starts[ev.value] = nil
 			cx:render()
-		elseif ev.ev == "action" and (ev.act == "started" or ev.act == "start-failed") and type(ev.value) == "string" then
-			-- the window's answer: the loop's command was typed into its tab, or why no tab could take it
-			local ok, v = pcall(tern.json.decode, ev.value)
-			local st = ok and type(v) == "table" and state.starts[v.dir]
-			if st and ev.act == "started" then
-				state.starts[v.dir] = nil
-			elseif st then
-				st.launching, st.failed = false, `Couldn't start the loop: {v.error}`
-			end
+		elseif ev.ev == "action" and ev.act == "unwant" and type(ev.value) == "string" then
+			-- Cancel start: a loop that's starting or waiting to restart isn't started again
+			setEntry(ev.value, { run = false })
+			due[ev.value] = nil
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "show" and type(ev.value) == "string" then
 			for _, s in (if state.data then state.data.sections else {}) do

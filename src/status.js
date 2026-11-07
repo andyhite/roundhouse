@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { clearSteps, loadRecords, ompUsage, pidAlive, readJson } from "./core.js";
+import { clearSteps, loadRecords, ompUsage, ownerAlive, readJson } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -61,7 +61,7 @@ async function status() {
 		try { return readJson(file, fallback); } catch { unreadable.push(file); return fallback; }
 	};
 	const ownerFile = join(dir, "loop.lock/owner.json"), owner = stateJson(ownerFile);
-	const running = unreadable.includes(ownerFile) ? null : Boolean(owner?.protocol === 2 && Number.isSafeInteger(owner.pid) && owner.pid > 0 && pidAlive(owner.pid));
+	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner); // its wrapper holds it while it restarts onto new code
 	const sessions = records.sort((a, b) => a.start - b.start).map((r) => ({ ...r, omp: r.ompFile ? ompUsage(r.ompFile) : null }));
 	const ref = await runCommand(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
 	if (ref.code && ref.code !== 1) throw new Error(ref.err || "Cannot read main.");

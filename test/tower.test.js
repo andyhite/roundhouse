@@ -274,6 +274,21 @@ test("a running loop offers Show loop with its pane; a failed start shows its er
 	// while a loop runs, an error a failed second start left (the lock was held) isn't shown
 	up.put("start-error.json", { at: 2, error: "Another build loop is running (pid 1)." });
 	expect(tower("--project", up.dir).sections[0].error).toBe("");
+	// a project the plugin keeps running (--wanted) whose loop isn't up is starting: no Start, Cancel start
+	// instead, and the last failure is stale (a new one would have stopped it); a running one shows as running
+	const w = Object.fromEntries(tower("--project", up.dir, "--project", down.dir, "--wanted", up.dir, "--wanted", down.dir).sections.map((s) => [s.name, s]));
+	expect([meta(w.down), acts(w.down), w.down.error]).toEqual(["loop starting  ·  main not verified", ["Cancel start", "Remove"], ""]);
+	expect([meta(w.up), acts(w.up)]).toEqual(["0/2 busy  ·  main not verified", ["Show loop", "Remove"]]);
+});
+
+// Between a self-restart's loops the lock names a dead loop but its live wrapper (bin/build-loop): still running.
+test("a loop restarting onto new code shows as running between its loops", () => {
+	const r = root(), x = repo(r, "x");
+	const dead = 99_999; // above macOS's pid_max: never alive
+	x.put("loop.lock/owner.json", { pid: dead, wrapper: process.pid, protocol: 2, slots: 3 });
+	expect(meta(tower("--project", x.dir).sections[0])).toStartWith("0/3 busy");
+	x.put("loop.lock/owner.json", { pid: dead, wrapper: dead, protocol: 2, slots: 3 });
+	expect(meta(tower("--project", x.dir).sections[0])).toStartWith("not set up"); // stopped: x has no .build-loop.json
 });
 
 // A headless loop's feed.jsonl: its latest entries newest first (a torn line skipped), its alerts as

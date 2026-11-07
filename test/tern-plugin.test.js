@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { pidAlive } from "../src/core.js";
 import { cleanup, exited, fixture, startLoop, waitFor } from "./loop-fixture.js";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const plugin = resolve(import.meta.dir, "../tern");
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-tern-")));
@@ -116,6 +116,8 @@ test("tern plugin link loads build-loop ready, with its block and no problems", 
 	expect(p.window).toBe(true);
 	expect(p.blocks.map((b) => b.id)).toEqual(["loops"]);
 	expect(run(["tern", "plugin", "list"]).out).toContain("build-loop 0.1.0 Build loops — 1 blocks, 0 lenses, window  ready");
+	// serve's own session runs the plugin below: a second host half here would supervise the same kv's loops too
+	expect(run(["tern", "plugin", "unlink", "build-loop"]).code).toBe(0);
 }, 30_000);
 
 test("the Build loops command opens the block, which says no loop is running and how to start one", () => {
@@ -665,10 +667,11 @@ const addTyped = async (dir) => {
 	ctl("key", "Enter");
 };
 const listed = (name) => button("Remove", name) !== null;
-const restartTern = async () => {
+// more: variables serve (and so the plugin's host half in it) gets in place of this test's.
+const restartTern = async (more = {}) => {
 	ctl("quit");
 	await serve.exited;
-	serve = Bun.spawn(["tern", "serve", "--control", control, "--out", shots], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
+	serve = Bun.spawn([Bun.which("tern"), "serve", "--control", control, "--out", shots], { env: { ...env, ...more }, cwd: ws, stdout: "ignore", stderr: "ignore" });
 	await until("tern serve again", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
 	ctl("plugins", "fixtures");
 };
@@ -790,28 +793,21 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	expect(block()).not.toContain("sigma");
 }, 120_000);
 
-// Start runs the real bin/build-loop in the tab it opens, from its shell. tern serve's shells start with the
-// login environment (the real HOME) and, with no daemon behind them, no TERN_PANE. So a second fixture
-// plugin's spawn hook gives each new shell this test's HOME and a TERN_PANE of its own, and $HOME/.zshrc puts
-// loopbin first on PATH: a fake `tern` that answers `inspect` with one session holding that pane (all the
-// loop asks Tern while nothing launches), fake omp (its model probe fails bad/* selectors), osascript and
-// caffeinate, and the fake kata. Each project's issues are fake-kata.json in its checkout.
-const loopShells = () => {
-	const bin = join(env.HOME, "loopbin"), hook = join(tmp, "ws/crates/plugins/fixtures/loop-shell");
+// Start runs the real bin/build-loop headless under the plugin's host half (here serve's), with no tab or
+// pane of its own. $HOME/.local/bin, which the plugin puts on its processes' PATH ahead of Tern's own, holds
+// fake omp (its model probe fails bad/* selectors), osascript and caffeinate; bun is found where mise keeps it
+// ($HOME/.local/share/mise/installs/bun/<version>/bin) and kata is the fake one in $HOME/.bun/bin. Each
+// project's issues are fake-kata.json in its checkout. The plugin reads these folders as it loads: restart
+// Tern after this.
+const loopTools = () => {
+	const bin = join(env.HOME, ".local/bin"), mise = join(env.HOME, ".local/share/mise/installs/bun/1.0.0/bin");
 	if (existsSync(bin)) return;
-	mkdirSync(bin);
+	mkdirSync(bin, { recursive: true });
 	const put = (name, text) => writeFileSync(join(bin, name), text, { mode: 0o755 });
-	put("tern", `#!/bin/sh\n[ "$1" = inspect ] && printf '{"sessions":[{"id":1,"tabs":[{"blocks":[{"id":%s,"exited":null}]}]}]}\\n' "$TERN_PANE"\nexit 0\n`);
 	put("omp", `#!/bin/sh\nprev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done\ncase $model in bad/*) printf 'Model "%s" not found\\n' "$model" >&2; exit 1;; esac\necho OK\n`);
 	for (const name of ["osascript", "caffeinate"]) put(name, "#!/bin/sh\nexit 0\n");
-	symlinkSync(resolve(import.meta.dir, "fake-kata.js"), join(bin, "kata"));
-	// bun runs bin/build-loop, jq next-issue: where they are here, as the user's own rc files would say
-	const tools = [process.execPath, Bun.which("jq")].map((p) => resolve(p, "..")).join(":");
-	writeFileSync(join(env.HOME, ".zshrc"), `export PATH="$HOME/loopbin:${tools}:$PATH"\n`);
-	mkdirSync(hook);
-	writeFileSync(join(hook, "plugin.toml"), `schema = 1\nid = "loop-shell"\nname = "Loop shells"\nversion = "0.1.0"\ndescription = "build-loop's plugin test: shells for the loops Start runs"\nhost = "host.luau"\n`);
-	writeFileSync(join(hook, "host.luau"), `local n = 0\ntern.on("spawn", function(spec)\n\tn += 1\n\tspec.env.HOME = ${JSON.stringify(env.HOME)}\n\tspec.env.TERN_PANE = tostring(9000 + n)\n\treturn spec\nend)\n`);
-	ctl("plugins", "fixtures");
+	mkdirSync(mise, { recursive: true });
+	symlinkSync(process.execPath, join(mise, "bun"));
 };
 // A set-up project: .build-loop.json committed (with `extra`), its fake issues beside it.
 const project = (name, extra = {}, issues = {}) => {
@@ -822,7 +818,9 @@ const project = (name, extra = {}, issues = {}) => {
 	for (const args of [["add", ".build-loop.json"], ["commit", "-qm", "set up"]]) expect(Bun.spawnSync(["git", ...args], { cwd: r.dir, env: gitEnv }).exitCode).toBe(0);
 	return r;
 };
-const stopLoop = (dir) => Bun.spawnSync(["bun", resolve(import.meta.dir, "../bin/build-loop"), "--stop"], { cwd: dir, env: gitEnv });
+const stopLoop = (dir) => Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/build-loop"), "--stop", "--now"], { cwd: dir, env: gitEnv });
+const statusOf = (dir) => JSON.parse(Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/build-loop"), "status", "--json"], { cwd: dir, env: gitEnv }).stdout.toString());
+const ownerOf = (r) => { try { return JSON.parse(readFileSync(r.state("loop.lock/owner.json"), "utf8")); } catch { return null; } };
 const slotsShown = (name) => (cardText(name).match(/With (\d+) slots/) ?? [])[1];
 // The panel's own count (the text between − and +), and whether the preview shows that count, settled.
 const counter = (name) => Number((cardText(name).match(/\n−\n(\d+)\n\+\n/) ?? [])[1]);
@@ -853,7 +851,7 @@ const reopenBlock = async () => {
 
 // xi has three ready issues, one needing you and one blocked: the preview names what each slot count launches.
 test("Start's panel shows what the loop would launch with the chosen slots and why the rest is skipped, and follows the slot count", async () => {
-	loopShells();
+	loopTools();
 	const issue = (id, more = {}) => ({ short_id: id, title: `Xi ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: {}, comments: [], ...more });
 	const xi = project("xi", {}, { x1: issue("x1"), x2: issue("x2"), x3: issue("x3"), x4: issue("x4", { labels: ["needs-human"] }), x5: issue("x5", { blocked: true }) });
 	await restartTern();
@@ -879,82 +877,78 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	await until("the panel closed", () => !cardText("xi").includes("With 3 slots"), 5_000);
 }, 120_000);
 
-// nu has a shell in the Tern session "nu-work": Start puts the loop's tab there, with focus staying in the
-// block. omicron has no pane anywhere: Start makes a session named omicron for it.
-test("Start runs the project's loop with the chosen slots in a tab of the session holding a pane in its repo, else a new session named after it, keeping focus", async () => {
-	loopShells();
-	const nu = project("nu"), omicron = project("omicron");
-	await restartTern();
-	await shellIn(nu.dir, ["session", "new", "nu-work"]);
-	ctl("session", "switch", "Default");
+// nu has a shell in the Tern session "nu-work" of the temp daemon, which the loop's `tern` talks to: its
+// sessions open there. serve (whose host half runs the loop) gets a PATH with neither bun nor kata.
+test("Start runs the loop under the plugin with no pane, even when Tern's PATH lacks bun; a killed loop is started again; Stop now stops it for good", async () => {
+	loopTools();
+	const nu = project("nu");
+	await restartTern({ PATH: `${dirname(Bun.which("tern"))}:/usr/bin:/bin` });
+	expect(Bun.spawnSync(["sh", "-c", "command -v bun || command -v kata"], { env: { PATH: `${dirname(Bun.which("tern"))}:/usr/bin:/bin` } }).exitCode).not.toBe(0);
+	// the temp daemon stops once idle with no session (the tests before used serve's): start it again if so
+	if (!existsSync(env.TERN_DAEMON_SOCKET)) {
+		await daemon.exited;
+		daemon = Bun.spawn(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
+		await until("the temp daemon's socket", () => existsSync(env.TERN_DAEMON_SOCKET));
+	}
+	expect(run(["tern", "new", "session", "nu-work", "--cwd", nu.dir, "--json"])).toMatchObject({ code: 0 });
 	ctl("plugins", "run", "plugin.build-loop.loops");
 	await until("the block", () => button("Add project"), 10_000);
 	await addTyped(nu.dir);
-	await addTyped(omicron.dir);
-	await until("nu and omicron listed with Start", () => button("Start", "nu") && button("Start", "omicron"), 10_000);
+	await until("nu listed with Start", () => button("Start", "nu"), 10_000);
 	try {
 		await startPanel("nu", 2);
 		const before = { focused: ctl("state").focused.id, sessions: sessions() };
-		expect(before.sessions).toEqual(["Default:1*", "nu-work:1"]);
 		press("Start loop", "nu");
 		const clicked = Date.now();
-		await until("nu running at 0/2 busy", () => cardText("nu").includes("0/2 busy"), 5_000);
-		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "start-took.json"), JSON.stringify({ nuRunningMsAfterStartLoop: Date.now() - clicked }, null, 2));
-		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual({ focused: before.focused, sessions: ["Default:1*", "nu-work:2"] });
-		expect(button("Show loop", "nu")).not.toBe(null);
-		const owner = JSON.parse(readFileSync(nu.state("loop.lock/owner.json"), "utf8"));
-		expect(owner.slots).toBe(2);
+		await until("status --json: nu's loop running", () => statusOf(nu.dir).running === true, 5_000);
+		const took = Date.now() - clicked;
+		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "start-took.json"), JSON.stringify({ nuRunningMsAfterStartLoop: took }, null, 2));
+		const owner = ownerOf(nu);
+		expect(owner).toMatchObject({ slots: 2, pane: null, session: "nu-work" }); // headless, its sessions in nu-work
 		expect(Bun.spawnSync(["lsof", "-a", "-p", String(owner.pid), "-d", "cwd", "-Fn"]).stdout.toString()).toContain(`n${nu.dir}\n`);
+		// the wrapper's parent is the Tern that runs the plugin, not a shell in a pane
+		const parent = Bun.spawnSync(["ps", "-o", "ppid=", "-p", String(owner.wrapper)]).stdout.toString().trim();
+		expect(Bun.spawnSync(["ps", "-o", "comm=", "-p", parent]).stdout.toString()).toMatch(/tern\s*$/);
+		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual(before); // no tab or pane of its own
+		await until("nu running at 0/2 busy", () => cardText("nu").includes("0/2 busy"), 10_000);
 		ctl("shot", "started");
 
-		await startPanel("omicron", 1);
-		press("Start loop", "omicron");
-		await until("the omicron session", () => sessions().includes("omicron:1"), 5_000);
-		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual({ focused: before.focused, sessions: ["Default:1*", "nu-work:2", "omicron:1"] });
-		await reopenBlock();
-		await until("omicron running at 0/1 busy", () => cardText("omicron").includes("0/1 busy"), 10_000);
-		// omicron's new session left the asking block unable to take the `started` answer: that's no error
-		const logs = join(tmp, "logs");
-		const logged = readdirSync(logs, { recursive: true }).map((f) => join(logs, f)).filter((f) => statSync(f).isFile()).map((f) => readFileSync(f, "utf8")).join("\n");
-		expect(logged).not.toContain("no program runs in that pane");
-		// the tab's shell ran the plugin's own bin/build-loop with the slots chosen, and the next Start offers them
-		ctl("session", "switch", "omicron");
-		await until("omicron's tab shows the loop", () => texts().some((x) => x.includes("bin/build-loop' --slots 1")), 5_000);
-		ctl("shot", "omicron-tab");
-		ctl("session", "switch", "Default");
+		process.kill(owner.pid, "SIGKILL");
+		await until("nu's loop started again", () => { const o = ownerOf(nu); return o && o.pid !== owner.pid && pidAlive(o.pid); }, 15_000);
+		await until("nu running again", () => cardText("nu").includes("0/2 busy"), 10_000);
+
+		press("Stop now", "nu");
+		await until("Stop now's question", () => button("Yes, stop now", "nu"), 5_000);
+		press("Yes, stop now", "nu");
+		await until("nu stopped, with Start", () => cardText("nu").includes("loop stopped") && button("Start", "nu"), 15_000);
+		await Bun.sleep(5_000); // two supervise rounds
+		expect(statusOf(nu.dir).running).toBe(false);
+		ctl("shot", "stopped-for-good");
 	} finally {
-		for (const r of [nu, omicron]) stopLoop(r.dir);
+		stopLoop(nu.dir);
 	}
-	await until("both loops stopped", () => cardText("nu").includes("loop stopped") && cardText("omicron").includes("loop stopped"), 15_000);
 	press("Start", "nu"); // offers the slots nu last started with
 	await until("nu's panel at 2 slots", () => slotsShown("nu") === "2", 15_000);
 	press("Cancel", "nu");
 }, 120_000);
 
 // pi's .build-loop.json names a model the probe refuses.
-test("a loop that exits at startup shows its error on the stopped project and keeps its tab open to read", async () => {
-	loopShells();
+test("a loop that exits at startup shows its error on the stopped project and isn't started again", async () => {
+	loopTools();
 	const pi = project("pi", { model: "bad/nope" });
 	await reopenBlock();
 	await addTyped(pi.dir);
 	await until("pi listed with Start", () => button("Start", "pi"), 10_000);
 	await startPanel("pi", 3);
-	const before = ctl("state").focused.id;
 	press("Start loop", "pi");
-	await until("the pi session", () => sessions().includes("pi:1"), 5_000);
-	expect(ctl("state").focused.id).toBe(before);
-	await reopenBlock();
 	await until("pi's startup error", () => cardText("pi").includes("The loop exited at startup: Model bad/nope (generator, evaluator) failed its startup probe"), 15_000);
 	expect(cardText("pi")).toContain("loop stopped");
 	expect(button("Start", "pi")).not.toBe(null);
-	expect(ctl("state").sessions.find((s) => s.current).name).toBe("Default");
+	const at = JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at;
+	await Bun.sleep(5_000); // two supervise rounds
+	expect(JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at).toBe(at);
+	expect(cardText("pi")).toContain("loop stopped");
 	ctl("shot", "start-failed");
-	ctl("session", "switch", "pi");
-	// its shell is still there, its last command the plugin's bin/build-loop, which exited 1 (the shot shows the error)
-	await until("the loop's tab, still open after the loop exited", () => /bin\/build-loop' --slots 3$/.test(ctl("state").focused.last?.line ?? ""), 5_000);
-	expect(ctl("state").focused).toMatchObject({ exited: null, last: { status: 1 } });
-	ctl("shot", "start-failed-tab");
-	ctl("session", "switch", "Default");
 }, 120_000);
 
 // tau's loop (owner.json, as the loop writes it; tau isn't listed) runs in a pane of the session "tau-loop".

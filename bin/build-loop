@@ -12,7 +12,7 @@ if (script) {
 	const p = Bun.spawn([join(tool, script), ...process.argv.slice(3)], { stdio: ["inherit", "inherit", "inherit"] });
 	process.exit(await p.exited);
 }
-if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower" || cmd === "project") await import(join(tool, { init: "src/init.js", tower: "src/tower.js", project: "src/project.js" }[cmd] ?? "src/status.js"));
+if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower" || cmd === "project" || cmd === "supervise") await import(join(tool, { init: "src/init.js", tower: "src/tower.js", project: "src/project.js", supervise: "src/supervise.js" }[cmd] ?? "src/status.js"));
 else if (cmd === "waiting" || cmd === "reply") await import(join(tool, "src/reply.js"));
 else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-run.js")); // read-only: no Tern, lock or restart wrapper
 else {
@@ -21,7 +21,8 @@ else {
 	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group).
 	for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => { stopped = true; child?.kill(s); });
 	process.on("SIGINT", () => {});
-	const env = { ...process.env, BUILD_LOOP_RUN_START: String(Date.now()) }; // budget.run counts the whole run, restarts included
+	// budget.run counts the whole run, restarts included; the loop's lock names this wrapper, which holds it between restarts
+	const env = { ...process.env, BUILD_LOOP_RUN_START: String(Date.now()), BUILD_LOOP_WRAPPER: String(process.pid) };
 	for (let restarted = false; ; restarted = true) {
 		const start = Date.now();
 		child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { env, stdio: ["inherit", "inherit", "inherit"] });

@@ -21,8 +21,9 @@ export const usage = `usage: build-loop [--slots N] [--model <selector>] [--gene
        build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
        build-loop history [--limit N] [--json]   read-only: finished sessions from the log
-      build-loop tower [--agents JSON] [--project DIR]... [--keep DIR]... [DIR...]   read-only: what the Tern block Build loops shows for the listed projects, the loops it stopped and the repos DIRs sit in (JSON)
+      build-loop tower [--agents JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [DIR...]   read-only: what the Tern block Build loops shows for the listed projects, the loops it stopped and the repos DIRs sit in (JSON)
       build-loop project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
+      build-loop supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
        build-loop waiting       JSON: the issues waiting on you, each with its question
        build-loop reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
@@ -181,18 +182,22 @@ export function excludeFromGit(common, paths) {
 
 // ── singleton lock ──────────────────────────────────────────────────────────────────────────
 // mkdir is the atomic claim; owner.json carries pid, protocol, a random token and the caller's info
-// (the loop's slots and Tern pane), and only the token's holder releases. A lock whose owner is dead
-// is replaced under a second mkdir mutex that is
+// (the loop's slots and Tern pane, and `wrapper`: the bin/build-loop that runs it), and only the token's
+// holder releases. A lock whose owner is dead is replaced under a second mkdir mutex that is
 // tokenized the same way. Anything unclear (no owner file yet, a mutex left behind) refuses: it never
 // waits out a timeout and steals, because a creator can always be slow. Remove it by hand if it's stale.
+// A loop restarting onto new code leaves its lock for its wrapper's next loop: while that wrapper lives the
+// lock is held (ownerAlive), and only a loop of the same wrapper takes it over, so no other loop starts in the gap.
 // ponytail: liveness is a pid check; a recycled pid keeps a dead loop's lock until removed by hand.
 export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Date.now, info = {} } = {}) {
 	const token = randomBytes(8).toString("hex");
-	const make = () => { mkdirSync(dir); atomicWrite(join(dir, "owner.json"), JSON.stringify({ ...info, pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
+	const held = (o) => alive(o.pid) || (o.wrapper > 0 && o.wrapper !== info.wrapper && alive(o.wrapper));
+	const write = () => { atomicWrite(join(dir, "owner.json"), JSON.stringify({ ...info, pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
+	const make = () => { mkdirSync(dir); return write(); };
 	try { return make(); } catch (e) { if (e.code !== "EEXIST") throw e; }
 	const owner = readJsonSafe(join(dir, "owner.json"), null);
 	if (!owner?.pid) return { ok: false, pid: null, why: "its owner isn't written yet or is unreadable" };
-	if (alive(owner.pid)) return { ok: false, pid: owner.pid };
+	if (held(owner)) return { ok: false, pid: owner.pid };
 	const mutex = `${dir}.takeover`;
 	try { mkdirSync(mutex); } catch (e) {
 		if (e.code === "EEXIST") return { ok: false, pid: owner.pid, why: "another loop is taking over a dead lock" };
@@ -201,9 +206,10 @@ export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Da
 	try {
 		atomicWrite(join(mutex, "token"), token);
 		const again = readJsonSafe(join(dir, "owner.json"), null);
-		if (again?.token !== owner.token || alive(again.pid)) return { ok: false, pid: again?.pid ?? null };
-		rmSync(dir, { recursive: true, force: true });
-		return make();
+		if (again?.token !== owner.token || held(again)) return { ok: false, pid: again?.pid ?? null };
+		// replaced in place, never removed: a reader (status, supervise) never sees the lock free in between
+		rmSync(join(dir, "board.json"), { force: true }); // the dead loop's
+		return write();
 	} catch (e) {
 		if (e.code === "EEXIST") return { ok: false, pid: null };
 		throw e;
@@ -212,6 +218,8 @@ export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Da
 	}
 }
 export function lockOwner(dir) { return readJsonSafe(join(dir, "owner.json"), null); }
+// Whether owner.json's loop runs: its pid, or its wrapper while that restarts it onto new code.
+export const ownerAlive = (o, alive = pidAlive) => o?.protocol === 2 && [o.pid, o.wrapper].some((p) => Number.isSafeInteger(p) && p > 0 && alive(p));
 export function releaseLock(dir, token) {
 	if (token && lockOwner(dir)?.token === token) rmSync(dir, { recursive: true, force: true });
 }
@@ -577,6 +585,34 @@ export function fit(s, width) {
 }
 export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
 
+// ── supervision ─────────────────────────────────────────────────────────────────────────────
+// What the Tern plugin does about a project it keeps running (`build-loop supervise`, src/supervise.js).
+// p: what the plugin knows: own (the loop process it started still runs), exit ({ status, ms, stderr,
+// timedOut } of that process's end, or null: none ended since it last started one, or it can't know, after a
+// reload), since (epoch ms of its last launch, null when it hasn't launched one since Start) and backoff (the
+// delay its last restart waited). repo: what the project's state says: alive (a loop holds its lock: the
+// plugin's or one started by hand), stopped ({ at } the loop wrote when it drained or detached) and
+// startError ({ at, error }, start-error.json). Returns { act } and, by act:
+// - running: a loop runs; adopt it, never start another. starting: the plugin's process hasn't taken the lock yet.
+// - stopped: it drained, detached or exited 0 (asked to stop): drop it from the projects to keep running.
+// - failed: it failed at startup (start-error.json since the launch, or a nonzero exit in its first seconds
+//   that said why on stderr: `save`, for start-error.json); stopped too, `error` shown, not retried.
+// - start: launch after `delay` ms: at once when nothing was launched yet, else a crash or kill, backing off
+//   1 s doubling to 60 s, from 1 s again after a run of 60 s.
+export const SUPERVISE = { startupMs: 10_000, healthyMs: 60_000, minDelay: 1_000, maxDelay: 60_000 };
+export function supervision(p, repo) {
+	if (repo.alive) return { act: "running" };
+	if (p.own) return { act: "starting" };
+	if (p.since == null) return { act: "start", delay: 0 };
+	const since = (f) => typeof f?.at === "number" && f.at >= p.since;
+	if (since(repo.stopped) || p.exit?.status === 0) return { act: "stopped" };
+	if (since(repo.startError)) return { act: "failed", error: repo.startError.error };
+	const said = (p.exit?.stderr ?? "").trim().split("\n").slice(-8).join("\n");
+	if (p.exit && !p.exit.timedOut && p.exit.ms < SUPERVISE.startupMs && said) return { act: "failed", error: said, save: true };
+	const healthy = !p.exit || p.exit.timedOut || p.exit.ms >= SUPERVISE.healthyMs;
+	return { act: "start", delay: healthy ? SUPERVISE.minDelay : Math.min(SUPERVISE.maxDelay, Math.max(SUPERVISE.minDelay, (p.backoff ?? 0) * 2)) };
+}
+
 // ── control tower ───────────────────────────────────────────────────────────────────────────
 // A finished session's outcome (a log.jsonl record), as the loop's closing summary and the tower's dock name it.
 export const outcomeOf = (r) => r.exit === -1 ? "tab closed" : r.exit ? "failed" : r.status === "closed" ? "closed"
@@ -589,8 +625,8 @@ const DOCK = 8;
 
 // What the Tern block build-loop.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
 // repos = [{ dir, name, dirs, status | null, error | null, evidence(id) -> bool, waiting: [build-loop waiting
-// entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check }, feed:
-// readFeed's entries }], dirs
+// entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check }, wanted
+// (the plugin keeps its loop running: stopped means starting), feed: readFeed's entries }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
 // as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
 // asked = { [pane]: what a waiting agent asked } (window.luau). Returns:
@@ -601,9 +637,9 @@ const DOCK = 8;
 //   blocked runs. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
 //   issue, title, question, asked). `listed` and `setup` (the check to suggest, "" for none, while it has
 //   no .build-loop.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
-//   project whose loop is stopped, Show loop for a running loop with a known `pane` (its own Tern pane, else
-//   null), then Add for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped
-//   loop's failed start (status startError) is in its `error`. A running loop's section has `controls`, its
+//   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, Show loop for a running loop with a known `pane` (its own Tern pane, else
+//   null), then Add for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped,
+//   unwanted loop's failed start (status startError) is in its `error`. A running loop's section has `controls`, its
 //   loop buttons ({act, label, args: the build-loop flags it runs, confirm?: {text, yes}: what Stop and
 //   Stop now ask first}): Pause or Resume, Stop and Stop now; while it drains, only Stop now. `feed` is its
 //   loop's feed, newest first, as rows under time, level, issue, text.
@@ -630,17 +666,19 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, reason: r.reason ?? null, clear: r.clear ?? null };
 	};
 	const sections = repos.map((repo) => {
-		const { dir, name, dirs = [dir], status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null, feed: entries = [] } = repo;
-		// Start: a listed, set-up project whose loop is known to be stopped. Show loop: a running loop's own pane.
-		const canStart = listed && !setup && !error && (s ? s.running === false : true);
+		const { dir, name, dirs = [dir], status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [] } = repo;
+		// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
+		// (wanted: it keeps the loop running, so a stopped one is about to start). Show loop: a running loop's own pane.
+		const canStart = listed && !setup && !error && !wanted && (s ? s.running === false : true);
 		const pane = s?.running ? s.pane ?? null : null;
 		const actions = [
 			...(canStart ? [{ act: "start", label: "Start" }] : []),
+			...(wanted && !s?.running ? [{ act: "unwant", label: "Cancel start" }] : []),
 			...(pane != null ? [{ act: "show", label: "Show loop" }] : []),
 			...(listed ? [...(setup ? [{ act: "setup", label: "Set up" }] : []), { act: "remove", label: "Remove" }] : [{ act: "add", label: "Add" }]),
 		];
-		const stopped = setup ? { t: "not set up", s: "warning" } : { t: "loop stopped", s: "muted" };
-		const errors = [error, s?.startError && `The loop exited at startup: ${s.startError.error}`, ...(s?.unreadable ?? []).map((f) => `Unreadable state: ${f}`), waitingError && `Can't list what's waiting on you: ${waitingError}`].filter(Boolean);
+		const stopped = setup ? { t: "not set up", s: "warning" } : wanted ? { t: "loop starting", s: "info" } : { t: "loop stopped", s: "muted" };
+		const errors = [error, !wanted && s?.startError && `The loop exited at startup: ${s.startError.error}`, ...(s?.unreadable ?? []).map((f) => `Unreadable state: ${f}`), waitingError && `Can't list what's waiting on you: ${waitingError}`].filter(Boolean);
 		const waiting = (w ?? []).map((i) => {
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
 			const question = i.question?.body ?? null;

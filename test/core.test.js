@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, skipReason, snapshot } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, fit, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, skipReason, snapshot, supervision } from "../src/core.js";
 const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
 const sha = "a".repeat(40);
 
@@ -108,6 +108,51 @@ describe("files and lock", () => {
 		mkdirSync(`${dir}.takeover`);
 		expect(acquireLock(dir, { pid: 2, alive: () => false }).ok).toBe(false);
 		expect(lockOwner(dir).pid).toBe(1);
+	});
+	test("a loop restarting onto new code keeps its lock for its own wrapper's next loop: no other loop takes it in the gap", () => {
+		const dir = join(tmp(), "loop.lock"), gone = (p) => p !== 10; // the old loop (pid 10) exited; its wrapper (7) lives
+		expect(acquireLock(dir, { pid: 10, alive: () => true, info: { wrapper: 7 } }).ok).toBe(true);
+		expect(ownerAlive(lockOwner(dir), gone)).toBe(true);
+		expect(acquireLock(dir, { pid: 20, alive: gone, info: { wrapper: 8 } })).toMatchObject({ ok: false, pid: 10 });
+		expect(acquireLock(dir, { pid: 20, alive: gone })).toMatchObject({ ok: false, pid: 10 });
+		expect(acquireLock(dir, { pid: 11, alive: gone, info: { wrapper: 7 } }).ok).toBe(true);
+		expect(lockOwner(dir)).toMatchObject({ pid: 11, wrapper: 7 });
+		// both gone (a SIGKILL took the wrapper too): stale, anyone takes it
+		expect(ownerAlive(lockOwner(dir), () => false)).toBe(false);
+		expect(acquireLock(dir, { pid: 30, alive: (p) => p === 30, info: { wrapper: 9 } }).ok).toBe(true);
+	});
+});
+
+describe("supervision", () => {
+	const repo = (more = {}) => ({ alive: false, stopped: null, startError: null, ...more });
+	const ran = (ms, more = {}) => ({ status: 1, ms, stderr: "", timedOut: false, ...more });
+	test("a running loop is adopted, the plugin's own or not, whatever ended; one still starting is waited for", () => {
+		expect(supervision({ own: false, since: null }, repo({ alive: true }))).toEqual({ act: "running" });
+		expect(supervision({ own: false, since: 5, exit: ran(1_000, { stderr: "Another build loop is running" }) }, repo({ alive: true, startError: { at: 6, error: "x" } }))).toEqual({ act: "running" });
+		expect(supervision({ own: true, since: 5 }, repo())).toEqual({ act: "starting" });
+	});
+	test("Start launches at once; a drain, a detach or exit 0 since the launch is a stop", () => {
+		expect(supervision({ own: false, since: null }, repo({ stopped: { at: 9 } }))).toEqual({ act: "start", delay: 0 });
+		expect(supervision({ own: false, since: 5, exit: ran(90_000) }, repo({ stopped: { at: 6 } }))).toEqual({ act: "stopped" });
+		expect(supervision({ own: false, since: 5, exit: null }, repo({ stopped: { at: 6 } }))).toEqual({ act: "stopped" }); // after a reload
+		expect(supervision({ own: false, since: 5, exit: ran(90_000, { status: 0 }) }, repo())).toEqual({ act: "stopped" });
+	});
+	test("a failed start since the launch, or a quick exit that said why, stops it with the error; an older one doesn't", () => {
+		expect(supervision({ own: false, since: 5, exit: ran(300_000) }, repo({ startError: { at: 6, error: "Model bad/x failed its startup probe" } }))).toEqual({ act: "failed", error: "Model bad/x failed its startup probe" });
+		expect(supervision({ own: false, since: 5, exit: ran(200, { status: 127, stderr: "env: bun: No such file or directory\n" }) }, repo({ startError: { at: 4, error: "old" } })))
+			.toEqual({ act: "failed", error: "env: bun: No such file or directory", save: true });
+		expect(supervision({ own: false, since: 5, exit: ran(200) }, repo({ startError: { at: 4, error: "old" } }))).toEqual({ act: "start", delay: 1_000 }); // killed, saying nothing
+		expect(supervision({ own: false, since: 5, exit: ran(30_000, { stderr: "boom" }) }, repo()).act).toBe("start"); // past its first seconds: a crash
+	});
+	test("a crash or kill starts it again, backing off 1 s doubling to 60 s, from 1 s after a healthy minute", () => {
+		const delay = (exit, backoff) => supervision({ own: false, since: 5, exit, backoff }, repo()).delay;
+		expect(delay(null, 8_000)).toBe(1_000); // it died while the plugin reloaded: nothing says it's failing fast
+		expect(delay(ran(70_000), 32_000)).toBe(1_000);
+		expect(delay(ran(20_000), 0)).toBe(1_000);
+		expect(delay(ran(20_000), 1_000)).toBe(2_000);
+		expect(delay(ran(20_000), 32_000)).toBe(60_000);
+		expect(delay(ran(20_000), 60_000)).toBe(60_000);
+		expect(delay(ran(5_000, { timedOut: true, stderr: "x" }), 60_000)).toBe(1_000); // its week ran out
 	});
 });
 const rmSyncDir = (d) => Bun.spawnSync(["rm", "-r", d]);

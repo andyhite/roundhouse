@@ -1,7 +1,8 @@
-// build-loop tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [DIR...]: what the Tern
-// plugin shows (the build-loop.loops block, the status line, the toast for a session waiting on you);
+// build-loop tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [DIR...]: what
+// the Tern plugin shows (the build-loop.loops block, the status line, the toast for a session waiting on you);
 // tern/host.luau runs it every 2 s with the projects listed in the block (--project, each a main checkout),
-// the loops the block stopped (--keep), the working directory of every pane on its host and, as --agents and
+// the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
+// up shows as starting), the working directory of every pane on its host and, as --agents and
 // --asked, the window's { [pane]: agent state } and { [pane]: what a waiting agent asked }. Read-only. Dirs
 // are grouped by repo (git common dir); each repo with build-loop state runs `status --json` on its own
 // deadline, so a slow or broken repo costs only its own section. A listed project always gets a section,
@@ -17,11 +18,12 @@ import { runCommand } from "./command.js";
 import { readFeed, towerView } from "./core.js";
 
 const bin = join(import.meta.dir, "../bin/build-loop");
-const listed = new Set(), dirs = new Set(), keep = new Set();
+const listed = new Set(), dirs = new Set(), keep = new Set(), wanted = new Set();
 let agents = {}, asked = {};
 for (let a = process.argv.slice(3), i = 0; i < a.length; i++) {
 	if (a[i] === "--project") listed.add(a[++i]);
 	else if (a[i] === "--keep") keep.add(a[++i]);
+	else if (a[i] === "--wanted") wanted.add(a[++i]);
 	else if (a[i] === "--agents") { try { agents = JSON.parse(a[++i]) ?? {}; } catch {} } // a torn kv value only costs the live states
 	else if (a[i] === "--asked") { try { asked = JSON.parse(a[++i]) ?? {}; } catch {} }
 	else dirs.add(a[i]);
@@ -44,7 +46,7 @@ const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]
 	const dir = dirname(common), name = basename(dir), cwd = cwds[0];
 	const evidence = (id) => existsSync(join(dir, ".evidence", id));
 	const setup = !listed || existsSync(join(dir, ".build-loop.json")) ? null : { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "" };
-	const base = { dir, name, evidence, listed, setup, feed: readFeed(join(common, "build-loop/feed.jsonl")) };
+	const base = { dir, name, evidence, listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)), feed: readFeed(join(common, "build-loop/feed.jsonl")) };
 	if (!existsSync(join(common, "build-loop"))) return { ...base, status: null, error: null, waiting: [] }; // listed, never run
 	const r = await runCommand([process.execPath, bin, "status", "--json"], { cwd, timeout: 3_000 });
 	let s = null;
