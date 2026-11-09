@@ -13,7 +13,7 @@
 // - setup DIR --check CMD: runs `roundhouse init --check CMD` in DIR and prints JSON { ok, wrote, output,
 //   error }: wrote lists the files init added or changed in the checkout (git status before and after),
 //   output is init's report, error its failure (exit 1).
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { runCommand } from "./command.js";
@@ -104,15 +104,28 @@ if (sub === "candidates") {
 } else if (sub === "setup") {
 	const [dir, flag, check] = args;
 	if (!dir || flag !== "--check" || !check?.trim()) out({ ok: false, error: "usage: roundhouse project setup <dir> --check <command>" }, 2);
-	const status = async () => {
-		const r = await runCommand(["git", "status", "--porcelain=v1", "--untracked-files=all"], { cwd: dir, timeout: 10_000 });
-		return r.code ? null : new Set(r.out.split("\n").filter(Boolean).map((l) => l.slice(3)));
+	// Each changed path's status and content, so a file init changes again while already dirty still counts.
+	// -z keeps the first entry's leading space (a trimmed ` M .gitignore` read as `gitignore`) and leaves paths unquoted.
+	const status = () => {
+		let p;
+		try { p = Bun.spawnSync(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: dir, timeout: 10_000 }); } catch { return null; }
+		if (p.exitCode) return null;
+		const files = new Map(), entries = p.stdout.toString().split("\0");
+		for (let i = 0; i < entries.length; i++) {
+			const e = entries[i];
+			if (!e) continue;
+			let body = null;
+			try { body = Bun.hash(readFileSync(join(dir, e.slice(3)))); } catch {} // deleted, or a submodule's folder
+			files.set(e.slice(3), `${e.slice(0, 2)} ${body}`);
+			if (e[0] === "R" || e[0] === "C") i++; // the rename's source path follows
+		}
+		return files;
 	};
-	const before = await status();
+	const before = status();
 	if (!before) out({ ok: false, wrote: [], output: "", error: `${dir} isn't a git checkout.` }, 1);
 	const r = await runCommand([process.execPath, bin, "init", "--check", check.trim()], { cwd: dir, timeout: 60_000 });
-	const after = (await status()) ?? new Set();
-	const wrote = [...after].filter((f) => !before.has(f)).sort();
+	const after = status() ?? new Map();
+	const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();
 	out({ ok: !r.code, wrote, output: r.out, error: r.code ? r.err || r.out || `roundhouse init exited ${r.code}` : null }, r.code ? 1 : 0);
 } else {
 	console.error("usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command>");

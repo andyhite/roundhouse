@@ -96,3 +96,22 @@ test("setup: runs roundhouse init with the check in the checkout and lists the f
 	expect(existsSync(join(zeta, ".roundhouse.json"))).toBe(false);
 	rmSync(join(home, "fail-kata-init"));
 });
+
+test("setup: lists a tracked .gitignore init changes by its exact path, already dirty or not; an untouched dirty file isn't listed", () => {
+	writeFileSync(join(home, "kata-init-gitignore"), "");
+	const eta = repo(join(code, "eta"));
+	writeFileSync(join(eta, ".gitignore"), "node_modules/\n");
+	git(eta, "add", ".gitignore");
+	git(eta, "commit", "-qm", "ignore");
+	expect(project("setup", eta, "--check", "bun test").json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse.json"]);
+
+	const theta = repo(join(code, "theta"));
+	writeFileSync(join(theta, ".gitignore"), "node_modules/\n");
+	writeFileSync(join(theta, "notes.md"), "a\n");
+	git(theta, "add", ".gitignore", "notes.md");
+	git(theta, "commit", "-qm", "ignore");
+	writeFileSync(join(theta, ".gitignore"), "node_modules/\ndist/\n"); // uncommitted edits before Set up
+	writeFileSync(join(theta, "notes.md"), "b\n");
+	expect(project("setup", theta, "--check", "bun test").json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse.json"]);
+	rmSync(join(home, "kata-init-gitignore"));
+});
