@@ -43,6 +43,8 @@ if (args.error) { console.error(args.error); process.exit(2); }
 if (args.help) { console.log(usage); process.exit(0); }
 const slots = args.slots;
 const tool = resolve(import.meta.dir, "..");
+// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
+const ms = (n) => n * (Number(process.env.BUILD_LOOP_TIME_SCALE) || 1);
 const startHash = toolHash(tool); // before anything awaits: a change from here on restarts onto it
 const gitDir = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { stdout: "pipe", stderr: "pipe" });
 if (gitDir.exitCode) { console.error("Run build-loop inside the project's git repository."); process.exit(1); }
@@ -420,11 +422,11 @@ const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim()
 // The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came.
 async function exitCode(rec) {
 	for (let i = 1; ; i++) {
-		await Bun.sleep(2000);
+		await Bun.sleep(ms(2000));
 		const code = readStatus(rec.statusFile);
 		if (code !== null) return code;
 		if (i % 15 === 0 && (await tabAlive(rec.tab)) === false) {
-			await Bun.sleep(2000);
+			await Bun.sleep(ms(2000));
 			return readStatus(rec.statusFile) ?? -1;
 		}
 	}
@@ -434,7 +436,7 @@ function watchExit(rec) {
 	Object.assign(rec, { screen: "", changed: Date.now(), alerted: null });
 	const observe = () => exitCode(rec).then((code) => ended(rec, code)).catch((e) => {
 		say(red(`${rec.id}: ${e.message}`));
-		setTimeout(observe, 5000);
+		setTimeout(observe, ms(5000));
 	});
 	observe();
 }
@@ -583,8 +585,9 @@ async function launch(rec) {
 	rec.model = models[role]; // null: omp's own default
 	records.save(rec);
 	try {
-		// cd first: the tab's shell may sit in a directory that was removed and made again.
-		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} BUILD_LOOP_OMP=${quote(rec.ompFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+		// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
+		// first on PATH so the session's `build-loop next`/`merge` are this loop's, installed or not.
+		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} BUILD_LOOP_OMP=${quote(rec.ompFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 	} catch (e) {
 		block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 		infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
@@ -651,7 +654,7 @@ async function finalizeRun(rec) {
 		say(red(`${clock()}  finalizing ${rec.id}: ${e.message}`));
 		if (e.ambiguous) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${e.message}`);
 		else if (draining && rec.failures >= 3) block(rec, `finalizing failed ${rec.failures} times: ${e.message}`);
-		else { rec.state = "finalizing"; records.save(rec); setTimeout(() => finalizeRun(rec), Math.min(60, 5 * rec.failures) * 1000); }
+		else { rec.state = "finalizing"; records.save(rec); setTimeout(() => finalizeRun(rec), ms(Math.min(60, 5 * rec.failures) * 1000)); }
 	} finally {
 		finalizing.delete(rec.runId);
 	}
@@ -819,7 +822,7 @@ function saveBoard() {
 	if (text === savedBoard) return;
 	try { atomicWrite(join(lockDir, "board.json"), text); savedBoard = text; } catch {} // a snapshot for readers only: the next change writes it again
 }
-setInterval(() => started && saveBoard(), 1000); // state no say() announced (an alert set after it was said)
+setInterval(() => started && saveBoard(), ms(1000)); // state no say() announced (an alert set after it was said)
 
 function finishIfDone() {
 	if (draining && !initializing && !admitting && !running.size && !checking && !finalizing.size) finish();
@@ -1006,9 +1009,9 @@ if ((await run(["git", "branch", "--show-current"])).out === "main" && (await mu
 if (config.lock) holderNow = (await run([config.lock, "holder"])).out; // watch() reads it again once a minute
 
 setInterval(tick, 60_000);
-setInterval(checkPause, 1000);
-setInterval(checkWindow, 2000);
-setInterval(restartIfChanged, 5_000); // hashing a few dozen small files is cheap; a restart lands well within a tick
+setInterval(checkPause, ms(1000));
+setInterval(checkWindow, ms(2000));
+setInterval(restartIfChanged, ms(5_000)); // hashing a few dozen small files is cheap; a restart lands well within a tick
 setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
 woken = () => { applyClears(statusDir, counters); tick(); };
 checkPause(); // a self-restarted loop says it is still paused

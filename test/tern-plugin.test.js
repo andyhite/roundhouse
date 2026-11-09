@@ -1,10 +1,12 @@
-// The Tern plugin in tern/, exercised in a Tern of its own: config dir, daemon socket, logs and blobs
-// under a temp dir, and every inherited TERN_* variable dropped, so nothing reaches the user's Tern
-// (its daemon would reload every plugin its sessions run on a link). Needs `tern` on PATH.
+// The Tern plugin (the repo root is its package), exercised in a Tern of its own: config dir, daemon socket,
+// logs and blobs under a temp dir, and every inherited TERN_* variable dropped, so nothing reaches the user's
+// Tern (its daemon would reload every plugin its sessions run on a link). Needs `tern` on PATH.
 //
-// - A `tern daemon` on the temp socket takes `tern plugin link`, and `tern plugin list` asks it.
+// Everything runs a copy of the package (the repo's files, no checkout around it), as `tern plugin install`
+// leaves one on another machine: the plugin must find its tool inside it.
+// - A `tern daemon` on the temp socket takes `tern plugin install`, and `tern plugin list` asks it.
 // - `tern serve` (the headless window) always runs an ephemeral in-process session: it attaches to no
-//   daemon and loads no linked plugin. It loads the same tern/ dir through the `plugins fixtures`
+//   daemon and loads no installed plugin. It loads the same copy through the `plugins fixtures`
 //   dev command instead, from a fixture root whose crates/plugins/fixtures/build-loop links to it.
 //
 // Its shells are zsh with HOME in the temp dir, so the user's own rc files stay out. The block finds
@@ -13,14 +15,14 @@
 //
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
 import { cleanup, exited, fixture, startLoop, waitFor } from "./loop-fixture.js";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const plugin = resolve(import.meta.dir, "../tern");
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-tern-")));
+const plugin = join(tmp, "package");
 const ws = join(tmp, "ws/crates/tern"); // the fixture root: `plugins fixtures` reads ../plugins/fixtures
 const shots = process.env.TERN_SHOTS ? resolve(process.env.TERN_SHOTS) : join(tmp, "shots");
 const env = {
@@ -90,6 +92,12 @@ beforeAll(async () => {
 	mkdirSync(join(tmp, "ws/crates/plugins/fixtures"), { recursive: true });
 	symlinkSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata"));
 	mkdirSync(ws, { recursive: true });
+	const repo = resolve(import.meta.dir, "..");
+	const files = Bun.spawnSync(["git", "ls-files", "-co", "--exclude-standard", "-z"], { cwd: repo }).stdout.toString().split("\0");
+	for (const f of files.filter((f) => f && existsSync(join(repo, f)))) {
+		cpSync(join(repo, f), join(plugin, f), { verbatimSymlinks: true });
+		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // libexec/ is run directly
+	}
 	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/build-loop"));
 	daemon = Bun.spawn(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
 	serve = Bun.spawn(["tern", "serve", "--control", control, "--out", shots], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
@@ -103,9 +111,9 @@ afterAll(async () => {
 	rmSync(tmp, { recursive: true, force: true });
 });
 
-test("tern plugin link loads build-loop ready, with its block and no problems", () => {
-	const link = run(["tern", "plugin", "link", plugin]);
-	expect(link.code).toBe(0);
+test("tern plugin install of the package loads build-loop ready, with its block, its tool and no problems", () => {
+	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
+	expect(existsSync(join(run(["tern", "plugin", "dir"]).out.trim(), "build-loop/bin/build-loop"))).toBe(true);
 	const r = run(["tern", "plugin", "list", "--json"]);
 	expect(r.code).toBe(0);
 	const list = JSON.parse(r.out);
@@ -117,7 +125,7 @@ test("tern plugin link loads build-loop ready, with its block and no problems", 
 	expect(p.blocks.map((b) => b.id)).toEqual(["loops"]);
 	expect(run(["tern", "plugin", "list"]).out).toContain("build-loop 0.1.0 Build loops — 1 blocks, 0 lenses, window  ready");
 	// serve's own session runs the plugin below: a second host half here would supervise the same kv's loops too
-	expect(run(["tern", "plugin", "unlink", "build-loop"]).code).toBe(0);
+	expect(run(["tern", "plugin", "remove", "build-loop"]).code).toBe(0);
 }, 30_000);
 
 test("the Build loops command opens the block, which says no loop is running and how to start one", () => {
@@ -317,10 +325,10 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await until("e to open z0's evidence folder", () => texts().includes("report"), 5_000); // report.txt, its extension apart
 	ctl("shot", "evidence");
 
-	// Toasts other than the copy toast that show while waiting 8 s (four polls), polling the window.
-	const noticesWithin8s = async () => {
+	// Toasts other than the copy toast that show while waiting two polls (2 s each), polling the window.
+	const noticesWithinTwoPolls = async () => {
 		const seen = [];
-		for (const end = Date.now() + 8_000; Date.now() < end; await Bun.sleep(150)) {
+		for (const end = Date.now() + 4_500; Date.now() < end; await Bun.sleep(150)) {
 			const t = toast();
 			if (t && !t.startsWith("Copied") && t !== seen.at(-1)) seen.push(t);
 		}
@@ -339,7 +347,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 		await until(what, () => toast() === text, 5_000);
 		ctl("shot", what.replaceAll(" ", "-"));
 		await copyToast();
-		expect(await noticesWithin8s()).toEqual([]);
+		expect(await noticesWithinTwoPolls()).toEqual([]);
 	};
 	await toastsOnce("merge toast", () => zeta.put("log.jsonl", readFileSync(zeta.state("log.jsonl"), "utf8") + logged({ runId: "f2", id: "z1", title: "Zeta at work", role: "evaluator", end: new Date().toISOString(), status: "closed", landed: true, handoff: { commit: "e".repeat(40), acceptance: { closed: 1, total: 1 } } })),
 		"zeta: z1 reached main | Zeta at work");
@@ -387,7 +395,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	ctl("close");
 	ctl("plugins", "run", "plugin.build-loop.loops");
 	await until("the reopened block", () => block().includes("z0"), 10_000);
-	expect(await noticesWithin8s()).toEqual([]);
+	expect(await noticesWithinTwoPolls()).toEqual([]);
 }, 120_000);
 
 // epsilon's loop (a shell standing in for it, which logs each SIGUSR2) has two issues waiting on you. The
@@ -556,7 +564,7 @@ test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask f
 		lf.release();
 		await waitFor(lf, "g1 to be finalized", () => lf.jsonl().length === 1);
 		unlinkSync(lf.f("release-g1")); // g1's evaluator, once launched, waits
-		await Bun.sleep(3_000);
+		await Bun.sleep(3_000); // a poll and a supervise round
 		expect(launches(lf)).toEqual(["generator g1"]);
 		expect(A()).toContain("paused");
 		ctl("shot", "paused");

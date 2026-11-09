@@ -1,4 +1,4 @@
-// build-loop supervise --projects JSON: what the Tern plugin (tern/host.luau) does about each project it keeps
+// build-loop supervise --projects JSON: what the Tern plugin (host.luau) does about each project it keeps
 // running, by supervision() in src/core.js, which says why. JSON: [{ dir (the main checkout), slots, own, exit,
 // since, backoff }], what the plugin knows (see supervision()). Reads each repo's loop lock, stopped.json and
 // start-error.json; a failure it finds on stderr is saved as start-error.json, so `status --json` (and the

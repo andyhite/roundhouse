@@ -5,14 +5,14 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 - `bin/build-loop`: entry; dispatches to `src/` (loop, init, status/history, tower) and `libexec/` (next, merge).
 - `src/loop.js`: the loop, as the Tern plugin runs it (`build-loop run --session <name>`, no pane). `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/build-loop-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
-- `tern/`: the Tern plugin (`build-loop.loops` block, Build loops palette command, status-line segment,
+- `host.luau`, `window.luau`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`build-loop.loops` block, Build loops palette command, status-line segment,
   toast when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
   `src/`, where `bun test` covers it: the plugin draws what `build-loop tower` (`src/tower.js`,
   `towerView` in `src/core.js`) returns.
 
 ## Check
 
-`bun test` (the `check` in `.build-loop.json`, about a minute). It must pass before handoff and is what
+`bun test` (the `check` in `.build-loop.json`, about 4 minutes, 3 of them the Tern plugin test). It must pass before handoff and is what
 `build-loop merge` reruns.
 
 ## Verifying behaviour
@@ -33,8 +33,8 @@ same way by `test/next-issue.test.js` and `test/merge.test.js`.
 ### The Tern plugin
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
-plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, about 15 s)
-exercises `tern/` in a Tern of its own, with fake loop state in temp repos listed as its projects and
+plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, about 3 minutes)
+exercises a copy of the package (as `tern plugin install` leaves one) in a Tern of its own, with fake loop state in temp repos listed as its projects and
 zsh panes cd'd into them (zsh, with HOME in the temp dir, is what reports a pane's working directory to
 Tern without the user's rc files); `TERN_SHOTS=.evidence/<id> bun test test/tern-plugin.test.js`
 keeps its shots and the measured update times. By hand, from the checkout, in a shell with no `TERN_*`
@@ -42,17 +42,17 @@ variables of the user's:
 
 ```sh
 T=$(mktemp -d); W=$T/ws/crates/tern; mkdir -p $W $T/ws/crates/plugins/fixtures
-ln -s "$PWD/tern" $T/ws/crates/plugins/fixtures/build-loop
+ln -s "$PWD" $T/ws/crates/plugins/fixtures/build-loop
 for v in $(env | sed -n 's/^\(TERN_[A-Z_]*\)=.*/\1/p'); do unset $v; done
 export TERN_CONFIG_DIR=$T/config TERN_DAEMON_SOCKET=$T/daemon.sock TERN_BLOB_DIR=$T/blobs \
   STENCIL_LOG_DIR=$T/logs STENCIL_FIXTURE_ROOT=$W
 tern daemon --socket $TERN_DAEMON_SOCKET &        # the temp daemon `tern plugin` talks to
 until [ -S $TERN_DAEMON_SOCKET ]; do sleep 0.2; done
-tern plugin link "$PWD/tern" && tern plugin list  # build-loop … 1 blocks … ready
+tern plugin link "$PWD" && tern plugin list         # build-loop … 1 blocks … ready
 (cd $W && tern serve --control $T/ctl.sock --out $T/shots &)
 C="tern ctl --control $T/ctl.sock"
 until $C state >/dev/null 2>&1; do sleep 0.2; done
-$C plugins fixtures                                # serve's own session loads tern/ (see below)
+$C plugins fixtures                                # serve's own session loads the plugin (see below)
 $C plugins run plugin.build-loop.loops             # the Build loops command
 $C plugins expect '"No build loop is running"'     # waits for the block's text
 $C shot loops                                      # $T/shots/serve/loops.png
@@ -60,7 +60,7 @@ $C quit; kill %1
 ```
 
 `tern serve` always runs an ephemeral in-process session that attaches to no daemon and loads no linked
-plugin, so it gets `tern/` through `plugins fixtures` (`$STENCIL_FIXTURE_ROOT/../plugins/fixtures`).
+plugin, so it gets the checkout through `plugins fixtures` (`$STENCIL_FIXTURE_ROOT/../plugins/fixtures`).
 `$C tree` and `$C state` read what it shows. `tern plugin list` in the user's Tern stays as it was.
 In `serve`, the window half's timers run only while something draws, so a status line that should follow
 a change made while the pane sits idle is checked after a command in that pane (the test retypes its `cd`).

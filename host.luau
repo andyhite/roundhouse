@@ -82,6 +82,8 @@ local function buildPath(): string
 	return table.concat(dirs, ":")
 end
 local PATH = buildPath()
+-- The plugin package is the whole repo, linked or installed, so the tool is always beside this file.
+local BIN = tern.plugin.dir .. "/bin/build-loop"
 -- When narrow, the role hides first, then the title, then time and cost.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
@@ -190,7 +192,7 @@ end
 -- A listed project's kv entry has run = true from Start until a stop: Stop or Stop now from the block, or
 -- `build-loop supervise` finding the loop stopped or failed at startup. Every 2 s, while any has it, this
 -- asks `build-loop supervise` (src/supervise.js; the rule is supervision() in src/core.js, where bun test
--- covers it) what to do about each, and starts `bun <this checkout's bin/build-loop> run --session S --slots N`
+-- covers it) what to do about each, and starts `bun <the plugin's bin/build-loop> run --session S --slots N`
 -- in the main checkout when it says start, waiting the delay it gives. A loop that's already running (its
 -- lock's owner lives: one this VM started, one an earlier load of the plugin or daemon left running, or one
 -- started by hand) is adopted: watched through its lock, never started twice. The entry's `since` is when
@@ -234,7 +236,7 @@ end
 
 local function launch(p: any, args: { string }, since: number, delay: number)
 	local dir, started = p.path, tern.now()
-	local argv = { "/usr/bin/env", "bun", tern.plugin.dir .. "/../bin/build-loop" }
+	local argv = { "/usr/bin/env", "bun", BIN }
 	for _, a in args do
 		table.insert(argv, a)
 	end
@@ -260,7 +262,7 @@ local function supervise()
 	for _, p in want do
 		table.insert(ask, { dir = p.path, slots = p.slots, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0 })
 	end
-	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "supervise", "--projects", tern.json.encode(ask) }
+	local argv = { "/usr/bin/env", "bun", BIN, "supervise", "--projects", tern.json.encode(ask) }
 	local ok = pcall(tern.process.run, argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r)
 		supervising = false
 		local decoded, answer = pcall(tern.json.decode, r.stdout)
@@ -311,7 +313,7 @@ local function poll()
 	local at = gen
 	local got, agents = pcall(tern.kv.get, "agents") -- a kv read that fails would end the polling
 	local gotAsked, asked = pcall(tern.kv.get, "asked")
-	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "tower", "--agents", tern.json.encode(if got and agents then agents else {}), "--asked", tern.json.encode(if gotAsked and asked then asked else {}) }
+	local argv = { "/usr/bin/env", "bun", BIN, "tower", "--agents", tern.json.encode(if got and agents then agents else {}), "--asked", tern.json.encode(if gotAsked and asked then asked else {}) }
 	for _, path in listed() do
 		table.insert(argv, "--project")
 		table.insert(argv, path)
@@ -325,7 +327,6 @@ local function poll()
 		table.insert(argv, dir)
 	end
 	-- the project list is what finds loops: no pane's working directory is passed
-	-- cwd is the plugin dir as the OS resolves it, so ../bin finds this checkout through a linked dir
 	tern.process.run(argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = 10000 }, function(r)
 		tern.timer(POLL_MS, poll) -- first, so nothing below can end the polling
 		local ok, data = pcall(tern.json.decode, r.stdout)
@@ -373,7 +374,7 @@ tern.timer(0, poll)
 
 -- Runs `build-loop project <args>` and calls done with its JSON answer, or nil and why it failed.
 local function project(args: { string }, timeout: number, done: (any, string?) -> ())
-	local argv = { "/usr/bin/env", "bun", "../bin/build-loop", "project" }
+	local argv = { "/usr/bin/env", "bun", BIN, "project" }
 	for _, a in args do
 		table.insert(argv, a)
 	end

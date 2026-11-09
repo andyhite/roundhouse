@@ -2,15 +2,15 @@
 // next-issue run in a scratch git repo against fake kata, tern, omp and macOS commands.
 // The fake agent is a finite shell that runs the loop's own typed command, so the real status
 // file is written when it exits. Nothing here touches the live loop, kata, tern or defaults.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lockOwner, ownerAlive, pidAlive } from "../src/core.js";
-import { cleanup, exited, fixture, startLoop, waitFor, within } from "./loop-fixture.js";
+import { cleanup, concurrent as test, exited, fixture, startLoop, waitFor, within } from "./loop-fixture.js";
 
 const bun = process.execPath;
 
-afterEach(cleanup);
+afterAll(() => cleanup()); // what a timed-out test left behind
 
 // ── drain: the loop outlives the running agent, then finalizes it and exits ─────────────────
 describe("graceful shutdown", () => {
@@ -32,7 +32,7 @@ describe("graceful shutdown", () => {
 
 			await trigger(fx, loop);
 			await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
-			await Bun.sleep(3500); // longer than the loop's 2 s status poll
+			await Bun.sleep(1000); // several of the loop's status polls (100 ms under the fixture's time scale)
 			expect(loop.p.exitCode).toBeNull();
 			expect(existsSync(fx.lockDir)).toBe(true);
 			expect(fx.jsonl()).toHaveLength(0);
@@ -334,7 +334,7 @@ describe("build-loop run (no terminal)", () => {
 		expect(s).toMatchObject({ running: true, draining: false, idle: { slots: 1, reason: "waiting for a Tern window" } });
 		await waitFor(fx, "the claim given back", () => fx.issue().owner === null && !fx.issue().labels.includes("generating"));
 		expect(feed(fx).some((e) => e.text.includes("Waiting for a Tern window"))).toBe(true);
-		await Bun.sleep(3000); // a few window checks: still nothing launched or claimed again
+		await Bun.sleep(1000); // a few window checks: still nothing launched or claimed again
 		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		const counters = join(fx.repo, ".git/build-loop/counters.json");
@@ -603,7 +603,7 @@ describe("self-restart", () => {
 		const pid = fx.loopPid();
 		change(fx);
 		await noticed(fx, loop);
-		await Bun.sleep(6000);
+		await Bun.sleep(1000); // several restart checks (250 ms under the fixture's time scale)
 		expect(fx.loopPid()).toBe(pid);
 		rmSync(fx.f("hold-claim"));
 		await restarted(fx, loop, pid);
@@ -623,7 +623,7 @@ describe("self-restart", () => {
 		await waitFor(fx, "finalizing to start", () => fx.records().some((n) => readRecord(fx, n).state === "finalizing"));
 		change(fx);
 		await noticed(fx, loop);
-		await Bun.sleep(6000);
+		await Bun.sleep(1000); // several restart checks
 		expect(fx.loopPid()).toBe(pid);
 		rmSync(fx.f("hold-show-g1"));
 		await restarted(fx, loop, pid);
@@ -671,7 +671,7 @@ describe("self-restart", () => {
 		const pid = fx.loopPid();
 		change(fx);
 		await noticed(fx, loop);
-		await Bun.sleep(6000);
+		await Bun.sleep(1000); // several restart checks
 		expect(fx.loopPid()).toBe(pid);
 		expect(checksFile(fx)?.results?.[sha]).toBeUndefined();
 		rmSync(fx.f("hold-check"));
@@ -701,7 +701,7 @@ describe("self-restart", () => {
 		loop.stop();
 		await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
 		change(fx);
-		await Bun.sleep(6500);
+		await Bun.sleep(1000); // several restart checks
 		expect(loop.p.exitCode).toBeNull();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -730,7 +730,7 @@ describe("config", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const token = fx.issue().metadata["work.run"];
-		expect(readFileSync(fx.f("omp-g1.env"), "utf8").trim()).toBe(`${join(fx.dir, "wt/g1")} 1 g1-${token}`);
+		expect(readFileSync(fx.f("omp-g1.env"), "utf8").trim()).toBe(`${join(fx.dir, "wt/g1")} 1 g1-${token} ${join(import.meta.dir, "../bin/build-loop")}`); // the loop's own tool, not one on PATH
 		expect(existsSync(join(fx.dir, "wt/g1/.evidence"))).toBe(true); // shared from the main checkout
 		expect(readlinkSync(join(fx.dir, "wt/g1/.omp/extensions/kata.js"))).toBe(join(import.meta.dir, "../omp/kata.js"));
 		expect(readFileSync(join(fx.repo, ".git/info/exclude"), "utf8").split("\n")).toEqual([".check/", "/.evidence", "/.omp/extensions/kata.js", ""]); // ../wt is outside the repo

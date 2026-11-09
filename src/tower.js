@@ -1,6 +1,6 @@
 // build-loop tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...: what
 // the Tern plugin shows (the build-loop.loops block, the status line, the toast for a session waiting on you);
-// tern/host.luau runs it every 2 s with the projects listed in the block (--project, each a main checkout),
+// host.luau runs it every 2 s with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
 // up shows as starting) and, as --agents and --asked, the window's { [pane]: agent state } and { [pane]: what
 // a waiting agent asked }. Read-only. Dirs are grouped by repo (git common dir); each repo with build-loop

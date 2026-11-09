@@ -7,9 +7,10 @@ Needs macOS, [bun](https://bun.sh), git, jq, kata, tern and omp. The loop asks a
 ## Install
 
 ```sh
-ln -s ~/Code/build-loop/bin/build-loop ~/.local/bin/build-loop
-tern plugin link ~/Code/build-loop/tern   # once: the Build loops block, which adds, starts and runs projects' loops, a status-line segment and a toast when a session needs you
+tern plugin install github.com/andyhite/build-loop   # the whole tool: the Build loops block, which adds, starts and runs projects' loops, a status-line segment and a toast when a session needs you
 ```
+
+The plugin package is the whole repo, so that one command is the install. Sessions the loop starts get its `bin/` first on PATH. To work on build-loop itself, `tern plugin link ~/Code/build-loop` instead, and for `build-loop` in your own shells (`status`, a manual `/build-loop-next`), `ln -s <plugin dir>/build-loop/bin/build-loop ~/.local/bin/build-loop` (`tern plugin dir` prints it).
 
 ## Set up a project
 

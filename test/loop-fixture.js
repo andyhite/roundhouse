@@ -1,12 +1,19 @@
 // The loop's test fixture: a scratch git repo and fake kata, tern, omp and macOS commands on PATH, for
 // child-process tests that run the real bin/build-loop (test/cli.test.js, test/tern-plugin.test.js).
-// cleanup() kills what a test left running and removes its fixtures; call it after each test.
+// cleanup() kills what tests left running and removes their fixtures. concurrent() runs a test alongside
+// others (each fixture is its own temp repo) and cleans up only the fixtures that test made.
+import { test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const bun = process.execPath;
 const fixtures = [];
+const mine = new AsyncLocalStorage(); // the fixtures the running concurrent test made
+// Tests share the machine, so even a quick one gets 30 s rather than bun's 5 s default.
+export const concurrent = (name, fn, timeout = 30_000) =>
+	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { cleanup(mine.getStore()); } }), timeout);
 
 // ── fake commands ───────────────────────────────────────────────────────────────────────────
 // kata: state in $FAKE_DIR/kata.json, every call logged to kata.log. While hold-claim exists a
@@ -124,7 +131,7 @@ fi
 for a; do last=$a; done
 id=\${last##* }
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
-echo "$(pwd) $BUILD_LOOP_MANAGED $BUILD_LOOP_SESSION" > "$FAKE_DIR/omp-$id.env"
+echo "$(pwd) $BUILD_LOOP_MANAGED $BUILD_LOOP_SESSION $(command -v build-loop)" > "$FAKE_DIR/omp-$id.env"
 printf '%s\n' "$@" > "$FAKE_DIR/omp-$id.argv.tmp"
 mv "$FAKE_DIR/omp-$id.argv.tmp" "$FAKE_DIR/omp-$id.argv"
 t="$FAKE_DIR/no-transcript.jsonl"
@@ -162,6 +169,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 
 	const env = {
 		PATH: `${bin}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
+		BUILD_LOOP_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 	};
@@ -208,6 +216,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		dump: () => `\n--- loop stdout/stderr ---\n${fx.loops.map((l) => `${l.out}${l.err}`).join("\n=====\n")}\n--- kata.log ---\n${fx.lines("kata.log").join("\n")}\n--- tern.log ---\n${fx.lines("tern.log").join("\n")}`,
 	};
 	fixtures.push(fx);
+	mine.getStore()?.push(fx);
 	return fx;
 }
 export const startLoop = (fx, args) => { const l = fx.loop(args); fx.loops.push(l); return l; };
@@ -228,8 +237,9 @@ export const exited = async (fx, loop, what, ms = 25_000) => {
 	try { return await within(loop.p.exited, ms, what); } catch (e) { throw new Error(`${e.message}${fx.dump()}`); } finally { await Promise.race([loop.pumped, Bun.sleep(500)]); }
 };
 
-export function cleanup() {
-	for (const fx of fixtures.splice(0)) {
+export function cleanup(list = fixtures) {
+	for (const fx of list.splice(0)) {
+		if (fixtures.includes(fx)) fixtures.splice(fixtures.indexOf(fx), 1);
 		fx.kill9({ p: { kill() {} } });
 		for (const p of fx.procs) { try { p.kill("SIGKILL"); } catch {} }
 		if (existsSync(fx.f(".")))
