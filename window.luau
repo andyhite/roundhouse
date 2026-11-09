@@ -9,12 +9,14 @@
 -- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
 -- - the routes the block opens for what only the window can do (host.luau says why):
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
---   - roundhouse://add: the Add project picker, from the items the block left in kv ask.<its pane>, with
+--   - roundhouse://add/<seq>: the Add project picker, from the items in the block's hidden main.ask node, with
 --     Other folder… for a typed path; the choice goes back to the block as an `add` action.
---   - roundhouse://setup: asks for the check command of the project in kv ask.<its pane>, the block's
+--   - roundhouse://setup/<seq>: asks for the check command of the project in main.ask, the block's
 --     suggestion filled in; the answer goes back as a `setup-run` action.
---   - roundhouse://answer: sends the answer in kv ask.<its pane> to the agent waiting in that session's
+--   - roundhouse://answer/<seq>: sends the answer in main.ask to the agent waiting in that session's
 --     pane, and tells the block `answered` with the error, if any.
+--   main.ask is read off the block's surface, not kv: kv is per machine, and a remote host's block runs on
+--   another one than this window. It's taken only when its seq is the link's.
 
 local TICK_MS = 2000
 local wrote: string? = nil -- the agents and asked texts this window last wrote
@@ -142,12 +144,44 @@ local function answerAgent(cx: WindowCx, a: any, done: (string?) -> ())
 	done(if ok then nil else `The answer is queued, but the agent's question didn't close: {why(err)}.`)
 end
 
-local function claimAsk(req: any, cx: WindowCx, kind: string)
-	local key = "ask." .. req.pane
-	local a = tern.kv.get(key)
-	tern.kv.set(key, nil)
-	if type(a) ~= "table" or a.kind ~= kind then
-		cx:toast("error", "That request came from no Roundhouse block")
+local function findNode(node: any, id: string): any?
+	if type(node) ~= "table" then
+		return nil
+	elseif node.id == id then
+		return node
+	end
+	for _, child in if type(node.c) == "table" then node.c else {} do
+		local hit = findNode(child, id)
+		if hit then
+			return hit
+		end
+	end
+	return nil
+end
+
+-- What the block in pane asked for: its hidden main.ask node, decoded; nil when it has none.
+local function askOf(cx: WindowCx, pane: number): any?
+	local ok, tree = pcall(cx.session.surface, cx.session, pane, { root = "main.ask", max_chars = 64000 })
+	local node = ok and type(tree) == "table" and findNode(tree.main, "main.ask")
+	local text = node and type(node.p) == "table" and node.p.text
+	local decoded, a = pcall(tern.json.decode, if type(text) == "string" then text else "")
+	return if decoded then a else nil
+end
+
+-- seq is the ask the link names. The block renders it before opening the link, but over a remote host the link
+-- can arrive first: look again for up to 2 s before saying no block asked.
+local function claimAsk(req: any, cx: WindowCx, kind: string, seq: number?, tries: number)
+	local a = askOf(cx, req.pane)
+	if type(a) ~= "table" or a.kind ~= kind or a.seq ~= seq then
+		if tries > 0 then
+			tern.timer(100, function(cx2)
+				if cx2 then
+					claimAsk(req, cx2, kind, seq, tries - 1)
+				end
+			end)
+		else
+			cx:toast("error", "That request came from no Roundhouse block")
+		end
 		return
 	end
 	-- The block that asked may be gone by now (closed, or its session replaced): nothing takes the answer
@@ -195,9 +229,9 @@ local function claimAsk(req: any, cx: WindowCx, kind: string)
 end
 
 tern.route.link(function(req, cx)
-	local kind = string.match(req.url, "^roundhouse://(%a+)$")
+	local kind, seq = string.match(req.url, "^roundhouse://(%a+)/(%d+)$")
 	if kind == "add" or kind == "setup" or kind == "answer" then
-		claimAsk(req, cx, kind)
+		claimAsk(req, cx, kind, tonumber(seq), 20)
 		return { handled = true }
 	end
 	local pane = tonumber(string.match(req.url, "^roundhouse://focus/(%d+)$"))

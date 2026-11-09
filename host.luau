@@ -16,7 +16,7 @@
 -- picker, Add on a loop it doesn't list adds that repo, and either goes through `project resolve`. Set up
 -- asks for the check in the window's prompt and runs `project setup` (roundhouse init), then lists what it
 -- wrote and says to commit it; Remove only drops the entry. Pickers and prompts are window-only: the block
--- leaves what to ask in tern.kv ASK..<its pane> and opens roundhouse://add or roundhouse://setup, which
+-- publishes what to ask as its hidden main.ask node and opens roundhouse://add or roundhouse://setup (see ask), which
 -- window.luau claims and answers with an action event on this block.
 --
 -- Start (a listed, set-up, stopped project) opens a panel in its section: the slot count (the project's
@@ -40,8 +40,8 @@
 -- selected row's loop. Stop and Stop now first show what they'll do (confirm with ↵ or the button, cancel
 -- with Esc or Cancel). A loop stopped from here stays shown, as stopped, until it runs again (`--keep`).
 -- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
--- that above an answer field, edited the same way. cx.agents is window-only, so Send leaves the answer in
--- kv ASK..<its pane> and opens roundhouse://answer; window.luau delivers it and answers with an `answered`
+-- that above an answer field, edited the same way. cx.agents is window-only, so Send publishes the answer
+-- as main.ask and opens roundhouse://answer (see ask); window.luau delivers it and answers with an `answered`
 -- action: the draft goes, or stays with the reason under the field.
 --
 -- Selecting a blocked run shows why it's blocked and the steps to clear it (clearSteps in src/core.js).
@@ -49,7 +49,6 @@
 
 local POLL_MS = 2000
 local PROJECTS = "projects"
-local ASK = "ask."
 -- The daemon's environment isn't the login shell's (it takes the PATH of whatever started Tern): every
 -- process here gets bun's usual homes (~/.bun/bin, mise's install), ~/.local/bin and Tern's omp first, then
 -- the daemon's PATH, then Homebrew's and /usr/local/bin, the folders that exist when the plugin loads.
@@ -387,11 +386,16 @@ local function project(args: { string }, timeout: number, done: (any, string?) -
 	end)
 end
 
--- Asks the window: what (a table) goes in kv for window.luau, which roundhouse://<kind> claims.
+-- Asks the window: what (a table) becomes the hidden node main.ask, which roundhouse://<kind>/<seq> claims. Not kv:
+-- each machine has its own, and the window runs on another one than this block when it shows a remote host. seq
+-- names this ask, so the window never takes an older one still on screen.
+local asks = 0
 local function ask(cx: BlockCx, kind: string, what: any)
-	what.kind = kind
-	tern.kv.set(ASK .. cx.pane, what)
-	cx:open(`roundhouse://{kind}`)
+	asks += 1
+	what.kind, what.seq = kind, asks
+	blocks[cx].ask = tern.json.encode(what)
+	cx:render() -- on screen before the window is told to read it
+	cx:open(`roundhouse://{kind}/{asks}`)
 end
 
 local function addProject(state: any, cx: BlockCx)
@@ -1023,6 +1027,9 @@ tern.block.define("loops", {
 		end
 		if #order(state) > 0 or loops then
 			table.insert(cards, hint(#order(state) > 0, loops))
+		end
+		if state.ask then
+			table.insert(cards, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
 		return { main = tern.ui.col(cards) }
 	end,
