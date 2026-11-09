@@ -286,7 +286,7 @@ local function supervise()
 				if tern.now() >= due[d.dir] then
 					launch(p, d.args, answer.now, d.delay)
 				end
-			else
+			elseif d.act ~= "retry" then -- retry: git couldn't answer this round; keep everything, ask again next round
 				due[d.dir] = nil
 				if d.act == "running" and p.since == nil then
 					setEntry(d.dir, { since = answer.now }) -- adopted before any launch: a stop from now on is a stop

@@ -5,7 +5,10 @@
 // block) show it like the loop's own. Prints { now (epoch ms: the plugin's `since` for a launch it makes on
 // this answer), projects: [{ dir, act, delay?, error?, args? }] }, args being what follows bin/roundhouse for a
 // start: run --session <the Tern session holding a pane in the repo, else one named after it> --slots N.
-import { mkdirSync } from "node:fs";
+// act "retry": git couldn't say where the repo's state is (timed out, or failed other than "not a git
+// repository"), so nothing is known; the plugin changes nothing and asks again next round. Only a missing
+// folder, or one git says isn't a checkout, is "failed".
+import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runCommand } from "./command.js";
 import { atomicWrite, lockOwner, ownerAlive, readJson, supervision } from "./core.js";
@@ -23,8 +26,12 @@ let tern = null; // tern inspect's sessions, read once and only for a start
 const sessions = async () => (tern ??= runCommand(["tern", "inspect", "--json"], { timeout: 5_000 }).then((r) => { try { return JSON.parse(r.out).sessions ?? []; } catch { return []; } }));
 const inside = (cwd, dir) => typeof cwd === "string" && (cwd === dir || cwd.startsWith(`${dir}/`) || cwd === `/private${dir}` || cwd.startsWith(`/private${dir}/`));
 const out = await Promise.all(projects.map(async (p) => {
-	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: p.dir, timeout: 5_000 });
-	if (r.code) return { dir: p.dir, act: "failed", error: `${p.dir} isn't a git checkout: ${r.err || `git exited ${r.code}`}` };
+	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: p.dir, env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
+	if (r.code) {
+		const error = `${p.dir} isn't a git checkout: ${r.err || `git exited ${r.code}`}`;
+		const gone = !existsSync(p.dir) || (r.code === 128 && /not a git repository/.test(r.err));
+		return gone ? { dir: p.dir, act: "failed", error } : { dir: p.dir, act: "retry", error: `git rev-parse in ${p.dir} failed: ${r.err || `git exited ${r.code}`}` };
+	}
 	const state = join(r.out, "roundhouse");
 	const d = supervision(p, { alive: ownerAlive(lockOwner(join(state, "loop.lock"))), stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
 	if (d.save) { mkdirSync(state, { recursive: true }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }

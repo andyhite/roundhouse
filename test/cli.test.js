@@ -524,6 +524,32 @@ describe("supervise", () => {
 		await s.pumped;
 		expect(JSON.parse(s.out).startError).toMatchObject({ error: "env: bun: No such file or directory" }); // the block shows it
 	}, 60_000);
+
+	test("a git that times out or fails transiently is retried, not a failure; a missing folder or one that isn't a checkout still fails", async () => {
+		const fx = fixture();
+		const owner = Bun.spawn(["sleep", "60"]); // a live loop's pid; cleanup kills the lock's owner
+		fx.procs.push(owner);
+		mkdirSync(fx.lockDir, { recursive: true });
+		writeFileSync(join(fx.lockDir, "owner.json"), JSON.stringify({ protocol: 2, pid: owner.pid }));
+		expect(await ask(fx, { since: 1 })).toMatchObject({ act: "running" });
+		const real = Bun.which("git");
+		writeFileSync(join(fx.dir, "bin/git"), `#!/bin/sh\ncase "$*" in *--git-common-dir*) [ -e "$FAKE_DIR/git-hang" ] && exec sleep 30; [ -e "$FAKE_DIR/git-fail" ] && { echo "fatal: unable to read index: Resource busy" >&2; exit 128; } ;; esac\nexec ${real} "$@"\n`);
+		chmodSync(join(fx.dir, "bin/git"), 0o755);
+		writeFileSync(fx.f("git-hang"), "");
+		const hung = await ask(fx, { since: 1 });
+		expect(hung).toMatchObject({ act: "retry" });
+		expect(hung.error).toContain("timed out");
+		rmSync(fx.f("git-hang"));
+		writeFileSync(fx.f("git-fail"), "");
+		expect(await ask(fx, { since: 1 })).toMatchObject({ act: "retry", error: expect.stringContaining("Resource busy") });
+		rmSync(fx.f("git-fail"));
+		expect(await ask(fx, { since: 1 })).toMatchObject({ act: "running" });
+
+		const missing = join(fx.dir, "nope"), plain = join(fx.dir, "plain");
+		mkdirSync(plain);
+		expect(await ask(fx, { dir: missing })).toMatchObject({ act: "failed", error: expect.stringContaining(`${missing} isn't a git checkout`) });
+		expect(await ask(fx, { dir: plain })).toMatchObject({ act: "failed", error: expect.stringContaining(`${plain} isn't a git checkout: fatal: not a git repository`) });
+	}, 60_000);
 });
 
 // ── restart ─────────────────────────────────────────────────────────────────────────────────
