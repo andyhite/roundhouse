@@ -51,7 +51,7 @@ const fakeKata = async () => {
 		case "whoami": out({ actor: "human" }); break;
 		case "show":
 			if (!i) { console.error(JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })); process.exit(4); }
-			out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: i.comments ?? [] }); break;
+			out({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: [], links: [], comments: i.comments ?? [] }); break;
 		case "comment": i.comments = [...(i.comments ?? []), { author: process.env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 		case "create": out({ issue: { short_id: "fix1" } }); break;
 		case "reopen": i.status = "open"; save(s); break;
@@ -65,8 +65,9 @@ const fakeKata = async () => {
 			break;
 		case "label":
 			if (a[1] === "rm" && fs.existsSync(`${dir}/fail-label-rm`)) { console.error("label rm failed"); process.exit(1); }
-			if (a[1] === "add") i.labels = [...new Set([...i.labels, a[3]])];
-			else i.labels = i.labels.filter((l) => l !== a[3]);
+			if (a[1] === "add") { i.labels = [...new Set([...i.labels, a[3]])]; i.labelBy = { ...i.labelBy, [a[3]]: role ?? process.env.KATA_AUTHOR ?? "human" }; }
+			else { i.labels = i.labels.filter((l) => l !== a[3]); delete i.labelBy?.[a[3]]; }
+			if (a.includes("--comment")) i.comments = [...(i.comments ?? []), { author: role ?? process.env.KATA_AUTHOR ?? "human", body: a[a.indexOf("--comment") + 1], created_at: "2026-01-03T00:00:00Z" }];
 			save(s);
 			break;
 		case "meta": i.metadata[a[3]] = a[4]; save(s); break;
@@ -75,7 +76,8 @@ const fakeKata = async () => {
 // Sessions: 7 is named "pane" (the session fixture loops open their tabs in) and holds block $TERN_PANE (1
 // when unset) beside its tabs; `new session NAME` makes one more (named/NAME), and where/<block> says which
 // session a tab is in. inspect lists a window among its clients unless no-window exists; refuse-new makes
-// tern new fail before it makes anything.
+// tern new fail before it makes anything. A tab is a zsh block until relaunched-<block> exists: then it runs
+// `omp --restore <that file's text>`, as Tern relaunches an agent's tab after a restart.
 const fakeTern = `#!/bin/sh
 echo "tern $*" >> "$FAKE_DIR/tern.log"
 case $1 in
@@ -88,7 +90,9 @@ inspect)
 			b=\${f##*/}; w=7; [ -e "$FAKE_DIR/where/$b" ] && w=$(cat "$FAKE_DIR/where/$b"); [ "$w" = pane ] && w=7
 			[ "$w" = "$s" ] || continue
 			gone=null; [ -e "$FAKE_DIR/closed-$b" ] && gone=1
-			blocks="$blocks\${blocks:+,}{\\"id\\":$b,\\"exited\\":$gone,\\"cwd\\":\\"$(cat "$f")\\"}"
+			run='"program":"/bin/zsh","args":[],"command":null'
+			[ -e "$FAKE_DIR/relaunched-$b" ] && run="\\"program\\":\\"omp\\",\\"args\\":[\\"--restore\\",\\"$(cat "$FAKE_DIR/relaunched-$b")\\"],\\"command\\":null"
+			blocks="$blocks\${blocks:+,}{\\"id\\":$b,\\"exited\\":$gone,\\"cwd\\":\\"$(cat "$f")\\",$run}"
 		done
 		name=pane; [ "$s" = 7 ] || name=$s
 		out="$out\${out:+,}{\\"id\\":\\"$s\\",\\"name\\":\\"$name\\",\\"tabs\\":[{\\"blocks\\":[$blocks]}]}"
@@ -112,11 +116,12 @@ esac
 exit 0
 `;
 // omp: a model probe (omp -p ... "Reply with OK.") logs its --model in probe.log and fails bad/*
-// selectors the way omp does. A judge call (any other omp -p) only records its --model in
-// judge.models and fails with a stderr line, so askModel answers null and the loop warns once.
+// selectors the way omp does. A judge call (any other omp -p) records its --model in judge.models, then
+// prints judge.answer if it exists; otherwise it fails with a stderr line, so askModel answers null and the loop warns once.
 // Otherwise: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
 // With cost-<id>, its transcript costs that many USD. With exit-<id>, it exits with that file's code
-// at once and leaves the issue as it was.
+// at once and leaves the issue as it was. With vanish-<id>, it kills the shell that typed it, so the loop's
+// command never writes its status (as when a restart ends it), and exits.
 const fakeOmp = `#!/bin/sh
 if [ "$1" = -p ]; then
 	prev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done
@@ -126,6 +131,7 @@ if [ "$1" = -p ]; then
 		echo OK; exit 0
 	fi
 	echo "$model" >> "$FAKE_DIR/judge.models"
+	[ -e "$FAKE_DIR/judge.answer" ] && { cat "$FAKE_DIR/judge.answer"; exit 0; }
 	echo "fake judge is down" >&2
 	exit 1
 fi
@@ -142,6 +148,7 @@ if [ -e "$FAKE_DIR/cost-$id" ]; then
 fi
 printf '{"id":"s-%s","file":"%s"}' "$id" "$t" > "$ROUNDHOUSE_OMP"
 [ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"
+[ -e "$FAKE_DIR/vanish-$id" ] && { kill -9 $PPID; exit 0; }
 i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 [ -e "$FAKE_DIR/release-$id" ] || exit 99

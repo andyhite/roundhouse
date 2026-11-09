@@ -195,6 +195,19 @@ describe("counters", () => {
 		c.session("e5", { role: "evaluator", id: "x2", progressed: true, sentBack: true });
 		expect(c.blockedReason("generator", "x2")).toMatch(/5 evaluation rounds/);
 	});
+	test("an escalation is kept until the issue's counters clear; a file from before it marks what is at a limit", () => {
+		const f = join(tmp(), "c.json");
+		let c = makeCounters(f, { noProgress: 1, rounds: 3, infra: 3 });
+		c.session("a", { role: "generator", id: "x1", progressed: false });
+		c.escalated("x1");
+		expect(makeCounters(f).state.escalated).toEqual({ x1: true });
+		c.clearIssue("x1");
+		expect(makeCounters(f).state.escalated).toEqual({});
+		writeFileSync(f, JSON.stringify({ infra: 0, noProgress: { "generator x1": 3, "generator x2": 2 }, rounds: { x3: 3, x4: 1 }, counted: [] }));
+		expect(makeCounters(f).state.escalated).toEqual({ x1: true, x3: true });
+		writeFileSync(f, JSON.stringify({ infra: 0, noProgress: { "generator x1": 3 }, rounds: {}, counted: [], escalated: {} }));
+		expect(makeCounters(f).state.escalated).toEqual({});
+	});
 });
 
 describe("dry-run skip reasons", () => {

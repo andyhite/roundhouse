@@ -105,6 +105,19 @@ describe("graceful shutdown", () => {
 		startLoop(fx);
 		await waitFor(fx, "the next loop to run the check again", () => existsSync(fx.f("check.pid")));
 	}, 60_000);
+
+	test("--stop --now stops a running main check and leaves the session running", async () => {
+		const fx = fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check.pid")));
+		const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const agent = Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]);
+		expect(await within(fx.spawn(["--stop", "--now"]).p.exited, 15_000, "--stop --now")).toBe(0);
+		expect(await exited(fx, loop, "the loop to detach", 10_000)).toBe(0);
+		await waitFor(fx, "the check to be gone", () => !pidAlive(check));
+		expect(pidAlive(agent)).toBe(true);
+	}, 60_000);
 });
 
 describe("worker model", () => {
@@ -827,6 +840,20 @@ describe("config", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a missing .evidence (as after a fresh clone) is created, so a worktree can mkdir -p into it", async () => {
+		const fx = fixture({ shared: [".evidence"] });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const wt = readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[0];
+		const r = Bun.spawnSync(["sh", "-c", "mkdir -p .evidence/x && touch .evidence/x/f"], { cwd: wt, stderr: "pipe" });
+		expect(r.stderr.toString()).toBe("");
+		expect(r.exitCode).toBe(0);
+		expect(existsSync(join(fx.repo, ".evidence/x/f"))).toBe(true);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a cache copy that fails leaves no partial cache in the new worktree", async () => {
 		const fx = fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
 		mkdirSync(join(fx.repo, ".build"));
@@ -1003,6 +1030,38 @@ describe("main check", () => {
 		expect(loop.out).toContain("has no check command");
 	}, 60_000);
 
+	test("a .main-check deleted while still registered is added again and the check recorded, not unknown", async () => {
+		const fx = fixture();
+		const loop = startLoop(fx);
+		expect((await verdict(fx, gitIn(fx, "rev-parse", "main"))).results).toBeTruthy();
+		const mc = join(fx.repo, ".worktrees/.main-check");
+		rmSync(mc, { recursive: true, force: true }); // git still lists it
+		expect(gitIn(fx, "worktree", "list", "--porcelain")).toContain(mc);
+		gitIn(fx, "commit", "-q", "--allow-empty", "-m", "move main");
+		const sha = gitIn(fx, "rev-parse", "main");
+		process.kill(fx.loopPid(), "SIGUSR2"); // stands in for the 60 s tick
+		const state = await verdict(fx, sha);
+		expect(state.results[sha].status).toBe("ok");
+		expect(loop.out).not.toContain("missing but already registered");
+	}, 60_000);
+
+	test("a launch whose worktree was deleted while still registered starts its session, counting no infrastructure failure", async () => {
+		const fx = fixture({ limits: { infra: 1 } }); // one counted failure would drain it
+		writeFileSync(fx.f("hold-claim"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started"))); // past the startup prune
+		const wt = join(fx.repo, ".worktrees/g1");
+		gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		rmSync(wt, { recursive: true, force: true });
+		rmSync(fx.f("hold-claim"));
+		await waitFor(fx, "the agent to start", () => existsSync(fx.f("omp-g1.started")));
+		expect(existsSync(wt)).toBe(true);
+		const counters = join(fx.repo, ".git/roundhouse/counters.json");
+		expect(existsSync(counters) ? JSON.parse(readFileSync(counters, "utf8")).infra : 0).toBe(0);
+		expect(loop.out).not.toContain("missing but already registered");
+		fx.release();
+	}, 60_000);
+
 	test("a check that leaves the tree dirty isn't recorded as ok", async () => {
 		const fx = fixture({ check: "touch litter" });
 		const sha = gitIn(fx, "rev-parse", "main");
@@ -1114,6 +1173,37 @@ describe("waiting and reply from another terminal", () => {
 			{ id: "h2", title: "Issue h2", why: null, question: { author: "roundhouse", at: "2026-01-04T00:00:00Z", body: "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." } },
 		]);
 	});
+
+	// The judge finds every question technical and none of the human's kinds, so only who labelled decides.
+	const technical = (fx) => writeFileSync(fx.f("judge.answer"), JSON.stringify({ technical: 0.95, product: 0, money: 0, physical: 0, contract: 0, review: 0 }));
+	test("a needs-human the human added is their hold: the waiting check leaves it, posts nothing, and sends nothing back", async () => {
+		const fx = fixture();
+		technical(fx);
+		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("generator", "Implemented the cache with lru-cache; tests pass.", 2)], { labelBy: { "needs-human": "human" } }); });
+		const loop = startLoop(fx);
+		await waitFor(fx, "h1 listed as waiting on you", () => loop.out.includes("h1  Issue h1"));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
+		expect(h1.labels).toEqual(["needs-human"]);
+		expect(h1.comments.map((x) => x.author)).toEqual(["generator"]);
+		expect(fx.count("kata.log", /^(--as \S+ )?(comment|label) h1/)).toBe(0);
+		expect(loop.out).not.toContain("question sent back to the agent");
+	}, 60_000);
+
+	test("an agent's technical needs-human question goes back to the agent with roundhouse's comment", async () => {
+		const fx = fixture();
+		technical(fx);
+		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("evaluator", "a review note", 2), c("generator", "Should the cache use lru-cache or a Map?", 3)], { labelBy: { "needs-human": "generator" } }); });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the question sent back", () => loop.out.includes("question sent back to the agent"));
+		expect(loop.out).toMatch(/h1 {2}.*question sent back to the agent/);
+		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
+		expect(h1.labels).not.toContain("needs-human");
+		expect(h1.comments.at(-1)).toMatchObject({ author: "roundhouse", body: expect.stringContaining("Decide it, say what you decided and why, and carry on.") });
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
 
 	test("a reply to an issue the running loop stopped at the no-progress limit is posted as yours, and the loop launches it again", async () => {
 		const fx = fixture({ limits: { noProgress: 1 } });
@@ -1231,6 +1321,39 @@ describe("limits", () => {
 		expect(fx.count("tern.log", /^tern run /)).toBe(1);
 	}, 60_000);
 
+	test("needs-human taken off with kata label rm, not roundhouse reply, relaunches the issue in a running loop", async () => {
+		const fx = fixture({ limits: { noProgress: 1 } });
+		writeFileSync(fx.f("exit-g1"), "0");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		rmSync(fx.f("exit-g1")); // the next session waits for release
+		expect(Bun.spawnSync(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env }).exitCode).toBe(0);
+		process.kill(fx.loopPid(), "SIGUSR2"); // stands in for the 60 s tick, which would find it the same way
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern run /) === 2, 15_000);
+		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
+		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8"))).toMatchObject({ noProgress: {}, escalated: {} });
+		fx.release();
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("needs-human taken off with kata label rm while no loop runs: the next loop launches the issue", async () => {
+		const fx = fixture({ limits: { noProgress: 1 } });
+		writeFileSync(fx.f("exit-g1"), "0");
+		let loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		rmSync(fx.f("exit-g1"));
+		expect(Bun.spawnSync(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env }).exitCode).toBe(0);
+		loop = startLoop(fx);
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern run /) === 2, 15_000);
+		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
+		fx.release();
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("limits.infra 1: one crashed session drains the loop and notifies", async () => {
 		const fx = fixture({ limits: { infra: 1 } });
 		writeFileSync(fx.f("exit-g1"), "7");
@@ -1340,7 +1463,7 @@ describe("dry run", () => {
 		const dir = join(fx.repo, ".git/roundhouse");
 		mkdirSync(join(dir, "runs"), { recursive: true });
 		writeFileSync(join(dir, "runs/x.json"), JSON.stringify({ runId: "x", id: "o1", role: "generator", state: "running" }));
-		writeFileSync(join(dir, "counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator n1": 3 }, rounds: {}, counted: [] }));
+		writeFileSync(join(dir, "counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator n1": 3 }, rounds: {}, counted: [], escalated: {} }));
 		const before = stateOf(fx);
 
 		let r = await dryRun(fx, ["--slots", "3"]);
@@ -1367,7 +1490,7 @@ describe("dry run", () => {
 		let r = await dryRun(fx, ["--slots", "2", "--json"]);
 		expect(r).toMatchObject({ code: 0, err: "" });
 		expect(JSON.parse(r.out)).toEqual({
-			slots: 2, inUse: [], main: { broken: null },
+			slots: 2, inUse: [], main: { broken: null }, paused: false,
 			launch: [{ role: "generator", id: "g1", title: "Issue g1" }, { role: "evaluator", id: "r1", title: "Issue r1" }],
 			skipped: [{ id: "g2", title: "Issue g2", why: "no free slot (2 slots, 0 in use)" }, { id: "h1", title: "Issue h1", why: "needs-human: waiting on you" }],
 			notChecked: "whether a generator would wait for a running one (clash detection needs the judge model)",
@@ -1380,4 +1503,118 @@ describe("dry run", () => {
 		expect(r.code).toBe(1);
 		expect(JSON.parse(r.out).error).toBeTruthy();
 	}, 60_000);
+
+	test("a reply made while no loop runs counts as cleared, in memory only", async () => {
+		const fx = fixture({ limits: { noProgress: 1 } });
+		writeFileSync(fx.f("exit-g1"), "0");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const reply = fx.spawn(["reply", "g1", "-m", "ok"]);
+		expect(await within(reply.p.exited, 15_000, "reply")).toBe(0);
+		const dir = join(fx.repo, ".git/roundhouse"), before = stateOf(fx);
+		expect(before.map(([f]) => f)).toContain("replied/g1");
+		expect(JSON.parse(readFileSync(join(dir, "counters.json"), "utf8")).noProgress).toEqual({ "generator g1": 1 });
+		const r = await dryRun(fx, ["--json"]);
+		expect(r).toMatchObject({ code: 0, err: "" });
+		expect(JSON.parse(r.out).launch).toEqual([{ role: "generator", id: "g1", title: expect.any(String) }]);
+		expect(stateOf(fx)).toEqual(before); // replied/g1 and counters.json byte for byte
+	}, 60_000);
+
+	test("a running loop that --pause paused launches nothing, and says so; after --resume the issue is listed", async () => {
+		const fx = fixture();
+		const loop = startLoop(fx, ["--slots", "1"]); // g1 fills its one slot, so the resumed loop doesn't take g2 itself
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const ctl = async (arg) => { const c = fx.spawn([arg]); expect(await within(c.p.exited, 15_000, arg)).toBe(0); };
+		await ctl("--pause");
+		await until(fx, "paused", (s) => s.paused);
+		setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 1 }); });
+		let r = await dryRun(fx, ["--slots", "2", "--json"]);
+		let out = JSON.parse(r.out);
+		expect(out).toMatchObject({ paused: true, launch: [], inUse: [{ role: "generator", id: "g1" }] });
+		expect(out.skipped).toContainEqual({ id: "g2", title: "Issue g2", why: "the running loop is paused (roundhouse --resume resumes it)" });
+		r = await dryRun(fx, ["--slots", "2"]);
+		expect(r.out).toContain("The running loop is paused (roundhouse --resume resumes it): it launches nothing.\nWould launch nothing.\n");
+
+		await ctl("--resume");
+		await until(fx, "resumed", (s) => s.paused === false);
+		out = JSON.parse((await dryRun(fx, ["--slots", "2", "--json"])).out);
+		expect(out).toMatchObject({ paused: false, launch: [{ role: "generator", id: "g2", title: "Issue g2" }] });
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+});
+
+// ── a tab Tern relaunched without the loop's command (as after a restart): no status file ever comes ──
+describe("a relaunched tab", () => {
+	const kata = (fx, ...args) => { const r = Bun.spawnSync(["kata", ...args], { cwd: fx.repo, env: fx.env }); if (r.exitCode) throw new Error(`kata ${args}: ${r.stderr}`); };
+	const handoff = (fx) => kata(fx, "meta", "set", "g1", "work.handoff", JSON.stringify({ commit: "a".repeat(40), acceptance: [], evidence: ["bun test"], blocker: null }));
+	const relaunch = (fx) => writeFileSync(fx.f("relaunched-101"), "/sessions/g1.jsonl");
+
+	test("is blocked with recovery steps, frees its slot, and is finalized once its agent hands off", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("vanish-g1"), ""); // the typed command line is gone: its status is never written
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		relaunch(fx);
+		await waitFor(fx, "the run to be blocked", () => loop.out.includes("g1 (generator) is blocked"));
+		expect(loop.out).toContain("Tern relaunched its tab 101 without the loop's command (it runs omp --restore /sessions/g1.jsonl)");
+
+		const s = await until(fx, "the blocked run on the board", (s) => s.idle?.slots === 1);
+		expect(s.active).toEqual([]);
+		expect(s.pending).toMatchObject([{ id: "g1", state: "blocked", reason: expect.stringContaining("relaunched its tab 101 without the loop's command") }]);
+		expect(s.pending[0].clear.join("\n")).toContain("Let the agent in tab 101 finish: once it records work.handoff on g1, the loop finalizes this run");
+		expect(s.pending[0].clear.join("\n")).toContain("quit the agent and close tab 101");
+		const text = fx.spawn(["status"]);
+		await text.p.exited; await text.pumped;
+		expect(text.out).toContain("blocked  generator g1");
+		expect(text.out).toContain("Let the agent in tab 101 finish");
+		expect(fx.issue()).toMatchObject({ owner: "generator" });
+
+		kata(fx, "label", "add", "g1", "needs-human"); // so the freed issue isn't launched again
+		handoff(fx);
+		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0, notes: expect.arrayContaining([expect.stringContaining("finalized from the handoff its agent recorded")]) }]);
+		expect(fx.records()).toEqual([]);
+		expect(existsSync(fx.f("closed-101"))).toBe(true);
+		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-human"] });
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a restarted loop that adopts it blocks it, keeps watching, and finalizes it when its tab closes", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("vanish-g1"), "");
+		const first = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const stop = fx.spawn(["--stop", "--now"]);
+		expect(await within(stop.p.exited, 15_000, "--stop --now")).toBe(0);
+		expect(await exited(fx, first, "the first loop to detach", 10_000)).toBe(0);
+		// a record from a loop that didn't note its tab's shell: a block that runs omp itself is the relaunch
+		const [name] = fx.records();
+		const rec = readRecord(fx, name);
+		expect(rec.shell).toBeTruthy();
+		delete rec.shell;
+		writeFileSync(join(runsDir(fx), name), JSON.stringify(rec));
+		relaunch(fx);
+
+		let next = startLoop(fx);
+		await waitFor(fx, "the next loop to block the adopted run", () => next.out.includes("picked up from the last run") && next.out.includes("g1 (generator) is blocked"));
+		// blocked survives another restart, and is still watched
+		next.stop();
+		expect(await exited(fx, next, "the loop to drain")).toBe(1);
+		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "blocked", relaunched: { runs: "omp --restore /sessions/g1.jsonl" } }]);
+		next = startLoop(fx);
+		await waitFor(fx, "the third loop to start", () => next.out.includes("loop "));
+		kata(fx, "label", "add", "g1", "needs-human");
+		writeFileSync(fx.f("closed-101"), ""); // the human quit the agent and closed the tab
+		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
+		expect(fx.records()).toEqual([]);
+		expect(fx.issue()).toMatchObject({ owner: null });
+		next.stop();
+		expect(await exited(fx, next, "the loop to exit")).toBe(0);
+	}, 90_000);
 });

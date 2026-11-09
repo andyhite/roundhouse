@@ -94,6 +94,11 @@ export function readFeed(file, n = 20) {
 // How to clear a blocked run (file: its record), in order, as plain lines: the loop writes them to its feed,
 // status --json gives them as `clear` and the block shows them. Nothing is released or deleted for the human.
 export function clearSteps(rec, file) {
+	// Tern relaunched its tab (the loop's relaunchEnded): the run still ends by itself, so the steps only end the agent.
+	if (rec.relaunched) return [`Tern relaunched tab ${rec.tab} without the loop's command (it runs ${rec.relaunched.runs}), as it does when it restores a session after a restart, so the loop gets no exit status from it. Nothing is released or deleted for you, and you never write ${rec.statusFile} yourself. To clear it, either:`,
+		`1) Let the agent in tab ${rec.tab} finish: once it records work.handoff on ${rec.id}, the loop finalizes this run within a minute and releases the claim.`,
+		`2) Or, if it won't finish, quit the agent and close tab ${rec.tab}: the loop finalizes the run as a closed tab and releases the claim; its worktree ${rec.wt} stays for the next session.`,
+		`No loop running? Start one: it picks this run up and does the same.`];
 	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
 	return [`Nothing is released or deleted for you. To clear it, in order: 1) stop the loop now (Stop now in the Roundhouse block, or roundhouse --stop --now).`,
 		`2) Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (ps).`,
@@ -264,11 +269,21 @@ export function makeRecords(dir) {
 // ── counters ────────────────────────────────────────────────────────────────────────────────
 // infra: sessions that crashed or whose tab/tern broke (consecutive). rounds: evaluations that sent
 // an issue back to needs-work. noProgress: finished sessions that left HEAD, acceptance and labels as they were.
+// escalated: issues the loop gave needs-human for reaching a limit. Such an issue back in kata ready lost the label
+// to someone (roundhouse reply, the kata board, kata label rm): that is the answer, so its counters clear.
 export function makeCounters(file, limits = LIMITS) {
 	const s = readJson(file, null) ?? {}; // only a missing file starts empty; corrupt JSON throws
 	s.infra ??= 0; s.noProgress ??= {}; s.rounds ??= {}; s.counted ??= [];
+	// A file from before escalated was kept: every issue at a limit was escalated or about to be, so it counts as
+	// escalated. At worst one never escalated gets one session past its limit, instead of bouncing an answered one.
+	if (!s.escalated) {
+		s.escalated = {};
+		for (const [k, n] of Object.entries(s.noProgress)) if (n >= limits.noProgress) s.escalated[k.slice(k.indexOf(" ") + 1)] = true;
+		for (const [id, n] of Object.entries(s.rounds)) if (n >= limits.rounds) s.escalated[id] = true;
+	}
 	const save = () => atomicWrite(file, JSON.stringify(s));
 	const dropKeys = (id) => { for (const k of Object.keys(s.noProgress)) if (k.endsWith(` ${id}`)) delete s.noProgress[k]; };
+	const forget = (id) => { dropKeys(id); delete s.rounds[id]; delete s.escalated[id]; };
 	// Each run changes the counters once: its id goes into the same write as its effect.
 	const once = (runId, fn) => {
 		if (runId) { if (s.counted.includes(runId)) return; s.counted = [...s.counted.slice(-199), runId]; }
@@ -288,7 +303,10 @@ export function makeCounters(file, limits = LIMITS) {
 				if (role === "evaluator") { if (sentBack) s.rounds[id] = (s.rounds[id] ?? 0) + 1; else delete s.rounds[id]; }
 			});
 		},
-		clearIssue(id) { dropKeys(id); delete s.rounds[id]; save(); },
+		// forget: the clear in memory only (roundhouse --dry-run shows a pending reply without writing).
+		forget,
+		clearIssue(id) { forget(id); save(); },
+		escalated(id) { s.escalated[id] = true; save(); },
 		// Why this role shouldn't start on this issue, or null.
 		blockedReason(role, id) {
 			const n = s.noProgress[`${role} ${id}`] ?? 0;
@@ -311,10 +329,14 @@ export function requestClear(dir, id) {
 	mkdirSync(join(dir, "replied"), { recursive: true });
 	writeFileSync(join(dir, "replied", encodeURIComponent(id)), "");
 }
-export function applyClears(dir, counters) {
+// The ids roundhouse reply asked to clear that no loop has applied yet.
+export function pendingClears(dir) {
 	let names;
 	try { names = readdirSync(join(dir, "replied")); } catch (e) { if (e.code === "ENOENT") return []; throw e; }
-	const ids = names.filter((n) => !n.startsWith(".")).map(decodeURIComponent);
+	return names.filter((n) => !n.startsWith(".")).map(decodeURIComponent);
+}
+export function applyClears(dir, counters) {
+	const ids = pendingClears(dir);
 	for (const id of ids) {
 		counters.clearIssue(id);
 		rmSync(join(dir, "replied", encodeURIComponent(id)), { force: true });
@@ -853,6 +875,7 @@ export function skipReason(issue, c) {
 	if (c.gate?.only && c.gate.only !== id) return `main fails the check: only its repair issue ${c.gate.only} is admitted`;
 	const why = c.limit(has("needs-review") ? "evaluator" : "generator", id);
 	if (why) return why;
+	if (c.paused) return "the running loop is paused (roundhouse --resume resumes it)";
 	return `no free slot (${c.slots} slot${c.slots === 1 ? "" : "s"}, ${c.inUse} in use)`;
 }
 

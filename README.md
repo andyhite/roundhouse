@@ -54,8 +54,9 @@ flowchart LR
 - **Sessions.** Every session runs `/roundhouse-next <role> <issue>` in omp, in its own worktree, in a tab of the project's Tern session. Without arguments, `/roundhouse-next` claims the next issue itself, so you can also run one session by hand.
 - **Publishing.** The evaluator publishes with `roundhouse merge`. It runs the check committed on `main` against exactly the verified commit, refuses if `main` moved during the check, and then fast-forwards. Your own checkout's branch is never switched.
 - **Main's check.** When `main` fails its check, the loop files a repair issue and holds other work until `main` passes again. If the repair issue is closed while `main` hasn't moved, the loop reruns the check there: a pass releases the queue, a failure reopens the issue.
-- **needs-human.** An issue gets `needs-human` when it stops making progress, is sent back too many times, goes over budget, or asks a question only you can answer. It leaves the queue until you reply.
+- **needs-human.** An issue gets `needs-human` when it stops making progress, is sent back too many times, goes over budget, or asks a question only you can answer. It leaves the queue until you reply, or take `needs-human` off any other way (the kata board, `kata label rm`): either one starts its retry counts again. A `needs-human` you add yourself (by hand or the board's lane) is a hold: the judge never sends it back to an agent.
 - **Approvals and stuck sessions.** The loop raises an alert when a session wants approval or looks stuck.
+- **Relaunched tabs.** When Tern relaunches a session's tab without the loop's command (as it restores agents after a restart), no exit status comes from it. The loop finalizes the run once the agent has recorded `work.handoff`; until then the run is blocked, freeing its slot, and is finalized by itself once the handoff appears or you quit the agent and close the tab.
 - **Updates.** When the plugin's code changes, for example after `tern plugin install --force`, the running loop waits for in-flight work to settle and restarts itself onto the new code. Running sessions keep running.
 
 ## The block
@@ -100,7 +101,7 @@ Every key except `check` is optional. The loop reads this file when it starts, s
 |---|---|---|
 | `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. The loop always uses the version committed on the `main` commit being checked, never your working copy. |
 | `worktrees` | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
-| `shared` | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. A missing path is left for whoever creates it; until then its links dangle. |
+| `shared` | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. A missing path is left for whoever creates it; until then its links dangle. The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link. |
 | `caches` | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders. |
 | `busy` | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
 | `lock` | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
@@ -132,8 +133,8 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse waiting` | JSON list of the issues waiting on you, each with its latest question. |
 | `roundhouse reply <id> [-m <text>]` | Reply to a `needs-human` issue (reads stdin without `-m`) and put it back in the queue. |
 | `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
-| `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. |
-| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now, and why each other open issue is skipped. Changes nothing. |
+| `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. Either one stops a main check in progress. |
+| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now, and why each other open issue is skipped. Counts pending replies as cleared and a paused running loop as launching nothing. Changes nothing. |
 | `roundhouse init [--check <cmd>] [--project <name>] [--worktrees <path>]` | Set up the current repo (what the block's Set up runs). |
 | `roundhouse run --session <name> [--slots N] [--model …]` | Run a loop headless, for CI or another supervisor. Sessions open in Tern session `<name>`; events go to `.git/roundhouse/feed.jsonl`. |
 | `roundhouse next [--claim]` | The role and issue the next session would take, optionally claiming it. |

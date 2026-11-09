@@ -36,7 +36,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realp
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearLines, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearLines, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, parseHandoff, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, toolHash, usage, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -232,7 +232,9 @@ async function admit() { // every fill, counted until its claim is launched or r
 // Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
 // worktree. They, the kata extension link and a worktrees folder inside the repo stay out of git
 // status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
-// its link dangles until then and is relinked on each launch (init creates the .evidence folder).
+// its link dangles until then and is relinked on each launch. The one exception is .evidence, the
+// folder the session prompt writes to: it's created in the main checkout when missing, because a
+// worktree can't create a folder through a dangling link (mkdir -p fails on it).
 const glob = (p) => /[*?[]/.test(p);
 const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
 {
@@ -270,11 +272,14 @@ async function seedCaches(wt) {
 async function worktree(id) {
 	const wt = join(wtDir, id);
 	if (!existsSync(wt)) {
-		await must(["git", "worktree", "add", "--detach", wt, "main"]);
+		// -f: a folder deleted while still registered makes a plain add refuse ("missing but already
+		// registered"). It overrides only that for this path; --detach means no branch is in use anywhere.
+		await must(["git", "worktree", "add", "-f", "--detach", wt, "main"]);
 		await seedCaches(wt);
 	}
 	for (const path of shared) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
 		const link = join(wt, path);
+		if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
 		if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
 	}
 	const ext = join(wt, KATA_EXT); // a project's own tracked copy wins
@@ -334,7 +339,7 @@ async function mainCheckDrift(sha) {
 // then detached at sha. Ignored build caches stay. Anything that isn't that worktree is left alone.
 async function refreshMainCheck(sha) {
 	if (!existsSync(mainCheck)) {
-		await must(["git", "worktree", "add", "--detach", mainCheck, sha]);
+		await must(["git", "worktree", "add", "-f", "--detach", mainCheck, sha]); // -f: see worktree()
 		await seedCaches(mainCheck);
 	} else {
 		const git = (...a) => must(["git", ...a], { cwd: mainCheck });
@@ -410,14 +415,22 @@ async function openTab(cwd) {
 async function windows() {
 	try { return JSON.parse(await must(["tern", "inspect", "--json"])).clients.filter((c) => c.kind === "window").length; } catch { return null; }
 }
+// The tab's block as tern inspect lists it, undefined once it's gone; throws when tern couldn't say.
+async function tabBlock(tab) {
+	const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
+	return sessions.flatMap((s) => s.tabs.flatMap((t) => t.blocks)).find((b) => String(b.id) === tab);
+}
 // true / false, or null when tern couldn't say: that never means the tab is gone.
 async function tabAlive(tab) {
-	try {
-		const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
-		const block = sessions.flatMap((s) => s.tabs.flatMap((t) => t.blocks)).find((b) => String(b.id) === tab);
-		return Boolean(block && block.exited == null);
-	} catch { return null; }
+	try { const block = await tabBlock(tab); return Boolean(block && block.exited == null); } catch { return null; }
 }
+// What a block runs. The loop's tab is a shell it types into, and stays one while the agent runs inside it.
+const shellOf = (b) => JSON.stringify([b.program ?? null, b.args ?? [], b.command ?? null]);
+const runsIn = (b) => b.command ?? [b.program, ...(b.args ?? [])].filter(Boolean).join(" ");
+// Tern relaunched the tab without the loop's command, as it restores an agent after a restart
+// (`omp --restore <session>`): no status file will ever come from it. A record from before the loop
+// noted its shell counts a block that runs omp itself.
+const relaunchedTab = (rec, b) => rec.shell ? shellOf(b) !== rec.shell : /(^|\/)omp$/.test(b.program ?? "") || /^\S*omp\b/.test(b.command ?? "");
 // This session's blocks, as tern inspect lists them.
 async function sessionBlocks() {
 	const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
@@ -429,17 +442,41 @@ async function closeTab(tab, id) {
 	if (r.code) alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
 }
 const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim(); return /^-?\d+$/.test(t) ? Number(t) : null; } catch { return null; } };
-// The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came.
+// The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came;
+// 0 once a relaunched tab's agent recorded its handoff (relaunchEnded).
 async function exitCode(rec) {
 	for (let i = 1; ; i++) {
 		await Bun.sleep(ms(2000));
 		const code = readStatus(rec.statusFile);
 		if (code !== null) return code;
-		if (i % 15 === 0 && (await tabAlive(rec.tab)) === false) {
+		if (i % 15) continue;
+		let b;
+		try { b = await tabBlock(rec.tab); } catch { continue; }
+		if (!b || b.exited != null) {
 			await Bun.sleep(ms(2000));
 			return readStatus(rec.statusFile) ?? -1;
 		}
+		if (rec.relaunched || relaunchedTab(rec, b)) {
+			try { if (await relaunchEnded(rec, b)) return 0; } catch (e) { say(red(`${clock()}  ${rec.id}: reading its relaunched tab's handoff: ${e.message}`)); }
+		}
 	}
+}
+// A relaunched tab ends the run when its agent records a new work.handoff (finalized once the same one
+// held for a whole check, so the agent's last writes land) or when the tab closes (exitCode). Until then
+// the run is blocked: it holds no slot, and these checks go on, in a restarted loop too.
+async function relaunchEnded(rec, b) {
+	const raw = (await showIssue(rec.id)).issue.metadata?.["work.handoff"] ?? null;
+	const handoff = parseHandoff(raw) && JSON.stringify(raw) !== JSON.stringify(rec.pre?.meta?.handoff ?? null) ? JSON.stringify(raw) : null;
+	const seen = rec.relaunched?.handoff;
+	if (!rec.relaunched) say(yellow(`${clock()}  ${rec.id}: Tern relaunched its tab ${rec.tab} without the loop's command (it runs ${runsIn(b)})`));
+	rec.relaunched = { runs: runsIn(b), handoff };
+	records.save(rec);
+	if (handoff && handoff === seen) {
+		rec.notes.push(`its tab was relaunched without the loop's command (${rec.relaunched.runs}): finalized from the handoff its agent recorded`);
+		return true;
+	}
+	if (!handoff && rec.state !== "blocked") block(rec, `Tern relaunched its tab ${rec.tab} without the loop's command (it runs ${rec.relaunched.runs}), so no exit status will come from it`);
+	return false;
 }
 // Keeps observing until the exit is recorded: a failed save or tern hiccup schedules another look, never a silent stop.
 function watchExit(rec) {
@@ -582,6 +619,8 @@ async function launch(rec) {
 		records.save(rec);
 		await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
 		await must(["tern", "rename", rec.tab, `${rec.title} · ${role}`]);
+		const shell = await tabBlock(rec.tab).catch(() => null); // unknown: relaunchedTab's fallback decides
+		if (shell) rec.shell = shellOf(shell);
 	} catch (e) {
 		if (before && (await windows()) === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
 		infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
@@ -729,7 +768,13 @@ async function allowed(role, id) {
 	applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
 	const why = counters.blockedReason(role, id);
 	if (!why) return true;
+	if (counters.state.escalated[id]) { // needs-human came off some other way (the kata board, kata label rm): that's the answer
+		counters.clearIssue(id);
+		say(`${clock()}  ${blue("↩")} ${bold(id)}  ${dim("needs-human was taken off: its retry counters start again")}`);
+		return true;
+	}
 	await escalate(id, `roundhouse: ${why}. Read their comments, then reply.`);
+	counters.escalated(id);
 	say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 	return false;
 }
@@ -782,7 +827,8 @@ async function checkWaiting() {
 }
 
 // A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model
-// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question.
+// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question. Only an
+// agent's needs-human is judged, on that agent's own comment: one you added (to park an issue, say) is your hold.
 const humanKinds = {
 	product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
 	money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
@@ -792,9 +838,11 @@ const humanKinds = {
 };
 async function triage(issue) {
 	if ((issue.labels ?? []).includes("spike")) return false;
-	const { comments } = await showIssue(issue.short_id);
+	const { comments, labels } = await showIssue(issue.short_id);
+	const by = labels.find((l) => l.label === "needs-human")?.author;
+	if (!by || by === human || by === "roundhouse") return false;
 	const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
-	const question = since.at(-1);
+	const question = since.findLast((c) => c.author === by);
 	if (!question || since.some((c) => c.author === "roundhouse")) return false;
 	const questions = { technical: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?", ...humanKinds };
 	const a = await judge({ "question from a coding agent": question.body.slice(-8000) }, questions);
@@ -937,6 +985,7 @@ function interrupt() {
 	drain("");
 }
 function detach() {
+	stopCheck?.abort(); // the check runs in its own process group and would outlive this exit, building in .main-check unowned
 	say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
 	stopped("detached");
 	process.exit(0);
@@ -988,7 +1037,11 @@ say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · t
 	const { records: saved, unreadable } = records.load();
 	if (unreadable.length) fail(`Refusing to start: unreadable run record${unreadable.length === 1 ? "" : "s"} (can't tell which issue or process is live):\n  ${unreadable.join("\n  ")}\nLeft untouched. Check them, then fix or delete them and start again.`);
 	for (const rec of saved) {
-		if (rec.state === "blocked" || rec.state === "recovery") { pending.set(rec.runId, rec); continue; }
+		if (rec.state === "blocked" || rec.state === "recovery") {
+			pending.set(rec.runId, rec);
+			if (rec.relaunched) watchExit(rec); // it still ends when its agent hands off or its tab closes
+			continue;
+		}
 		// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.
 		if (rec.state === "claiming") { block(rec, `the loop stopped while next-issue was claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
 		if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.typing)) { // never reached the shell: nothing ran

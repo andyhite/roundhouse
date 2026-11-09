@@ -3,5 +3,5 @@
 	"shared": [
 		".evidence"
 	],
-	"push": false
+	"push": true
 }
