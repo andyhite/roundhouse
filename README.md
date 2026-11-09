@@ -1,117 +1,166 @@
-# roundhouse
+# Roundhouse
 
-Works through a project's kata issues unattended. Each issue gets a generator session that builds it and then an evaluator session that checks it, each in its own git worktree and Tern tab, running omp's `/roundhouse-next`. Only verified commits reach `main`, by fast-forward. Extracted from Acme's `scripts/build-loop`.
+A Tern plugin that works through a project's kata issues unattended. An omp generator session builds each issue, then an omp evaluator session checks it. Each session gets its own git worktree and Tern tab. Only commits that pass verification reach `main`, and only by fast-forward.
 
-Needs macOS, [bun](https://bun.sh), git, jq, kata, tern and omp. The loop asks a small judge model (omp's `pi/smol` unless you pick another, one `omp -p` call per question) to send technical questions back to the agent, flag parallel work that would collide, and spot stuck sessions; terminal screens and agent questions go to that model's provider. When a call fails, plain rules decide.
+The **Roundhouse** block is the control tower for every loop on this Mac. From it you add projects, start, pause and stop loops, watch sessions, answer agents that are waiting on you, and reply to issues that need a human.
+
+## Requirements
+
+- macOS
+- Tern
+- [bun](https://bun.sh)
+- git and jq
+- kata
+- omp
+
+The loop also uses a small judge model, omp's `pi/smol` by default, with one `omp -p` call per question. The judge sends technical questions back to the agent, flags parallel work that would collide, and spots stuck sessions. Terminal screens and agent questions go to that model's provider. When a judge call fails, fixed rules decide instead.
 
 ## Install
 
 ```sh
-tern plugin install github.com/andyhite/roundhouse   # the whole tool: the Roundhouse block, which adds, starts and runs projects' loops, a status-line segment and a toast when a session needs you
+tern plugin install github.com/andyhite/roundhouse
 ```
 
-The plugin package is the whole repo, so that one command is the install. Sessions the loop starts get its `bin/` first on PATH. To work on roundhouse itself, `tern plugin link ~/Code/roundhouse` instead, and for `roundhouse` in your own shells (`status`, a manual `/roundhouse-next`), `ln -s <plugin dir>/roundhouse/bin/roundhouse ~/.local/bin/roundhouse` (`tern plugin dir` prints it).
+Sessions the loop starts get the plugin's `bin/` first on PATH. To use `roundhouse` in your own shells, for `status`, `reply` or a manual `/roundhouse-next`, symlink it. `tern plugin dir` prints the plugin directory:
+
+```sh
+ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
+```
 
 ## Set up a project
 
-Loops run under the Tern plugin: open the Roundhouse block from Tern's palette (Roundhouse).
+Open **Roundhouse** from Tern's command palette.
 
-1. Add project lists the project (a kata project's checkout, or a folder you type). Set up asks for the check and runs `roundhouse init --check '<command>'` in its checkout; the command passes (exit 0) when the project builds and its tests pass, and `scripts/check` is suggested when it exists. From a terminal, run that `init` on a branch yourself.
-2. Commit what init wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) on a branch and merge it to `main`. The block lists the files and commits nothing.
-3. File the work as kata issues. Children labelled `acceptance` are what the evaluator checks; `priority` orders the queue.
-4. Start, on the project's section, picks the slot count and shows what the loop would launch with it; Start loop runs the loop, with no terminal pane, and the plugin keeps it running until you Stop it.
+1. **Add project.** Pick one of your kata projects' checkouts, or type a folder.
+2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's suggested. This runs `roundhouse init`, which writes `.kata.toml`, `.gitignore` and `.roundhouse.json`. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
+3. **File the work** as kata issues:
+   - Children labelled `acceptance` are what the evaluator checks.
+   - `priority` orders the queue.
+   - Put project specifics, such as how to build, test and verify, in the project's `AGENTS.md`.
+4. **Start.** Choose how many sessions run at once (8 by default). The panel previews what would launch and why every other open issue is skipped. **Start loop** runs the loop in the background, with no pane of its own. The plugin restarts it if it crashes and keeps it running until you stop it.
 
-Bare `roundhouse` starts nothing: it says loops are started from the Roundhouse block and exits 2. With no block (CI, another supervisor), `roundhouse run --session <name>` runs the same loop headless.
+## How a loop works
 
-Every session starts with `/roundhouse-next <role> <issue>`: the prompt in `prompts/roundhouse-next.md`, an omp Handlebars template that gives a fresh agent only its role's instructions, the rules, and the handoff the loop reads when the session ends. Run by hand with no arguments, it claims the next issue itself (`roundhouse next --claim`), shows both roles' instructions, and has the agent release the claim when it finishes. `init` links it once as a user-level omp prompt (`~/.omp/agent/prompts/roundhouse-next.md`), so it also works by hand in any repo. A project that needs different roles keeps its own `.omp/commands/roundhouse-next.md`, which omp expands first. kata's contract reaches omp sessions only in roundhouse projects: `init` links `omp/kata.js` as the project's `.omp/extensions/kata.js`, and the loop links it into every worktree; both links are kept out of git via `.git/info/exclude`. Don't install it user-level (`~/.omp/agent/extensions/kata.js`): with both, the contract is added twice. A project that tracks its own copy keeps it; `init` asks you to `git rm` it and rerun. Project specifics (how to build, test and verify) belong in `AGENTS.md`.
+```mermaid
+flowchart LR
+  Q[kata queue] --> G[generator session]
+  G --> E[evaluator session]
+  E -->|verified| M[merge: check on main, fast-forward]
+  E -->|sent back| G
+  G & E -->|stuck, over limit, question| H[needs-human]
+  H -->|your reply| Q
+```
 
-`init` also seeds tern-kata's board lanes on this Mac: `needs-human`, `generating`, `evaluating`, `needs-review`, `needs-work`, in that order. They live in `~/Library/Application Support/tern-kata/lanes.toml`, under the Kata project's UID. Existing local mappings and shared project lanes are left unchanged. The board uses the first matching label, so active evaluation appears before queued review. Reopen the Board page (`b` away and back) to reload a changed mapping; agents do not need restarting.
+- **Sessions.** Every session runs `/roundhouse-next <role> <issue>` in omp, in its own worktree, in a tab of the project's Tern session. Without arguments, `/roundhouse-next` claims the next issue itself, so you can also run one session by hand.
+- **Publishing.** The evaluator publishes with `roundhouse merge`. It runs the check committed on `main` against exactly the verified commit, refuses if `main` moved during the check, and then fast-forwards. Your own checkout's branch is never switched.
+- **Main's check.** When `main` fails its check, the loop files a repair issue and holds other work until `main` passes again.
+- **needs-human.** An issue gets `needs-human` when it stops making progress, is sent back too many times, goes over budget, or asks a question only you can answer. It leaves the queue until you reply.
+- **Approvals and stuck sessions.** The loop raises an alert when a session wants approval or looks stuck.
+- **Updates.** When the plugin's code changes, for example after `tern plugin install --force`, the running loop waits for in-flight work to settle and restarts itself onto the new code. Running sessions keep running.
 
-## Commands
+## The block
 
-| Command | What it does |
+Each listed project has its own section. The heading shows how many slots are busy, main's check, the project lock (if any), and anyone waiting on you. Under it are rows for the following:
+
+- running sessions: role, issue, state, elapsed time and cost
+- idle slots, with the reason they're idle
+- sessions held back so they don't collide with work in flight
+- blocked runs; select one to see the steps to clear it
+- issues waiting on you, with their question
+
+A dock at the bottom lists the latest finished sessions: outcome, acceptance criteria met, the commit that reached `main`, and cost.
+
+| Key or button | Does |
 |---|---|
-| `roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]` | Runs the loop (default 8 sessions at once) in the main checkout, as the Roundhouse block's Start does; it needs no TTY, stdin or pane. Sessions' tabs open in the Tern session `<name>`, which the first launch creates when it's missing (other sessions get no tab). The model flags pick omp models (see [Models](#models)): `--model` for newly launched generator and evaluator sessions, e.g. `--model openai-codex/gpt-6-astra`; the role flags for one role each; `--judge-model` for the small judge calls. Restart the loop to change them; running sessions keep theirs. What it reports (launches, outcomes, waits, alerts, errors, the steps to clear a blocked run) is appended to `.git/roundhouse/feed.jsonl`, one JSON object per line: `time` (ISO), `level` (`info`, `warn`, `error`, `alert`), `issue` (the issue it's about, or `null`) and `text`; stdout stays empty and stderr only says why it couldn't start. The block shows the feed, and what the loop shows now (`status --json`). Notifications and the `notify` hook fire as they happen. Control it from the block, or with `--stop [--now]`, `--pause`, `--resume`, `roundhouse waiting` and `roundhouse reply`; Ctrl-C drains it and a second Ctrl-C detaches. If Tern can't open a tab while no Tern window is open, it launches nothing, releases that claim, counts no infrastructure failure, says so in the feed and `status --json` (`waitingForWindow`), and launches again once a window opens. |
-| `roundhouse [--slots N] [--model <selector>] [...]` | Starts nothing: prints that loops are started from the Roundhouse block in Tern and names `roundhouse run --session <name>`, then exits 2. |
-| `roundhouse --stop` | Asks the running loop to drain from another terminal. |
-| `roundhouse --stop --now` | Makes the running loop exit at once (the block's Stop now): running sessions keep running and the next loop picks them up. If a claim is being recorded (or startup recovery is running), it exits as soon as that is done instead of partway through. Sent as SIGUSR1. |
-| `roundhouse --pause` | Pauses the running loop from another terminal: it starts no new sessions, no hand-offs (the evaluator after a generator) and no repair session; running sessions keep running and are finalized, and main checks go on. The block and `status` say paused. The pause is `.git/roundhouse/paused`, naming the loop's run: it survives a self-restart, and a loop started after the paused one stops starts unpaused (and removes the file). |
-| `roundhouse --resume` | Resumes a paused loop: it admits work again within a second. |
-| `roundhouse --dry-run [--slots N] [--json]` | Read-only preview: runs the loop's admission against kata and the saved state and lists what would launch now with N slots (saved active sessions take theirs), then why each other open issue is skipped: owned, working label, needs-human, acceptance, not ready (blocked by, someday, scheduled), main-check gate, no-progress/round/budget limits, no free slot. Claims nothing, writes nothing to kata or `.git/roundhouse`, works outside Tern and makes no model calls, so clash detection isn't shown. `--json` prints it as one object, `{ slots, inUse: [{ role, id }], main: { broken }, launch: [{ role, id, title }], skipped: [{ id, title, why }], notChecked }`, or `{ error }` with exit 1 (the Roundhouse block's Start preview). |
-| `roundhouse status [--json \| --watch [--interval SECONDS]]` | Reads saved active/pending runs, current main-check state, and the five most recent outcomes, including session IDs, the model each session ran with and available costs. While a loop runs, it also reports what that loop shows now: `--json` adds `slots`, `session`, `draining`, `paused`, `idle`, `waits`, `checking`, `waitingOnYou`, `lock`, `infra`, `done` and each active run's `alert` (see State), all null unless the loop is running. Works outside Tern without starting or changing the loop. `--watch` clears the screen and redraws that report every `--interval` seconds (default 2) until Ctrl-C, still read-only; it refuses `--json` (exit 2): poll `status --json` instead. |
-| `roundhouse history [--limit N] [--json]` | Reads finished sessions, newest first (default 10), with the model each ran with (`omp default` when none was picked). JSON includes the recorded handoffs, evidence and `model`. |
-| `roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...` | Read-only JSON for the Tern plugin, whose host half runs it every 2 s (whether or not its block is open) with the projects its block lists (`--project`, each a main checkout), those it keeps running (`--wanted`: one whose loop isn't up shows `loop starting` and Cancel start instead of Start and its last startup error) and, as `--agents`, each agent's state as Tern lists it (`{ "<pane>": "working" \| "waiting_input" \| "idle" }`; a session's omp, typed into its tab's shell, is listed under that tab's pane) and, as `--asked`, what each agent waiting for input asked (`{ "<pane>": text }`: its last message and the question of an open ask tool). Any other argument exits 2. The project list is what finds loops: each listed project gets a section whether or not its loop runs: `loop stopped` when it isn't running, `not set up` while its checkout has no `.roundhouse.json`, and the error when the folder is no longer a git checkout. The only other sections are each `--keep DIR`'s repo (a loop the block stopped and no longer lists, shown as stopped, offering Add). Sections are by folder name: busy of its slots (or `loop stopped`, with how many sessions run without a loop), draining, paused, sessions needing you, issues waiting on you, main's check (passing, failing with its repair issue, or the SHA being checked), the project lock's holder (`lock <session>` or `lock free`, when `.roundhouse.json` names a lock), infrastructure failures in a row and the sessions this run finished, then rows for its sessions (those needing you first: role, issue, title, elapsed time, cost so far), each idle slot with the loop's reason, sessions waiting on another issue, and blocked or recovery runs (selecting a blocked run shows its reason and the steps to clear it, as `status` prints them), then the repo's `roundhouse waiting` list (issue, title, question, its author and how long ago). A session's state is the loop's alert when it has one (wants approval, looks stuck), else its agent's (`working`, `needs you` while waiting for input, `idle`), else its run state; a session needs you when it has an alert or its agent waits for input. A repo whose `status --json` or `waiting` fails, or that lists unreadable files, shows that error or file in its section. The block's title sums busy and total slots over running loops, the sessions needing you and the issues waiting on you, e.g. `Roundhouse · 2/11 busy · 1 needs you · 2 waiting on you`. Under the sections, a dock lists the latest 8 finished sessions across those repos, newest first: when it ended, project, issue, role, outcome (closed, needs-human, sent back, blocked, to review, failed, tab closed), acceptance criteria closed of total, the commit when it reached main, and cost. In the block, a click or ↑/↓ selects a row; ↵ or a double-click on a running session shows its Tern tab, switching Tern sessions if needed; `e` opens the issue's `.evidence/<id>/` in the repo's main checkout (or says it doesn't exist); `o` copies `omp --resume <session id>`. A running loop's section has Pause (Resume while paused), Stop and Stop now under its heading, running `roundhouse --pause`, `--resume`, `--stop` and `--stop --now` in that repo; `p`, `s` and `S` do the same for the selected row's loop (or the only running one). Stop and Stop now ask first, naming the running sessions and what happens to them (Stop lets them finish, then the loop exits; Stop now exits at once and leaves them running without a loop until a loop is started again); ↵ or the Yes button confirms, Esc or Cancel changes nothing. While a loop drains only Stop now is offered. A failed control shows its error in the section. A loop stopped from the block stays shown as stopped until a loop runs there again. Selecting an issue waiting on you opens a reply field instead: type the reply and Send (or ⌘↵) runs `roundhouse reply` for it, so it's posted as yours and the issue goes back in the queue; a reply that fails shows the error and stays in the field to send again (Esc closes the field). Selecting a session whose agent waits for input shows what it asked above an answer field, typed and sent the same way: Send delivers the answer to the agent (Tern's `cx.agents:ask`, then the agent's open question is interrupted so the answer goes in as its next message), the agent goes back to working and the row stops needing you; when the agent can't take it (it exited, it isn't waiting any more, or it already has a pending prompt) the field says why and keeps the text. Show its tab opens the whole conversation. Each section's Feed button selects that project (one at a time) and shows its loop's latest 20 `feed.jsonl` entries, newest first: how long ago, level (info, warn, error, alert), issue and text. While the block is open, an alert in a loop's feed (a session looks stuck or wants approval, infrastructure failures drained the loop, a run is blocked, main fails the check) raises one error toast naming the project, and it stays in the feed; a session reaching main or an issue getting `needs-human` raises one toast naming the project and issue; reopening the block or later polls don't repeat it. The block keeps its project list in the plugin's `tern.kv`, so it survives Tern restarts: Add project picks one of `roundhouse project candidates` or a typed folder, Add on a loop it doesn't list adds that repo, Set up asks for the check command (suggesting `scripts/check` when it exists), runs `roundhouse init --check` in the checkout, lists the files init wrote and says to commit them on a branch and merge it to `main` (it commits nothing; init's error shows if it fails), and Remove only drops the project from the list: its checkout, kata project and any running loop stay as they are, but the block shows that loop again only once the project is added again. Start, on a listed project that is set up and whose loop is stopped, opens a panel in its section: the slot count (the last one Start used for the project, else 8) with − and +, and what `roundhouse --dry-run --json` says the loop would launch now with it and why the rest is skipped, updated on each change. Start loop marks the project to keep running (`run` in its `tern.kv` entry, with the slots) and the plugin's host half runs its loop with no tab or pane of its own: `bun <this plugin's bin/roundhouse> run --session <S> --slots N` in the main checkout, `S` being the Tern session holding a pane at or under the checkout (such as a running session's tab), else one named after the project (the loop's sessions open there; it's made when missing). The section shows `loop starting` (with Cancel start) until the loop runs. The host half keeps every project marked to run alive, asking `roundhouse supervise` every 2 s: a loop already running (the plugin's, one left running by an earlier load of the plugin or of Tern's daemon, or one started by hand) is adopted, never started twice; a loop that drained or detached (Stop, Stop now, `roundhouse --stop`, a budget or limit) or exited 0 is marked stopped; one that failed at startup is marked stopped with its error shown (`status --json`'s `startError`) and Start offered again; one that crashed or was killed is started again, 1 s later doubling to at most 60 s while it keeps dying, from 1 s again after a minute's run. Stop and Stop now also clear the mark. Its processes get a PATH of bun's homes (`~/.bun/bin`, mise's `installs/bun`), `~/.local/bin` and Tern's omp first, then the daemon's PATH, then `/opt/homebrew/bin` and `/usr/local/bin`, so they run however Tern was started. It also returns `sessions` (pane → project, issue, role, title: the toast Tern shows when a session's agent starts waiting for input) and `status` (per running loop, its repo's and worktrees' folders and the status-line segments a pane at or under them shows: `<name> <busy>/<slots> busy`, main's check, how many sessions need you). |
-| `roundhouse supervise --projects JSON` | JSON for the Tern plugin's host half, which keeps the listed projects marked to run alive: given what it knows of each (`[{ dir, slots, own, exit, since, backoff }]`: its own loop process still runs; how that process ended, `{ status, ms, stderr, timedOut }`; when it last launched one; the last restart's delay), prints `{ now, projects: [{ dir, act, delay?, error?, args? }] }`. `act` is `running` (a loop holds the lock: adopt it), `starting` (its process hasn't taken the lock yet), `stopped` (`.git/roundhouse/stopped.json`, which a loop writes when it drains to the end or detaches, is newer than the launch, or it exited 0), `failed` (`start-error.json` newer than the launch, or a nonzero exit within 10 s that said why on stderr, which it saves as `start-error.json`), or `start` after `delay` ms with `args` for `bin/roundhouse` (`run --session <S> --slots N`). The rule is `supervision()` in `src/core.js`. |
-| `roundhouse project candidates [--listed DIR]... [DIR...] \| resolve <path> \| setup <dir> --check <command>` | JSON for the Roundhouse block's Add project and Set up. `candidates`: `{ items: [{ path, name, group, detail }], error }`, each kata project's checkouts on this machine (the `aliases` of `kata projects show <name> --json` that exist and are a repo's main checkout: no worktrees, missing folders or folders in the system's temp folder), then the DIRs (repos where a loop runs), leaving out `--listed` ones; `error` says why kata's projects couldn't be read. `resolve`: `{ path, name }` of the main checkout of the repo a typed path (`~` expands) sits in, or exit 1 with `{ error }`. `setup`: runs `roundhouse init --check <command>` in the checkout and prints `{ ok, wrote, output, error }`, `wrote` being the files init added or changed there (from `git status`); exit 1 when init fails. Writes nothing itself. |
-| `roundhouse waiting` | Prints, as JSON, the open `needs-human` issues waiting on you, oldest first: `[{ id, title, why, question }]`, `why` being `work.attention_msg` and `question` the newest comment that isn't yours (`{ author, at, body }`, or `null`). "Yours" is `kata whoami` with this terminal's `KATA_AUTHOR`/`KATA_TEAMMATE` ignored. Read-only; works with or without a loop. |
-| `roundhouse reply <id> [-m <text>]` | Replies to an issue waiting on you from any terminal (the block's reply runs it): posts the reply (`-m`, else stdin) as your comment, then removes `needs-human`. When your comment is already the newest (an earlier reply went out but the label stayed) it posts nothing and only removes the label; the output says which happened. The issue goes back in the queue: its retry counters are cleared by the loop (a request in `.git/roundhouse/replied/`, applied before the loop next admits it), and a running loop is woken (SIGUSR2) to launch it now; otherwise the next loop applies it at startup. If removing the label fails it exits 1: run it again. Refuses an issue without `needs-human` (exit 1) and an empty reply (exit 2). |
-| `roundhouse init` | Binds kata, writes `.roundhouse.json`, links the prompt and extension, and seeds missing tern-kata board lanes. Preserves existing files and custom/shared boards; relinks broken links. A rerun with `--check`, `--project` or `--worktrees` that differ from the existing files exits 1 naming them and changes nothing. |
-| `roundhouse next [--claim]` | Prints the role and issue the next session takes; `--claim` claims it. `--role` takes only `generator` or `evaluator` (anything else exits 2). |
-| `roundhouse merge <branch> --verified <sha>` | Pins `main` and runs its committed check (never the branch's) on exactly that candidate. Refuses if `main` changes during verification; otherwise fast-forwards it. Never switches a checkout's branch: if `main` isn't checked out, only the ref moves. |
+| ↑ / ↓, click | Select a row |
+| ↵, double-click | Show a running session's Tern tab |
+| `e` | Open the issue's `.evidence/<id>/` |
+| `o` | Copy `omp --resume <session>` |
+| `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish |
+| `s` / Stop | Drain: running sessions finish, then the loop exits |
+| `S` / Stop now | Exit at once; running sessions keep going and the next loop picks them up |
+| Feed | The loop's latest 20 events |
+| Remove | Drop the project from the block; nothing else changes |
+
+Select an issue waiting on you to open a reply field. Send it with ⌘↵ or the Send button. The reply is posted as your kata comment, `needs-human` is removed, and the issue goes back into the queue. Select a session whose agent is waiting for input to see its question; your answer goes to the agent as its next message.
+
+The plugin also adds the following, which work whether or not the block is open:
+
+- a status-line segment, such as `myapp 3/8 busy`, in panes inside a loop's repo or worktrees
+- a toast when a session's agent starts waiting for input
+- a toast when work reaches `main`, an issue needs you, or the loop raises an alert
 
 ## `.roundhouse.json`
 
+Every key except `check` is optional. The loop reads this file when it starts, so restart the loop to apply changes.
+
 | Key | Default | Meaning |
 |---|---|---|
-| `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. `merge` pins main's committed version before publishing. The loop reads the command from each exact `main` commit it checks, not from the human's working copy. |
-| `worktrees` | `.worktrees` | Where sessions' worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
-| `shared` | `[]` (`init`: `[".evidence"]`) | Paths in the main checkout, globs allowed, symlinked into every worktree. A link's parent folders are created in the worktree when git doesn't track them. |
-| `caches` | `[]` | Paths cloned (APFS `cp -c`) into a new worktree from an idle source, such as build folders. |
-| `busy` | `null` | `pgrep -f` pattern meaning the main checkout is building, so its caches aren't copied mid-build. |
-| `lock` | `null` | Executable guarding a resource one session at a time may use (an app and its settings, say). It takes `acquire`, `release`, `recover` and `holder`, with `ROUNDHOUSE_SESSION` set. The loop recovers a lock a finished session still holds. |
-| `push` | `true` | Whether `merge` pushes `main` after publishing. |
-| `model` | `null` | omp model selector(s) (`omp --model`). A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` (each a selector or `null`, all optional, no other keys) sets them per role, `default` covering generator and evaluator. Any other shape stops the loop at startup. Read at loop start: restart to change. See [Models](#models). |
-| `budget` | `null` | Cost limits in USD from the session costs in `log.jsonl` (a session whose cost is unknown adds nothing): `{ "issue": 20, "run": 100 }`, both optional, each a positive number or `null`. An issue whose logged sessions reach `issue` isn't launched again: it gets `needs-human` with a comment stating its spend. Once the sessions this run logged reach `run` (a self-restart is the same run), the loop drains and notifies. Absent or `null`: no limit. Read at loop start: restart to change. |
-| `limits` | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | When the loop stops retrying: `noProgress` sessions of one role in a row that leave an issue where it was (HEAD, acceptance, state, labels), or `rounds` evaluations in a row that send it back for work, and the issue isn't launched again: it gets `needs-human`. `infra` infrastructure failures in a row (crashed sessions, broken tabs or tern) drain the loop and raise an alert. Each key is optional and a positive integer; a missing key keeps its default. Unknown keys or other values stop the loop (and `--dry-run`) at startup. Read at loop start: restart to change. |
-| `notify` | `null` | Command run with `sh -c` in the repo root for every notification the loop sends (alerts, waiting on you, draining, stopping), alongside the macOS notification. The message is passed as `$1`, never spliced into the command, so quote it: `"curl -d \"$1\" ntfy.sh/my-loop"`. Its output is discarded; the first failure (non-zero exit or launch error) prints one line and later ones are silent; it never stops the loop. Read at loop start: restart to change. |
+| `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. The loop always uses the version committed on the `main` commit being checked, never your working copy. |
+| `worktrees` | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
+| `shared` | `[]` (`init`: `[".evidence"]`) | Paths in the main checkout, globs allowed, that are symlinked into every worktree. |
+| `caches` | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders. |
+| `busy` | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
+| `lock` | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
+| `push` | `true` | Push `main` after publishing. |
+| `model` | `null` | omp model selector. A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` sets them per role. See [Models](#models). |
+| `budget` | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. An issue that reaches `issue` gets `needs-human`. A loop whose sessions reach `run` drains. |
+| `limits` | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | `noProgress`: how many sessions in a row may leave an issue unchanged. `rounds`: how many evaluations in a row may send it back. An issue that reaches either limit gets `needs-human`. `infra`: how many crashed sessions or Tern failures in a row drain the loop. |
+| `notify` | `null` | Command run with `sh -c` for every notification, alongside the macOS one. The message is passed as `$1`, so quote it: `"curl -d \"$1\" ntfy.sh/my-loop"`. |
 
 ## Models
 
-Each role's model, first match wins:
+The loop resolves each role's model in order; the first match wins.
 
 | Role | Order |
 |---|---|
-| generator, evaluator | `--generator-model` / `--evaluator-model` > `--model` > config `model.generator` / `model.evaluator` > config `model.default` or `model` string > omp's own default |
-| judge | `--judge-model` > config `model.judge` > `pi/smol` |
+| generator, evaluator | `--generator-model` / `--evaluator-model` > `--model` > `model.generator` / `model.evaluator` > `model.default` or a `model` string > omp's default |
+| judge | `--judge-model` > `model.judge` > `pi/smol` |
 
-`--model` and the config default/string never change the judge: every small-model call (question routing, collision checks, stuck-session checks) uses the judge model.
+The block's Start uses `.roundhouse.json`; the flags apply only to `roundhouse run`. At startup the loop sends one test prompt to each selected model and refuses to start if one fails. The error appears in the block.
 
-At every start (restarts included) the loop sends one short `omp -p` to each distinct selector the three roles resolve to (omp's own default is not probed) and exits 1 before claiming anything if one fails, naming the selector, its roles and omp's error.
+## Command line
 
-## State
+The block covers day-to-day use. These commands are for scripts, other terminals and running without Tern's UI.
 
-The loop keeps its state in `.git/roundhouse/`: run records (`runs/`), counters, main-check results, `verified.json` (the last SHA `merge` published and the check it passed), `feed.jsonl` (what the loop reports, which the block's Feed shows) and `log.jsonl`, one line per finished session with its handoff, `landed` (its closed issue's branch was proven in main), `model` (the selector it launched with; `null` for omp's default) and `omp` (the omp session id, its cost in USD including subagents, and its turns; `omp --resume <id>` reopens it). Sessions get `ROUNDHOUSE_MANAGED=1`, `ROUNDHOUSE_SESSION=<issue>-<work.run>` and `ROUNDHOUSE_OMP` (where `omp/one-shot.js` writes the session's id).
+| Command | Does |
+|---|---|
+| `roundhouse status [--json \| --watch]` | Read-only report: active and pending sessions, main's check, recent outcomes and costs, plus what a running loop shows now. |
+| `roundhouse history [--limit N] [--json]` | Finished sessions, newest first, with their handoffs, models and costs. |
+| `roundhouse waiting` | JSON list of the issues waiting on you, each with its latest question. |
+| `roundhouse reply <id> [-m <text>]` | Reply to a `needs-human` issue (reads stdin without `-m`) and put it back in the queue. |
+| `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
+| `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. |
+| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now, and why each other open issue is skipped. Changes nothing. |
+| `roundhouse init [--check <cmd>] [--project <name>] [--worktrees <path>]` | Set up the current repo (what the block's Set up runs). |
+| `roundhouse run --session <name> [--slots N] [--model …]` | Run a loop headless, for CI or another supervisor. Sessions open in Tern session `<name>`; events go to `.git/roundhouse/feed.jsonl`. |
+| `roundhouse next [--claim]` | The role and issue the next session would take, optionally claiming it. |
+| `roundhouse merge <branch> --verified <sha>` | The evaluator's publish step. |
 
-`status` and `history` are read-only and also work before `init`. A stopped loop can still have live detached sessions: “active” describes saved run state, not a fresh process check. `status --json` returns `running`, `pid`, `slots`, `session`, `draining`, `paused`, `idle`, `waitingForWindow`, `waits`, `checking`, `waitingOnYou`, `lock`, `infra`, `done`, `startError`, `main`, `active`, `pending`, `unreadable` and `recent`; `history --json` returns an array. `startError` is `{ at, error }` when the last loop started here exited at startup (a failed model probe, a bad `.roundhouse.json`, the lock held by another loop, unreadable state, or a loop a Tern pane ran before loops moved into the Roundhouse block, stopped as it restarted onto this code), kept in `.git/roundhouse/start-error.json` until a loop gets through startup or a loop that ran exits, and null while one runs; plain `status` shows it as `Last start failed: …`. Damaged state and history entries are named with exit 1 while intact diagnostics remain visible; history warnings go to stderr. An unreadable lock gives `running: null`, not a false “stopped”. Session metadata (`*.omp.json`) is separate from run records and does not prevent restart.
+`tower`, `supervise` and `project` print JSON for the plugin and aren't meant to be run by hand.
 
-The running loop saves its `--slots` and `--session` in `loop.lock/owner.json`, and what it shows now in `loop.lock/board.json`, rewritten within a second of a change. `status --json` returns them only while `running` is true; otherwise each of these fields is null, never a stopped loop's leftovers:
+## Project files
 
-| Field | Value |
-| --- | --- |
-| `slots` | The loop's `--slots`. |
-| `session` | The Tern session the loop opens tabs in. |
-| `draining` | `true` once the loop drains (Stop, `--stop`, Ctrl-C, SIGTERM, `budget.run`, infra limit). |
-| `paused` | `true` while `roundhouse --pause` holds the loop (until `--resume`). |
-| `idle` | `{ slots, reason }` when free slots sit idle and the loop isn't draining: how many, and `"paused"` while paused, `"waiting for a Tern window"` while `waitingForWindow`, `"nothing is ready"` once admission found nothing, else `null`. `null` when every slot is busy or the loop drains. |
-| `waitingForWindow` | `true` while `roundhouse run` waits for a Tern window because Tern couldn't open a tab with none open. |
-| `waits` | Sessions held back because they'd clash with work in flight: `[{ id, with, why }]`. |
-| `checking` | The main SHA whose check is running, else `null`. |
-| `waitingOnYou` | Open `needs-human` issues: `[{ id, title, why }]`, `why` being `work.attention_msg`. |
-| `active[].alert` | `"approval"` when the loop alerted that the run's session wants approval, `"stuck"` when it looks stuck, else `null`. |
-| `lock` | `{ holder }` when `.roundhouse.json` names a `lock`: the session holding it, or `null` when it's free (read at startup and once a minute); `null` with no lock. |
-| `infra` | Infrastructure failures in a row (the loop drains at `limits.infra`). |
-| `done` | Sessions this run finished (a self-restart is the same run). |
+`init` links the following, and keeps the omp links out of git with `.git/info/exclude`:
 
-The loop saves a claim intent before changing kata. A restart with an unfinished claim blocks that run for inspection: the claiming subprocess may have survived the old loop. Follow the alert's recovery steps (the loop's feed, `status` and the Roundhouse block show them; `status --json` gives each blocked run's as `pending[].clear`): stop/detach the loop, verify the session and claim command have ended, confirm the issue's owner and `work.run` still match, release only that claim, remove its named record, then restart. A newer or ambiguous claim must not be released. Startup recovery completes before new sessions are admitted.
+- **Session prompt.** `prompts/roundhouse-next.md` is linked as the user-level omp prompt `~/.omp/agent/prompts/roundhouse-next.md`. A project that needs different roles can keep its own `.omp/commands/roundhouse-next.md`, which takes precedence.
+- **kata contract.** `omp/kata.js` is linked as the project's `.omp/extensions/kata.js` and into every worktree. Don't also install it user-level, or the contract is added twice.
+- **Board lanes.** `init` adds tern-kata board lanes for `needs-human`, `generating`, `evaluating`, `needs-review` and `needs-work`, leaving existing mappings alone.
 
-The loop runs its own code from the checkout it was started from, and `merge` fast-forwards that checkout. Every 5 seconds the loop compares its own files (`bin/`, `src/`, `libexec/`, `omp/`, `prompts/`) with what it started on. When they change, it stops admitting and starting main checks, waits until no claim is being admitted, no session is finalizing and no main check is running, then exits and `bin/roundhouse` starts it again with the same arguments. Its lock stays held in between (`owner.json` names the `bin/roundhouse` too, and only that wrapper's next loop takes it over), so `status` keeps saying running and no other loop can start in the gap. Running sessions keep running; startup recovery picks them up. A draining loop (Stop, `--stop`, SIGTERM) exits as it would anyway. If the restarted loop fails within 10 seconds of starting, `bin/roundhouse` shows its error and stops instead of trying again; running sessions are left alone. Changes to `bin/roundhouse` itself take effect the next time you start the loop. A loop a Tern pane started before loops moved into the Roundhouse block comes back with the pane's arguments when it restarts onto that change: it exits at once (status 0), touching nothing, and says to add the project in the block and Start it; its sessions keep running, and Start runs the loop in the Tern session holding their tabs, where startup recovery picks them up.
+The loop's state lives in `.git/roundhouse/`:
 
-Short control commands have a 60-second deadline. A timeout kills their local process group and reports an unknown outcome; non-idempotent timed-out mutations are not blindly retried. Project checks and cache copies have no such deadline. The loop-owned `.main-check` worktree is refreshed to the target commit before each check (ignored caches remain), and a check cannot be recorded as passing if it changes HEAD or leaves tracked/untracked changes. A drain (Stop, `--stop`, Ctrl-C, SIGTERM, SIGHUP) kills a running main check's process group instead of waiting for it; nothing is recorded for that SHA, so the next loop runs the check again. After any drain, Stop now (`--stop --now`) or one Ctrl-C detaches.
+- `feed.jsonl`: the event feed the block shows
+- `log.jsonl`: one line per finished session, with its handoff, model, cost and omp session id
+- run records, counters and main-check results
 
-Uncommitted session work is stashed with a run-specific label and durable intent, so an interrupted finalization can find the stash and still notify you. Its worktree and branch stay available while the stash needs attention.
+Sessions run with `ROUNDHOUSE_SESSION=<issue>-<run>` set.
 
-## Tests
+If a loop stops partway through claiming an issue, it blocks that run instead of guessing what happened. To clear it, follow the steps the block shows when you select the run (`roundhouse status` prints them too).
+
+## Development
 
 ```sh
 bun test
 ```
+
+See [AGENTS.md](AGENTS.md) for how to exercise changes without touching a real loop, including a throwaway Tern instance for the plugin.
