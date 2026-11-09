@@ -54,6 +54,7 @@ const fakeKata = async () => {
 			out({ issue: i, labels: i.labels.map((label) => ({ label })), children: [], links: [], comments: i.comments ?? [] }); break;
 		case "comment": i.comments = [...(i.comments ?? []), { author: process.env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 		case "create": out({ issue: { short_id: "fix1" } }); break;
+		case "reopen": i.status = "open"; save(s); break;
 		case "claim":
 			if (i.owner) { console.error("already owned"); process.exit(5); }
 			i.owner = role; save(s);

@@ -936,6 +936,7 @@ export function makeChecks(file, now = Date.now) {
 			save();
 		},
 		setRepair(sha, issue) { s.repair = { sha, issue }; save(); },
+		forget(sha) { delete s.results[sha]; save(); }, // needs(sha) again: the check reruns there
 		// null: admit anything; {only}: just the repair issue; {block}: broken and no repair issue yet.
 		gate() { return !s.broken ? null : s.repair?.issue ? { only: s.repair.issue } : { block: true }; },
 		label() { return s.broken ? `failing at ${s.broken.sha.slice(0, 8)}${s.repair?.issue ? ` (${s.repair.issue})` : ""}` : s.results[Object.keys(s.results).at(-1)]?.status === "ok" ? "ok" : "not verified"; },

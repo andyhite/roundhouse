@@ -289,9 +289,17 @@ async function ensureRepair(detail) {
 	if (!b) return;
 	// A deleted repair issue (kata show: issue_not_found) is replaced even for the same SHA: admission
 	// narrowed to an issue that no longer exists admits nothing. Any other read failure is left to retry.
+	// A closed one on the same SHA (a flaky check the repair session couldn't reproduce, or a hand close)
+	// first has the check rerun there: a pass clears broken; a fresh failure (detail given) reopens it.
 	const prev = checks.state.repair?.issue;
-	const status = prev && (await showIssue(prev).then((s) => s.issue.status, (e) => { if (/issue_not_found/.test(e.message)) return "deleted"; throw e; }));
-	if (checks.state.repair?.sha === b.sha && status !== "deleted") return;
+	let status = prev && (await showIssue(prev).then((s) => s.issue.status, (e) => { if (/issue_not_found/.test(e.message)) return "deleted"; throw e; }));
+	const same = checks.state.repair?.sha === b.sha;
+	if (same && status === "closed") {
+		if (detail === undefined) return checks.forget(b.sha);
+		await kataDo(["reopen", prev], "roundhouse");
+		alert(`main still fails the check at ${b.sha.slice(0, 8)}: ${prev} is reopened and the only work admitted.`);
+		status = "open";
+	} else if (same && status !== "deleted") return;
 	const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
 	if (status === "open") {
 		await kataDo(["comment", prev, "-m", body], "roundhouse");
@@ -372,8 +380,10 @@ async function checkMain() {
 		} catch (e) {
 			say(red(`${clock()}  checking main: ${e.message}`));
 		}
+		const wasBroken = !!checks.state.broken;
 		checks.record(sha, status, check);
 		if (status === "fail") await ensureRepair(detail);
+		else if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick
 	} catch (e) {
 		say(red(`${clock()}  checking main: ${e.message}`));
 	} finally {

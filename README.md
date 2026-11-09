@@ -53,7 +53,7 @@ flowchart LR
 
 - **Sessions.** Every session runs `/roundhouse-next <role> <issue>` in omp, in its own worktree, in a tab of the project's Tern session. Without arguments, `/roundhouse-next` claims the next issue itself, so you can also run one session by hand.
 - **Publishing.** The evaluator publishes with `roundhouse merge`. It runs the check committed on `main` against exactly the verified commit, refuses if `main` moved during the check, and then fast-forwards. Your own checkout's branch is never switched.
-- **Main's check.** When `main` fails its check, the loop files a repair issue and holds other work until `main` passes again.
+- **Main's check.** When `main` fails its check, the loop files a repair issue and holds other work until `main` passes again. If the repair issue is closed while `main` hasn't moved, the loop reruns the check there: a pass releases the queue, a failure reopens the issue.
 - **needs-human.** An issue gets `needs-human` when it stops making progress, is sent back too many times, goes over budget, or asks a question only you can answer. It leaves the queue until you reply.
 - **Approvals and stuck sessions.** The loop raises an alert when a session wants approval or looks stuck.
 - **Updates.** When the plugin's code changes, for example after `tern plugin install --force`, the running loop waits for in-flight work to settle and restarts itself onto the new code. Running sessions keep running.

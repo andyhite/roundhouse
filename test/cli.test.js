@@ -968,6 +968,38 @@ describe("main check", () => {
 		await waitFor(fx, "admission to narrow to it", () => loop.out.includes("fix1 is the only work admitted"));
 		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
 	}, 60_000);
+
+	// A closed repair issue on main's unchanged SHA: the check reruns there rather than admission staying
+	// narrowed to an issue kata ready never lists.
+	const closedRepair = (check) => {
+		const fx = fixture({ check });
+		const sha = gitIn(fx, "rev-parse", "main");
+		const kata = join(fx.dir, "fake/kata.json"), s = JSON.parse(readFileSync(kata, "utf8"));
+		s.issues.fix0 = { short_id: "fix0", title: "Fix main", status: "closed", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: {} };
+		writeFileSync(kata, JSON.stringify(s));
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check }, repair: { sha, issue: "fix0" } }));
+		return { fx, sha, kata };
+	};
+
+	test("a closed repair issue on an unchanged main that now passes lets admission resume", async () => {
+		const { fx, sha } = closedRepair("exit 0");
+		startLoop(fx);
+		await waitFor(fx, "g1 to be claimed", () => fx.count("kata.log", /\bclaim g1\b/) > 0);
+		const state = checksFile(fx);
+		expect(state.results[sha].status).toBe("ok");
+		expect(state.broken).toBeNull();
+		expect(state.repair).toBeNull();
+	}, 60_000);
+
+	test("a closed repair issue on an unchanged main that still fails is reopened and admission narrows to it", async () => {
+		const { fx, kata } = closedRepair("exit 1");
+		const loop = startLoop(fx);
+		await waitFor(fx, "admission to narrow to the reopened issue", () => loop.out.includes("fix0 is reopened and the only work admitted"));
+		expect(checksFile(fx).repair.issue).toBe("fix0");
+		expect(JSON.parse(readFileSync(kata, "utf8")).issues.fix0.status).toBe("open");
+		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
+	}, 60_000);
 });
 
 // ── failures while launching ────────────────────────────────────────────────────────────────
