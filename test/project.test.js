@@ -45,6 +45,26 @@ test("candidates: each kata project's main checkouts, not its worktrees, missing
 	rmSync(join(home, "fake-kata-projects.json"));
 });
 
+test("candidates: a project kata knows only by its remote is the main checkout beside a known folder with that remote", () => {
+	const near = join(code, "near"), moved = repo(join(code, "moved")), plotroom = repo(join(code, "plotroom")), other = repo(join(code, "other"));
+	git(moved, "remote", "add", "origin", "git@github.com:o/Moved.git");
+	git(plotroom, "remote", "add", "upstream", "https://github.com/o/plotroom");
+	git(other, "remote", "add", "origin", "https://github.com/o/unrelated.git");
+	git(plotroom, "worktree", "add", "-q", join(code, "plotroom-wt"), "-b", "wt"); // beside it too, but a worktree
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({
+		moved: [near, "github.com/o/moved"], // its old folder is gone; its parent is still where to look
+		plotroom: ["github.com/o/plotroom"],
+		nowhere: ["github.com/o/nowhere"],
+	}));
+	const r = project("candidates");
+	expect(r.json.error).toBe(null);
+	expect(r.json.items).toEqual([
+		{ path: moved, name: "moved", group: "kata projects", detail: `moved · ${moved}` },
+		{ path: plotroom, name: "plotroom", group: "kata projects", detail: `plotroom · ${plotroom}` },
+	]);
+	rmSync(join(home, "fake-kata-projects.json"));
+});
+
 test("resolve: a typed path, ~ or a worktree names its repo's main checkout; anything else says why", () => {
 	const delta = repo(join(home, "delta"));
 	git(delta, "worktree", "add", "-q", join(delta, ".worktrees/y"), "-b", "y");

@@ -31,7 +31,7 @@ ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 
 Open **Roundhouse** from Tern's command palette.
 
-1. **Add project.** Pick one of your kata projects' checkouts, or type a folder.
+1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`).
 2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's suggested. This runs `roundhouse init`, which writes `.kata.toml`, `.gitignore` and `.roundhouse.json`. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
 3. **File the work** as kata issues:
    - Children labelled `acceptance` are what the evaluator checks.

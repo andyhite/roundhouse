@@ -3,8 +3,8 @@
 // `--dry-run` and a loop with nothing to launch: its state is fake-kata.json in the nearest folder up from
 // the working directory holding one (none: no issues), and every call is logged to fake-kata.log beside
 // it. `ready` is the open issues without needs-human and no `blocked` field. While fail-label-rm exists
-// there, `label rm` fails. `projects list|show` read $HOME/fake-kata-projects.json, { name: [checkout
-// paths] } (each path a local:// alias). `init --project <name>` writes .kata.toml, and fails while
+// there, `label rm` fails. `projects list|show` read $HOME/fake-kata-projects.json, { name: [aliases] }:
+// a path is a local:// alias, anything else (github.com/o/r) a git one. `init --project <name>` writes .kata.toml, and fails while
 // $HOME/fail-kata-init exists.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -33,7 +33,7 @@ switch (a[0]) {
 		const all = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 		const project = (name) => ({ uid: `uid-${name}`, name, metadata: {}, active: true });
 		if (a[1] === "list") out({ projects: Object.keys(all).map(project) });
-		else out({ project: project(a[2]), aliases: (all[a[2]] ?? []).map((p) => ({ alias_identity: `local://${p}`, alias_kind: "local" })) });
+		else out({ project: project(a[2]), aliases: (all[a[2]] ?? []).map((p) => p.startsWith("/") ? { alias_identity: `local://${p}`, alias_kind: "local" } : { alias_identity: p, alias_kind: "git" }) });
 		break;
 	}
 	case "init":

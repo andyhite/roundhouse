@@ -3,14 +3,17 @@
 // - candidates [--listed DIR]... [DIR...]: JSON { items: [{ path, name, group, detail }], error } for the
 //   Add project picker: each kata project's checkouts on this machine (the `aliases` of `kata projects
 //   show <name> --json` that exist and are a repo's main checkout, so no worktrees, missing or temp
-//   folders), then the DIRs, repos where a loop was found running. Listed repos are left out, each repo
-//   is offered once. `error` says why kata's projects couldn't be read (the DIRs are still offered).
+//   folders), then the DIRs, repos where a loop was found running. kata knows a repo with a remote by
+//   that remote (a git alias such as github.com/owner/repo), not its folder: those are the main
+//   checkouts beside any folder it or the block knows (one level under their parents) with a remote of
+//   that name. Listed repos are left out, each repo is offered once. `error` says why kata's projects
+//   couldn't be read (the DIRs are still offered).
 // - resolve PATH: JSON { path, name } for the main checkout of the repo PATH sits in (~ expands);
 //   exit 1 with why not.
 // - setup DIR --check CMD: runs `roundhouse init --check CMD` in DIR and prints JSON { ok, wrote, output,
 //   error }: wrote lists the files init added or changed in the checkout (git status before and after),
 //   output is init's report, error its failure (exit 1).
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { runCommand } from "./command.js";
@@ -29,29 +32,60 @@ async function checkout(dir) {
 	return main && { main, isMain: real(top) === real(main) };
 }
 
+// A remote URL as kata names a repo: github.com/owner/repo for git@github.com:owner/repo.git, https://… or ssh://….
+const remoteId = (url) => url.trim().toLowerCase().replace(/^[a-z+]+:\/\//, "").replace(/^[^@/]+@/, "").replace(/^([^/:]+):/, "$1/").replace(/\.git$/, "").replace(/\/+$/, "");
+
+// The main checkouts one level under `parents`, by the remoteId of each of their remotes.
+// ponytail: one level only; a checkout nested deeper is added with Other folder….
+async function byRemote(parents) {
+	const found = new Map();
+	const dirs = [...parents].flatMap((parent) => {
+		try { return readdirSync(parent, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => join(parent, e.name)); } catch { return []; }
+	});
+	await Promise.all(dirs.map(async (dir) => {
+		const c = await checkout(dir);
+		if (!c?.isMain) return;
+		const r = await runCommand(["git", "config", "--get-regexp", "^remote\\..*\\.url$"], { cwd: dir, timeout: 3_000 });
+		for (const url of r.out.split("\n").map((l) => l.split(" ")[1]).filter(Boolean)) {
+			const id = remoteId(url);
+			found.set(id, [...(found.get(id) ?? []), real(c.main)]);
+		}
+	}));
+	return found;
+}
+
 if (sub === "candidates") {
 	const listed = new Set(), running = [];
 	for (let i = 0; i < args.length; i++) args[i] === "--listed" ? listed.add(real(args[++i]) ?? args[i]) : running.push(args[i]);
 	const temp = [tmpdir(), "/tmp"].map(real).filter(Boolean);
+	const inTemp = (dir) => temp.some((t) => dir === t || dir.startsWith(`${t}/`));
 	const seen = new Set(listed), items = [];
 	const offer = (path, item) => { if (!seen.has(path)) { seen.add(path); items.push({ path, name: basename(path), ...item }); } };
 	let error = null;
 	const list = await runCommand(["kata", "projects", "list", "--json"], { timeout: 5_000 });
 	let projects = [];
 	try { projects = JSON.parse(list.out).projects.filter((p) => p.active !== false); } catch { error = list.err || `kata projects list exited ${list.code}`; }
-	const found = await Promise.all(projects.map(async (p) => {
+	const shown = await Promise.all(projects.map(async (p) => {
 		const r = await runCommand(["kata", "projects", "show", p.name, "--json"], { timeout: 5_000 });
-		let aliases = [];
-		try { aliases = JSON.parse(r.out).aliases ?? []; } catch { return []; }
-		const dirs = await Promise.all(aliases.map(async (a) => {
-			const m = /^local:\/\/(\/.*)$/.exec(a.alias_identity ?? "");
-			const dir = m && real(m[1]);
-			if (!dir || temp.some((t) => dir === t || dir.startsWith(`${t}/`))) return null;
+		try { return { name: p.name, aliases: JSON.parse(r.out).aliases ?? [] }; } catch { return { name: p.name, aliases: [] }; }
+	}));
+	const local = (a) => /^local:\/\/(\/.*)$/.exec(a.alias_identity ?? "")?.[1];
+	const found = await Promise.all(shown.map(async ({ name, aliases }) => {
+		const dirs = await Promise.all(aliases.map(local).filter(Boolean).map(async (p) => {
+			const dir = real(p);
+			if (!dir || inTemp(dir)) return null;
 			const c = await checkout(dir);
 			return c?.isMain ? real(c.main) : null;
 		}));
-		return dirs.filter(Boolean).map((path) => ({ path, project: p.name }));
+		return dirs.filter(Boolean).map((path) => ({ path, project: name }));
 	}));
+	// Parents of folders that are gone count too: a repo kata knew by folder before it moved is often beside it.
+	const remotes = shown.flatMap(({ name, aliases }) => aliases.filter((a) => a.alias_kind === "git").map((a) => ({ name, id: remoteId(a.alias_identity ?? "") })));
+	if (remotes.length) {
+		const known = [...shown.flatMap(({ aliases }) => aliases.map(local).filter(Boolean)), ...listed, ...running];
+		const checkouts = await byRemote(new Set(known.map((d) => real(dirname(d))).filter((d) => d && !inTemp(d))));
+		found.push(remotes.flatMap(({ name, id }) => (checkouts.get(id) ?? []).map((path) => ({ path, project: name }))));
+	}
 	for (const { path, project } of found.flat().sort((a, b) => basename(a.path).localeCompare(basename(b.path)) || a.path.localeCompare(b.path)))
 		offer(path, { group: "kata projects", detail: `${project} · ${path}` });
 	for (const dir of running) {
