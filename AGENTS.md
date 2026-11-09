@@ -54,7 +54,7 @@ C="tern ctl --control $T/ctl.sock"
 until $C state >/dev/null 2>&1; do sleep 0.2; done
 $C plugins fixtures                                # serve's own session loads the plugin (see below)
 $C plugins run plugin.roundhouse.loops             # the Roundhouse command
-$C plugins expect '"No loop is running"'     # waits for the block's text
+$C plugins expect '"No projects yet"'              # waits for the block's text
 $C shot loops                                      # $T/shots/serve/loops.png
 $C quit; kill %1
 ```

@@ -636,6 +636,11 @@ const DOCK = 8;
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null }.
+// - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
+//   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
+//   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e and o (a row with
+//   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the row's section's
+//   running loop, else the only running loop): p pause / resume, s stop, ⇧S stop now, as its controls allow.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error), a session whose work
 //   reached main, an issue waiting on you.
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
@@ -740,7 +745,23 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		] };
 	});
 	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
-	return { title, sections, dock, targets, notices: [...alerted, ...notices], sessions, status };
+	return { title, sections, dock, targets, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status };
+}
+
+const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };
+function hintKeys(sections, dock, targets) {
+	const loopKeys = (s) => (s ? s.controls.map((c) => LOOP_KEYS[c.act]) : []);
+	const running = sections.filter((s) => s.controls.length);
+	const only = loopKeys(running.length === 1 ? running[0] : null);
+	const rowKeys = (id, loop) => {
+		const t = targets[id];
+		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }, { key: "o", what: "copy omp --resume" }] : []), ...loop];
+	};
+	const rows = {};
+	for (const s of sections) for (const r of s.rows) rows[r.id] = rowKeys(r.id, s.controls.length ? loopKeys(s) : only);
+	for (const r of dock) rows[r.id] = rowKeys(r.id, only);
+	const any = dock.length > 0 || sections.some((s) => s.rows.length);
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows };
 }
 
 // A running loop's buttons; Stop and Stop now say first what happens to its running sessions.

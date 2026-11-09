@@ -54,13 +54,13 @@ const until = async (what, ok, ms = 30_000) => {
 	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (ok()) return;
 	throw new Error(`timed out waiting for ${what}`);
 };
-// Every text node the window shows; inBlock: only those in the shown plugin blocks' main regions.
+// Every text node the window shows; inBlock: only those in the shown plugin blocks' main regions and bars.
 const texts = (inBlock = false) => {
 	const out = [];
 	const walk = (n, keep) => {
 		if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
 		else if (n && typeof n === "object") {
-			keep ||= /\bsf-main\b/.test(n.class ?? "");
+			keep ||= /\bsf-(main|dock)\b/.test(n.class ?? "");
 			if (n.text && keep) out.push(n.text);
 			walk(n.children, keep);
 		}
@@ -68,14 +68,14 @@ const texts = (inBlock = false) => {
 	walk(ctl("tree").tree, !inBlock);
 	return out;
 };
-// The first shown text node in the plugin blocks matching ok, and a click at its center.
+// The first shown text node in the plugin blocks (main regions and bars) matching ok, and a click at its center.
 const node = (ok) => {
 	let found = null;
 	const walk = (n, keep) => {
 		if (found) return;
 		if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
 		else if (n && typeof n === "object") {
-			keep ||= /\bsf-main\b/.test(n.class ?? "");
+			keep ||= /\bsf-(main|dock)\b/.test(n.class ?? "");
 			if (keep && ok(n)) found = n;
 			else walk(n.children, keep);
 		}
@@ -84,6 +84,22 @@ const node = (ok) => {
 	return found;
 };
 const click = (n) => ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
+// The focused pane's text nodes in the regions whose class matches re (sf-dock: its bar).
+const region = (re) => {
+	const out = [];
+	const walk = (n, on, keep) => {
+		if (Array.isArray(n)) return n.forEach((c) => walk(c, on, keep));
+		if (!n || typeof n !== "object") return;
+		on ||= /\btn-pane\b/.test(n.class ?? "") && /\bon\b/.test(n.class);
+		keep ||= on && re.test(n.class ?? "");
+		if (keep && n.text) out.push(n);
+		walk(n.children, on, keep);
+	};
+	walk(ctl("tree").tree, false, false);
+	return out;
+};
+const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
+const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
 
 beforeAll(async () => {
 	mkdirSync(env.HOME);
@@ -128,14 +144,17 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 	expect(run(["tern", "plugin", "remove", "roundhouse"]).code).toBe(0);
 }, 30_000);
 
-test("the Roundhouse command opens the block, which says no loop is running and how to start one", () => {
+test("the Roundhouse command opens the block, which says no project is listed and how to add one, with Add project in its bar", () => {
 	ctl("plugins", "fixtures");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	// Waits until the focused pane (the block just opened) shows the text.
-	ctl("plugins", "expect", '"No loop is running"');
+	ctl("plugins", "expect", '"No projects yet"');
 	expect(ctl("state").focused.label).toBe("Roundhouse");
 	const shown = texts();
-	expect(shown).toContain("Add a project below, then Start it: its loop runs here, with no terminal pane.");
+	expect(shown).toContain("Add project, in the bar below, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane.");
+	// the bar holds Add project, the only button, and no key hints: there's nothing to select or act on
+	expect(bar()).toEqual(["Add project"]);
+	expect(buttonLabels()).toEqual(["Add project"]);
 	expect(ctl("shot", "loops").png).toBe(join(shots, "serve/loops.png"));
 }, 60_000);
 
@@ -273,6 +292,12 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567", "$1.25", "40m ago", "sent back", "1/2"]) expect(s).toContain(t);
 	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
 	ctl("shot", "dock");
+	// the bar: Add project, then only the keys that act on the selection; zeta's loop runs, so its keys show.
+	// Keycaps draw their key in capitals: s as S, and S as ⇧S.
+	const hints = () => bar().join(" ").replace(/\s+/g, " ").trim();
+	const loopKeys = "P pause / resume S stop ⇧S stop now";
+	expect(hints()).toBe(`Add project ↑↓ select ${loopKeys}`);
+	ctl("shot", "bar-nothing-selected");
 
 	// Clicks go to a text's center in the block; toasts are read from the window's toast.
 	const at = (text) => {
@@ -314,11 +339,15 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await backHome();
 
 	ctl("click", ...at("Zeta at work"));
+	await until("a running session's keys", () => hints() === `Add project ↵ show its tab E evidence O copy omp --resume ${loopKeys}`, 5_000);
+	ctl("shot", "bar-running-session");
 	ctl("key", "e");
 	await until("e on a row with no evidence to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
 	ctl("key", "o");
 	await until("o on a row with no omp session to say so", () => toast().includes("z1's omp session isn't known"), 5_000);
 	ctl("click", ...at("z0"));
+	await until("a Recent sessions row's keys: no ↵", () => hints() === `Add project E evidence O copy omp --resume ${loopKeys}`, 5_000);
+	ctl("shot", "bar-recent-session");
 	ctl("key", "o");
 	await until("o to copy z0's resume command", () => toast() === "Copied omp --resume sess-z0", 5_000);
 	ctl("key", "e");
@@ -427,6 +456,10 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		click(row("h1"));
 		await until("h1's reply field", () => draft() === "");
 		expect(shown()).toContain("Reply to h1");
+		// with the field open, the bar names its keys only, and the field no longer says Esc closes itself
+		await until("the field's keys", () => bar().join(" ").replace(/\s+/g, " ").trim() === "Add project ⌘↵ send esc closes", 5_000); // the Esc keycap draws as esc
+		expect(region(/\bsf-main\b/).map((n) => n.text.trim())).not.toContain("Esc closes");
+		ctl("shot", "bar-reply-field");
 		ctl("key", "Meta+Enter");
 		await Bun.sleep(1_000);
 		expect(calls(/^(comment|label)/)).toBe(0);
@@ -666,17 +699,24 @@ const picker = () => {
 	has(ctl("tree").tree, (n) => { if (/\bck-(label|sub)\b/.test(n.class ?? "") && n.text) out.push(n.text); return false; });
 	return out;
 };
-// Add project, then the picker's row matching `typed` (Enter takes the first match). A block just opened
-// draws before its first poll, whose cards then push Add project down: the click waits for it to stay put
-// a poll long, or it lands where the button was.
-const pick = async (typed) => {
+// Presses Add project. A block just opened draws before its first poll, whose key hints can then wrap the
+// bar and move Add project: the click waits for it to stay put a poll long, or it lands where the button
+// was. A toast (Added …) shows over the bar at the window's bottom, and serve's clock runs only while
+// something draws: the click lets app time pass until it goes.
+const pressAdd = async () => {
 	let at = null, since = 0;
-	await until("Add project in place", () => {
+	await until("Add project in place and uncovered", () => {
 		const r = JSON.stringify(button("Add project")?.rect);
 		if (r !== at) [at, since] = [r, Date.now()];
-		return r !== undefined && Date.now() - since >= 2_200;
-	}, 10_000);
+		const toast = has(ctl("tree").tree, (n) => /\btoast\b/.test(n.class ?? ""));
+		if (toast) ctl("wait", "500");
+		return r !== undefined && Date.now() - since >= 2_200 && !toast;
+	}, 20_000);
 	press("Add project");
+};
+// Add project, then the picker's row matching `typed` (Enter takes the first match).
+const pick = async (typed) => {
+	await pressAdd();
 	await until("the picker", () => texts().includes("Other folder…"), 10_000);
 	ctl("type", JSON.stringify(typed));
 	ctl("key", "Enter");
@@ -728,7 +768,7 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	expect(shown()).toContain("loop stopped");
 	ctl("shot", "added");
 	// omega's checkout is offered until it's listed; listed ones aren't offered again
-	press("Add project");
+	await pressAdd(); // past the Added rho toast
 	await until("the picker", () => texts().includes("Other folder…"), 10_000);
 	expect(picker()).toContain("omega");
 	expect(picker()).not.toContain("sigma");
@@ -740,6 +780,58 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	expect(listed("omega")).toBe(false);
 	ctl("shot", "after-restart");
 }, 120_000);
+
+// Twelve listed projects, more cards than the block's height holds: its main region scrolls under the bar,
+// which keeps Add project and the key hints in view at the block's bottom. The first runs a loop, so the
+// bar has keys to name.
+test("Add project and the key hints stay at the block's bottom while the cards scroll; Add project opens the picker", async () => {
+	const many = Array.from({ length: 12 }, (_, i) => repo(`many${String(i).padStart(2, "0")}`));
+	owner(many[0], 1);
+	board(many[0], {});
+	running(many[0], { runId: "m1", id: "m1", title: "Many at work" });
+	setProjects(...many.map((r) => r.dir));
+	ctl("resize", "1800", "700");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	// The focused block (other tests' blocks stay open beside it): its regions' boxes, the texts that show
+	// inside its cards' box and its bar's, and the bar's Add project.
+	const find = (root, ok) => { let f = null; has(root, (n) => Boolean(!f && ok(n) && (f = n))); return f; };
+	const cls = (c) => (n) => new RegExp(`\\b${c}\\b`).test(n.class ?? "");
+	const view = () => {
+		const pane = find(ctl("tree").tree, (n) => cls("tn-pane")(n) && cls("on")(n));
+		const main = find(pane, cls("sf-main")), dock = find(pane, cls("sf-dock"));
+		if (!main || !dock) return null;
+		const shownIn = (region) => {
+			const out = [], [, top, , h] = region.rect;
+			has(region, (n) => { if (n.text && n.rect[1] >= top - 1 && n.rect[1] + n.rect[3] <= top + h + 1) out.push(n.text); return false; });
+			return out;
+		};
+		return { main: main.rect, dock: dock.rect, cards: shownIn(main), bar: shownIn(dock).join(" ").replace(/\s+/g, " ").trim(), add: find(dock, isButton("Add project"))?.rect };
+	};
+	const bottom = (r) => r[1] + r[3];
+	const hints = "Add project ↑↓ select P pause / resume S stop ⇧S stop now"; // keycaps draw in capitals
+	await until("the cards and the bar's keys", () => view()?.cards.includes("many00") && view().bar === hints, 10_000);
+	const v = view();
+	expect(v.cards).not.toContain("many11"); // below the fold
+	expect(v.dock[1]).toBeGreaterThanOrEqual(bottom(v.main) - 1); // the bar sits under the cards
+	expect(v.add[1]).toBeGreaterThanOrEqual(v.dock[1]);
+	expect(bottom(v.add)).toBeLessThanOrEqual(bottom(v.dock));
+	expect(v.cards).not.toContain("Add project");
+	ctl("shot", "bar-top");
+	ctl("move", String(v.main[0] + v.main[2] / 2), String(v.main[1] + v.main[3] / 2));
+	await until("the last card scrolled into view", () => { ctl("wheel", "0", "400"); return view().cards.includes("many11"); }, 10_000);
+	const after = view();
+	expect(after.cards).not.toContain("many00");
+	expect([after.dock, after.add, after.bar]).toEqual([v.dock, v.add, hints]); // the bar didn't move
+	ctl("shot", "bar-scrolled");
+	click({ rect: after.add });
+	await until("the picker", () => texts().includes("Other folder…"), 10_000);
+	ctl("shot", "bar-add-picker");
+	ctl("key", "Escape");
+	await until("the picker gone", () => !texts().includes("Other folder…"), 5_000);
+	ctl("close");
+	setProjects();
+	ctl("resize", "1800", "900");
+}, 60_000);
 
 // lambda has scripts/check and mu doesn't; neither has .roundhouse.json. mu's init fails (kata refuses).
 test("Set up asks for the check, runs roundhouse init with it, lists what init wrote and says to commit it; a failing init shows its error", async () => {

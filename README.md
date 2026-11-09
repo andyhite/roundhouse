@@ -68,7 +68,9 @@ Each listed project has its own section. The heading shows how many slots are bu
 - blocked runs; select one to see the steps to clear it
 - issues waiting on you, with their question
 
-A dock at the bottom lists the latest finished sessions: outcome, acceptance criteria met, the commit that reached `main`, and cost.
+A Recent sessions card under them lists the latest finished sessions: outcome, acceptance criteria met, the commit that reached `main`, and cost.
+
+A bar pinned to the block's bottom holds Add project and hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, and `p`, `s` and ⇧S only while they would act on a loop. With no project listed, the block says how to add one.
 
 | Key or button | Does |
 |---|---|
@@ -78,11 +80,11 @@ A dock at the bottom lists the latest finished sessions: outcome, acceptance cri
 | `o` | Copy `omp --resume <session>` |
 | `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish |
 | `s` / Stop | Drain: running sessions finish, then the loop exits |
-| `S` / Stop now | Exit at once; running sessions keep going and the next loop picks them up |
+| ⇧S / Stop now | Exit at once; running sessions keep going and the next loop picks them up |
 | Feed | The loop's latest 20 events |
 | Remove | Drop the project from the block; nothing else changes |
 
-Select an issue waiting on you to open a reply field. Send it with ⌘↵ or the Send button. The reply is posted as your kata comment, `needs-human` is removed, and the issue goes back into the queue. Select a session whose agent is waiting for input to see its question; your answer goes to the agent as its next message.
+Select an issue waiting on you to open a reply field. Send it with ⌘↵ or the Send button; Esc closes it. The reply is posted as your kata comment, `needs-human` is removed, and the issue goes back into the queue. Select a session whose agent is waiting for input to see its question; your answer goes to the agent as its next message.
 
 The plugin also adds the following, which work whether or not the block is open:
 

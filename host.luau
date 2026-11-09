@@ -3,8 +3,10 @@
 -- block lists and the window's agent states (tern.kv `agents`, written by window.luau) to
 -- `roundhouse tower` (src/tower.js, beside this plugin). What that returns feeds:
 -- - the `roundhouse.loops` blocks: the title, a card per repo with a table of its sessions, idle slots,
---   waits and blocked runs, then a table of the issues waiting on you, and a dock of the latest finished
---   sessions; a project's Feed button selects it (one at a time) and shows its loop's latest feed entries;
+--   waits and blocked runs, then a table of the issues waiting on you, and a card of the latest finished
+--   sessions; a project's Feed button selects it (one at a time) and shows its loop's latest feed entries.
+--   A bar pinned under the cards (the view's dock) holds Add project and the hints for the keys that act on
+--   the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast) and
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments), set only when
 --   it changes.
@@ -659,7 +661,6 @@ local function answerField(state: any, t: any): { any }
 				actions = { click = "send=" .. key },
 			}),
 			tern.ui.button("Show its tab", { key = "reveal", variant = "quiet", actions = { click = "reveal" } }),
-			tern.ui.text(tern.ui.span("Esc closes", "muted")),
 		}),
 	}
 	if state.failed[key] then
@@ -816,7 +817,6 @@ local function replyField(state: any, w: any): { any }
 				disabled = if trim(draft) == "" then "Type a reply first" else nil,
 				actions = { click = "send=" .. key },
 			}),
-			tern.ui.text(tern.ui.span("Esc closes", "muted")),
 		}),
 	}
 	if state.failed[key] then
@@ -881,23 +881,21 @@ local function resume(state: any, cx: BlockCx): boolean
 	return true
 end
 
-local function hint(rows: boolean, loops: boolean): any
-	local k = function(key: string, what: string)
-		return { tern.ui.span(key, "key"), tern.ui.span(` {what}   `, "muted") }
+-- The key hints in the bar: towerView's keys for an open reply or answer field, else for the selected row,
+-- else for nothing selected.
+local function hint(state: any): any
+	local keys = state.data and state.data.keys
+	if not keys then
+		return nil
 	end
+	local sel = state.sel
+	local list = if sel and (string.find(sel, "#", 1, true) or answering(state)) then keys.field else (sel and keys.rows[sel]) or keys.none
 	local spans = {}
-	local parts = if rows then { k("↵", "show its tab"), k("e", "evidence"), k("o", "copy omp --resume") } else {}
-	if loops then
-		for _, part in { k("p", "pause / resume"), k("s", "stop"), k("S", "stop now") } do
-			table.insert(parts, part)
-		end
+	for _, k in list do
+		table.insert(spans, tern.ui.span(k.key, "key"))
+		table.insert(spans, tern.ui.span(` {k.what}   `, "muted"))
 	end
-	for _, part in parts do
-		for _, s in part do
-			table.insert(spans, s)
-		end
-	end
-	return tern.ui.text(spans)
+	return if #spans > 0 then tern.ui.text(spans) else nil
 end
 
 -- Why the selected blocked run is blocked and, in order, what clears it.
@@ -930,11 +928,9 @@ tern.block.define("loops", {
 				tern.ui.text(tern.ui.span(state.error, "muted")),
 			}))
 		end
-		local loops = false
 		for _, s in (if state.data then state.data.sections else {}) do
 			local body = {}
 			if #s.controls > 0 then
-				loops = true
 				table.insert(body, controlNodes(state, s))
 			end
 			local confirming = confirmNodes(state, s)
@@ -1010,28 +1006,25 @@ tern.block.define("loops", {
 			table.insert(cards, tern.ui.card(tern.ui.span(s.name, "strong"), body, { meta = s.meta, key = s.dir }))
 		end
 		if #cards == 0 then
-			table.insert(cards, tern.ui.card({ tern.ui.span("No loop is running") }, {
+			table.insert(cards, tern.ui.card({ tern.ui.span("No projects yet") }, {
 				tern.ui.text({
-					tern.ui.span("Add a project below, then Start it: its loop runs here, with no terminal pane."),
+					tern.ui.span("Add project, in the bar below, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane."),
 				}),
 			}))
 		end
-		table.insert(cards, tern.ui.row({
-			tern.ui.button("Add project", { key = "add-project", icon = "plus", busy = state.adding, actions = { click = "add-project" } }),
-		}))
 		local dock = state.data and state.data.dock or {}
 		if #dock > 0 then
 			table.insert(cards, tern.ui.card(tern.ui.span("Recent sessions", "strong"), {
 				tern.ui.table(DOCK_COLS, dock, opts),
 			}, { key = "dock" }))
 		end
-		if #order(state) > 0 or loops then
-			table.insert(cards, hint(#order(state) > 0, loops))
-		end
+		local bar = { tern.ui.button("Add project", { key = "add-project", icon = "plus", busy = state.adding, actions = { click = "add-project" } }) }
+		table.insert(bar, hint(state))
 		if state.ask then
 			table.insert(cards, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
-		return { main = tern.ui.col(cards) }
+		-- a region's root isn't drawn, only its children: the row inside it lays the bar out
+		return { main = tern.ui.col(cards), dock = tern.ui.col({ tern.ui.row(bar) }) }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
 		if (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then

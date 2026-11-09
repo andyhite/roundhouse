@@ -232,6 +232,41 @@ test("a running loop's section has Pause or Resume, Stop and Stop now, the stops
 	expect([kept.name, meta(kept), kept.controls]).toEqual(["beta", "loop stopped  ·  main not verified", []]);
 });
 
+test("the bar's keys name only those that act on the selection: ↵ for a session with a tab, e and o for a row with a target, the loop keys for the loop they'd act on", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta");
+	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
+	board(a, { idle: { slots: 1, reason: null } });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Tabbed", state: "running", start: now, tab: "42" });
+	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
+	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
+	const keys = (list) => list.map((k) => `${k.key} ${k.what}`);
+	const loop = ["p pause / resume", "s stop", "⇧S stop now"];
+	let v = tower(a.dir, b.dir);
+	expect(keys(v.keys.none)).toEqual(["↑↓ select", ...loop]);
+	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", ...loop]);
+	expect(keys(v.keys.rows["run r3"])).toEqual(["e evidence", "o copy omp --resume", ...loop]); // blocked: no tab
+	expect(keys(v.keys.rows["done f1"])).toEqual(["e evidence", "o copy omp --resume", ...loop]); // the only running loop
+	expect(keys(v.keys.rows[`idle ${a.dir} 0`])).toEqual(loop);
+	expect(keys(v.keys.field)).toEqual(["⌘↵ send", "Esc closes"]);
+
+	// two running loops: a row outside them and nothing selected name no loop; a draining loop has only ⇧S
+	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	board(b, { draining: true });
+	v = tower(a.dir, b.dir);
+	expect(keys(v.keys.none)).toEqual(["↑↓ select"]);
+	expect(keys(v.keys.rows["done f1"])).toEqual(["e evidence", "o copy omp --resume"]);
+	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", ...loop]);
+	board(a, { paused: true });
+	expect(keys(tower(a.dir).keys.none)).toEqual(["↑↓ select", ...loop]);
+	b.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, slots: 1 }); // beta's loop exited, unkept
+	expect(keys(tower(b.dir).keys.none)).toEqual(["↑↓ select"]);
+	board(a, { draining: true });
+	expect(keys(tower(a.dir).keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", "⇧S stop now"]);
+	expect(tower().keys.none).toEqual([]); // nothing listed: nothing to select
+});
+
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without
 // .roundhouse.json isn't set up (Set up suggests scripts/check when it exists). A set-up one whose loop is
 // stopped offers Start. A repo the block doesn't list shows only as the repo of a --keep DIR, with Add.
