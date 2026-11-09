@@ -3,9 +3,9 @@ import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, existsS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Runs build-loop next in a scratch git repo against a fake `kata`. Nothing touches the real tracker.
+// Runs roundhouse next in a scratch git repo against a fake `kata`. Nothing touches the real tracker.
 
-const toolBin = join(import.meta.dir, "../bin/build-loop");
+const toolBin = join(import.meta.dir, "../bin/roundhouse");
 const roots = [];
 afterEach(() => {
   while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });

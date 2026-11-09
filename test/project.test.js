@@ -1,12 +1,12 @@
-// build-loop project: the Add project picker's candidates, typed paths and Set up, against temp repos, a
+// roundhouse project: the Add project picker's candidates, typed paths and Set up, against temp repos, a
 // temp HOME and TMPDIR, and the fake kata (test/fake-kata.js).
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const tool = join(import.meta.dir, "../bin/build-loop");
-const root = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-project-")));
+const tool = join(import.meta.dir, "../bin/roundhouse");
+const root = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-project-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const home = join(root, "home"), bin = join(root, "bin"), temp = join(root, "tmp"), code = join(root, "code");
 for (const d of [home, bin, temp, code]) mkdirSync(d);
@@ -57,13 +57,13 @@ test("resolve: a typed path, ~ or a worktree names its repo's main checkout; any
 	no("delta", "full path");
 });
 
-test("setup: runs build-loop init with the check in the checkout and lists the files it wrote; init's failure is the error", () => {
+test("setup: runs roundhouse init with the check in the checkout and lists the files it wrote; init's failure is the error", () => {
 	const eps = repo(join(code, "epsilon"));
 	let r = project("setup", eps, "--check", "bun test");
 	expect(r.code).toBe(0);
 	expect(r.json.ok).toBe(true);
-	expect(r.json.wrote).toEqual([".build-loop.json", ".kata.toml"]);
-	expect(r.json.output).toContain("wrote .build-loop.json (check: bun test)");
+	expect(r.json.wrote).toEqual([".kata.toml", ".roundhouse.json"]);
+	expect(r.json.output).toContain("wrote .roundhouse.json (check: bun test)");
 	expect(r.json.error).toBe(null);
 
 	const zeta = repo(join(code, "zeta"));
@@ -73,6 +73,6 @@ test("setup: runs build-loop init with the check in the checkout and lists the f
 	expect(r.json.ok).toBe(false);
 	expect(r.json.error).toContain("kata init failed: kata: init refused: no daemon");
 	expect(r.json.wrote).toEqual([]);
-	expect(existsSync(join(zeta, ".build-loop.json"))).toBe(false);
+	expect(existsSync(join(zeta, ".roundhouse.json"))).toBe(false);
 	rmSync(join(home, "fail-kata-init"));
 });

@@ -1,32 +1,32 @@
-# build-loop
+# roundhouse
 
 Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install.
 
-- `bin/build-loop`: entry; dispatches to `src/` (loop, init, status/history, tower) and `libexec/` (next, merge).
-- `src/loop.js`: the loop, as the Tern plugin runs it (`build-loop run --session <name>`, no pane). `src/core.js`: pure-ish logic the tests cover directly.
-- `prompts/build-loop-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
-- `host.luau`, `window.luau`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`build-loop.loops` block, Build loops palette command, status-line segment,
+- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, tower) and `libexec/` (next, merge).
+- `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane). `src/core.js`: pure-ish logic the tests cover directly.
+- `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
+- `host.luau`, `window.luau`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
   toast when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
-  `src/`, where `bun test` covers it: the plugin draws what `build-loop tower` (`src/tower.js`,
+  `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower.js`,
   `towerView` in `src/core.js`) returns.
 
 ## Check
 
-`bun test` (the `check` in `.build-loop.json`, about 4 minutes, 3 of them the Tern plugin test). It must pass before handoff and is what
-`build-loop merge` reruns.
+`bun test` (the `check` in `.roundhouse.json`, about 4 minutes, 3 of them the Tern plugin test). It must pass before handoff and is what
+`roundhouse merge` reruns.
 
 ## Verifying behaviour
 
-This repo is built by the loop it contains. NEVER run the real loop, `build-loop next --claim` or
+This repo is built by the loop it contains. NEVER run the real loop, `roundhouse next --claim` or
 `init` against this repo's kata project to try a change: that claims real issues and touches the
-running loop's state in `.git/build-loop/` (`status` and `history` are read-only and fine).
-Only `build-loop merge <branch> --verified <sha>` (the evaluator's publish step) runs for real.
+running loop's state in `.git/roundhouse/` (`status` and `history` are read-only and fine).
+Only `roundhouse merge <branch> --verified <sha>` (the evaluator's publish step) runs for real.
 
 Exercise changes the way `test/cli.test.js` does: a temp git repo, a temp `HOME`, and fake `kata`,
 `tern` and `omp` on `PATH` (`test/loop-fixture.js`), driving the headless loop from your worktree:
-`bin/build-loop run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
-fixture). It prints nothing: read what it reports in the temp repo's `.git/build-loop/feed.jsonl` and
-`build-loop status --json`, and stop it with `build-loop --stop` (drain) or `--stop --now` (detach). Keep
+`bin/roundhouse run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
+fixture). It prints nothing: read what it reports in the temp repo's `.git/roundhouse/feed.jsonl` and
+`roundhouse status --json`, and stop it with `roundhouse --stop` (drain) or `--stop --now` (detach). Keep
 the transcript or output of that run in `.evidence/<id>/`. Shell scripts in `libexec/` are covered the
 same way by `test/next-issue.test.js` and `test/merge.test.js`.
 
@@ -42,19 +42,19 @@ variables of the user's:
 
 ```sh
 T=$(mktemp -d); W=$T/ws/crates/tern; mkdir -p $W $T/ws/crates/plugins/fixtures
-ln -s "$PWD" $T/ws/crates/plugins/fixtures/build-loop
+ln -s "$PWD" $T/ws/crates/plugins/fixtures/roundhouse
 for v in $(env | sed -n 's/^\(TERN_[A-Z_]*\)=.*/\1/p'); do unset $v; done
 export TERN_CONFIG_DIR=$T/config TERN_DAEMON_SOCKET=$T/daemon.sock TERN_BLOB_DIR=$T/blobs \
   STENCIL_LOG_DIR=$T/logs STENCIL_FIXTURE_ROOT=$W
 tern daemon --socket $TERN_DAEMON_SOCKET &        # the temp daemon `tern plugin` talks to
 until [ -S $TERN_DAEMON_SOCKET ]; do sleep 0.2; done
-tern plugin link "$PWD" && tern plugin list         # build-loop … 1 blocks … ready
+tern plugin link "$PWD" && tern plugin list         # roundhouse … 1 blocks … ready
 (cd $W && tern serve --control $T/ctl.sock --out $T/shots &)
 C="tern ctl --control $T/ctl.sock"
 until $C state >/dev/null 2>&1; do sleep 0.2; done
 $C plugins fixtures                                # serve's own session loads the plugin (see below)
-$C plugins run plugin.build-loop.loops             # the Build loops command
-$C plugins expect '"No build loop is running"'     # waits for the block's text
+$C plugins run plugin.roundhouse.loops             # the Roundhouse command
+$C plugins expect '"No loop is running"'     # waits for the block's text
 $C shot loops                                      # $T/shots/serve/loops.png
 $C quit; kill %1
 ```
@@ -70,5 +70,5 @@ agent under that tab's pane, so the block's rows, the toast and the needs-you co
 
 ## Conventions
 
-- Keep the README's command and `.build-loop.json` tables in step with behaviour changes.
+- Keep the README's command and `.roundhouse.json` tables in step with behaviour changes.
 - Comments explain why; the file header comments describe each file's contract.

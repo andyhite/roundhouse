@@ -17,7 +17,7 @@ test("a deadline kills a shell and its child instead of waiting on inherited pip
 test("unbounded project commands preserve output and real exit status", async () => {
 	const r = await runCommand(["sh", "-c", "sleep 0.05; printf output; printf problem >&2; exit 7"], { timeout: 0 });
 	expect(r).toEqual({ code: 7, signal: null, out: "output", err: "problem", timedOut: false });
-	const missing = await runCommand(["/nonexistent/build-loop-command"]);
+	const missing = await runCommand(["/nonexistent/roundhouse-command"]);
 	expect(missing.code).toBe(127);
 	expect(missing.timedOut).toBe(false);
 });

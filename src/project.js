@@ -1,4 +1,4 @@
-// build-loop project candidates|resolve|setup: what the Tern block build-loop.loops runs to add and set
+// roundhouse project candidates|resolve|setup: what the Tern block roundhouse.loops runs to add and set
 // up the projects it lists. The list itself is the plugin's (tern.kv); this keeps no state.
 // - candidates [--listed DIR]... [DIR...]: JSON { items: [{ path, name, group, detail }], error } for the
 //   Add project picker: each kata project's checkouts on this machine (the `aliases` of `kata projects
@@ -7,7 +7,7 @@
 //   is offered once. `error` says why kata's projects couldn't be read (the DIRs are still offered).
 // - resolve PATH: JSON { path, name } for the main checkout of the repo PATH sits in (~ expands);
 //   exit 1 with why not.
-// - setup DIR --check CMD: runs `build-loop init --check CMD` in DIR and prints JSON { ok, wrote, output,
+// - setup DIR --check CMD: runs `roundhouse init --check CMD` in DIR and prints JSON { ok, wrote, output,
 //   error }: wrote lists the files init added or changed in the checkout (git status before and after),
 //   output is init's report, error its failure (exit 1).
 import { existsSync, realpathSync } from "node:fs";
@@ -15,7 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { runCommand } from "./command.js";
 
-const bin = join(import.meta.dir, "../bin/build-loop");
+const bin = join(import.meta.dir, "../bin/roundhouse");
 const [sub, ...args] = process.argv.slice(3);
 const out = (v, code = 0) => { console.log(JSON.stringify(v)); process.exit(code); };
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
@@ -69,7 +69,7 @@ if (sub === "candidates") {
 	out({ path, name: basename(path) });
 } else if (sub === "setup") {
 	const [dir, flag, check] = args;
-	if (!dir || flag !== "--check" || !check?.trim()) out({ ok: false, error: "usage: build-loop project setup <dir> --check <command>" }, 2);
+	if (!dir || flag !== "--check" || !check?.trim()) out({ ok: false, error: "usage: roundhouse project setup <dir> --check <command>" }, 2);
 	const status = async () => {
 		const r = await runCommand(["git", "status", "--porcelain=v1", "--untracked-files=all"], { cwd: dir, timeout: 10_000 });
 		return r.code ? null : new Set(r.out.split("\n").filter(Boolean).map((l) => l.slice(3)));
@@ -79,8 +79,8 @@ if (sub === "candidates") {
 	const r = await runCommand([process.execPath, bin, "init", "--check", check.trim()], { cwd: dir, timeout: 60_000 });
 	const after = (await status()) ?? new Set();
 	const wrote = [...after].filter((f) => !before.has(f)).sort();
-	out({ ok: !r.code, wrote, output: r.out, error: r.code ? r.err || r.out || `build-loop init exited ${r.code}` : null }, r.code ? 1 : 0);
+	out({ ok: !r.code, wrote, output: r.out, error: r.code ? r.err || r.out || `roundhouse init exited ${r.code}` : null }, r.code ? 1 : 0);
 } else {
-	console.error("usage: build-loop project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command>");
+	console.error("usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command>");
 	process.exit(2);
 }

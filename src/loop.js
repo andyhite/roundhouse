@@ -1,34 +1,34 @@
 // Works through kata unattended, up to --slots N issues at once (default 8). Each session gets a
-// git worktree (<worktrees>/<id>, see .build-loop.json) and a Tern tab named "<title> · <role>", with
-// `/build-loop-next <role> <id>` typed into the tab's shell. Every start goes through
-// one admission (fill): build-loop next picks (read-only), the run's token is saved, then next --claim claims it; the loop checks it won't collide
+// git worktree (<worktrees>/<id>, see .roundhouse.json) and a Tern tab named "<title> · <role>", with
+// `/roundhouse-next <role> <id>` typed into the tab's shell. Every start goes through
+// one admission (fill): roundhouse next picks (read-only), the run's token is saved, then next --claim claims it; the loop checks it won't collide
 // with work in flight, then launches. A finished session is finalized step by step (stash, check the
-// branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/build-loop/runs/,
+// branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/roundhouse/runs/,
 // so a crash or a flaky kata/tern call resumes instead of guessing. A project lock (config lock) that
 // a finished session still holds is recovered, never deleted.
 //
-// The Tern plugin runs it (Start in the Build loops block) from the project's main checkout as
-// `build-loop run --session <name> [--slots N]`, with no TTY, stdin or pane, and keeps it running (see
+// The Tern plugin runs it (Start in the Roundhouse block) from the project's main checkout as
+// `roundhouse run --session <name> [--slots N]`, with no TTY, stdin or pane, and keeps it running (see
 // src/supervise.js); anyone can run that command the same way. Tabs open in Tern session <name>, created
-// by the first launch when missing. What it reports is appended to .git/build-loop/feed.jsonl (one JSON
+// by the first launch when missing. What it reports is appended to .git/roundhouse/feed.jsonl (one JSON
 // object per line: time, level, issue, text), which the block shows; stdout stays empty. What it shows
-// now is saved in loop.lock/board.json for `build-loop status --json` and the block. Notifications and the
+// now is saved in loop.lock/board.json for `roundhouse status --json` and the block. Notifications and the
 // notify hook go out as they happen. If Tern can't open a tab while no Tern window is open, it launches
 // nothing, counts no infrastructure failure and waits (waitingForWindow in board.json) until a window opens.
-// Controls come from the block or another terminal: `build-loop waiting` and `reply` answer issues waiting
-// on you (reply wakes this loop with SIGUSR2); SIGTERM, SIGHUP, Ctrl-C (SIGINT) or `build-loop --stop`
+// Controls come from the block or another terminal: `roundhouse waiting` and `reply` answer issues waiting
+// on you (reply wakes this loop with SIGUSR2); SIGTERM, SIGHUP, Ctrl-C (SIGINT) or `roundhouse --stop`
 // drain: no new sessions or hand-offs, a running main check is stopped (it runs again next loop), running
 // sessions finish and are finalized, then it exits. `--stop --now` (SIGUSR1), or a second Ctrl-C, detaches:
 // it exits now and leaves the sessions running for the next loop. `--pause` stops admission (no sessions,
 // hand-offs or repair launch; running ones finish and are finalized) until `--resume`. When its own files
-// change it restarts onto them at a safe moment (see self-restart below); bin/build-loop runs it and starts
+// change it restarts onto them at a safe moment (see self-restart below); bin/roundhouse runs it and starts
 // it again. Each start first probes every distinct omp model selector it will use and exits 1, claiming
 // nothing, if one fails.
 //
-// Merges aren't the loop's job: the evaluator merges with build-loop merge. A closed issue whose
+// Merges aren't the loop's job: the evaluator merges with roundhouse merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
-// that SHA unless build-loop merge just ran it there; a failing main admits only its repair issue
-// until a later SHA passes. Finished sessions are logged to .git/build-loop/log.jsonl with their
+// that SHA unless roundhouse merge just ran it there; a failing main admits only its repair issue
+// until a later SHA passes. Finished sessions are logged to .git/roundhouse/log.jsonl with their
 // handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
 // issue whose logged sessions spent it from launching again and asks you about it; budget.run drains
 // the loop once the sessions this run logged spent it (a self-restart is the same run).
@@ -44,10 +44,10 @@ if (args.help) { console.log(usage); process.exit(0); }
 const slots = args.slots;
 const tool = resolve(import.meta.dir, "..");
 // The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
-const ms = (n) => n * (Number(process.env.BUILD_LOOP_TIME_SCALE) || 1);
+const ms = (n) => n * (Number(process.env.ROUNDHOUSE_TIME_SCALE) || 1);
 const startHash = toolHash(tool); // before anything awaits: a change from here on restarts onto it
 const gitDir = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { stdout: "pipe", stderr: "pipe" });
-if (gitDir.exitCode) { console.error("Run build-loop inside the project's git repository."); process.exit(1); }
+if (gitDir.exitCode) { console.error("Run roundhouse inside the project's git repository."); process.exit(1); }
 const common = gitDir.stdout.toString().trim();
 const root = dirname(common); // the main checkout, wherever in the repo this was started
 process.chdir(root);
@@ -63,7 +63,7 @@ let started = false;
 // One say() is one feed entry. Its level is its first colour (red error, yellow warn, else info) unless
 // given; its issue is the first word naming an issue the loop knows (running, pending, finished, waiting
 // on you, or waiting on another session).
-const feedFile = join(common, "build-loop", "feed.jsonl");
+const feedFile = join(common, "roundhouse", "feed.jsonl");
 function feed(lines, level) {
 	const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
 	const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
@@ -75,7 +75,7 @@ function feed(lines, level) {
 const say = (...lines) => void (lines.length && feed(lines));
 let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
 function notify(text, sound) {
-	Bun.spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} build loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
+	Bun.spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
 	if (!config.notify) return;
 	const failed = (why) => {
 		if (hookFailed) return;
@@ -84,7 +84,7 @@ function notify(text, sound) {
 	};
 	// The message is $1, an argument of its own: it never becomes shell text.
 	try {
-		Bun.spawn(["sh", "-c", config.notify, "build-loop-notify", text], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+		Bun.spawn(["sh", "-c", config.notify, "roundhouse-notify", text], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
 			.exited.then((code) => code && failed(`exit ${code}`), (e) => failed(e.message));
 	} catch (e) {
 		failed(e.message);
@@ -123,43 +123,43 @@ const as = (author) => {
 	return { env };
 };
 const kataDo = (args, who) => must(["kata", ...args], as(who));
-const escalate = (id, message) => kataDo(["label", "add", id, "needs-human", "--comment", message], "build-loop");
+const escalate = (id, message) => kataDo(["label", "add", id, "needs-human", "--comment", message], "roundhouse");
 const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 // ── state ───────────────────────────────────────────────────────────────────────────────────
-const statusDir = join(common, "build-loop");
+const statusDir = join(common, "roundhouse");
 const lockDir = join(statusDir, "loop.lock");
 mkdirSync(statusDir, { recursive: true });
 const startErrorFile = join(statusDir, "start-error.json");
 let throughStartup = false; // from then on exit clears start-error.json
 
 // Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
-// bin/build-loop keeps across self-restarts) to pauseFile: a loop is paused only while it names its
+// bin/roundhouse keeps across self-restarts) to pauseFile: a loop is paused only while it names its
 // own run, so a self-restart stays paused and a later loop starts unpaused. The loop rereads it.
 const pauseFile = join(statusDir, "paused");
 if (args.stop || args.pause || args.resume) {
 	const owner = readJson(join(lockDir, "owner.json"), null);
-	if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No build loop is running.");
+	if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No loop is running.");
 	if (args.stop) {
 		process.kill(owner.pid, args.now ? "SIGUSR1" : "SIGTERM");
-		console.log(args.now ? `Asked build loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked build loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
+		console.log(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
 	} else if (args.resume) {
 		rmSync(pauseFile, { force: true });
-		console.log(`Resumed build loop ${owner.pid}.`);
-	} else if (owner.run == null) fail(`Build loop ${owner.pid} predates --pause; it understands it once it restarts onto new code.`);
+		console.log(`Resumed loop ${owner.pid}.`);
+	} else if (owner.run == null) fail(`Loop ${owner.pid} predates --pause; it understands it once it restarts onto new code.`);
 	else {
 		atomicWrite(pauseFile, JSON.stringify({ run: owner.run }));
-		console.log(`Paused build loop ${owner.pid}: no new sessions or hand-offs; running ones finish and are finalized. build-loop --resume resumes it.`);
+		console.log(`Paused loop ${owner.pid}: no new sessions or hand-offs; running ones finish and are finalized. roundhouse --resume resumes it.`);
 	}
 	process.exit(0);
 }
-// Only a loop a pane started before loops moved into the Build loops block gets here with no --session:
-// its own, older bin/build-loop restarts it onto this code with the pane's arguments (today's bin/build-loop
+// Only a loop a pane started before loops moved into the Roundhouse block gets here with no --session:
+// its own, older bin/roundhouse restarts it onto this code with the pane's arguments (today's bin/roundhouse
 // refuses them). It exits 0, since that wrapper reports any other code as a failed start, before touching
 // anything: its sessions keep running, its records and claims stay, and Start in the block runs the loop
 // headless in the Tern session that holds their tabs (src/supervise.js), whose startup recovery picks them up.
 if (!args.session) {
-	const text = `This loop ran in a Tern pane, and build-loop no longer runs loops there, so it stopped when it restarted onto new code. Its running sessions keep running: add ${root} in the Build loops block (Add project) and Start it, and the loop picks them up.`;
+	const text = `This loop ran in a Tern pane, and roundhouse no longer runs loops there, so it stopped when it restarted onto new code. Its running sessions keep running: add ${root} in the Roundhouse block (Add project) and Start it, and the loop picks them up.`;
 	console.error(`${text}\n${paneless}`);
 	saveStartError(text);
 	process.exit(0);
@@ -169,20 +169,20 @@ const config = (() => { try { return loadConfig(root); } catch (e) { return fail
 const models = resolveModels(args, config.model); // read once: a running loop never switches models
 const judge = makeJudge(models.judge, (line) => say(yellow(line))); // every small-model call
 const wtDir = resolve(root, config.worktrees);
-const runStart = Number(process.env.BUILD_LOOP_RUN_START) || Date.now(); // bin/build-loop keeps it across self-restarts
+const runStart = Number(process.env.ROUNDHOUSE_RUN_START) || Date.now(); // bin/roundhouse keeps it across self-restarts
 const usd = (n) => `$${n.toFixed(2)}`;
-// build-loop reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
+// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
 // apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
 let woken = () => {};
 process.on("SIGUSR2", () => woken());
-// build-loop --stop --now; acted on once startup is done (detachIfAsked).
+// roundhouse --stop --now; acted on once startup is done (detachIfAsked).
 let detachAsked = false, detachSoon = () => {};
 process.on("SIGUSR1", () => { detachAsked = true; detachSoon(); });
 let lockToken = null, restarting = false;
 {
-	const wrapper = Number(process.env.BUILD_LOOP_WRAPPER) || undefined; // bin/build-loop, which holds the lock while it restarts this loop
-	const got = acquireLock(lockDir, { info: { slots, session: args.session, run: runStart, wrapper } }); // build-loop status --json reads slots and session; --pause names run
-	if (!got.ok) fail(`Another build loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
+	const wrapper = Number(process.env.ROUNDHOUSE_WRAPPER) || undefined; // bin/roundhouse, which holds the lock while it restarts this loop
+	const got = acquireLock(lockDir, { info: { slots, session: args.session, run: runStart, wrapper } }); // roundhouse status --json reads slots and session; --pause names run
+	if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 	lockToken = got.token;
 }
 process.on("exit", () => {
@@ -190,7 +190,7 @@ process.on("exit", () => {
 	if (throughStartup) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
 });
 // Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
-// (build-loop supervise) tells it from a crash by this, written as the loop exits.
+// (roundhouse supervise) tells it from a crash by this, written as the loop exits.
 const stoppedFile = join(statusDir, "stopped.json");
 const stopped = (how) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: Date.now(), how })); } catch {} };
 const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
@@ -198,7 +198,7 @@ if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause 
 {
 	const failed = await probeModels(models);
 	if (failed.length) fail(failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`).join("\n")
-		+ "\nNothing was claimed. Fix the model flags or model in .build-loop.json, then start again.");
+		+ "\nNothing was claimed. Fix the model flags or model in .roundhouse.json, then start again.");
 }
 const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
 
@@ -294,12 +294,12 @@ async function ensureRepair(detail) {
 	if (checks.state.repair?.sha === b.sha && status !== "deleted") return;
 	const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
 	if (status === "open") {
-		await kataDo(["comment", prev, "-m", body], "build-loop");
+		await kataDo(["comment", prev, "-m", body], "roundhouse");
 		checks.setRepair(b.sha, prev);
 		return;
 	}
 	const key = `main-fail-${b.sha}${status === "deleted" ? `-after-${prev}` : ""}`; // the old key may still name the deleted issue
-	const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", key, "--json"], as("build-loop")));
+	const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", key, "--json"], as("roundhouse")));
 	checks.setRepair(b.sha, created.issue.short_id);
 	alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
 }
@@ -350,11 +350,11 @@ async function checkMain() {
 		let status = "unknown", detail, check = null;
 		try {
 			check = await committedCheck(sha); // missing or invalid is never a pass
-			// build-loop merge just ran this check on this exact commit (verified.json): don't run it again.
+			// roundhouse merge just ran this check on this exact commit (verified.json): don't run it again.
 			const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
 			if (merged?.sha === sha && merged.check === check) {
 				status = "ok";
-				say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (build-loop merge ran it)`);
+				say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (roundhouse merge ran it)`);
 			} else {
 				await refreshMainCheck(sha);
 				checkingSha = sha;
@@ -455,7 +455,7 @@ const ctx = {
 		if (claimState(s, role, token) !== "ours") return;
 		for (const label of WORKING) {
 			if (!s.labels.some((l) => l.label === label)) continue;
-			try { await must(["kata", "label", "rm", id, label], as("build-loop")); } catch (e) {
+			try { await must(["kata", "label", "rm", id, label], as("roundhouse")); } catch (e) {
 				const again = await showIssue(id);
 				if (claimState(again, role, token) === "ours" && again.labels.some((l) => l.label === label)) throw e;
 			}
@@ -471,7 +471,7 @@ const ctx = {
 	lock: config.lock && {
 		command: config.lock,
 		holder: () => must([config.lock, "holder"]),
-		recover: (session) => must([config.lock, "recover"], { env: { ...process.env, BUILD_LOOP_SESSION: session } }),
+		recover: (session) => must([config.lock, "recover"], { env: { ...process.env, ROUNDHOUSE_SESSION: session } }),
 	},
 	tern: { close: (tab) => must(["tern", "close", tab]), rename: (tab, name) => must(["tern", "rename", tab, name]) },
 	onFinished: (record) => finished.push(record),
@@ -586,8 +586,8 @@ async function launch(rec) {
 	records.save(rec);
 	try {
 		// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
-		// first on PATH so the session's `build-loop next`/`merge` are this loop's, installed or not.
-		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} BUILD_LOOP_MANAGED=1 BUILD_LOOP_SESSION=${quote(rec.session)} BUILD_LOOP_OMP=${quote(rec.ompFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/build-loop-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+		// first on PATH so the session's `roundhouse next`/`merge` are this loop's, installed or not.
+		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 	} catch (e) {
 		block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 		infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
@@ -615,7 +615,7 @@ const clearSteps = (rec) => clearLines(rec, join(records.dir, `${rec.runId}.json
 function infraCheck(n, why) {
 	if (n < config.limits.infra || draining) return;
 	drain(`${n} infrastructure failures in a row, the last: ${why}`);
-	alert("The build loop stopped: repeated infrastructure failures.");
+	alert("The loop stopped: repeated infrastructure failures.");
 }
 // budget.run: once this run's logged sessions spent it, nothing new starts; running sessions finish.
 function runBudget() {
@@ -624,7 +624,7 @@ function runBudget() {
 	const spent = loggedSpend(logFile, { since: runStart });
 	if (spent < limit) return;
 	drain(`This run's sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.run)`);
-	notify(`The build loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`, "Glass");
+	notify(`The loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`, "Glass");
 }
 async function ended(rec, code) {
 	rec.exit = code;
@@ -712,14 +712,14 @@ async function allowed(role, id) {
 	const limit = config.budget?.issue, spent = limit == null ? 0 : loggedSpend(logFile, { id });
 	if (limit != null && spent >= limit) {
 		const why = `${id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
-		await escalate(id, `build-loop: ${why}, so it isn't launched again. To let it continue, raise budget.issue in ${CONFIG} and restart the loop, then reply.`);
+		await escalate(id, `roundhouse: ${why}, so it isn't launched again. To let it continue, raise budget.issue in ${CONFIG} and restart the loop, then reply.`);
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 		return false;
 	}
 	applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
 	const why = counters.blockedReason(role, id);
 	if (!why) return true;
-	await escalate(id, `build-loop: ${why}. Read their comments, then reply.`);
+	await escalate(id, `roundhouse: ${why}. Read their comments, then reply.`);
 	say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 	return false;
 }
@@ -763,7 +763,7 @@ async function checkWaiting() {
 		const news = fresh.filter((i) => !bounced.has(i.short_id));
 		if (news.length) {
 			say(...news.map((i) => `${clock()}  ${yellow("⚑")} ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? dim(` · ${i.metadata["work.attention_msg"]}`) : ""}`),
-				dim(`       The Build loops block lists them and takes your reply; so do build-loop waiting and build-loop reply <id>.`));
+				dim(`       The Roundhouse block lists them and takes your reply; so do roundhouse waiting and roundhouse reply <id>.`));
 			notify(news.length === 1 ? `${news[0].short_id} needs you: ${news[0].title}` : `${news.length} issues need you.`);
 		}
 	} catch (e) {
@@ -771,7 +771,7 @@ async function checkWaiting() {
 	} finally { waitingBusy = false; }
 }
 
-// A question /build-loop-next's decision rule lets the agent answer goes back to it instead of to you: the model
+// A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model
 // has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question.
 const humanKinds = {
 	product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
@@ -785,14 +785,14 @@ async function triage(issue) {
 	const { comments } = await showIssue(issue.short_id);
 	const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
 	const question = since.at(-1);
-	if (!question || since.some((c) => c.author === "build-loop")) return false;
+	if (!question || since.some((c) => c.author === "roundhouse")) return false;
 	const questions = { technical: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?", ...humanKinds };
 	const a = await judge({ "question from a coding agent": question.body.slice(-8000) }, questions);
 	if (!a) return false;
 	const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
 	if (a.technical < 0.8 || yours >= 0.5) return false;
 	await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",
-		`build-loop: this looks like a decision /build-loop-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("build-loop"));
+		`roundhouse: this looks like a decision /roundhouse-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("roundhouse"));
 	say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
 	return true;
 }
@@ -801,7 +801,7 @@ function listWaiting() {
 	say(bold("Waiting on you:"), ...waiting.map((i) => `  ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? `\n       ${dim(i.metadata["work.attention_msg"])}` : ""}`));
 }
 
-// What's happening now, as data, in loop.lock/board.json for `build-loop status --json` (and so the
+// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
 // block): rewritten when it changes, and gone with the lock when the loop exits.
 let savedBoard = "";
 function saveBoard() {
@@ -834,7 +834,7 @@ function finish() {
 		...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
 	listWaiting();
 	for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
-	notify("The build loop stopped.");
+	notify("The loop stopped.");
 	stopped("drained");
 	process.exit(pending.size ? 1 : 0);
 }
@@ -913,7 +913,7 @@ function drain(why) {
 	draining = true;
 	interrupts = 1; // whatever started the drain, the next Ctrl-C detaches
 	stopCheck?.abort(); // a main check has no deadline: never let it hold the exit
-	say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. Stop now in the Build loops block (build-loop --stop --now) detaches and leaves them running.`));
+	say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. Stop now in the Roundhouse block (roundhouse --stop --now) detaches and leaves them running.`));
 	finishIfDone();
 }
 function interrupt() {
@@ -931,7 +931,7 @@ function detach() {
 	stopped("detached");
 	process.exit(0);
 }
-// build-loop --stop --now (the block's Stop now). A claim in flight (or startup recovery) is let finish
+// roundhouse --stop --now (the block's Stop now). A claim in flight (or startup recovery) is let finish
 // instead of refusing: nobody is at a keyboard to ask again.
 function detachIfAsked() {
 	if (!detachAsked) return;
@@ -944,7 +944,7 @@ function checkPause() {
 	const now = pausedNow();
 	if (now === paused) return paused;
 	paused = now;
-	say(paused ? yellow(`${clock()}  ⏸ Paused: no new sessions or hand-offs; running sessions finish and are finalized. build-loop --resume resumes.`) : green(`${clock()}  ▶ Resumed`));
+	say(paused ? yellow(`${clock()}  ⏸ Paused: no new sessions or hand-offs; running sessions finish and are finalized. roundhouse --resume resumes.`) : green(`${clock()}  ▶ Resumed`));
 	if (!paused && !initializing) void tick();
 	return paused;
 }
@@ -952,16 +952,16 @@ function checkPause() {
 // ── self-restart ────────────────────────────────────────────────────────────────────────────
 // A merge fast-forwards the checkout this loop runs from. When its own files change, it stops
 // admitting and, once nothing is half done (claim, finalization, main check), exits RESTART
-// leaving its lock to bin/build-loop, which starts it again with the same arguments: that loop takes the
+// leaving its lock to bin/roundhouse, which starts it again with the same arguments: that loop takes the
 // lock over (acquireLock), so no other loop starts in between, and startup recovery picks the running
 // sessions up. A draining loop exits as it would anyway.
-const RESTART = 75; // keep in step with bin/build-loop
+const RESTART = 75; // keep in step with bin/roundhouse
 function restartIfChanged() {
 	if (draining) return;
 	if (!restartPending) {
 		try { if (toolHash(tool) === startHash) return; } catch { return; } // mid-checkout (a file vanished): look again next time
 		restartPending = true;
-		say(blue(`${clock()}  ↻ build-loop's own files changed: restarting onto them once nothing is half done`));
+		say(blue(`${clock()}  ↻ roundhouse's own files changed: restarting onto them once nothing is half done`));
 	}
 	if (initializing || admitting || checking || finalizing.size || [...running.values()].some((r) => r.state === "claiming")) return;
 	say(blue(`${clock()}  ↻ restarting: ${running.size} running session${running.size === 1 ? "" : "s"} carr${running.size === 1 ? "ies" : "y"} over`));
@@ -971,7 +971,7 @@ function restartIfChanged() {
 
 Bun.spawn(["caffeinate", "-dims", "-w", String(process.pid)]); // the evaluator needs an awake, unlocked screen
 started = true;
-say(`${bold(`${name} build loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);
+say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);
 
 // ── recovery of what an earlier loop left ───────────────────────────────────────────────────
 {

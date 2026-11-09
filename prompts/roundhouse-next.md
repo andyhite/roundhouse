@@ -3,15 +3,15 @@ description: Start a build session; picks the role and the issue from kata
 argument-hint: "[role issue]"
 ---
 {{#if args.[0]}}
-You are the **$1** for kata issue `$2`, in a session build-loop started and will finalize. Below, `<id>` means `$2`.
+You are the **$1** for kata issue `$2`, in a session roundhouse started and will finalize. Below, `<id>` means `$2`.
 {{else}}
-You are starting a manual build session: one issue, in one role (generator or evaluator) that `build-loop next --claim` picks.
+You are starting a manual build session: one issue, in one role (generator or evaluator) that `roundhouse next --claim` picks.
 {{/if}}
 
 <critical>
 - Acceptance criteria are the contract. NEVER reword, weaken or delete them.
 - NEVER let stubs, placeholders, fake data or TODOs stand in for behavior. Unfinished work stays open.
-- Only a passing evaluator publishes, and only with `build-loop merge <branch> --verified <full-sha>`.
+- Only a passing evaluator publishes, and only with `roundhouse merge <branch> --verified <full-sha>`.
 - You MUST record `work.handoff` before you finish (see Finish).
 - NEVER wait on the human mid-session. The decision rule says what you decide yourself.
 </critical>
@@ -19,14 +19,14 @@ You are starting a manual build session: one issue, in one role (generator or ev
 ## Start
 
 {{#if args.[0]}}
-1. Check that `BUILD_LOOP_MANAGED=1` and that `kata show <id>` lists the owner as `$1`. If either is wrong, stop and report the mismatch. NEVER take over a claim. `KATA_AUTHOR` and `BUILD_LOOP_SESSION` are already set.
+1. Check that `ROUNDHOUSE_MANAGED=1` and that `kata show <id>` lists the owner as `$1`. If either is wrong, stop and report the mismatch. NEVER take over a claim. `KATA_AUTHOR` and `ROUNDHOUSE_SESSION` are already set.
 {{else}}
-1. If this session has already worked on an issue, stop and tell the human to start a new session with /build-loop-next.
-2. Run `build-loop next --claim`. It claims an issue atomically and prints `<role> <id>`. If the output is empty, no issue is eligible: go to Finish step 5.
-3. `export KATA_AUTHOR=<role>`. Read the claimed issue's `work.run` and `export BUILD_LOOP_SESSION=<id>-<work.run>`. Keep both until the session ends. NEVER replace another session's token. An owned or active issue is never yours to resume, even when its comments look unfinished.
+1. If this session has already worked on an issue, stop and tell the human to start a new session with /roundhouse-next.
+2. Run `roundhouse next --claim`. It claims an issue atomically and prints `<role> <id>`. If the output is empty, no issue is eligible: go to Finish step 5.
+3. `export KATA_AUTHOR=<role>`. Read the claimed issue's `work.run` and `export ROUNDHOUSE_SESSION=<id>-<work.run>`. Keep both until the session ends. NEVER replace another session's token. An owned or active issue is never yours to resume, even when its comments look unfinished.
 {{/if}}
 
-Then read `kata show <id>`: its children and comments. The comments hold the last session's state. `AGENTS.md` says how the project is built, tested and verified. The check every change MUST pass is `check` in `.build-loop.json`.
+Then read `kata show <id>`: its children and comments. The comments hold the last session's state. `AGENTS.md` says how the project is built, tested and verified. The check every change MUST pass is `check` in `.roundhouse.json`.
 
 {{#when args.[0] "!=" "evaluator"}}## Generator{{#unless args.[0]}} (only if your role is generator){{/unless}}
 
@@ -36,7 +36,7 @@ Then read `kata show <id>`: its children and comments. The comments hold the las
 4. Build until the check passes and you have exercised every acceptance criterion yourself.
 5. Finish, then `kata label rm <id> needs-work` and `kata label add <id> needs-review`.
 
-NEVER close acceptance issues. NEVER run `build-loop merge`.{{/when}}
+NEVER close acceptance issues. NEVER run `roundhouse merge`.{{/when}}
 
 {{#when args.[0] "!=" "generator"}}## Evaluator{{#unless args.[0]}} (only if your role is evaluator){{/unless}}
 
@@ -45,7 +45,7 @@ NEVER close acceptance issues. NEVER run `build-loop merge`.{{/when}}
 3. Run the check. Then verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
 4. If every criterion passes on that commit:
    1. Close each acceptance child with that commit.
-   2. Run `build-loop merge <branch> --verified <full-sha>`. It reruns the check on that commit and fast-forwards `main`.
+   2. Run `roundhouse merge <branch> --verified <full-sha>`. It reruns the check on that commit and fast-forwards `main`.
    3. If `main` moved, merge it into the branch, verify again and retry. This is technical work, not a question for the human.
    4. Close the issue with the same commit.
 5. If any criterion fails, close nothing. Comment which criteria passed and which failed, with the evidence. Then `kata label rm <id> needs-review` and `kata label add <id> needs-work`.{{/when}}
@@ -65,7 +65,7 @@ NEVER close acceptance issues. NEVER run `build-loop merge`.{{/when}}
    - a step someone has to do at the computer
 
    Put the question on the issue, add `needs-human`, then go to Finish.
-3. If `.build-loop.json` names a `lock`, run `<lock> acquire` before using the resource it guards and `<lock> release` after, with `BUILD_LOOP_SESSION` set. NEVER delete or steal a lock.
+3. If `.roundhouse.json` names a `lock`, run `<lock> acquire` before using the resource it guards and `<lock> release` after, with `ROUNDHOUSE_SESSION` set. NEVER delete or steal a lock.
 
 ## Finish
 
@@ -73,10 +73,10 @@ NEVER close acceptance issues. NEVER run `build-loop merge`.{{/when}}
 2. Record the handoff, for example `kata meta set <id> work.handoff '{"commit":"<full sha>","acceptance":["<id>"],"evidence":["<command run or screenshot path>"],"blocker":null}' --json-value`. `evidence` MUST describe what actually ran. `blocker` is a string or null.
 3. Set `work.attention` and `work.attention_msg` truthfully. Comment what changed and what remains.
 {{#if args.[0]}}
-4. Leave the claim and the `{{#when args.[0] "==" "evaluator"}}evaluating{{else}}generating{{/when}}` label for build-loop to release.
+4. Leave the claim and the `{{#when args.[0] "==" "evaluator"}}evaluating{{else}}generating{{/when}}` label for roundhouse to release.
 {{else}}
 4. Release any lock. Then `kata label rm <id> <generating|evaluating>` and `kata --as <role> unassign <id> --expect-owner <role>`.
-5. End your final message with one line telling the human what to do next, for example "Start a new session with /build-loop-next". Below it, list every issue from `kata list --label needs-human --agent`.
+5. End your final message with one line telling the human what to do next, for example "Start a new session with /roundhouse-next". Below it, list every issue from `kata list --label needs-human --agent`.
 {{/if}}
 
 <critical>

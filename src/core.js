@@ -1,4 +1,4 @@
-// Testable core of build-loop: config, durable state, locking, admission, completion. Everything
+// Testable core of roundhouse: config, durable state, locking, admission, completion. Everything
 // that touches kata, git, tern or the project's lock arrives through injected functions.
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -7,28 +7,28 @@ import { join } from "node:path";
 
 export const WORKING = ["generating", "evaluating"];
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
-// infrastructure failures in a row before the loop drains. .build-loop.json `limits` overrides them.
+// infrastructure failures in a row before the loop drains. .roundhouse.json `limits` overrides them.
 export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
-export const usage = `usage: build-loop run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/build-loop/feed.jsonl
-       build-loop --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop
-       build-loop --pause       the running loop starts no new sessions or hand-offs; running ones finish and are finalized
-       build-loop --resume      a paused loop admits work again
-       build-loop --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped (--json: as one object, for the block's Start)
-       build-loop init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
-       build-loop next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
-       build-loop status [--json]   read-only: saved sessions, main check and recent outcomes
-       build-loop history [--limit N] [--json]   read-only: finished sessions from the log
-      build-loop tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...   read-only: what the Tern block Build loops shows for the listed projects and the loops it stopped (JSON)
-      build-loop project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
-      build-loop supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
-       build-loop waiting       JSON: the issues waiting on you, each with its question
-       build-loop reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
-       build-loop merge <branch> --verified <full-sha>   publish a verified branch to main
-       build-loop --help`;
-// Bare `build-loop` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
-export const paneless = `build-loop no longer runs a loop in a terminal pane. Loops are started from the Build loops block in Tern: open it from the palette (Build loops), Add project, then Start. With no block, run one headless: build-loop run --session <name> [--slots N].`;
+export const usage = `usage: roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl
+       roundhouse --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop
+       roundhouse --pause       the running loop starts no new sessions or hand-offs; running ones finish and are finalized
+       roundhouse --resume      a paused loop admits work again
+       roundhouse --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped (--json: as one object, for the block's Start)
+       roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
+       roundhouse next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
+       roundhouse status [--json]   read-only: saved sessions, main check and recent outcomes
+       roundhouse history [--limit N] [--json]   read-only: finished sessions from the log
+      roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON)
+      roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
+      roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
+       roundhouse waiting       JSON: the issues waiting on you, each with its question
+       roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
+       roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
+       roundhouse --help`;
+// Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
+export const paneless = `roundhouse no longer runs a loop in a terminal pane. Loops are started from the Roundhouse block in Tern: open it from the palette (Roundhouse), Add project, then Start. With no block, run one headless: roundhouse run --session <name> [--slots N].`;
 export function parseArgs(argv) {
 	const out = { slots: 8, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
 	const headless = argv[0] === "run";
@@ -95,7 +95,7 @@ export function readFeed(file, n = 20) {
 // status --json gives them as `clear` and the block shows them. Nothing is released or deleted for the human.
 export function clearSteps(rec, file) {
 	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
-	return [`Nothing is released or deleted for you. To clear it, in order: 1) stop the loop now (Stop now in the Build loops block, or build-loop --stop --now).`,
+	return [`Nothing is released or deleted for you. To clear it, in order: 1) stop the loop now (Stop now in the Roundhouse block, or roundhouse --stop --now).`,
 		`2) Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (ps).`,
 		`3) kata show ${rec.id}. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`,
 		`4) Release only a claim you have proven is this run's: kata label rm ${rec.id} ${lane}; kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`,
@@ -106,7 +106,7 @@ export function pidAlive(pid) {
 }
 
 // ── config ──────────────────────────────────────────────────────────────────────────────────
-// .build-loop.json at the repo root, committed. check (required): the command, run with sh -c in a
+// .roundhouse.json at the repo root, committed. check (required): the command, run with sh -c in a
 // worktree, that passes with exit 0. worktrees: where sessions' worktrees go, relative to the root.
 // shared: root paths (globs allowed) symlinked into every worktree. caches: paths cloned into a new
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
@@ -115,10 +115,10 @@ export function pidAlive(pid) {
 // budget: { issue?, run? } in USD, see loggedSpend; absent or null means no limit.
 // limits: { noProgress?, rounds?, infra? }, positive integers merged over LIMITS.
 // notify: a command run with sh -c for every loop notification, the message as $1; null means none.
-export const CONFIG = ".build-loop.json";
+export const CONFIG = ".roundhouse.json";
 export function loadConfig(root) {
 	const raw = readJson(join(root, CONFIG), null);
-	if (!raw) throw new Error(`${CONFIG} is missing in ${root}: run build-loop init`);
+	if (!raw) throw new Error(`${CONFIG} is missing in ${root}: run roundhouse init`);
 	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, ...raw };
 	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
 	const bad = [
@@ -171,7 +171,7 @@ export function resolveModels(args, configModel) {
 }
 
 // omp reads kata's contract from each checkout's .omp/extensions/kata.js (never user-level, so only
-// build-loop projects get it). The link stays out of git status via the repo's info/exclude.
+// roundhouse projects get it). The link stays out of git status via the repo's info/exclude.
 export const KATA_EXT = ".omp/extensions/kata.js";
 export function excludeFromGit(common, paths) {
 	const exclude = join(common, "info", "exclude");
@@ -182,7 +182,7 @@ export function excludeFromGit(common, paths) {
 
 // ── singleton lock ──────────────────────────────────────────────────────────────────────────
 // mkdir is the atomic claim; owner.json carries pid, protocol, a random token and the caller's info
-// (the loop's slots and Tern session, and `wrapper`: the bin/build-loop that runs it), and only the token's
+// (the loop's slots and Tern session, and `wrapper`: the bin/roundhouse that runs it), and only the token's
 // holder releases. A lock whose owner is dead is replaced under a second mkdir mutex that is
 // tokenized the same way. Anything unclear (no owner file yet, a mutex left behind) refuses: it never
 // waits out a timeout and steals, because a creator can always be slow. Remove it by hand if it's stale.
@@ -304,7 +304,7 @@ export function makeCounters(file, limits = LIMITS) {
 // newest, an earlier reply went out (needs-human may have stayed): it's never posted again.
 export const questionOf = (comments, human) => comments.findLast((c) => c.author !== human) ?? null;
 export const replied = (comments, human) => comments.at(-1)?.author === human;
-// A reply from outside the loop (build-loop reply) puts the issue back in the queue by asking the loop,
+// A reply from outside the loop (roundhouse reply) puts the issue back in the queue by asking the loop,
 // counters.json's only writer, to clear its retry counters: one empty file per issue in <dir>/replied.
 // The loop applies them before every admission check, so the clear lands before needs-human's removal can count.
 export function requestClear(dir, id) {
@@ -420,7 +420,7 @@ export async function finalize(ctx, rec) {
 			rec.lockPending = e.message;
 			if (!rec.lockEscalated) {
 				rec.lockEscalated = true;
-				await ctx.escalate(rec.id, `build-loop: the ${rec.role} session ended but its lock (session ${rec.session}) couldn't be recovered: ${e.message}. Its worktree stays. Run BUILD_LOOP_SESSION=${rec.session} ${ctx.lock.command} release, then reply.`).catch(() => {});
+				await ctx.escalate(rec.id, `roundhouse: the ${rec.role} session ended but its lock (session ${rec.session}) couldn't be recovered: ${e.message}. Its worktree stays. Run ROUNDHOUSE_SESSION=${rec.session} ${ctx.lock.command} release, then reply.`).catch(() => {});
 			}
 		}
 		ctx.records.save(rec);
@@ -436,7 +436,7 @@ export async function finalize(ctx, rec) {
 			if (!dirty) return;
 			try {
 				const branch = (await R(() => ctx.must(["git", "branch", "--show-current"], { cwd: rec.wt }))) || "a detached HEAD";
-				rec.stashIntent = { branch, label: `build-loop: ${rec.role} ${rec.id} left these on ${branch} [${rec.runId}]` };
+				rec.stashIntent = { branch, label: `roundhouse: ${rec.role} ${rec.id} left these on ${branch} [${rec.runId}]` };
 			} catch (e) { return void (rec.preserve = `couldn't read the branch: ${e.message}`); }
 			ctx.records.save(rec);
 		} else if (await hasStash(rec.stashIntent.label)) { // an earlier attempt finished the push
@@ -456,8 +456,8 @@ export async function finalize(ctx, rec) {
 		}
 	});
 	await once("stash-escalate", async () => {
-		if (rec.stashed) await M(() => ctx.escalate(rec.id, `build-loop: the ${rec.role} session ended with uncommitted changes on ${rec.stashed.branch}. They're in git stash as "${rec.stashed.label}": apply them there (git stash list) or drop them, then reply.`));
-		else if (rec.preserve) await M(() => ctx.escalate(rec.id, `build-loop: couldn't verify or stash the ${rec.role} session's worktree (${rec.preserve}). It's left as it is at ${rec.wt}: check it, then reply.`));
+		if (rec.stashed) await M(() => ctx.escalate(rec.id, `roundhouse: the ${rec.role} session ended with uncommitted changes on ${rec.stashed.branch}. They're in git stash as "${rec.stashed.label}": apply them there (git stash list) or drop them, then reply.`));
+		else if (rec.preserve) await M(() => ctx.escalate(rec.id, `roundhouse: couldn't verify or stash the ${rec.role} session's worktree (${rec.preserve}). It's left as it is at ${rec.wt}: check it, then reply.`));
 	});
 
 	await once("show", async () => {
@@ -473,8 +473,8 @@ export async function finalize(ctx, rec) {
 		if (after.status !== "closed") return;
 		// Closed work that can't be proven in main goes back to the evaluator, never silently accepted.
 		const reopen = async (why, note) => {
-			try { await M(() => ctx.kataDo(["reopen", rec.id], "build-loop")); } catch (e) { if (e.ambiguous || (await ctx.show(rec.id)).issue.status !== "open") throw e; }
-			await M(() => ctx.kataDo(["label", "add", rec.id, "needs-review", "--comment", `build-loop: ${why}`], "build-loop"));
+			try { await M(() => ctx.kataDo(["reopen", rec.id], "roundhouse")); } catch (e) { if (e.ambiguous || (await ctx.show(rec.id)).issue.status !== "open") throw e; }
+			await M(() => ctx.kataDo(["label", "add", rec.id, "needs-review", "--comment", `roundhouse: ${why}`], "roundhouse"));
 			after.status = "open";
 			after.labels = [...new Set([...after.labels, "needs-review"])].sort();
 			rec.notes.push(note);
@@ -483,15 +483,15 @@ export async function finalize(ctx, rec) {
 			const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
 			if (head.code === 0) return void (rec.reachable = true);
 			if (head.code !== 1) throw new Error(`git merge-base: ${head.err || head.code}`);
-			return reopen(`the issue was closed with no work.branch, and its worktree has commits main lacks. Evaluator: find them in ${rec.wt}, revalidate, and merge with build-loop merge <branch> --verified <sha>.`, "closed without a branch and its commits aren't in main: reopened for the evaluator");
+			return reopen(`the issue was closed with no work.branch, and its worktree has commits main lacks. Evaluator: find them in ${rec.wt}, revalidate, and merge with roundhouse merge <branch> --verified <sha>.`, "closed without a branch and its commits aren't in main: reopened for the evaluator");
 		}
 		const ref = await ctx.run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${after.branch}`]);
-		if (ref.code === 1) return reopen(`the issue was closed but ${after.branch} doesn't exist locally, so it can't be shown to be in main. Evaluator: revalidate, recover or recreate the branch, then merge with build-loop merge <branch> --verified <sha>.`, `no local ${after.branch}: reopened for the evaluator to revalidate; worktree kept`);
+		if (ref.code === 1) return reopen(`the issue was closed but ${after.branch} doesn't exist locally, so it can't be shown to be in main. Evaluator: revalidate, recover or recreate the branch, then merge with roundhouse merge <branch> --verified <sha>.`, `no local ${after.branch}: reopened for the evaluator to revalidate; worktree kept`);
 		if (ref.code) throw new Error(`git rev-parse: ${ref.err || ref.code}`);
 		const anc = await ctx.run(["git", "merge-base", "--is-ancestor", after.branch, "main"]);
 		if (anc.code === 0) { rec.landed = rec.reachable = true; return void rec.notes.push(`${after.branch} is in main`); }
 		if (anc.code !== 1) throw new Error(`git merge-base: ${anc.err || anc.code}`);
-		await reopen(`${after.branch} was closed but isn't in main. Evaluator: revalidate it, then merge it with build-loop merge ${after.branch} --verified ${ref.out} before closing.`, `${after.branch} isn't in main: reopened for the evaluator to revalidate and merge`);
+		await reopen(`${after.branch} was closed but isn't in main. Evaluator: revalidate it, then merge it with roundhouse merge ${after.branch} --verified ${ref.out} before closing.`, `${after.branch} isn't in main: reopened for the evaluator to revalidate and merge`);
 	});
 
 	await once("counted", () => {
@@ -573,7 +573,7 @@ export function ompUsage(statsFile) {
 export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
 
 // ── supervision ─────────────────────────────────────────────────────────────────────────────
-// What the Tern plugin does about a project it keeps running (`build-loop supervise`, src/supervise.js).
+// What the Tern plugin does about a project it keeps running (`roundhouse supervise`, src/supervise.js).
 // p: what the plugin knows: own (the loop process it started still runs), exit ({ status, ms, stderr,
 // timedOut } of that process's end, or null: none ended since it last started one, or it can't know, after a
 // reload), since (epoch ms of its last launch, null when it hasn't launched one since Start) and backoff (the
@@ -610,8 +610,8 @@ const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back":
 const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWith(" is in main")));
 const DOCK = 8;
 
-// What the Tern block build-loop.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
-// repos = [{ dir, name, dirs, status | null, error | null, evidence(id) -> bool, waiting: [build-loop waiting
+// What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
+// repos = [{ dir, name, dirs, status | null, error | null, evidence(id) -> bool, waiting: [roundhouse waiting
 // entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check }, wanted
 // (the plugin keeps its loop running: stopped means starting), feed: readFeed's entries }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
@@ -623,11 +623,11 @@ const DOCK = 8;
 //   loop's watch, or an agent waiting for input) lead, then the other sessions, idle slots, waits and
 //   blocked runs. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
 //   issue, title, question, asked). `listed` and `setup` (the check to suggest, "" for none, while it has
-//   no .build-loop.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
+//   no .roundhouse.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
 //   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, then Add
 //   for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped,
 //   unwanted loop's failed start (status startError) is in its `error`. A running loop's section has `controls`, its
-//   loop buttons ({act, label, args: the build-loop flags it runs, confirm?: {text, yes}: what Stop and
+//   loop buttons ({act, label, args: the roundhouse flags it runs, confirm?: {text, yes}: what Stop and
 //   Stop now ask first}): Pause or Resume, Stop and Stop now; while it drains, only Stop now. `feed` is its
 //   loop's feed, newest first, as rows under time, level, issue, text.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
@@ -703,7 +703,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			...(s.done ? [{ t: `${s.done} done this run`, s: "muted" }] : []),
 		].flatMap((span, i) => (i ? [{ t: "  ·  ", s: "muted" }, span] : [span]));
 		if (s.running) status.push({ dirs, segments: [
-			{ text: `${name} ${active.length}/${s.slots ?? "?"} busy`, icon: "repeat", command: "plugin.build-loop.loops" },
+			{ text: `${name} ${active.length}/${s.slots ?? "?"} busy`, icon: "repeat", command: "plugin.roundhouse.loops" },
 			{ text: main.t, tone: main.s },
 			needing ? { text: plural(needing), tone: "warning" } : { text: "none need you", tone: "muted" },
 		] });
@@ -739,7 +739,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			acc?.total ? `${acc.closed}/${acc.total}` : "", landedOf(r) && r.handoff?.commit ? r.handoff.commit.slice(0, 8) : "", cost(r.omp),
 		] };
 	});
-	const title = ["Build loops", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
+	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
 	return { title, sections, dock, targets, notices: [...alerted, ...notices], sessions, status };
 }
 
@@ -815,7 +815,7 @@ export function makeFill(d) {
 	};
 }
 
-// build-loop --dry-run: why an open issue (a kata list entry) wouldn't launch now, first reason wins.
+// roundhouse --dry-run: why an open issue (a kata list entry) wouldn't launch now, first reason wins.
 // c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, slots, inUse }
 export function skipReason(issue, c) {
 	const id = issue.short_id, labels = issue.labels ?? [], has = (l) => labels.includes(l);

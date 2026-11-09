@@ -1,7 +1,7 @@
-// build-loop --dry-run [--slots N] [--json]: what the loop would launch now and why every other open issue
-// is skipped. It runs the loop's own admission (makeFill over build-loop next, never --claim) against the
+// roundhouse --dry-run [--slots N] [--json]: what the loop would launch now and why every other open issue
+// is skipped. It runs the loop's own admission (makeFill over roundhouse next, never --claim) against the
 // saved state, with launches kept in memory. Read-only: no claims, no kata writes, nothing created or
-// changed in .git/build-loop, no lock, no model calls, no Tern. So clash detection, which needs the
+// changed in .git/roundhouse, no lock, no model calls, no Tern. So clash detection, which needs the
 // judge model, isn't shown: a generator listed here may still wait for a running one.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
 // main: { broken: sha | null }, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked }, or
@@ -16,8 +16,8 @@ const tool = resolve(import.meta.dir, "..");
 
 try {
 	const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	if (common.code) throw new Error("Run build-loop inside the project's git repository.");
-	const root = resolve(common.out, ".."), dir = join(common.out, "build-loop");
+	if (common.code) throw new Error("Run roundhouse inside the project's git repository.");
+	const root = resolve(common.out, ".."), dir = join(common.out, "roundhouse");
 	const must = async (cmd) => {
 		const r = await runCommand(cmd, { cwd: root });
 		if (r.code) throw new Error(`${cmd.slice(0, 2).join(" ")} failed (${r.code}): ${r.err}`);

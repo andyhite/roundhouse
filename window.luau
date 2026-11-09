@@ -1,19 +1,19 @@
 --!strict
 -- Window half (runs in the UI):
--- - the Build loops palette command, which opens the host's `loops` block;
+-- - the Roundhouse palette command, which opens the host's `loops` block;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, typed into its tab's shell, is listed
 --   by that tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
---   asked into kv `asked` as { [pane]: text }, for host.luau to hand to `build-loop tower`; written on
+--   asked into kv `asked` as { [pane]: text }, for host.luau to hand to `roundhouse tower`; written on
 --   every agent_state event and every 2 s, when they changed;
 -- - one toast when a loop session's agent starts waiting for input, named from host.luau's tern.kv `tower`;
 -- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
 -- - the routes the block opens for what only the window can do (host.luau says why):
---   - build-loop://focus/<pane>: shows a session's tab (focusing a pane is window-only).
---   - build-loop://add: the Add project picker, from the items the block left in kv ask.<its pane>, with
+--   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
+--   - roundhouse://add: the Add project picker, from the items the block left in kv ask.<its pane>, with
 --     Other folder… for a typed path; the choice goes back to the block as an `add` action.
---   - build-loop://setup: asks for the check command of the project in kv ask.<its pane>, the block's
+--   - roundhouse://setup: asks for the check command of the project in kv ask.<its pane>, the block's
 --     suggestion filled in; the answer goes back as a `setup-run` action.
---   - build-loop://answer: sends the answer in kv ask.<its pane> to the agent waiting in that session's
+--   - roundhouse://answer: sends the answer in kv ask.<its pane> to the agent waiting in that session's
 --     pane, and tells the block `answered` with the error, if any.
 
 local TICK_MS = 2000
@@ -105,11 +105,11 @@ end)
 
 tern.command({
 	id = "loops",
-	title = "Build loops",
+	title = "Roundhouse",
 	icon = "repeat",
 	run = function(cx)
-		if not cx:new_block("build-loop.loops", nil, "beside") then
-			cx:toast("error", "The build-loop plugin is not loaded on this host")
+		if not cx:new_block("roundhouse.loops", nil, "beside") then
+			cx:toast("error", "The roundhouse plugin is not loaded on this host")
 		end
 	end,
 })
@@ -147,7 +147,7 @@ local function claimAsk(req: any, cx: WindowCx, kind: string)
 	local a = tern.kv.get(key)
 	tern.kv.set(key, nil)
 	if type(a) ~= "table" or a.kind ~= kind then
-		cx:toast("error", "That request came from no Build loops block")
+		cx:toast("error", "That request came from no Roundhouse block")
 		return
 	end
 	-- The block that asked may be gone by now (closed, or its session replaced): nothing takes the answer
@@ -195,12 +195,12 @@ local function claimAsk(req: any, cx: WindowCx, kind: string)
 end
 
 tern.route.link(function(req, cx)
-	local kind = string.match(req.url, "^build%-loop://(%a+)$")
+	local kind = string.match(req.url, "^roundhouse://(%a+)$")
 	if kind == "add" or kind == "setup" or kind == "answer" then
 		claimAsk(req, cx, kind)
 		return { handled = true }
 	end
-	local pane = tonumber(string.match(req.url, "^build%-loop://focus/(%d+)$"))
+	local pane = tonumber(string.match(req.url, "^roundhouse://focus/(%d+)$"))
 	if not pane then
 		return nil
 	end

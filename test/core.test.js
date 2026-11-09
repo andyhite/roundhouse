@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, skipReason, snapshot, supervision } from "../src/core.js";
-const tmp = () => mkdtempSync(join(tmpdir(), "build-loop-"));
+const tmp = () => mkdtempSync(join(tmpdir(), "roundhouse-"));
 const sha = "a".repeat(40);
 
 describe("args", () => {
@@ -117,7 +117,7 @@ describe("supervision", () => {
 	const ran = (ms, more = {}) => ({ status: 1, ms, stderr: "", timedOut: false, ...more });
 	test("a running loop is adopted, the plugin's own or not, whatever ended; one still starting is waited for", () => {
 		expect(supervision({ own: false, since: null }, repo({ alive: true }))).toEqual({ act: "running" });
-		expect(supervision({ own: false, since: 5, exit: ran(1_000, { stderr: "Another build loop is running" }) }, repo({ alive: true, startError: { at: 6, error: "x" } }))).toEqual({ act: "running" });
+		expect(supervision({ own: false, since: 5, exit: ran(1_000, { stderr: "Another loop is running" }) }, repo({ alive: true, startError: { at: 6, error: "x" } }))).toEqual({ act: "running" });
 		expect(supervision({ own: true, since: 5 }, repo())).toEqual({ act: "starting" });
 	});
 	test("Start launches at once; a drain, a detach or exit 0 since the launch is a stop", () => {
@@ -346,7 +346,7 @@ describe("finalize", () => {
 		for (const exit of [0, 1]) {
 			const ctx = harness({ run: (cmd) => (cmd[1] === "merge-base" ? { code: 1, out: "", err: "" } : ranGit(cmd)) });
 			const rec = await finalize(ctx, record({ exit }));
-			expect(ctx.calls).toContain("kata reopen abcd as build-loop");
+			expect(ctx.calls).toContain("kata reopen abcd as roundhouse");
 			const label = ctx.calls.find((c) => c.startsWith("kata label add abcd needs-review"));
 			expect(label).toContain(`--verified ${sha}`);
 			expect(ctx.calls.some((c) => c.includes("needs-human") || c.includes("merge-to-main abcd") && !c.startsWith("kata"))).toBe(false);
@@ -359,7 +359,7 @@ describe("finalize", () => {
 		const ctx = harness({ run: (cmd) => (cmd[1] === "rev-parse" && cmd.includes("--quiet") ? { code: 1, out: "", err: "" } : ranGit(cmd)) });
 		await finalize(ctx, record());
 		expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
-		expect(ctx.calls).toContain("kata reopen abcd as build-loop");
+		expect(ctx.calls).toContain("kata reopen abcd as roundhouse");
 		expect(ctx.calls.some((c) => c.startsWith("kata label add abcd needs-review") && c.includes("doesn't exist locally"))).toBe(true);
 	});
 	test("needs-human and open issues keep their worktree", async () => {
@@ -422,7 +422,7 @@ describe("finalize", () => {
 		expect(rec.state).toBe("recovery");
 		expect(ctx.calls.some((c) => c.startsWith("git worktree remove") || c === "release" || c === "clearWorking")).toBe(false);
 		expect(ctx.calls.filter((c) => c.startsWith("escalate abcd")).length).toBe(1);
-		expect(ctx.calls.find((c) => c.startsWith("escalate abcd"))).toContain("BUILD_LOOP_SESSION=abcd-r1 scripts/app-lock release");
+		expect(ctx.calls.find((c) => c.startsWith("escalate abcd"))).toContain("ROUNDHOUSE_SESSION=abcd-r1 scripts/app-lock release");
 		await finalize(ctx, rec);
 		expect(rec.state).toBe("recovery");
 		expect(ctx.calls.filter((c) => c.startsWith("escalate abcd")).length).toBe(1); // asked once
@@ -433,7 +433,7 @@ describe("finalize", () => {
 		expect(ctx.calls).toContain("git worktree remove /wt");
 	});
 	describe("stash handoff survives crashes and timeouts", () => {
-		const label = "build-loop: generator abcd left these on b1 [r1]";
+		const label = "roundhouse: generator abcd left these on b1 [r1]";
 		const gitState = (s) => (cmd) => {
 			if (cmd[1] === "status") return { code: 0, out: s.dirty ? " M a.swift" : "", err: "" };
 			if (cmd[1] === "branch") return { code: 0, out: "b1", err: "" };
@@ -523,9 +523,9 @@ describe("finalize", () => {
 });
 
 describe("loadConfig", () => {
-	const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".build-loop.json"), JSON.stringify(config)); return dir; };
+	const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config)); return dir; };
 	test("a missing config points at init", () => {
-		expect(() => loadConfig(at())).toThrow("run build-loop init");
+		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
 		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, limits: { noProgress: 3, rounds: 3, infra: 3 } });

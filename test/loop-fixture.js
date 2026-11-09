@@ -1,5 +1,5 @@
 // The loop's test fixture: a scratch git repo and fake kata, tern, omp and macOS commands on PATH, for
-// child-process tests that run the real bin/build-loop (test/cli.test.js, test/tern-plugin.test.js).
+// child-process tests that run the real bin/roundhouse (test/cli.test.js, test/tern-plugin.test.js).
 // cleanup() kills what tests left running and removes their fixtures. concurrent() runs a test alongside
 // others (each fixture is its own temp repo) and cleans up only the fixtures that test made.
 import { test } from "bun:test";
@@ -131,7 +131,7 @@ fi
 for a; do last=$a; done
 id=\${last##* }
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
-echo "$(pwd) $BUILD_LOOP_MANAGED $BUILD_LOOP_SESSION $(command -v build-loop)" > "$FAKE_DIR/omp-$id.env"
+echo "$(pwd) $ROUNDHOUSE_MANAGED $ROUNDHOUSE_SESSION $(command -v roundhouse)" > "$FAKE_DIR/omp-$id.env"
 printf '%s\n' "$@" > "$FAKE_DIR/omp-$id.argv.tmp"
 mv "$FAKE_DIR/omp-$id.argv.tmp" "$FAKE_DIR/omp-$id.argv"
 t="$FAKE_DIR/no-transcript.jsonl"
@@ -139,7 +139,7 @@ if [ -e "$FAKE_DIR/cost-$id" ]; then
 	t="$FAKE_DIR/t-$id-$$.jsonl"
 	printf '{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":%s}}}}\\n' "$(cat "$FAKE_DIR/cost-$id")" > "$t"
 fi
-printf '{"id":"s-%s","file":"%s"}' "$id" "$t" > "$BUILD_LOOP_OMP"
+printf '{"id":"s-%s","file":"%s"}' "$id" "$t" > "$ROUNDHOUSE_OMP"
 [ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"
 i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
@@ -151,7 +151,7 @@ exit 0
 // ownTool: run a private copy of the tool, so a test can change its source under a running loop.
 // name: the repo's folder name (the Tern block shows sections by it).
 export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-cli-")));
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-cli-")));
 	const repo = join(dir, name), bin = join(dir, "bin"), fake = join(dir, "fake");
 	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home")]) mkdirSync(d, { recursive: true });
 	const put = (path, text) => { writeFileSync(path, text); chmodSync(path, 0o755); };
@@ -163,13 +163,13 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 	for (const name of ["caffeinate", "ioreg"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
 	put(join(bin, "osascript"), `#!/bin/sh\necho "$*" >> "$FAKE_DIR/osascript.log"\n`);
 	put(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
-	writeFileSync(join(repo, ".build-loop.json"), JSON.stringify({ check: "exit 0", ...config }));
+	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", ...config }));
 	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: {} };
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
 	const env = {
 		PATH: `${bin}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
-		BUILD_LOOP_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
+		ROUNDHOUSE_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 	};
@@ -186,15 +186,15 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		lines: (name) => (existsSync(join(fake, name)) ? readFileSync(join(fake, name), "utf8").split("\n").filter(Boolean) : []),
 		issue: () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1,
 		count: (name, re) => fx.lines(name).filter((l) => re.test(l)).length,
-		records: () => { const d = join(repo, ".git/build-loop/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json") && !n.endsWith(".omp.json")) : []; },
-		lockDir: join(repo, ".git/build-loop/loop.lock"),
-		loopPid: () => { try { return JSON.parse(readFileSync(join(repo, ".git/build-loop/loop.lock/owner.json"), "utf8")).pid; } catch { return null; } },
-		// bin/build-loop is a wrapper: a hard kill has to reach the loop it runs, which holds the lock.
+		records: () => { const d = join(repo, ".git/roundhouse/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json") && !n.endsWith(".omp.json")) : []; },
+		lockDir: join(repo, ".git/roundhouse/loop.lock"),
+		loopPid: () => { try { return JSON.parse(readFileSync(join(repo, ".git/roundhouse/loop.lock/owner.json"), "utf8")).pid; } catch { return null; } },
+		// bin/roundhouse is a wrapper: a hard kill has to reach the loop it runs, which holds the lock.
 		kill9(loop) { try { process.kill(fx.loopPid(), "SIGKILL"); } catch {} loop.p.kill("SIGKILL"); },
-		jsonl: () => { const f = join(repo, ".git/build-loop/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
+		jsonl: () => { const f = join(repo, ".git/roundhouse/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
 		release: (id = "g1") => writeFileSync(join(fake, `release-${id}`), ""),
 		spawn(args, stdin = "ignore") {
-			const p = Bun.spawn([bun, join(tool, "bin/build-loop"), ...args], { cwd: repo, env, stdin, stdout: "pipe", stderr: "pipe" });
+			const p = Bun.spawn([bun, join(tool, "bin/roundhouse"), ...args], { cwd: repo, env, stdin, stdout: "pipe", stderr: "pipe" });
 			const run = { p, out: "", err: "", send: (text) => { p.stdin.write(text); p.stdin.flush(); } };
 			const pump = async (stream, key) => { const dec = new TextDecoder(); for await (const c of stream) run[key] += dec.decode(c, { stream: true }); };
 			run.pumped = Promise.all([pump(p.stdout, "out"), pump(p.stderr, "err")]);
@@ -204,7 +204,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		// A loop as the plugin runs it, its tabs in session "pane". Its `out` is what it printed and then what it
 		// fed to feed.jsonl from its start on, one entry's text per line; stop() drains it, as --stop does.
 		loop(args = ["--slots", "1"]) {
-			const file = join(repo, ".git/build-loop/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
+			const file = join(repo, ".git/roundhouse/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
 			const run = fx.spawn(["run", "--session", "pane", ...args]);
 			let printed = run.out;
 			const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");

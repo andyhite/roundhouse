@@ -1,14 +1,14 @@
 schema = 1
-id = "build-loop"
-name = "Build loops"
+id = "roundhouse"
+name = "Roundhouse"
 version = "0.1.0"
-description = "A control tower for the build loops running on this machine."
+description = "A control tower for the loops running on this machine."
 icon = "repeat"
 host = "host.luau"
 window = "window.luau"
 
 [[blocks]]
 id = "loops"
-title = "Build loops"
+title = "Roundhouse"
 icon = "repeat"
 palette = false

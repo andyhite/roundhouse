@@ -7,7 +7,7 @@
 // - A `tern daemon` on the temp socket takes `tern plugin install`, and `tern plugin list` asks it.
 // - `tern serve` (the headless window) always runs an ephemeral in-process session: it attaches to no
 //   daemon and loads no installed plugin. It loads the same copy through the `plugins fixtures`
-//   dev command instead, from a fixture root whose crates/plugins/fixtures/build-loop links to it.
+//   dev command instead, from a fixture root whose crates/plugins/fixtures/roundhouse links to it.
 //
 // Its shells are zsh with HOME in the temp dir, so the user's own rc files stay out. The block finds
 // loops only in the projects it lists (setProjects below); $HOME/.bun/bin goes first on its PATH, so
@@ -21,7 +21,7 @@ import { cleanup, exited, fixture, startLoop, waitFor } from "./loop-fixture.js"
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const tmp = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-tern-")));
+const tmp = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tern-")));
 const plugin = join(tmp, "package");
 const ws = join(tmp, "ws/crates/tern"); // the fixture root: `plugins fixtures` reads ../plugins/fixtures
 const shots = process.env.TERN_SHOTS ? resolve(process.env.TERN_SHOTS) : join(tmp, "shots");
@@ -98,7 +98,7 @@ beforeAll(async () => {
 		cpSync(join(repo, f), join(plugin, f), { verbatimSymlinks: true });
 		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // libexec/ is run directly
 	}
-	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/build-loop"));
+	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/roundhouse"));
 	daemon = Bun.spawn(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
 	serve = Bun.spawn(["tern", "serve", "--control", control, "--out", shots], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
 	await until("tern serve's control socket", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
@@ -111,48 +111,48 @@ afterAll(async () => {
 	rmSync(tmp, { recursive: true, force: true });
 });
 
-test("tern plugin install of the package loads build-loop ready, with its block, its tool and no problems", () => {
+test("tern plugin install of the package loads roundhouse ready, with its block, its tool and no problems", () => {
 	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
-	expect(existsSync(join(run(["tern", "plugin", "dir"]).out.trim(), "build-loop/bin/build-loop"))).toBe(true);
+	expect(existsSync(join(run(["tern", "plugin", "dir"]).out.trim(), "roundhouse/bin/roundhouse"))).toBe(true);
 	const r = run(["tern", "plugin", "list", "--json"]);
 	expect(r.code).toBe(0);
 	const list = JSON.parse(r.out);
 	expect(list.problems).toEqual([]);
-	expect(list.plugins.map((p) => p.id)).toEqual(["build-loop"]);
+	expect(list.plugins.map((p) => p.id)).toEqual(["roundhouse"]);
 	const [p] = list.plugins;
 	expect(p.status).toBe("ready");
 	expect(p.window).toBe(true);
 	expect(p.blocks.map((b) => b.id)).toEqual(["loops"]);
-	expect(run(["tern", "plugin", "list"]).out).toContain("build-loop 0.1.0 Build loops — 1 blocks, 0 lenses, window  ready");
+	expect(run(["tern", "plugin", "list"]).out).toContain("roundhouse 0.1.0 Roundhouse — 1 blocks, 0 lenses, window  ready");
 	// serve's own session runs the plugin below: a second host half here would supervise the same kv's loops too
-	expect(run(["tern", "plugin", "remove", "build-loop"]).code).toBe(0);
+	expect(run(["tern", "plugin", "remove", "roundhouse"]).code).toBe(0);
 }, 30_000);
 
-test("the Build loops command opens the block, which says no loop is running and how to start one", () => {
+test("the Roundhouse command opens the block, which says no loop is running and how to start one", () => {
 	ctl("plugins", "fixtures");
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	// Waits until the focused pane (the block just opened) shows the text.
-	ctl("plugins", "expect", '"No build loop is running"');
-	expect(ctl("state").focused.label).toBe("Build loops");
+	ctl("plugins", "expect", '"No loop is running"');
+	expect(ctl("state").focused.label).toBe("Roundhouse");
 	const shown = texts();
 	expect(shown).toContain("Add a project below, then Start it: its loop runs here, with no terminal pane.");
 	expect(ctl("shot", "loops").png).toBe(join(shots, "serve/loops.png"));
 }, 60_000);
 
-// Fake loop state in temp repos: each repo's .git/build-loop/ written as the loop writes it.
+// Fake loop state in temp repos: each repo's .git/roundhouse/ written as the loop writes it.
 const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const repo = (name) => {
 	const dir = join(tmp, "repos", name);
 	mkdirSync(dir, { recursive: true });
 	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
-	const state = (f) => join(dir, ".git/build-loop", f);
+	const state = (f) => join(dir, ".git/roundhouse", f);
 	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
 	return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
 };
 // The projects the block lists, as `Add project` would write them: the plugin's kv.json, which both
 // halves reread when it changes. Each test sets the ones it needs.
 const setProjects = (...dirs) => {
-	const file = join(tmp, "config/plugin-data/build-loop/kv.json");
+	const file = join(tmp, "config/plugin-data/roundhouse/kv.json");
 	mkdirSync(join(file, ".."), { recursive: true });
 	let kv = {};
 	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
@@ -196,10 +196,10 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	setProjects(alpha.dir, beta.dir, gamma.dir, delta.dir);
 	for (const r of [alpha, beta, gamma, delta]) await shellIn(r.dir);
 	ctl("resize", "1800", "900"); // the block opens beside, at half the width: room for every column
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const block = () => texts(true), shown = () => block().join("\n");
 	await until("the four sections", () => ["alpha", "beta", "gamma", "delta"].every((n) => block().includes(n)), 10_000);
-	expect(ctl("state").focused.label).toBe("Build loops · 2/5 busy · 1 needs you");
+	expect(ctl("state").focused.label).toBe("Roundhouse · 2/5 busy · 1 needs you");
 	const s = shown();
 	for (const t of [
 		"2/3 busy", "main failing · repair fix1", "0/2 busy", "main ✓ ok",
@@ -262,10 +262,10 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	running(zeta, { runId: "z1", id: "z1", title: "Zeta at work", tab: String(pane) });
 	ctl("session", "switch", "Default");
 	ctl("focus", "right");
-	expect(ctl("state").focused.label).toStartWith("Build loops");
+	expect(ctl("state").focused.label).toStartWith("Roundhouse");
 	ctl("close");
 	await shellIn(zeta.dir, ["state"]);
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 
 	const block = () => texts(true), shown = () => block().join("\n");
 	await until("zeta's session and the dock", () => shown().includes("Zeta at work") && block().includes("z0"), 10_000);
@@ -393,7 +393,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	// Reopening the block repeats nothing.
 	await copyToast();
 	ctl("close");
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the reopened block", () => block().includes("z0"), 10_000);
 	expect(await noticesWithinTwoPolls()).toEqual([]);
 }, 120_000);
@@ -414,7 +414,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		const calls = (re) => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => re.test(l)).length : 0);
 		setProjects(eps.dir);
 		await shellIn(eps.dir);
-		ctl("plugins", "run", "plugin.build-loop.loops");
+		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => texts(true), shown = () => block().join("\n");
 		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);
 		expect(ctl("state").focused.label).toContain("2 waiting on you");
@@ -527,9 +527,9 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await shows(beta.dir, "beta 1/2 busy | main ✓ ok | none need you");
 }, 60_000);
 
-// Real loops (test/loop-fixture.js: the real bin/build-loop with fake kata, tern and omp) in "aardvark" and
+// Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
 // "aardvark2", named to sort first so their sections' buttons are the first the block shows, each with a
-// shell in it. The block's controls drive them as `build-loop --pause/--resume/--stop [--now]` would.
+// shell in it. The block's controls drive them as `roundhouse --pause/--resume/--stop [--now]` would.
 test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask first, then drain or exit it", async () => {
 	const block = () => texts(true);
 	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
@@ -544,14 +544,14 @@ test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask f
 	};
 	const took = {};
 	const lf = fixture({}, { name: "aardvark" }), lf2 = fixture({}, { name: "aardvark2" });
-	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l)).map((l) => /build-loop-next (\w+ \w+)/.exec(l)[1]);
+	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l)).map((l) => /roundhouse-next (\w+ \w+)/.exec(l)[1]);
 	const kata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
 	try {
 		const loop = startLoop(lf, ["--slots", "2"]);
 		await waitFor(lf, "g1 to start", () => existsSync(lf.f("omp-g1.started")));
 		setProjects(lf.repo, lf2.repo);
 		await shellIn(lf.repo);
-		ctl("plugins", "run", "plugin.build-loop.loops");
+		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const A = () => section("aardvark"), B = () => section("aardvark2");
 		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop now"), 10_000);
 		ctl("shot", "controls");
@@ -559,7 +559,7 @@ test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask f
 		// Pause: the section says paused and the loop launches nothing: not g1's evaluator, not the ready g2
 		click(button("Pause"));
 		await until("aardvark paused", () => A().includes("paused") && A().includes("Resume"), 5_000);
-		expect(existsSync(join(lf.repo, ".git/build-loop/paused"))).toBe(true);
+		expect(existsSync(join(lf.repo, ".git/roundhouse/paused"))).toBe(true);
 		kata(lf, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 		lf.release();
 		await waitFor(lf, "g1 to be finalized", () => lf.jsonl().length === 1);
@@ -613,7 +613,7 @@ test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask f
 		const loop2 = startLoop(lf2);
 		await waitFor(lf2, "aardvark2's g1 to start", () => existsSync(lf2.f("omp-g1.started")));
 		await shellIn(lf2.repo);
-		ctl("plugins", "run", "plugin.build-loop.loops");
+		ctl("plugins", "run", "plugin.roundhouse.loops");
 		await until("aardvark2's controls", () => B().includes("Stop now"), 10_000);
 		click(button("Stop now"));
 		const asksNow = () => block().find((t) => t.startsWith("Stop aardvark2's loop now?"));
@@ -702,14 +702,14 @@ const restartTern = async (more = {}) => {
 test("Add project offers this machine's kata checkouts and takes a typed path; added projects show stopped and stay listed after Tern restarts", async () => {
 	setProjects();
 	const [omega, sigma, rho] = ["omega", "sigma", "rho"].map(repo);
-	for (const r of [omega, sigma, rho]) writeFileSync(join(r.dir, ".build-loop.json"), "{}\n");
+	for (const r of [omega, sigma, rho]) writeFileSync(join(r.dir, ".roundhouse.json"), "{}\n");
 	expect(Bun.spawnSync(["git", "worktree", "add", "-q", join(omega.dir, ".worktrees/w"), "-b", "w"], { cwd: omega.dir, env: gitEnv }).exitCode).toBe(0);
 	writeFileSync(join(env.HOME, "fake-kata-projects.json"), JSON.stringify({
 		omega: [omega.dir, join(omega.dir, ".worktrees/w"), join(env.TMPDIR, "bl-smoke-gone/repo")],
 		sigma: [sigma.dir],
 	}));
 	await restartTern(); // a fresh window: the blocks the tests above opened would hide this one's buttons
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the Add project button", () => button("Add project"), 10_000);
 	press("Add project");
 	await until("the picker", () => texts().includes("Other folder…"), 10_000);
@@ -735,14 +735,14 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	ctl("key", "Escape");
 
 	await restartTern();
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("sigma and rho after the restart", () => listed("sigma") && listed("rho"), 10_000);
 	expect(listed("omega")).toBe(false);
 	ctl("shot", "after-restart");
 }, 120_000);
 
-// lambda has scripts/check and mu doesn't; neither has .build-loop.json. mu's init fails (kata refuses).
-test("Set up asks for the check, runs build-loop init with it, lists what init wrote and says to commit it; a failing init shows its error", async () => {
+// lambda has scripts/check and mu doesn't; neither has .roundhouse.json. mu's init fails (kata refuses).
+test("Set up asks for the check, runs roundhouse init with it, lists what init wrote and says to commit it; a failing init shows its error", async () => {
 	const lambda = repo("lambda"), mu = repo("mu");
 	mkdirSync(join(lambda.dir, "scripts"));
 	writeFileSync(join(lambda.dir, "scripts/check"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -757,9 +757,9 @@ test("Set up asks for the check, runs build-loop init with it, lists what init w
 	await until("the check prompt", () => JSON.stringify(ctl("tree")).includes("Check command for lambda"), 5_000);
 	ctl("shot", "check-prompt");
 	ctl("key", "Enter"); // the suggestion, scripts/check, as it stands
-	await until("what init wrote", () => cardText("lambda").includes("build-loop init wrote:"), 30_000);
-	for (const t of [".build-loop.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)"]) expect(cardText("lambda")).toContain(t);
-	expect(JSON.parse(readFileSync(join(lambda.dir, ".build-loop.json"), "utf8")).check).toBe("scripts/check");
+	await until("what init wrote", () => cardText("lambda").includes("roundhouse init wrote:"), 30_000);
+	for (const t of [".roundhouse.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)"]) expect(cardText("lambda")).toContain(t);
+	expect(JSON.parse(readFileSync(join(lambda.dir, ".roundhouse.json"), "utf8")).check).toBe("scripts/check");
 	expect(Bun.spawnSync(["git", "log", "--oneline"], { cwd: lambda.dir }).stdout.toString().trim().split("\n")).toHaveLength(1); // nothing committed
 	await until("lambda set up", () => !button("Set up", "lambda"), 5_000);
 	ctl("shot", "set-up");
@@ -770,8 +770,8 @@ test("Set up asks for the check, runs build-loop init with it, lists what init w
 	ctl("type", '"make check"');
 	ctl("key", "Enter");
 	await until("init's error", () => cardText("mu").includes("kata init failed: kata: init refused: no daemon"), 30_000);
-	expect(cardText("mu")).toContain("build-loop init failed");
-	expect(existsSync(join(mu.dir, ".build-loop.json"))).toBe(false);
+	expect(cardText("mu")).toContain("roundhouse init failed");
+	expect(existsSync(join(mu.dir, ".roundhouse.json"))).toBe(false);
 	expect(button("Set up", "mu")).not.toBe(null);
 	ctl("shot", "set-up-failed");
 	unlinkSync(join(env.HOME, "fail-kata-init"));
@@ -779,13 +779,13 @@ test("Set up asks for the check, runs build-loop init with it, lists what init w
 
 test("Remove forgets the project and leaves its checkout, kata project and running loop alone", async () => {
 	const kappa = repo("kappa"), sigma = join(tmp, "repos/sigma");
-	writeFileSync(join(kappa.dir, ".build-loop.json"), "{}\n");
+	writeFileSync(join(kappa.dir, ".roundhouse.json"), "{}\n");
 	owner(kappa, 2);
 	board(kappa, {});
 	setProjects(sigma, kappa.dir);
 	const status = (dir) => Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all"], { cwd: dir }).stdout.toString();
 	const kataProjects = readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8");
-	const before = { sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/build-loop/loop.lock/owner.json"), "utf8") };
+	const before = { sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") };
 	await reopenBlock();
 	await until("both listed", () => listed("sigma") && listed("kappa"), 10_000);
 	press("Remove", "sigma");
@@ -793,13 +793,13 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	press("Remove", "kappa");
 	await until("kappa gone", () => !block().includes("kappa"), 10_000);
 	ctl("shot", "removed");
-	expect({ sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/build-loop/loop.lock/owner.json"), "utf8") }).toEqual(before);
+	expect({ sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") }).toEqual(before);
 	expect(readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8")).toBe(kataProjects);
 	await Bun.sleep(2_500); // a poll later, sigma is still gone
 	expect(block()).not.toContain("sigma");
 }, 120_000);
 
-// Start runs the real bin/build-loop headless under the plugin's host half (here serve's), with no tab or
+// Start runs the real bin/roundhouse headless under the plugin's host half (here serve's), with no tab or
 // pane of its own. $HOME/.local/bin, which the plugin puts on its processes' PATH ahead of Tern's own, holds
 // fake omp (its model probe fails bad/* selectors), osascript and caffeinate; bun is found where mise keeps it
 // ($HOME/.local/share/mise/installs/bun/<version>/bin) and kata is the fake one in $HOME/.bun/bin. Each
@@ -815,17 +815,17 @@ const loopTools = () => {
 	mkdirSync(mise, { recursive: true });
 	symlinkSync(process.execPath, join(mise, "bun"));
 };
-// A set-up project: .build-loop.json committed (with `extra`), its fake issues beside it.
+// A set-up project: .roundhouse.json committed (with `extra`), its fake issues beside it.
 const project = (name, extra = {}, issues = {}) => {
 	const r = repo(name);
-	writeFileSync(join(r.dir, ".build-loop.json"), JSON.stringify({ check: "true", ...extra }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "true", ...extra }));
 	writeFileSync(join(r.dir, ".git/info/exclude"), "fake-kata.*\n");
 	writeFileSync(join(r.dir, "fake-kata.json"), JSON.stringify({ issues }));
-	for (const args of [["add", ".build-loop.json"], ["commit", "-qm", "set up"]]) expect(Bun.spawnSync(["git", ...args], { cwd: r.dir, env: gitEnv }).exitCode).toBe(0);
+	for (const args of [["add", ".roundhouse.json"], ["commit", "-qm", "set up"]]) expect(Bun.spawnSync(["git", ...args], { cwd: r.dir, env: gitEnv }).exitCode).toBe(0);
 	return r;
 };
-const stopLoop = (dir) => Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/build-loop"), "--stop", "--now"], { cwd: dir, env: gitEnv });
-const statusOf = (dir) => JSON.parse(Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/build-loop"), "status", "--json"], { cwd: dir, env: gitEnv }).stdout.toString());
+const stopLoop = (dir) => Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/roundhouse"), "--stop", "--now"], { cwd: dir, env: gitEnv });
+const statusOf = (dir) => JSON.parse(Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/roundhouse"), "status", "--json"], { cwd: dir, env: gitEnv }).stdout.toString());
 const ownerOf = (r) => { try { return JSON.parse(readFileSync(r.state("loop.lock/owner.json"), "utf8")); } catch { return null; } };
 const slotsShown = (name) => (cardText(name).match(/With (\d+) slots/) ?? [])[1];
 // The panel's own count (the text between − and +), and whether the preview shows that count, settled.
@@ -850,8 +850,8 @@ const sessions = () => ctl("state").sessions.map((s) => `${s.name}:${s.tabs}${s.
 // In tern serve, a session made after start-up stops the blocks already open from polling (see zeta's test):
 // a new block, opened beside the focused shell, takes over.
 const reopenBlock = async () => {
-	if (ctl("state").focused.label.startsWith("Build loops")) ctl("close");
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the reopened block", () => button("Add project"), 10_000);
 };
 
@@ -861,7 +861,7 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	const issue = (id, more = {}) => ({ short_id: id, title: `Xi ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: {}, comments: [], ...more });
 	const xi = project("xi", {}, { x1: issue("x1"), x2: issue("x2"), x3: issue("x3"), x4: issue("x4", { labels: ["needs-human"] }), x5: issue("x5", { blocked: true }) });
 	await restartTern();
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the block", () => button("Add project"), 10_000);
 	await addTyped(xi.dir);
 	await until("xi listed with Start", () => button("Start", "xi"), 10_000);
@@ -897,7 +897,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		await until("the temp daemon's socket", () => existsSync(env.TERN_DAEMON_SOCKET));
 	}
 	expect(run(["tern", "new", "session", "nu-work", "--cwd", nu.dir, "--json"])).toMatchObject({ code: 0 });
-	ctl("plugins", "run", "plugin.build-loop.loops");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the block", () => button("Add project"), 10_000);
 	await addTyped(nu.dir);
 	await until("nu listed with Start", () => button("Start", "nu"), 10_000);
@@ -938,7 +938,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 	press("Cancel", "nu");
 }, 120_000);
 
-// pi's .build-loop.json names a model the probe refuses.
+// pi's .roundhouse.json names a model the probe refuses.
 test("a loop that exits at startup shows its error on the stopped project and isn't started again", async () => {
 	loopTools();
 	const pi = project("pi", { model: "bad/nope" });

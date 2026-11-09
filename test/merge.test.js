@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 const scratch = [];
 afterEach(() => { for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true }); });
-const toolBin = join(import.meta.dir, "../bin/build-loop");
+const toolBin = join(import.meta.dir, "../bin/roundhouse");
 const run = (cwd, cmd, env = {}) => {
   const p = Bun.spawnSync(cmd, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...env } });
   return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
@@ -18,7 +18,7 @@ function fixture(checkBody = "exit 0", config = {}) {
   const root = join(base, "repo");
   mkdirSync(join(root, "scripts"), { recursive: true });
   git(root, "init", "-q", "-b", "main");
-  writeFileSync(join(root, ".build-loop.json"), JSON.stringify({ check: "scripts/check", ...config }));
+  writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "scripts/check", ...config }));
   const setCheck = (dir, body) => { writeFileSync(join(dir, "scripts/check"), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, "scripts/check"), 0o755); };
   setCheck(root, checkBody);
   git(root, "add", "-A"); git(root, "commit", "-qm", "init");
@@ -26,7 +26,7 @@ function fixture(checkBody = "exit 0", config = {}) {
   git(root, "worktree", "add", "-q", "-b", "feat", wt);
   writeFileSync(join(wt, "f.txt"), "x");
   git(wt, "add", "-A"); git(wt, "commit", "-qm", "feat");
-  const merge = (...a) => run(root, [toolBin, "merge", ...a], { BUILD_LOOP_MERGE_LOCK_TIMEOUT: "2" });
+  const merge = (...a) => run(root, [toolBin, "merge", ...a], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
   return { root, wt, merge, sha: git(wt, "rev-parse", "HEAD"), setCheck };
 }
 
@@ -45,7 +45,7 @@ test("verified candidate fast-forwards main, no merge commit, reports unpushed",
   expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
   expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
   expect(git(f.root, "rev-list", "--merges", "main").length).toBe(0);
-  expect(JSON.parse(readFileSync(join(f.root, ".git/build-loop/verified.json"), "utf8"))).toEqual({ sha: f.sha, check: "scripts/check" });
+  expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/verified.json"), "utf8"))).toEqual({ sha: f.sha, check: "scripts/check" });
 });
 
 test('"push": false publishes without pushing', () => {
@@ -78,13 +78,13 @@ test("failing check leaves main untouched", () => {
   expect(r.code).toBe(1);
   expect(r.out).toContain("the check failed");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
-  expect(existsSync(join(f.root, ".git/build-loop/verified.json"))).toBe(false);
+  expect(existsSync(join(f.root, ".git/roundhouse/verified.json"))).toBe(false);
 });
 
 test("the check comes from main: a branch can't swap in its own", () => {
   const f = fixture("exit 0", { check: "test ! -e broken" });
   writeFileSync(join(f.wt, "broken"), "");
-  writeFileSync(join(f.wt, ".build-loop.json"), JSON.stringify({ check: "true" }));
+  writeFileSync(join(f.wt, ".roundhouse.json"), JSON.stringify({ check: "true" }));
   git(f.wt, "add", "-A"); git(f.wt, "commit", "-qm", "swap the check");
   const sha = git(f.wt, "rev-parse", "HEAD");
   const before = git(f.root, "rev-parse", "main");
@@ -138,12 +138,12 @@ test("main fast-forwarding during the check with identical config is refused", (
   expect(r.out).toContain("main changed during the check");
   expect(git(f.root, "rev-parse", "main")).toBe(mid);
   const common = git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
-  expect(existsSync(join(common, "build-loop/verified.json"))).toBe(false);
+  expect(existsSync(join(common, "roundhouse/verified.json"))).toBe(false);
 });
 
 test("main's policy changing during the check is refused even if main stays an ancestor", () => {
   const f = fixture();
-  writeFileSync(join(f.wt, ".build-loop.json"), JSON.stringify({ check: "scripts/check", push: false }));
+  writeFileSync(join(f.wt, ".roundhouse.json"), JSON.stringify({ check: "scripts/check", push: false }));
   git(f.wt, "commit", "-qam", "stricter policy");
   const mid = git(f.wt, "rev-parse", "HEAD");
   f.setCheck(f.wt, `git -C "${f.root}" update-ref refs/heads/main ${mid}`);
@@ -154,7 +154,7 @@ test("main's policy changing during the check is refused even if main stays an a
   expect(r.out).toContain("changed during the check");
   expect(git(f.root, "rev-parse", "main")).toBe(mid);
   const common = git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
-  expect(existsSync(join(common, "build-loop/verified.json"))).toBe(false);
+  expect(existsSync(join(common, "roundhouse/verified.json"))).toBe(false);
 });
 
 test("unchecked-out main changed just before update-ref: CAS refuses, no rewind", () => {
@@ -174,7 +174,7 @@ fi
 exec "${realGit}" "$@"
 `);
   chmodSync(join(shimDir, "git"), 0o755);
-  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { PATH: `${shimDir}:${process.env.PATH}`, BUILD_LOOP_MERGE_LOCK_TIMEOUT: "2" });
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { PATH: `${shimDir}:${process.env.PATH}`, ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
   expect(r.code).toBe(1);
   expect(existsSync(racer)).toBe(true);
   expect(git(f.root, "rev-parse", "main")).not.toBe(f.sha);
@@ -224,14 +224,14 @@ test("worktree on another branch is refused before check", () => {
 
 test("bad lock timeout is rejected", () => {
   const f = fixture();
-  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { BUILD_LOOP_MERGE_LOCK_TIMEOUT: "abc" });
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "abc" });
   expect(r.code).toBe(1);
   expect(r.out).toContain("whole seconds");
 });
 
 test("live lock owner times out; dead owner refused with manual recovery", () => {
   const f = fixture();
-  const lock = join(git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir"), "build-loop-merge.lock");
+  const lock = join(git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir"), "roundhouse-merge.lock");
   mkdirSync(lock);
   writeFileSync(join(lock, "owner"), `${process.pid} live\n`);
   const r = f.merge("feat", "--verified", f.sha);

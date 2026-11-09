@@ -1,8 +1,8 @@
-// What's waiting on you, and replying, from any terminal (the Build loops block calls them).
-// build-loop waiting: open needs-human issues, oldest first, as JSON:
+// What's waiting on you, and replying, from any terminal (the Roundhouse block calls them).
+// roundhouse waiting: open needs-human issues, oldest first, as JSON:
 //   [{ id, title, why, question: { author, at, body } | null }], why being work.attention_msg and
 //   question the newest comment that isn't yours (core questionOf).
-// build-loop reply <id> [-m <text>]: posts the reply (stdin without -m) as your comment, then takes
+// roundhouse reply <id> [-m <text>]: posts the reply (stdin without -m) as your comment, then takes
 //   needs-human off. When your comment is already the newest (an earlier reply went out but the label
 //   stayed) it posts nothing and only takes the label off; its output says which. Before the label
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
@@ -12,7 +12,7 @@ import { runCommand } from "./command.js";
 import { lockOwner, normalizeShow, pidAlive, questionOf, replied, requestClear } from "./core.js";
 
 const [command, ...rest] = process.argv.slice(2);
-const usage = command === "waiting" ? "usage: build-loop waiting" : "usage: build-loop reply <id> [-m <text>]";
+const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [-m <text>]";
 // Your own reads and writes, whatever this terminal's KATA_* says.
 const env = { ...process.env };
 delete env.KATA_TEAMMATE;
@@ -51,7 +51,7 @@ try {
 			await must(["kata", "comment", short, "-m", text]);
 		}
 		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-		const dir = join(common, "build-loop");
+		const dir = join(common, "roundhouse");
 		requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
 		try {
 			await must(["kata", "label", "rm", short, "needs-human"]);

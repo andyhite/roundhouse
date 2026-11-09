@@ -4,7 +4,7 @@ import { clearSteps, loadRecords, ompUsage, ownerAlive, readJson } from "./core.
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
-const usage = command === "history" ? "usage: build-loop history [--limit N] [--json]" : "usage: build-loop status [--json | --watch [--interval SECONDS]]";
+const usage = command === "history" ? "usage: roundhouse history [--limit N] [--json]" : "usage: roundhouse status [--json | --watch [--interval SECONDS]]";
 let json = false, limit = 10, watch = false, interval = null;
 try {
 	for (let i = 3; i < process.argv.length; i++) {
@@ -23,7 +23,7 @@ try {
 		} else throw new Error(usage);
 	}
 	// A redrawing screen isn't a JSON stream; poll `status --json` instead.
-	if (watch && json) throw new Error("status --watch can't be combined with --json; poll `build-loop status --json` instead.");
+	if (watch && json) throw new Error("status --watch can't be combined with --json; poll `roundhouse status --json` instead.");
 	if (interval !== null && !watch) throw new Error(usage);
 } catch (e) { console.error(e.message); process.exit(2); }
 
@@ -47,15 +47,15 @@ function history(dir, count) {
 	return { records, unreadable };
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
-// model: null ran on omp's default; absent: recorded before build-loop logged models.
+// model: null ran on omp's default; absent: recorded before roundhouse logged models.
 const model = (r) => r.model === undefined ? "" : `  model ${r.model ?? "omp default"}`;
 const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.exit ? `exit ${r.exit}` : r.status}${model(r)}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
 
 // Reads saved state only; returns the text report (or JSON) and whether every state file was readable.
 async function status() {
 	const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	if (common.code) throw new Error(common.err || "Run build-loop inside a git repository.");
-	const dir = join(common.out, "build-loop");
+	if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
+	const dir = join(common.out, "roundhouse");
 	const { records, unreadable } = loadRecords(join(dir, "runs"));
 	const stateJson = (file, fallback = null) => {
 		try { return readJson(file, fallback); } catch { unreadable.push(file); return fallback; }
@@ -104,8 +104,8 @@ async function status() {
 try {
 	if (command === "history") {
 		const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-		if (common.code) throw new Error(common.err || "Run build-loop inside a git repository.");
-		const { records: recent, unreadable } = history(join(common.out, "build-loop"), limit);
+		if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
+		const { records: recent, unreadable } = history(join(common.out, "roundhouse"), limit);
 		console.log(json ? JSON.stringify(recent, null, 2) : recent.length ? recent.map(recentLine).join("\n") : "No finished sessions recorded.");
 		for (const file of unreadable) console.error(`Unreadable history: ${file}`);
 		if (unreadable.length) process.exitCode = 1;

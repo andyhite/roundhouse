@@ -1,8 +1,8 @@
 --!strict
 -- Host half (runs in the daemon). Every 2 s, whether or not a block is open, it hands the projects the
 -- block lists and the window's agent states (tern.kv `agents`, written by window.luau) to
--- `build-loop tower` (src/tower.js, beside this plugin). What that returns feeds:
--- - the `build-loop.loops` blocks: the title, a card per repo with a table of its sessions, idle slots,
+-- `roundhouse tower` (src/tower.js, beside this plugin). What that returns feeds:
+-- - the `roundhouse.loops` blocks: the title, a card per repo with a table of its sessions, idle slots,
 --   waits and blocked runs, then a table of the issues waiting on you, and a dock of the latest finished
 --   sessions; a project's Feed button selects it (one at a time) and shows its loop's latest feed entries;
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast) and
@@ -12,36 +12,36 @@
 -- there, where `bun test` covers it.
 --
 -- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown
--- whether or not their loop runs. Add project offers `build-loop project candidates` in the window's
+-- whether or not their loop runs. Add project offers `roundhouse project candidates` in the window's
 -- picker, Add on a loop it doesn't list adds that repo, and either goes through `project resolve`. Set up
--- asks for the check in the window's prompt and runs `project setup` (build-loop init), then lists what it
+-- asks for the check in the window's prompt and runs `project setup` (roundhouse init), then lists what it
 -- wrote and says to commit it; Remove only drops the entry. Pickers and prompts are window-only: the block
--- leaves what to ask in tern.kv ASK..<its pane> and opens build-loop://add or build-loop://setup, which
+-- leaves what to ask in tern.kv ASK..<its pane> and opens roundhouse://add or roundhouse://setup, which
 -- window.luau claims and answers with an action event on this block.
 --
 -- Start (a listed, set-up, stopped project) opens a panel in its section: the slot count (the project's
--- kv entry keeps the last one used; else 8), −/+, and `build-loop --dry-run --json` for that count, rerun on
+-- kv entry keeps the last one used; else 8), −/+, and `roundhouse --dry-run --json` for that count, rerun on
 -- each change. Start loop keeps the count and marks the project to keep running: the host half runs its
 -- loop headless, with no tab or pane of its own, and keeps it running (see "keeping loops running" below).
 -- Its section shows it starting (Cancel start drops the mark), then running or the loop's startup error.
 --
 -- Row actions: a click selects a row, ↑/↓ move the selection. ↵ or a double-click on a running session
--- shows its Tern tab: focusing is window-only, so the block opens build-loop://focus/<pane>, which
+-- shows its Tern tab: focusing is window-only, so the block opens roundhouse://focus/<pane>, which
 -- window.luau claims. `e` opens the issue's .evidence/<id>/ in the repo's main checkout, `o` copies
 -- `omp --resume <session id>`.
 --
 -- Selecting an issue waiting on you opens a reply field under its table. Keys typed while one is selected
--- edit its draft; Send (or ⌘↵) runs `build-loop reply <id> -m <draft>` in the repo, which posts it as
+-- edit its draft; Send (or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the repo, which posts it as
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it.
 --
 -- A running loop's card has its controls (towerView's `controls`) under its heading: Pause or Resume, Stop
--- and Stop now, each running `build-loop <flags>` in the repo; `p`, `s` and `S` do the same for the
+-- and Stop now, each running `roundhouse <flags>` in the repo; `p`, `s` and `S` do the same for the
 -- selected row's loop. Stop and Stop now first show what they'll do (confirm with ↵ or the button, cancel
 -- with Esc or Cancel). A loop stopped from here stays shown, as stopped, until it runs again (`--keep`).
 -- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
 -- that above an answer field, edited the same way. cx.agents is window-only, so Send leaves the answer in
--- kv ASK..<its pane> and opens build-loop://answer; window.luau delivers it and answers with an `answered`
+-- kv ASK..<its pane> and opens roundhouse://answer; window.luau delivers it and answers with an `answered`
 -- action: the draft goes, or stays with the reason under the field.
 --
 -- Selecting a blocked run shows why it's blocked and the steps to clear it (clearSteps in src/core.js).
@@ -83,7 +83,7 @@ local function buildPath(): string
 end
 local PATH = buildPath()
 -- The plugin package is the whole repo, linked or installed, so the tool is always beside this file.
-local BIN = tern.plugin.dir .. "/bin/build-loop"
+local BIN = tern.plugin.dir .. "/bin/roundhouse"
 -- When narrow, the role hides first, then the title, then time and cost.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
@@ -190,9 +190,9 @@ end
 
 -- ── keeping loops running ──────────────────────────────────────────────────────────────────────
 -- A listed project's kv entry has run = true from Start until a stop: Stop or Stop now from the block, or
--- `build-loop supervise` finding the loop stopped or failed at startup. Every 2 s, while any has it, this
--- asks `build-loop supervise` (src/supervise.js; the rule is supervision() in src/core.js, where bun test
--- covers it) what to do about each, and starts `bun <the plugin's bin/build-loop> run --session S --slots N`
+-- `roundhouse supervise` finding the loop stopped or failed at startup. Every 2 s, while any has it, this
+-- asks `roundhouse supervise` (src/supervise.js; the rule is supervision() in src/core.js, where bun test
+-- covers it) what to do about each, and starts `bun <the plugin's bin/roundhouse> run --session S --slots N`
 -- in the main checkout when it says start, waiting the delay it gives. A loop that's already running (its
 -- lock's owner lives: one this VM started, one an earlier load of the plugin or daemon left running, or one
 -- started by hand) is adopted: watched through its lock, never started twice. The entry's `since` is when
@@ -267,7 +267,7 @@ local function supervise()
 		supervising = false
 		local decoded, answer = pcall(tern.json.decode, r.stdout)
 		if r.status ~= 0 or not decoded or type(answer) ~= "table" then
-			tern.log.warn(`build-loop: supervise exited {r.status}: {r.stderr}`)
+			tern.log.warn(`roundhouse: supervise exited {r.status}: {r.stderr}`)
 			return
 		end
 		local still = {}
@@ -345,7 +345,7 @@ local function poll()
 				tern.kv.set("tower", tower)
 			end
 		else
-			latest = { data = latest.data, error = if r.stderr ~= "" then r.stderr else `build-loop tower exited {r.status}` }
+			latest = { data = latest.data, error = if r.stderr ~= "" then r.stderr else `roundhouse tower exited {r.status}` }
 		end
 		local panes = {}
 		for _, p in tern.pane.list() do
@@ -372,7 +372,7 @@ local function poll()
 end
 tern.timer(0, poll)
 
--- Runs `build-loop project <args>` and calls done with its JSON answer, or nil and why it failed.
+-- Runs `roundhouse project <args>` and calls done with its JSON answer, or nil and why it failed.
 local function project(args: { string }, timeout: number, done: (any, string?) -> ())
 	local argv = { "/usr/bin/env", "bun", BIN, "project" }
 	for _, a in args do
@@ -381,17 +381,17 @@ local function project(args: { string }, timeout: number, done: (any, string?) -
 	tern.process.run(argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = timeout }, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if not ok or type(data) ~= "table" then
-			return done(nil, trim(if r.stderr ~= "" then r.stderr else `build-loop project exited {r.status}`))
+			return done(nil, trim(if r.stderr ~= "" then r.stderr else `roundhouse project exited {r.status}`))
 		end
-		done(data, if r.status ~= 0 then data.error or `build-loop project exited {r.status}` else nil)
+		done(data, if r.status ~= 0 then data.error or `roundhouse project exited {r.status}` else nil)
 	end)
 end
 
--- Asks the window: what (a table) goes in kv for window.luau, which build-loop://<kind> claims.
+-- Asks the window: what (a table) goes in kv for window.luau, which roundhouse://<kind> claims.
 local function ask(cx: BlockCx, kind: string, what: any)
 	what.kind = kind
 	tern.kv.set(ASK .. cx.pane, what)
-	cx:open(`build-loop://{kind}`)
+	cx:open(`roundhouse://{kind}`)
 end
 
 local function addProject(state: any, cx: BlockCx)
@@ -468,17 +468,17 @@ end
 -- What Set up shows in its section: init running, its error, or the files it wrote and what to do next.
 local function setupNotes(run: any, dir: string): { any }
 	if run.busy then
-		return { tern.ui.text(tern.ui.span("Running build-loop init…", "muted")) }
+		return { tern.ui.text(tern.ui.span("Running roundhouse init…", "muted")) }
 	end
 	local nodes = {}
 	if run.error then
-		table.insert(nodes, tern.ui.text({ tern.ui.span("build-loop init failed: ", "error"), tern.ui.span(run.error, "error") }))
+		table.insert(nodes, tern.ui.text({ tern.ui.span("roundhouse init failed: ", "error"), tern.ui.span(run.error, "error") }))
 	else
 		local files = {}
 		for _, f in run.wrote do
 			table.insert(files, { label = tern.ui.span(f, "path"), icon = "file" })
 		end
-		table.insert(nodes, tern.ui.text(tern.ui.span(if #files > 0 then "build-loop init wrote:" else "build-loop init wrote no files to commit.")))
+		table.insert(nodes, tern.ui.text(tern.ui.span(if #files > 0 then "roundhouse init wrote:" else "roundhouse init wrote no files to commit.")))
 		if #files > 0 then
 			table.insert(nodes, tern.ui.list(files))
 			table.insert(nodes, tern.ui.text({
@@ -502,7 +502,7 @@ local function slotsOf(dir: string): number
 	return 8
 end
 
--- What the loop would launch with the panel's slots: `build-loop --dry-run --json` in the project. Only the
+-- What the loop would launch with the panel's slots: `roundhouse --dry-run --json` in the project. Only the
 -- answer to the latest count is kept.
 local function preview(state: any, cx: BlockCx, dir: string)
 	local st = state.starts[dir]
@@ -523,7 +523,7 @@ local function preview(state: any, cx: BlockCx, dir: string)
 			st.plan, st.error = data, nil
 		else
 			st.plan = nil
-			st.error = if ok and type(data) == "table" and data.error then data.error else trim(if r.stderr ~= "" then r.stderr else `build-loop --dry-run exited {r.status}`)
+			st.error = if ok and type(data) == "table" and data.error then data.error else trim(if r.stderr ~= "" then r.stderr else `roundhouse --dry-run exited {r.status}`)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -619,7 +619,7 @@ local function answerSend(state: any, cx: BlockCx, key: string)
 	cx:render()
 	tern.timer(10000, function()
 		if state.sending[key] == at and blocks[cx] then
-			state.sending[key], state.failed[key] = nil, "No Tern window answered: is the build-loop plugin loaded there?"
+			state.sending[key], state.failed[key] = nil, "No Tern window answered: is the roundhouse plugin loaded there?"
 			cx:render()
 		end
 	end)
@@ -684,7 +684,7 @@ local function send(state: any, cx: BlockCx, key: string)
 				state.sel = nil
 			end
 		else
-			state.failed[key] = trim(if r.stderr ~= "" then r.stderr else `build-loop reply exited {r.status}`)
+			state.failed[key] = trim(if r.stderr ~= "" then r.stderr else `roundhouse reply exited {r.status}`)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -724,7 +724,7 @@ local function control(state: any, cx: BlockCx, dir: string, act: string)
 				setEntry(dir, { run = false }) -- asked to stop: not started again
 			end
 		else
-			state.ctlFailed[dir] = trim(if r.stderr ~= "" then r.stderr else `build-loop {table.concat(c.args, " ")} exited {r.status}`)
+			state.ctlFailed[dir] = trim(if r.stderr ~= "" then r.stderr else `roundhouse {table.concat(c.args, " ")} exited {r.status}`)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -846,7 +846,7 @@ local function reveal(state: any, cx: BlockCx): boolean
 	if not (t and t.pane) then
 		return false
 	end
-	cx:open(`build-loop://focus/{t.pane}`)
+	cx:open(`roundhouse://focus/{t.pane}`)
 	return true
 end
 
@@ -915,14 +915,14 @@ tern.block.define("loops", {
 		return state
 	end,
 	title = function(state)
-		return if state.data then state.data.title else "Build loops"
+		return if state.data then state.data.title else "Roundhouse"
 	end,
 	view = function(state, _cx)
 		local cards = {}
 		local opts = { selectable = true, selected = state.sel }
 		local asking = answering(state)
 		if state.error then
-			table.insert(cards, tern.ui.card({ tern.ui.span("Can't read the build loops", "error") }, {
+			table.insert(cards, tern.ui.card({ tern.ui.span("Can't read the loops", "error") }, {
 				tern.ui.text(tern.ui.span(state.error, "muted")),
 			}))
 		end
@@ -1006,7 +1006,7 @@ tern.block.define("loops", {
 			table.insert(cards, tern.ui.card(tern.ui.span(s.name, "strong"), body, { meta = s.meta, key = s.dir }))
 		end
 		if #cards == 0 then
-			table.insert(cards, tern.ui.card({ tern.ui.span("No build loop is running") }, {
+			table.insert(cards, tern.ui.card({ tern.ui.span("No loop is running") }, {
 				tern.ui.text({
 					tern.ui.span("Add a project below, then Start it: its loop runs here, with no terminal pane."),
 				}),

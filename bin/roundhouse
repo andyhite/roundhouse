@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
-// build-loop: loop, setup, queue, publication, replies and read-only status/history. Usage: build-loop --help
-// `build-loop run --session <name>` runs the loop (the Tern plugin's Start does) as a child; it exits RESTART
+// roundhouse: loop, setup, queue, publication, replies and read-only status/history. Usage: roundhouse --help
+// `roundhouse run --session <name>` runs the loop (the Tern plugin's Start does) as a child; it exits RESTART
 // when its own files changed and is started again with the same arguments. A restarted loop that fails at
-// startup is not retried. Bare `build-loop` starts nothing: loops are started from the Build loops block.
+// startup is not retried. Bare `roundhouse` starts nothing: loops are started from the Roundhouse block.
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -26,7 +26,7 @@ else {
 	for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => { stopped = true; child?.kill(s); });
 	process.on("SIGINT", () => {});
 	// budget.run counts the whole run, restarts included; the loop's lock names this wrapper, which holds it between restarts
-	const env = { ...process.env, BUILD_LOOP_RUN_START: String(Date.now()), BUILD_LOOP_WRAPPER: String(process.pid) };
+	const env = { ...process.env, ROUNDHOUSE_RUN_START: String(Date.now()), ROUNDHOUSE_WRAPPER: String(process.pid) };
 	for (let restarted = false; ; restarted = true) {
 		const start = Date.now();
 		child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { env, stdio: ["inherit", "inherit", "inherit"] });

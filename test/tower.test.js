@@ -1,23 +1,23 @@
-// build-loop tower: the Tern block's data, from fake loop state in temp repos and a fake kata (test/fake-kata.js).
+// roundhouse tower: the Tern block's data, from fake loop state in temp repos and a fake kata (test/fake-kata.js).
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const tool = join(import.meta.dir, "../bin/build-loop");
-const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-tower-bin-")));
+const tool = join(import.meta.dir, "../bin/roundhouse");
+const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-bin-")));
 symlinkSync(join(import.meta.dir, "fake-kata.js"), join(fakeBin, "kata"));
 const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const roots = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 afterAll(() => rmSync(fakeBin, { recursive: true, force: true }));
-const root = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), "build-loop-tower-"))); roots.push(d); return d; };
+const root = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-"))); roots.push(d); return d; };
 function repo(parent, name) {
 	const dir = join(parent, name);
 	mkdirSync(dir);
 	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env }).exitCode).toBe(0);
 	const sha = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim();
-	const put = (file, data) => { mkdirSync(join(dir, ".git/build-loop", file, ".."), { recursive: true }); writeFileSync(join(dir, ".git/build-loop", file), typeof data === "string" ? data : JSON.stringify(data)); };
+	const put = (file, data) => { mkdirSync(join(dir, ".git/roundhouse", file, ".."), { recursive: true }); writeFileSync(join(dir, ".git/roundhouse", file), typeof data === "string" ? data : JSON.stringify(data)); };
 	return { dir, sha, put };
 }
 // Bare dirs are listed projects; flags (--keep DIR, --wanted DIR, ...) pass through with their value.
@@ -35,7 +35,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	const a = repo(r, "alpha"), b = repo(r, "beta"), quiet = repo(r, "quiet"), bare = repo(r, "bare");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	a.put("loop.lock/board.json", { draining: false, idle: { slots: 1, reason: "nothing is ready" }, waits: [{ id: "a4", with: "a1", why: "same files" }], checking: null, waitingOnYou: [], alerts: { r2: "stuck" } });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, ompFile: join(a.dir, ".git/build-loop/runs/r1.omp.json") });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "t.jsonl") });
 	writeFileSync(join(a.dir, "t.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 1.5 } } } }) + "\n");
 	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Second", state: "running", start: now - 2 * 60_000 });
@@ -45,10 +45,10 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	b.put("runs/r9.json", { runId: "r9", id: "b1", role: "generator", title: "Left over", state: "running", start: now });
 	quiet.put("checks.json", {}); // state, but no loop and no sessions: unlisted, so no section
 	mkdirSync(join(a.dir, "sub"));
-	writeFileSync(join(b.dir, ".build-loop.json"), "{}");
+	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
 
 	const v = tower(a.dir, join(a.dir, "sub"), b.dir);
-	expect(v.title).toBe("Build loops · 2/4 busy · 1 needs you");
+	expect(v.title).toBe("Roundhouse · 2/4 busy · 1 needs you");
 	expect(v.sections.map((s) => s.name)).toEqual(["alpha", "beta"]);
 	const [alpha, beta] = v.sections;
 	expect(meta(alpha)).toBe("2/4 busy  ·  1 needs you  ·  main failing · repair fix1");
@@ -72,12 +72,12 @@ test("a repo whose state can't be read names the file or the error; the others s
 	torn.put("runs/bad.json", "{");
 	broken.put("runs", "not a directory");
 	const v = tower(ok.dir, torn.dir, broken.dir);
-	expect(v.title).toBe("Build loops · 0/2 busy");
+	expect(v.title).toBe("Roundhouse · 0/2 busy");
 	expect(v.sections.map((s) => s.name)).toEqual(["broken", "ok", "torn"]);
 	const [b, o, t] = v.sections;
 	expect(b.error).toContain("ENOTDIR");
 	expect(meta(o)).toBe(`0/2 busy  ·  draining  ·  checking ${ok.sha.slice(0, 8)}`);
-	expect(t.error).toBe(`Unreadable state: ${join(torn.dir, ".git/build-loop/runs/bad.json")}`);
+	expect(t.error).toBe(`Unreadable state: ${join(torn.dir, ".git/roundhouse/runs/bad.json")}`);
 });
 
 test("agents' live states show on their sessions' rows; one waiting for input needs you; the status line covers a running loop's repo and its worktrees", () => {
@@ -98,7 +98,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	};
 	// r4's approval alert outranks its agent's state and counts once; r1 has no agent listed
 	let v = view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
-	expect(v.title).toBe("Build loops · 4/4 busy · 2 need you");
+	expect(v.title).toBe("Roundhouse · 4/4 busy · 2 need you");
 	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -1).join(" "))).toEqual([
 		"needs you generator ar3 Tr3", "wants approval generator ar4 Tr4", "running generator ar1 Tr1", "working generator ar2 Tr2",
 	]);
@@ -109,7 +109,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	// what a waiting agent asked goes to its row's target ("" when it said nothing); others have none
 	expect([v.targets["run r3"].asked, v.targets["run r4"].asked, v.targets["run r2"].asked, v.targets["run r1"].asked]).toEqual(["Pick one", "", null, null]);
 	const segments = [
-		{ text: "alpha 4/4 busy", icon: "repeat", command: "plugin.build-loop.loops" },
+		{ text: "alpha 4/4 busy", icon: "repeat", command: "plugin.roundhouse.loops" },
 		{ text: "main ✓ ok", tone: "success" },
 		{ text: "2 need you", tone: "warning" },
 	];
@@ -120,7 +120,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	// the agent working again stops counting; exited or unknown falls back to the record's state
 	v = view({ 13: "working", 14: "exited" }, { 13: "Pick one" });
 	expect(v.targets["run r3"].asked).toBe(null);
-	expect(v.title).toBe("Build loops · 4/4 busy · 1 needs you");
+	expect(v.title).toBe("Roundhouse · 4/4 busy · 1 needs you");
 	expect(v.status[0].segments[2]).toEqual({ text: "1 needs you", tone: "warning" });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 	expect(view({ 13: "garbage" }).status[0].segments[2]).toEqual({ text: "none need you", tone: "muted" });
@@ -140,7 +140,7 @@ test("each section lists the issues waiting on you with their question; the titl
 	writeFileSync(join(broken.dir, "fake-kata.json"), "{");
 
 	const v = tower(a.dir, b.dir, broken.dir);
-	expect(v.title).toBe("Build loops · 0/3 busy · 2 waiting on you");
+	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 waiting on you");
 	expect(v.bin).toBe(realpathSync(tool));
 	const [alpha, beta, br] = v.sections;
 	expect(meta(alpha)).toBe("0/1 busy  ·  2 waiting on you  ·  main not verified");
@@ -165,7 +165,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const a = repo(r, "alpha"), b = repo(r, "beta");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Pick a name", why: "which name?" }] });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/build-loop/runs/r1.omp.json") });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
 	mkdirSync(join(a.dir, ".evidence/a2"), { recursive: true });
 	a.put("log.jsonl", [
@@ -176,7 +176,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	b.put("log.jsonl", [
 		logged("g1", "b1", 10, { labels: ["needs-work"], handoff: { reported: null, commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
 		logged("g2", "b2", 20, { handoff: { reported: { blocker: "no API key" }, commit: "e".repeat(40), acceptance: { closed: 0, total: 1 } } }),
-		logged("g3", "b3", 40, { status: "closed", landed: undefined, notes: ["build-loop/b3 is in main"] }), // logged before `landed`
+		logged("g3", "b3", 40, { status: "closed", landed: undefined, notes: ["roundhouse/b3 is in main"] }), // logged before `landed`
 	].map((x) => JSON.stringify(x)).join("\n") + "\n");
 
 	const v = tower(a.dir, b.dir);
@@ -208,7 +208,7 @@ test("a running loop's section has Pause or Resume, Stop and Stop now, the stops
 	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	board(b, { paused: true, idle: { slots: 1, reason: "paused" } });
 	gone.put("runs/g1.json", { runId: "g1", id: "g1", role: "generator", title: "g1", state: "running", start: now }); // no loop
-	writeFileSync(join(gone.dir, ".build-loop.json"), "{}");
+	writeFileSync(join(gone.dir, ".roundhouse.json"), "{}");
 	let [sa, sb, sg] = tower(a.dir, b.dir, gone.dir).sections;
 	expect(sa.controls.map((c) => [c.act, c.label, c.args.join(" "), c.confirm?.yes ?? null])).toEqual([
 		["pause", "Pause", "--pause", null],
@@ -233,15 +233,15 @@ test("a running loop's section has Pause or Resume, Stop and Stop now, the stops
 });
 
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without
-// .build-loop.json isn't set up (Set up suggests scripts/check when it exists). A set-up one whose loop is
+// .roundhouse.json isn't set up (Set up suggests scripts/check when it exists). A set-up one whose loop is
 // stopped offers Start. A repo the block doesn't list shows only as the repo of a --keep DIR, with Add.
 test("listed projects show stopped, not set up or lost, with Start, Set up and Remove; a kept unlisted repo offers Add; positional DIRs are refused", () => {
 	const r = root();
 	const fresh = repo(r, "fresh"), ready = repo(r, "ready"), ran = repo(r, "ran"), loose = repo(r, "loose"), idle = repo(r, "idle");
 	mkdirSync(join(fresh.dir, "scripts"));
 	writeFileSync(join(fresh.dir, "scripts/check"), "#!/bin/sh\n");
-	writeFileSync(join(ready.dir, ".build-loop.json"), "{}");
-	writeFileSync(join(ran.dir, ".build-loop.json"), "{}");
+	writeFileSync(join(ready.dir, ".roundhouse.json"), "{}");
+	writeFileSync(join(ran.dir, ".roundhouse.json"), "{}");
 	ran.put("checks.json", {}); // ran once, stopped
 	loose.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	idle.put("checks.json", {}); // unlisted, not kept: no section
@@ -266,7 +266,7 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 test("a running loop offers only Remove and has no pane; a failed start shows its error on the stopped project, which offers Start again", () => {
 	const r = root();
 	const up = repo(r, "up"), down = repo(r, "down");
-	for (const x of [up, down]) writeFileSync(join(x.dir, ".build-loop.json"), "{}");
+	for (const x of [up, down]) writeFileSync(join(x.dir, ".roundhouse.json"), "{}");
 	up.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2, pane: 17 });
 	down.put("start-error.json", { at: 1, error: "Model bad/x (generator) failed its startup probe: not found" });
 	const v = tower("--project", up.dir, "--project", down.dir);
@@ -276,7 +276,7 @@ test("a running loop offers only Remove and has no pane; a failed start shows it
 	expect([meta(by.down), acts(by.down), "pane" in by.down]).toEqual(["loop stopped  ·  main not verified", ["Start", "Remove"], false]);
 	expect(by.down.error).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found");
 	// while a loop runs, an error a failed second start left (the lock was held) isn't shown
-	up.put("start-error.json", { at: 2, error: "Another build loop is running (pid 1)." });
+	up.put("start-error.json", { at: 2, error: "Another loop is running (pid 1)." });
 	expect(tower("--project", up.dir).sections[0].error).toBe("");
 	// a project the plugin keeps running (--wanted) whose loop isn't up is starting: no Start, Cancel start
 	// instead, and the last failure is stale (a new one would have stopped it); a running one shows as running
@@ -295,14 +295,14 @@ test("a running loop's meta names its lock holder (or free), infra failures in a
 	expect(meta(tower(x.dir).sections[0])).toBe("0/1 busy  ·  main not verified  ·  lock free");
 });
 
-// Between a self-restart's loops the lock names a dead loop but its live wrapper (bin/build-loop): still running.
+// Between a self-restart's loops the lock names a dead loop but its live wrapper (bin/roundhouse): still running.
 test("a loop restarting onto new code shows as running between its loops", () => {
 	const r = root(), x = repo(r, "x");
 	const dead = 99_999; // above macOS's pid_max: never alive
 	x.put("loop.lock/owner.json", { pid: dead, wrapper: process.pid, protocol: 2, slots: 3 });
 	expect(meta(tower("--project", x.dir).sections[0])).toStartWith("0/3 busy");
 	x.put("loop.lock/owner.json", { pid: dead, wrapper: dead, protocol: 2, slots: 3 });
-	expect(meta(tower("--project", x.dir).sections[0])).toStartWith("not set up"); // stopped: x has no .build-loop.json
+	expect(meta(tower("--project", x.dir).sections[0])).toStartWith("not set up"); // stopped: x has no .roundhouse.json
 });
 
 // A headless loop's feed.jsonl: its latest entries newest first (a torn line skipped), its alerts as
@@ -336,5 +336,5 @@ test("each section carries its loop's feed newest first; an alert in it is an er
 	expect(t.clear[0]).toStartWith("Nothing is released or deleted for you.");
 	expect(t.clear[2]).toContain("work.run is tok3");
 	expect(t.clear[3]).toContain("kata label rm a3 evaluating; kata --as evaluator unassign a3 --expect-owner evaluator");
-	expect(t.clear[4]).toContain(`rm '${join(a.dir, ".git/build-loop/runs/r3.json")}'`);
+	expect(t.clear[4]).toContain(`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`);
 });

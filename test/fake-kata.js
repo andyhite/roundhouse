@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// A fake kata for the tower and plugin tests, enough for `build-loop waiting`, `reply`, `project`, `init`,
+// A fake kata for the tower and plugin tests, enough for `roundhouse waiting`, `reply`, `project`, `init`,
 // `--dry-run` and a loop with nothing to launch: its state is fake-kata.json in the nearest folder up from
 // the working directory holding one (none: no issues), and every call is logged to fake-kata.log beside
 // it. `ready` is the open issues without needs-human and no `blocked` field. While fail-label-rm exists

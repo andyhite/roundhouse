@@ -5,15 +5,15 @@ import { join } from "node:path";
 
 const roots = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-const tool = join(import.meta.dir, "../bin/build-loop");
+const tool = join(import.meta.dir, "../bin/roundhouse");
 function fixture() {
-	const dir = mkdtempSync(join(tmpdir(), "build-loop-status-"));
+	const dir = mkdtempSync(join(tmpdir(), "roundhouse-status-"));
 	roots.push(dir);
 	const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", TERN_PANE: "" };
 	const run = (args) => { const p = Bun.spawnSync(args, { cwd: dir, env }); return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() }; };
 	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(run(["git", ...args]).code).toBe(0);
 	const sha = run(["git", "rev-parse", "HEAD"]).out.trim();
-	const state = join(dir, ".git/build-loop");
+	const state = join(dir, ".git/roundhouse");
 	const put = (file, data) => { mkdirSync(join(state, file, ".."), { recursive: true }); writeFileSync(join(state, file), JSON.stringify(data)); };
 	return { dir, state, sha, put, cli: (...args) => run([process.execPath, tool, ...args]), spawn: (...args) => Bun.spawn([process.execPath, tool, ...args], { cwd: dir, env, stdout: "pipe", stderr: "pipe" }) };
 }

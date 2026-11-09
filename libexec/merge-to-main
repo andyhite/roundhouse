@@ -1,19 +1,19 @@
 #!/bin/sh
-# build-loop merge: publishes a VERIFIED branch candidate to main by fast-forward only; never
+# roundhouse merge: publishes a VERIFIED branch candidate to main by fast-forward only; never
 # creates merge commits.
-#   build-loop merge <branch> --verified <full-sha>
+#   roundhouse merge <branch> --verified <full-sha>
 # <full-sha> is the caller's attestation that it checked/walked exactly that commit. Refuses (main
 # untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
 # (stale/divergent: merge main into the branch, then recheck and re-walk affected slices).
-# Then runs the check named in main's .build-loop.json (never the branch's: a candidate can't
+# Then runs the check named in main's .roundhouse.json (never the branch's: a candidate can't
 # weaken its own gate) in the branch worktree, confirms HEAD and working state did not change, takes
 # an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>, recording that SHA as
 # verified so the loop doesn't run the same check again. Unless main's config says "push": false,
 # it then pushes; a failed push only warns and the output says "UNPUSHED: <sha>"; the next
 # publication pushes again.
-# Env: BUILD_LOOP_MERGE_LOCK_TIMEOUT seconds to wait for the lock (default 300).
+# Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the lock (default 300).
 set -eu
-usage='usage: build-loop merge <branch> --verified <full-sha>'
+usage='usage: roundhouse merge <branch> --verified <full-sha>'
 [ $# -eq 3 ] && [ "$2" = --verified ] || { echo "$usage" >&2; exit 2; }
 branch=$1 sha=$3
 case $sha in *[!0-9a-f]*) echo "Stopping: --verified needs a full lowercase hex sha. $usage" >&2; exit 2;; esac
@@ -59,18 +59,18 @@ refuse_unless_current() {
     fail "main moved past $branch (not an ancestor of $sha). Merge main into $branch, then recheck and re-walk affected slices."
 }
 
-timeout=${BUILD_LOOP_MERGE_LOCK_TIMEOUT:-300}
-case $timeout in ''|*[!0-9]*) fail "BUILD_LOOP_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
+timeout=${ROUNDHOUSE_MERGE_LOCK_TIMEOUT:-300}
+case $timeout in ''|*[!0-9]*) fail "ROUNDHOUSE_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
 
 refuse_unless_current
-config=$(git -C "$root" show "$base:.build-loop.json") || fail "main has no .build-loop.json; merge the branch that adds it by hand."
-check=$(printf '%s' "$config" | jq -r '.check // empty') || fail "can't parse main's .build-loop.json."
-[ -n "$check" ] || fail "main's .build-loop.json has no check."
-push=$(printf '%s' "$config" | jq -r 'if .push == false then "no" else "yes" end') || fail "can't parse main's .build-loop.json."
+config=$(git -C "$root" show "$base:.roundhouse.json") || fail "main has no .roundhouse.json; merge the branch that adds it by hand."
+check=$(printf '%s' "$config" | jq -r '.check // empty') || fail "can't parse main's .roundhouse.json."
+[ -n "$check" ] || fail "main's .roundhouse.json has no check."
+push=$(printf '%s' "$config" | jq -r 'if .push == false then "no" else "yes" end') || fail "can't parse main's .roundhouse.json."
 (cd "$wt" && sh -c "$check") || { echo "Stopping: the check failed for $sha; main untouched."; exit 1; }
 (snapshot) || { echo "Stopping: $branch HEAD, branch or working state changed during the check; main untouched."; exit 1; }
 
-lock=$common/build-loop-merge.lock
+lock=$common/roundhouse-merge.lock
 token="$$.$(date +%s).$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 waited=0
 held=0
@@ -101,13 +101,13 @@ if [ -n "$main_wt" ]; then
   [ -z "$st" ] || fail "$main_wt has main checked out with uncommitted changes; main untouched."
   git -C "$main_wt" merge --ff-only "$sha" || fail "could not fast-forward main to $sha."
 else
-  git -C "$root" update-ref -m "build-loop merge $branch" refs/heads/main "$sha" "$base" || fail "could not fast-forward main to $sha (main moved concurrently); main untouched."
+  git -C "$root" update-ref -m "roundhouse merge $branch" refs/heads/main "$sha" "$base" || fail "could not fast-forward main to $sha (main moved concurrently); main untouched."
 fi
 # The loop's main check skips a SHA recorded here with the same check. Best effort: main has moved.
-v=$common/build-loop/verified.json
-{ mkdir -p "$common/build-loop" && jq -n --arg sha "$sha" --arg check "$check" '{$sha, $check}' > "$v.$$" && mv "$v.$$" "$v"; } || true
+v=$common/roundhouse/verified.json
+{ mkdir -p "$common/roundhouse" && jq -n --arg sha "$sha" --arg check "$check" '{$sha, $check}' > "$v.$$" && mv "$v.$$" "$v"; } || true
 echo "Published $branch at $sha to main."
 remote=$(git -C "$root" config branch.main.remote || echo origin)
-if [ "$push" = no ]; then echo "Not pushed: .build-loop.json says \"push\": false."
+if [ "$push" = no ]; then echo "Not pushed: .roundhouse.json says \"push\": false."
 elif git -C "$root" push --quiet "$remote" main; then echo "PUSHED: $sha"
 else echo "UNPUSHED: $sha (push failed above; the next publication pushes again, or run: git push $remote main)"; fi

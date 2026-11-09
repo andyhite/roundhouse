@@ -1,7 +1,7 @@
-// build-loop init: sets up the working tree it runs in for the loop. Binds kata (kata init) and
-// writes .build-loop.json where it's missing. Links .omp/extensions/kata.js (kata's contract in every
+// roundhouse init: sets up the working tree it runs in for the loop. Binds kata (kata init) and
+// writes .roundhouse.json where it's missing. Links .omp/extensions/kata.js (kata's contract in every
 // omp prompt; kept out of git, and the loop links it into each worktree) and the user-level
-// /build-loop-next, the prompt every session starts with (a project's .omp/commands/build-loop-next.md
+// /roundhouse-next, the prompt every session starts with (a project's .omp/commands/roundhouse-next.md
 // overrides it), to this tool so every repo runs the current version. Never overwrites a file; a link
 // that points nowhere (the tool moved) is relinked. Run it on a branch, then commit what it wrote.
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, readJson } from "./core.js";
 
-const usage = "usage: build-loop init [--check <command>] [--project <name>] [--worktrees <path>]";
+const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
 const fail = (text, code = 1) => { console.error(text); process.exit(code); };
 
@@ -24,7 +24,7 @@ for (let i = 0; i < argv.length; i++) {
 
 const git = (...a) => Bun.spawnSync(["git", ...a], { stdout: "pipe", stderr: "pipe" });
 const top = git("rev-parse", "--show-toplevel");
-if (top.exitCode) fail("Run build-loop init inside a git repository.");
+if (top.exitCode) fail("Run roundhouse init inside a git repository.");
 const here = top.stdout.toString().trim();
 const common = git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.toString().trim();
 const main = dirname(common);
@@ -43,7 +43,7 @@ const ignored = [
 	kept && opts.worktrees && opts.worktrees !== (kept.worktrees ?? ".worktrees") && `--worktrees (${CONFIG} has ${JSON.stringify(kept.worktrees ?? ".worktrees")})`,
 	keptProject !== undefined && opts.project !== keptProject && `--project (.kata.toml has ${JSON.stringify(keptProject)})`,
 ].filter(Boolean);
-if (ignored.length) fail(`build-loop init never overwrites existing files, so these flags would be ignored: ${ignored.join(", ")}. Edit the files instead, or drop the flags. Nothing changed.`);
+if (ignored.length) fail(`roundhouse init never overwrites existing files, so these flags would be ignored: ${ignored.join(", ")}. Edit the files instead, or drop the flags. Nothing changed.`);
 // The check is the one thing the loop can't guess; ask for it before changing anything.
 const hasConfig = existsSync(join(here, CONFIG));
 const check = hasConfig ? null : opts.check ?? (existsSync(join(here, "scripts/check")) ? "scripts/check" : null);
@@ -106,15 +106,15 @@ function link(src, dest) {
 }
 link(join(tool, "omp/kata.js"), join(here, KATA_EXT));
 excludeFromGit(common, [KATA_EXT]);
-if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink()) todo.push(`Replace ${KATA_EXT} with build-loop's: git rm it, then rerun build-loop init.`);
+if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink()) todo.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
 const agentDir = join(homedir(), ".omp/agent");
-if (existsSync(join(here, ".omp/commands/build-loop-next.md"))) done.push("kept .omp/commands/build-loop-next.md (this project's own /build-loop-next)");
-else link(join(tool, "prompts/build-loop-next.md"), join(agentDir, "prompts/build-loop-next.md"));
+if (existsSync(join(here, ".omp/commands/roundhouse-next.md"))) done.push("kept .omp/commands/roundhouse-next.md (this project's own /roundhouse-next)");
+else link(join(tool, "prompts/roundhouse-next.md"), join(agentDir, "prompts/roundhouse-next.md"));
 
 const lock = readJson(join(here, CONFIG)).lock;
 if (lock && !existsSync(resolve(here, lock))) todo.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
-todo.push("Commit .kata.toml, .gitignore and .build-loop.json on a branch and merge it to main.",
+todo.push("Commit .kata.toml, .gitignore and .roundhouse.json on a branch and merge it to main.",
 	"Make sure AGENTS.md says how to build, test and verify the project: every session reads it.",
 	"File work as kata issues (kata create); children labelled acceptance are what the evaluator checks.",
-	`Start the loop from Tern's Build loops block: Add project (${main}), then Start.`);
+	`Start the loop from Tern's Roundhouse block: Add project (${main}), then Start.`);
 console.log([...done.map((d) => `✓ ${d}`), "", "Next:", ...todo.map((t, i) => `${i + 1}. ${t}`)].join("\n"));
