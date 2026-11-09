@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +38,7 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	expect(f.init("--check", "make test", "--worktrees", "../repo-loop").code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
 	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", shared: [".evidence"] });
+	expect(statSync(join(f.repo, ".evidence")).isDirectory()).toBe(true); // the loop leaves a missing shared path alone
 	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
 	expect(existsSync(f.userKata)).toBe(false);
 	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8")).toContain("\n/.omp/extensions/kata.js\n");

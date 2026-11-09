@@ -98,7 +98,7 @@ Every key except `check` is optional. The loop reads this file when it starts, s
 |---|---|---|
 | `check` | required | Command run with `sh -c` in a worktree; exit 0 means pass. The loop always uses the version committed on the `main` commit being checked, never your working copy. |
 | `worktrees` | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
-| `shared` | `[]` (`init`: `[".evidence"]`) | Paths in the main checkout, globs allowed, that are symlinked into every worktree. |
+| `shared` | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. A missing path is left for whoever creates it; until then its links dangle. |
 | `caches` | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders. |
 | `busy` | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
 | `lock` | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |

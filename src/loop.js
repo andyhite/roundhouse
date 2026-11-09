@@ -231,13 +231,13 @@ async function admit() { // every fill, counted until its claim is launched or r
 // ── worktrees ───────────────────────────────────────────────────────────────────────────────
 // Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
 // worktree. They, the kata extension link and a worktrees folder inside the repo stay out of git
-// status via info/exclude.
+// status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
+// its link dangles until then and is relinked on each launch (init creates the .evidence folder).
 const glob = (p) => /[*?[]/.test(p);
 const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
 {
 	const inRepo = relative(root, wtDir);
 	excludeFromGit(common, [...config.shared, KATA_EXT, ...(inRepo.startsWith("..") ? [] : [inRepo])]);
-	for (const p of config.shared) if (!glob(p)) mkdirSync(join(root, p), { recursive: true });
 }
 // Build caches (config caches) cloned (APFS, no extra disk) into a new worktree, only from a source
 // proven idle: the loop's main check when it isn't running, else the main checkout when nothing

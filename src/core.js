@@ -108,7 +108,7 @@ export function pidAlive(pid) {
 // ── config ──────────────────────────────────────────────────────────────────────────────────
 // .roundhouse.json at the repo root, committed. check (required): the command, run with sh -c in a
 // worktree, that passes with exit 0. worktrees: where sessions' worktrees go, relative to the root.
-// shared: root paths (globs allowed) symlinked into every worktree. caches: paths cloned into a new
+// shared: root paths (globs allowed), files or folders, symlinked into every worktree; never created. caches: paths cloned into a new
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.

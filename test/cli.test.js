@@ -727,6 +727,7 @@ test("a run's id is the claim's work.run token", async () => {
 describe("config", () => {
 	test("sessions start in the configured worktrees folder with the session's identity", async () => {
 		const fx = fixture({ worktrees: "../wt", shared: [".evidence"] });
+		mkdirSync(join(fx.repo, ".evidence")); // as init leaves it
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const token = fx.issue().metadata["work.run"];
@@ -741,6 +742,7 @@ describe("config", () => {
 
 	test("a dangling shared link in an existing worktree is relinked on launch", async () => {
 		const fx = fixture({ shared: [".evidence"] });
+		mkdirSync(join(fx.repo, ".evidence"));
 		const wt = join(fx.repo, ".worktrees/g1");
 		gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
 		symlinkSync(join(fx.dir, "gone"), join(wt, ".evidence")); // its target was removed
@@ -755,7 +757,8 @@ describe("config", () => {
 	}, 60_000);
 
 	for (const [name, shared, link, setup] of [
-		["a nested shared path under an untracked folder links into a new worktree", ["bench/repos"], "bench/repos", () => {}],
+		["a nested shared path under an untracked folder links into a new worktree", ["bench/repos"], "bench/repos",
+			(fx) => mkdirSync(join(fx.repo, "bench/repos"), { recursive: true })],
 		["a glob shared path whose matches sit in untracked folders links into a new worktree", ["spikes/*/.work"], "spikes/a/.work",
 			(fx) => mkdirSync(join(fx.repo, "spikes/a/.work"), { recursive: true })], // only in the main checkout
 	]) {
@@ -771,6 +774,32 @@ describe("config", () => {
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		}, 60_000);
 	}
+
+	test("an existing shared file starts the loop and is linked into a new worktree", async () => {
+		const fx = fixture({ shared: [".env"] });
+		writeFileSync(join(fx.repo, ".env"), "KEY=1\n");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const link = join(fx.repo, ".worktrees/g1/.env");
+		expect(readlinkSync(link)).toBe(join(fx.repo, ".env"));
+		expect(readFileSync(link, "utf8")).toBe("KEY=1\n");
+		expect(existsSync(join(fx.repo, ".git/roundhouse/start-error.json"))).toBe(false);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a missing shared path isn't made a folder: a file created later is what worktrees link to", async () => {
+		const fx = fixture({ shared: [".env"] });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(existsSync(join(fx.repo, ".env"))).toBe(false);
+		writeFileSync(join(fx.repo, ".env"), "KEY=1\n"); // the dangling link now reaches the file
+		expect(readFileSync(join(fx.repo, ".worktrees/g1/.env"), "utf8")).toBe("KEY=1\n");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
 
 	test("a cache copy that fails leaves no partial cache in the new worktree", async () => {
 		const fx = fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source

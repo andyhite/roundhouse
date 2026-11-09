@@ -61,6 +61,7 @@ else {
 if (hasConfig) done.push(`kept ${CONFIG}`);
 else {
 	writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && { worktrees: opts.worktrees }), shared: [".evidence"] }, null, "\t") + "\n");
+	mkdirSync(join(here, ".evidence"), { recursive: true }); // the loop leaves a missing shared path alone: it could be meant as a file
 	done.push(`wrote ${CONFIG} (check: ${check})`);
 }
 try { loadConfig(here); } catch (e) { fail(e.message); }
