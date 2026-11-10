@@ -85,7 +85,7 @@ A bar pinned to the block's bottom holds Add project and hints for the keys that
 | Feed | The loop's latest 20 events |
 | Remove | Drop the project from the block; nothing else changes |
 
-Select an issue waiting on you to open a reply field. Send it with ⌘↵ or the Send button; Esc closes it. The reply is posted as your kata comment, `needs-human` is removed, and the issue goes back into the queue. Select a session whose agent is waiting for input to see its question; your answer goes to the agent as its next message.
+Select an issue waiting on you to open a reply field, focused and ready to type. A click places the caret, and with Tern's Native composer editing on (Settings › Terminal), selecting part of the draft and typing replaces just that part. Send it with ⌘↵ or the Send button; Esc closes it. The reply is posted as your kata comment, `needs-human` is removed, and the issue goes back into the queue. Select a session whose agent is waiting for input to see its question and an answer field that edits the same way; your answer goes to the agent as its next message.
 
 The plugin also adds the following, which work whether or not the block is open:
 

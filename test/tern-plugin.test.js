@@ -452,9 +452,11 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 
 		const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
 		const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
-		// selecting h1 opens its reply field; an empty reply sends nothing
+		// selecting h1 opens its reply field, focused (its caret live); an empty reply sends nothing
 		click(row("h1"));
 		await until("h1's reply field", () => draft() === "");
+		const one = (sel) => ctl("tree", sel).nodes[0];
+		await until("the field focused", () => /\bfocused\b/.test(one(".sf-editor").class), 5_000);
 		expect(shown()).toContain("Reply to h1");
 		// with the field open, the bar names its keys only, and the field no longer says Esc closes itself
 		await until("the field's keys", () => bar().join(" ").replace(/\s+/g, " ").trim() === "Add project ⌘↵ send esc closes", 5_000); // the Esc keycap draws as esc
@@ -463,14 +465,32 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		ctl("key", "Meta+Enter");
 		await Bun.sleep(1_000);
 		expect(calls(/^(comment|label)/)).toBe(0);
-		ctl("type", '"Use the short name"');
-		await until("the typed draft", () => draft() === "Use the short name");
+		// The block's native editing: a double-click selects a word and typing replaces only it; a click
+		// places the caret, typing inserts there and Backspace deletes the character before it.
+		const caretX = () => one(".sf-caret").rect[0];
+		const typed = async (text, want) => { ctl("type", JSON.stringify(text)); await until(`the draft "${want}"`, () => draft() === want, 5_000).catch((e) => { throw new Error(`${e.message}; it reads "${draft()}"`); }); };
+		await typed("Use the lnog", "Use the lnog");
+		const wordEnd = caretX();
+		await typed(" name", "Use the lnog name");
+		const y = String(one(".sf-ed-text").rect[1] + 8);
+		ctl("dblclick", String(wordEnd - 4), y);
+		await until("lnog selected", () => one(".sf-ed-sel")?.text === "lnog", 5_000);
+		await typed("short", "Use the short name");
+		const shortEnd = caretX();
+		const text = one(".sf-ed-text").rect;
+		ctl("click", String(text[0] + text[2] - 4), y); // right of the line: the caret goes to its end
+		await until("the caret at the end", () => caretX() > shortEnd + 10, 5_000);
+		ctl("click", String(shortEnd - 1), y); // inside short's last letter, nearer its end
+		await until("the caret after short", () => Math.abs(caretX() - shortEnd) < 1, 5_000);
+		await typed("estX", "Use the shortestX name");
+		ctl("key", "Backspace");
+		await until("X deleted", () => draft() === "Use the shortest name", 5_000);
 		ctl("shot", "reply");
 		click(node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === "Send"));
 		let start = Date.now();
 		await until("h1 to leave the list", () => !block().includes("Name the h1 thing"), 5_000);
 		const took = { replyLeavesList: Date.now() - start };
-		expect(kata().h1.comments.at(-1)).toMatchObject({ author: "human", body: "Use the short name" });
+		expect(kata().h1.comments.at(-1)).toMatchObject({ author: "human", body: "Use the shortest name" });
 		expect(kata().h1.labels).toEqual([]);
 		expect(existsSync(eps.state("replied/h1"))).toBe(true); // the loop clears its counters from this
 		await until("the loop woken", () => existsSync(woke) && readFileSync(woke, "utf8").includes("usr2"));
@@ -482,6 +502,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		writeFileSync(join(eps.dir, "fail-label-rm"), "");
 		click(row("h2"));
 		await until("h2's reply field", () => draft() === "");
+		expect(one(".sf-editor").class).toMatch(/\bfocused\b/);
 		ctl("type", '"Drop it"');
 		await until("the typed draft", () => draft() === "Drop it");
 		ctl("key", "Meta+Enter");

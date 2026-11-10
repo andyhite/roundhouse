@@ -32,8 +32,9 @@
 -- window.luau claims. `e` opens the issue's .evidence/<id>/ in the repo's main checkout, `o` copies
 -- `omp --resume <session id>`.
 --
--- Selecting an issue waiting on you opens a reply field under its table. Keys typed while one is selected
--- edit its draft; Send (or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the repo, which posts it as
+-- Selecting an issue waiting on you opens a reply field under its table, focused. Keys typed while one is
+-- selected edit its draft at its caret, which a click places; typing over Tern's own selection arrives as
+-- an `edit` event (the block's `edit` feature). Send (or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the repo, which posts it as
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it.
 --
@@ -105,14 +106,49 @@ local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
 end
 
--- The editor's cursor is in UTF-16 units; drafts are edited at their end only.
--- ponytail: caret fixed at the end; track a cursor if editing mid-draft is wanted.
+-- The editor's offsets (cursor, edit events) are in UTF-16 units; drafts are Luau byte strings.
 local function u16(s: string): number
 	local n = 0
 	for _, c in utf8.codes(s) do
 		n += if c > 0xFFFF then 2 else 1
 	end
 	return n
+end
+
+-- The byte index where UTF-16 offset u falls in s: inside a surrogate pair rounds down, past the end clamps.
+local function at16(s: string, u: number): number
+	local n = 0
+	for p, c in utf8.codes(s) do
+		local w = if c > 0xFFFF then 2 else 1
+		if n + w > u then
+			return p
+		end
+		n += w
+	end
+	return #s + 1
+end
+
+-- Puts text over UTF-16 range from..to of draft key, the caret after it (or at caret when given).
+local function splice(state: any, key: string, from: number, to: number, text: string, caret: number?)
+	local d = state.drafts[key] or ""
+	local head = string.sub(d, 1, at16(d, math.min(from, to)) - 1) .. text
+	state.drafts[key] = head .. string.sub(d, at16(d, math.max(from, to)))
+	state.cursors[key] = caret or u16(head)
+end
+
+-- The node id of the view's only editor (the reply or answer field), as the worker names it: each child
+-- is <parent id>.<its key, else its 0-based index>. The focus op names it.
+local function editorId(n: any, id: string): string?
+	if n.k == "editor" then
+		return id
+	end
+	for i, c in n.c or {} do
+		local found = editorId(c, id .. "." .. tostring(if c.p and c.p.key ~= nil then c.p.key else i - 1))
+		if found then
+			return found
+		end
+	end
+	return nil
 end
 local DOCK_COLS = {
 	{ id = "ended", head = "Ended", mono = true, priority = 3 },
@@ -636,7 +672,7 @@ local function answered(state: any, cx: BlockCx, key: string, err: string?)
 	if err then
 		state.failed[key] = err
 	else
-		state.drafts[key], state.failed[key], state.hidden[key] = nil, nil, gen
+		state.drafts[key], state.cursors[key], state.failed[key], state.hidden[key] = nil, nil, nil, gen
 	end
 	cx:render()
 end
@@ -650,7 +686,7 @@ local function answerField(state: any, t: any): { any }
 		if said then tern.ui.md(t.asked)
 			elseif type(t.asked) == "string" then tern.ui.text(tern.ui.span("It said nothing before waiting: its tab has the whole conversation.", "muted"))
 			else tern.ui.text(tern.ui.span("Send tries again; its tab has the whole conversation.", "muted")),
-		tern.ui.node("editor", { key = "answer", text = draft, cursor = u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8 }),
+		tern.ui.node("editor", { key = "answer", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8 }),
 		tern.ui.row({
 			tern.ui.button("Send", {
 				key = "send",
@@ -684,7 +720,7 @@ local function send(state: any, cx: BlockCx, key: string)
 	tern.process.run(argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r)
 		state.sending[key] = nil
 		if r.status == 0 then
-			state.drafts[key], state.hidden[key] = nil, gen
+			state.drafts[key], state.cursors[key], state.hidden[key] = nil, nil, gen
 			if state.sel == key then
 				state.sel = nil
 			end
@@ -807,7 +843,7 @@ local function replyField(state: any, w: any): { any }
 	local nodes = {
 		tern.ui.text({ tern.ui.span(w.id, "code"), tern.ui.span(if w.from ~= "" then "  " .. w.from else "", "muted") }),
 		if w.question then tern.ui.md(w.question) else tern.ui.text(tern.ui.span("No question asked", "muted")),
-		tern.ui.node("editor", { key = "reply", text = draft, cursor = u16(draft), placeholder = `Reply to {w.id}`, maxLines = 8 }),
+		tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Reply to {w.id}`, maxLines = 8 }),
 		tern.ui.row({
 			tern.ui.button("Send", {
 				key = "send",
@@ -912,14 +948,14 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, _args, _saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
-		local state = { hidden = {}, drafts = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
 		blocks[cx] = state
 		return state
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"
 	end,
-	view = function(state, _cx)
+	view = function(state, cx)
 		local cards = {}
 		local opts = { selectable = true, selected = state.sel }
 		local asking = answering(state)
@@ -1023,11 +1059,28 @@ tern.block.define("loops", {
 		if state.ask then
 			table.insert(cards, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
+		local main = tern.ui.col(cards)
+		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live.
+		-- Ops queued here apply after this view's frame, which adds the field.
+		state.field = editorId(main, "main")
+		local want = state.field and `{state.sel} {state.field}`
+		if want and want ~= state.focused then
+			cx:frame({ { "focus", state.field } })
+		end
+		state.focused = want
 		-- a region's root isn't drawn, only its children: the row inside it lays the bar out
-		return { main = tern.ui.col(cards), dock = tern.ui.col({ tern.ui.row(bar) }) }
+		return { main = main, dock = tern.ui.col({ tern.ui.row(bar) }) }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
-		if (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
+		if ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then
+			-- Native editing: Tern's selection typed or deleted over, or the caret placed by a click. An edit
+			-- computed against another text than the draft (len) is stale: dropped.
+			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(state.drafts[state.sel] or "") then
+				splice(state, state.sel, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
+			end
+		elseif ev.ev == "focus" and type(ev.id) == "string" then
+			cx:frame({ { "focus", ev.id } })
+		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel = ev.item
 			if ev.ev == "activate" then
 				reveal(state, cx)
@@ -1120,20 +1173,22 @@ tern.block.define("loops", {
 				send(state, cx, sel)
 				return true
 			end
+			-- typed text, a paste, Enter and Backspace act at the kept caret (the end until one is placed)
 			if not state.sending[sel] and not ((key.meta or key.ctrl) and key.name ~= "paste") then
 				local d = state.drafts[sel] or ""
-				local took = true
+				local c = state.cursors[sel] or u16(d)
 				if key.name == "enter" then
-					d ..= "\n"
+					splice(state, sel, c, c, "\n")
+					return true
 				elseif key.name == "backspace" then
-					d = if d == "" then d else string.sub(d, 1, (utf8.offset(d, -1) :: number) - 1)
+					local b = at16(d, c)
+					if b > 1 then
+						local prev = utf8.offset(d, -1, b) :: number
+						splice(state, sel, u16(string.sub(d, 1, prev - 1)), c, "")
+					end
+					return true
 				elseif key.text then
-					d ..= key.text
-				else
-					took = false
-				end
-				if took then
-					state.drafts[sel] = d
+					splice(state, sel, c, c, key.text)
 					return true
 				end
 			end
