@@ -1,8 +1,8 @@
-// roundhouse verify [--for <label>] [--timeout <seconds>] [-- <command>...]: runs one verification while
+// roundhouse verify [--fresh] [--for <label>] [--timeout <seconds>] [-- <command>...]: runs one verification
 // holding the repo's verification lock, so the expensive checks that compete for this machine run one at a
 // time per repo. Every check roundhouse runs or asks for goes through here: a session's check (the session
 // prompt says to run it this way), roundhouse merge's main-owned check and the loop's main check. With no
-// command it runs the check in this checkout's .roundhouse.json (`sh -c`, at the checkout's root).
+// command it runs HEAD's committed .roundhouse.json check (`sh -c`, at the checkout's root).
 //
 // The lock is flock(2) on <git common dir>/roundhouse/verify/lock, taken by lockf(1) on a descriptor this
 // process keeps open and its command never inherits. A guard (a small sh, in a process group of its own)
@@ -23,19 +23,23 @@
 // nothing and exits 75 naming the holder. SIGINT, SIGTERM or SIGHUP cancel: a wait ends at once; a running
 // command is sent the signal and the lock is kept until it exits. Every exit removes this process's own wait
 // and holder files. Exit: the command's status (128+n for a signal), 75 on timeout, 2 on a usage error.
+// Clean, successful configured checks are signed and shared by SHA across this repo's worktrees.
+// --fresh skips reuse. The signing key is initialized only under the lock; lookup is repeated after waiting.
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "./command.js";
 import { atomicWrite, pidAlive, readJson, verifyHolder, verifyState } from "./core.js";
 
-const usage = "usage: roundhouse verify [--for <label>] [--timeout <seconds>] [-- <command>...]";
+const usage = "usage: roundhouse verify [--fresh] [--for <label>] [--timeout <seconds>] [-- <command>...]";
 const die = (text, code = 1) => { console.error(text); process.exit(code); };
-let label = null, timeout = process.env.ROUNDHOUSE_VERIFY_TIMEOUT || "1800", cmd = null;
+let label = null, timeout = process.env.ROUNDHOUSE_VERIFY_TIMEOUT || "1800", cmd = null, fresh = false;
 for (let a = process.argv.slice(3), i = 0; i < a.length; i++) {
 	if (a[i] === "--for" && i + 1 < a.length) label = a[++i];
 	else if (a[i] === "--timeout" && i + 1 < a.length) timeout = a[++i];
+	else if (a[i] === "--fresh") fresh = true;
 	else if (a[i] === "--" && i + 1 < a.length) { cmd = a.slice(i + 1); break; }
 	else if (a[i] === "--help" || a[i] === "-h") { console.log(usage); process.exit(0); }
 	else die(usage, 2);
@@ -48,19 +52,63 @@ const git = async (...a) => {
 	return r.out;
 };
 const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
-let cwd = process.cwd();
-if (!cmd) {
-	cwd = await git("rev-parse", "--show-toplevel");
-	let check;
-	try { check = readJson(join(cwd, ".roundhouse.json"))?.check; } catch (e) { die(`roundhouse verify: can't read ${join(cwd, ".roundhouse.json")}: ${e.message}`); }
-	if (typeof check !== "string" || !check.trim()) die(`roundhouse verify: ${join(cwd, ".roundhouse.json")} has no check; pass the command after --.`);
-	cmd = ["sh", "-c", check];
-}
+const root = await git("rev-parse", "--show-toplevel"), explicit = cmd !== null;
+const cwd = explicit ? process.cwd() : root;
+const snapshot = async () => {
+	const head = await runCommand(["git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+	const status = await runCommand(["git", "status", "--porcelain=v1", "--untracked-files=all"]);
+	const end = await runCommand(["git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+	const sha = !head.code && !end.code && head.out === end.out && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head.out) ? head.out : null;
+	return { sha, clean: !!sha && !status.code && !status.out };
+};
+const prepare = async () => {
+	const state = await snapshot();
+	let check = null, problem = "HEAD has no committed .roundhouse.json check";
+	if (state.sha) {
+		const config = await runCommand(["git", "show", `${state.sha}:.roundhouse.json`]);
+		problem = `.roundhouse.json at ${state.sha.slice(0, 8)} has no check`;
+		if (config.code) problem = `can't read .roundhouse.json at ${state.sha.slice(0, 8)}: ${config.err}`;
+		else {
+			try { check = JSON.parse(config.out)?.check; } catch { problem = `.roundhouse.json at ${state.sha.slice(0, 8)} isn't valid JSON`; }
+		}
+	}
+	if (typeof check !== "string" || !check.trim()) {
+		if (!explicit) die(`roundhouse verify: ${problem}; pass the command after --.`);
+		check = null;
+	}
+	if (!explicit) cmd = ["sh", "-c", check];
+	const shell = cmd.length === 3 && cmd[0] === "sh" && cmd[1] === "-c";
+	return { ...state, check: shell ? cmd[2] : JSON.stringify(cmd), configured: shell && cmd[2] === check && realpathSync(cwd) === realpathSync(root) };
+};
 const session = process.env.ROUNDHOUSE_SESSION || null;
 const issue = session?.replace(/-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "") ?? null; // <issue>-<run uuid>
 label ??= issue ?? basename(cwd);
 
-const dir = join(common, "roundhouse/verify");
+const dir = join(common, "roundhouse/verify"), keyFile = join(dir, "key"), results = join(dir, "results");
+const readKey = () => {
+	try { const key = readFileSync(keyFile); return key.length === 32 ? key : null; } catch { return null; }
+};
+const signature = (key, payload) => createHmac("sha256", key).update(JSON.stringify(payload)).digest("hex");
+const reuse = (state, key) => {
+	if (fresh || !state.sha || !state.clean || !state.configured || !key) return false;
+	try {
+		const record = readJson(join(results, `${state.sha}.json`));
+		if (!record || Array.isArray(record)) return false;
+		const { signature: mac, ...payload } = record;
+		if (payload.sha !== state.sha || payload.clean !== true || payload.configured !== true || payload.check !== state.check || payload.exit !== 0
+			|| JSON.stringify(payload.command) !== JSON.stringify(["sh", "-c", state.check]) || typeof payload.cwd !== "string"
+			|| typeof payload.by !== "string" || !Number.isSafeInteger(payload.pid) || payload.pid <= 0
+			|| typeof payload.run !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(payload.run)
+			|| !(payload.session === null || typeof payload.session === "string")
+			|| typeof payload.at !== "string" || new Date(payload.at).toISOString() !== payload.at
+			|| typeof mac !== "string" || !/^[0-9a-f]{64}$/.test(mac)
+			|| !timingSafeEqual(Buffer.from(mac, "hex"), Buffer.from(signature(key, payload), "hex"))) return false;
+		console.log(`check passed at ${state.sha} (run ${payload.at}, by ${payload.by}); not rerun`);
+		return true;
+	} catch { return false; }
+};
+let before = await prepare();
+if (reuse(before, readKey())) process.exit(0);
 mkdirSync(dir, { recursive: true });
 // A waiter killed outright leaves its file; readers already skip it, this keeps the folder small.
 for (const n of readdirSync(dir)) {
@@ -110,6 +158,24 @@ if (got === 75) {
 	if (got === 0) feed("info", `${label}: verification starts after waiting ${waited}`);
 }
 if (got !== 0) die(`roundhouse verify: couldn't take the verification lock ${lockFile} (lockf exited ${got}); nothing ran.`);
+before = await prepare(); // the checkout may have changed while this process waited
+if (reuse(before, readKey())) process.exit(0);
+let key = null;
+if (before.sha) {
+	key = readKey();
+	if (!key) {
+		let keyFd;
+		try {
+			key = randomBytes(32);
+			keyFd = openSync(keyFile, "wx", 0o600);
+			writeFileSync(keyFd, key);
+			fsyncSync(keyFd);
+		} catch (e) { die(`roundhouse verify: can't initialize its signing key: ${e.message}; nothing ran.`); }
+		finally { if (keyFd !== undefined) closeSync(keyFd); }
+	}
+	mkdirSync(results, { recursive: true });
+}
+const run = randomUUID();
 // The guard: fd 3 is the lock; its stdin closes when this process is gone, however it went.
 const guard = spawn("sh", ["-c", `read c || exit 0
 read x
@@ -122,4 +188,16 @@ child = spawn(cmd[0], cmd.slice(1), { cwd, stdio: "inherit", detached: true });
 guard.stdin.write(`${child.pid}\n`);
 atomicWrite(holderFile, me(Date.now(), { guard: guard.pid }));
 child.on("error", (e) => die(`roundhouse verify: can't run ${cmd[0]}: ${e.message}`, 127));
-child.on("exit", (code, sig) => process.exit(code ?? exitFor(sig))); // not close: a background process of its own may keep our stdio open
+child.on("exit", async (code, sig) => { // not close: a background process of its own may keep our stdio open
+	const exit = code ?? exitFor(sig);
+	child = null; // later signals must not target the exited command's process group while we record
+	if (before.sha) {
+		try {
+			const after = await snapshot();
+			const payload = { sha: before.sha, clean: before.clean && after.clean && before.sha === after.sha, check: before.check,
+				command: cmd, cwd, configured: before.configured, exit, at: new Date().toISOString(), by: label, pid: process.pid, run, session };
+			atomicWrite(join(results, `${before.sha}.json`), JSON.stringify({ ...payload, signature: signature(key, payload) }));
+		} catch (e) { console.error(`roundhouse verify: couldn't record its observed result: ${e.message}`); }
+	}
+	process.exit(exit);
+});

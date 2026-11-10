@@ -5,11 +5,12 @@
 # <full-sha> is the caller's attestation that it checked/walked exactly that commit. Refuses (main
 # untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
 # (stale/divergent: merge main into the branch, then recheck and re-walk affected slices).
-# Then runs the check named in main's .roundhouse.json (never the branch's: a candidate can't
-# weaken its own gate) in the branch worktree through `roundhouse verify`, so it waits for the repo's
-# verification lock like every other check (bounded: ROUNDHOUSE_VERIFY_TIMEOUT; a wait that gives up
-# runs nothing and publishes nothing), confirms HEAD and working state did not change, takes
-# an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>, recording that SHA as
+# Then checks the command named in main's .roundhouse.json (never the branch's: a candidate can't
+# weaken its own gate) in the branch worktree through `roundhouse verify`. Verify may reuse a signed,
+# clean pass at this exact SHA only when the command matches the branch HEAD's configured check;
+# otherwise it runs under the repo's verification lock (bounded: ROUNDHOUSE_VERIFY_TIMEOUT; a wait
+# that gives up runs nothing and publishes nothing). Then confirms HEAD and working state did not
+# change, takes an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>, recording that SHA as
 # verified so the loop doesn't run the same check again. Unless main's config says "push": false,
 # it then pushes; a failed push only warns (main stays published) and the output says
 # "UNPUSHED: <sha>" with the command that retries it; the next publication pushes again.

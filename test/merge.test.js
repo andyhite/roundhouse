@@ -58,6 +58,23 @@ test("verified candidate fast-forwards main, no merge commit, reports unpushed",
   expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/verified.json"), "utf8"))).toEqual({ sha: f.sha, check: "scripts/check" });
 });
 
+test("merge reuses a clean configured verification of the exact candidate SHA", () => {
+  const f = fixture("exit 0", { push: false });
+  const marker = join(f.root, "../check.log");
+  f.setCheck(f.wt, `echo ran >> "${marker}"`);
+  git(f.wt, "commit", "-qam", "logging check");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  expect(run(f.wt, [toolBin, "verify"]).code).toBe(0);
+  expect(readFileSync(marker, "utf8")).toBe("ran\n");
+  expect(git(f.root, "rev-parse", "main")).not.toBe(sha);
+
+  const r = f.merge("feat", "--verified", sha);
+  expect(r.code).toBe(0);
+  expect(readFileSync(marker, "utf8")).toBe("ran\n");
+  expect(git(f.root, "rev-parse", "main")).toBe(sha);
+  expect(r.out).toContain(`Published feat at ${sha} to main.`);
+}, backstop(15_000));
+
 test('"push": false publishes without pushing', () => {
   const f = fixture("exit 0", { push: false });
   const r = f.merge("feat", "--verified", f.sha);
@@ -91,18 +108,19 @@ test("failing check leaves main untouched", () => {
   expect(existsSync(join(f.root, ".git/roundhouse/verified.json"))).toBe(false);
 });
 
-test("the check comes from main: a branch can't swap in its own", () => {
+test("the check comes from main: a branch's recorded cheap pass can't swap in its own", () => {
   const f = fixture("exit 0", { check: "test ! -e broken" });
   writeFileSync(join(f.wt, "broken"), "");
   writeFileSync(join(f.wt, ".roundhouse.json"), JSON.stringify({ check: "true" }));
   git(f.wt, "add", "-A"); git(f.wt, "commit", "-qm", "swap the check");
   const sha = git(f.wt, "rev-parse", "HEAD");
   const before = git(f.root, "rev-parse", "main");
+  expect(run(f.wt, [toolBin, "verify"]).code).toBe(0);
   const r = f.merge("feat", "--verified", sha);
   expect(r.code).toBe(1);
   expect(r.out).toContain("the check failed");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
-});
+}, backstop(15_000));
 
 test("wrong sha and dirty tree are refused", () => {
   const f = fixture();
@@ -125,6 +143,30 @@ test("main advanced: stale candidate refused, main unchanged", () => {
   expect(r.out).toContain("Merge main into feat");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
 });
+
+test("merging advanced main into a verified branch requires a check at the new merge SHA", () => {
+  const f = fixture("exit 0", { push: false });
+  const marker = join(f.root, "../check.log");
+  f.setCheck(f.wt, `echo ran >> "${marker}"`);
+  git(f.wt, "commit", "-qam", "logging check");
+  const oldSha = git(f.wt, "rev-parse", "HEAD");
+  expect(run(f.wt, [toolBin, "verify"]).code).toBe(0);
+  expect(readFileSync(marker, "utf8")).toBe("ran\n");
+
+  writeFileSync(join(f.root, "m.txt"), "main advances");
+  git(f.root, "add", "-A"); git(f.root, "commit", "-qm", "main advances");
+  const mainSha = git(f.root, "rev-parse", "main");
+  git(f.wt, "merge", "--no-ff", "-qm", "incorporate main", "main");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  expect(sha).not.toBe(oldSha);
+  expect(git(f.wt, "show", "-s", "--format=%P", "HEAD")).toBe(`${oldSha} ${mainSha}`);
+  expect(readFileSync(marker, "utf8")).toBe("ran\n");
+
+  const r = f.merge("feat", "--verified", sha);
+  expect(r.code).toBe(0);
+  expect(readFileSync(marker, "utf8")).toBe("ran\nran\n");
+  expect(git(f.root, "rev-parse", "main")).toBe(sha);
+}, backstop(15_000));
 
 test("main advancing during check is caught by the post-lock recheck", () => {
   const f = fixture();
