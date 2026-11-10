@@ -1009,11 +1009,19 @@ local function hint(state: any): any
 	return if #spans > 0 then tern.ui.text(spans) else nil
 end
 
--- Why the selected blocked run is blocked and, in order, what clears it.
+-- Why the selected blocked run is blocked and, in order, what clears it (clearSteps' lead, steps and after).
 local function clearNotes(t: any): { any }
-	local nodes = { tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span("  blocked: " .. (t.reason or ""), "error") }) }
-	for _, step in t.clear do
-		table.insert(nodes, tern.ui.text(tern.ui.span(step)))
+	local nodes = {
+		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span("  blocked: " .. (t.reason or ""), "error") }),
+		tern.ui.text(t.clear.lead),
+	}
+	local steps = {}
+	for i, step in t.clear.steps do
+		table.insert(steps, { tern.ui.span(`{i}.`, "muted"), step })
+	end
+	table.insert(nodes, tern.ui.kv(steps))
+	if t.clear.after then
+		table.insert(nodes, tern.ui.text(t.clear.after))
 	end
 	return nodes
 end
@@ -1071,8 +1079,8 @@ tern.block.define("loops", {
 			if state.ctlFailed[s.dir] then
 				table.insert(body, tern.ui.text(tern.ui.span(state.ctlFailed[s.dir], "error")))
 			end
-			if s.error ~= "" then
-				table.insert(body, tern.ui.text(tern.ui.span(s.error, "error")))
+			for _, line in s.errors do
+				table.insert(body, tern.ui.text(line))
 			end
 			if #s.rows > 0 then
 				table.insert(body, tern.ui.table(COLS, s.rows, opts))

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { clearSteps, landedOf, loadRecords, ompUsage, ownerAlive, readJson } from "./core.js";
+import { clearSteps, landedOf, loadRecords, ompUsage, ownerAlive, readJson, stepLines } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -128,7 +128,7 @@ async function status() {
 		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,
 		...sessions.flatMap((r) => [`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`,
-			...(r.state === "blocked" ? clearSteps(r, join(dir, "runs", `${r.runId}.json`)).map((l) => `      ${l}`) : [])]),
+			...(r.state === "blocked" ? stepLines(clearSteps(r, join(dir, "runs", `${r.runId}.json`))).map((l) => `      ${l}`) : [])]),
 		...unreadable.map((file) => `  Unreadable state: ${file}`),
 		"Recent sessions:",
 		state.recent.length ? state.recent.map(recentLine).join("\n") : "  None recorded.",

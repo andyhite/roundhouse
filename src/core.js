@@ -3,7 +3,7 @@
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 export const WORKING = ["generating", "evaluating"];
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
@@ -91,21 +91,27 @@ export function readFeed(file, n = 20) {
 		return out;
 	} catch { return []; } finally { if (fd !== undefined) closeSync(fd); }
 }
-// How to clear a blocked run (file: its record), in order, as plain lines: the loop writes them to its feed,
-// status --json gives them as `clear` and the block shows them. Nothing is released or deleted for the human.
+// How to clear a blocked run (file: its record): { lead, steps, after? }, each step a Tern span list (plain
+// strings, and the shell commands as code spans). status --json gives it as `clear` and the block draws it; the
+// loop's feed and plain `roundhouse status` give it as stepLines. Nothing is released or deleted for the human.
 export function clearSteps(rec, file) {
+	const code = (t) => ({ t, s: "code" });
 	// Tern relaunched its tab (the loop's relaunchEnded): the run still ends by itself, so the steps only end the agent.
-	if (rec.relaunched) return [`Tern relaunched tab ${rec.tab} without the loop's command (it runs ${rec.relaunched.runs}), as it does when it restores a session after a restart, so the loop gets no exit status from it. Nothing is released or deleted for you, and you never write ${rec.statusFile} yourself. To clear it, either:`,
-		`1) Let the agent in tab ${rec.tab} finish: once it records work.handoff on ${rec.id}, the loop finalizes this run within a minute and releases the claim.`,
-		`2) Or, if it won't finish, quit the agent and close tab ${rec.tab}: the loop finalizes the run as a closed tab and releases the claim; its worktree ${rec.wt} stays for the next session.`,
-		`No loop running? Start one: it picks this run up and does the same.`];
+	if (rec.relaunched) return { lead: `Tern relaunched tab ${rec.tab} without the loop's command (it runs ${rec.relaunched.runs}), as it does when it restores a session after a restart, so the loop gets no exit status from it. Nothing is released or deleted for you, and you never write ${rec.statusFile} yourself. To clear it, either:`,
+		steps: [[`Let the agent in tab ${rec.tab} finish: once it records work.handoff on ${rec.id}, the loop finalizes this run within a minute and releases the claim.`],
+			[`Or, if it won't finish, quit the agent and close tab ${rec.tab}: the loop finalizes the run as a closed tab and releases the claim; its worktree ${rec.wt} stays for the next session.`]],
+		after: `No loop running? Start one: it picks this run up and does the same.` };
 	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
-	return [`Nothing is released or deleted for you. To clear it, in order: 1) stop the loop now (Stop now in the Roundhouse block, or roundhouse --stop --now).`,
-		`2) Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (ps).`,
-		`3) kata show ${rec.id}. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`,
-		`4) Release only a claim you have proven is this run's: kata label rm ${rec.id} ${lane}; kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`,
-		`5) rm '${file.replaceAll("'", `'\\''`)}' only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`];
+	return { lead: "Nothing is released or deleted for you. To clear it, in order:", steps: [
+		["Stop the loop now (Stop now in the Roundhouse block, or ", code("roundhouse --stop --now"), ")."],
+		[`Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (`, code("ps"), ")."],
+		[code(`kata show ${rec.id}`), `. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`],
+		["Release only a claim you have proven is this run's: ", code(`kata label rm ${rec.id} ${lane}`), "; ", code(`kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`)],
+		[code(`rm '${file.replaceAll("'", `'\\''`)}'`), ` only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`],
+	] };
 }
+// clearSteps as plain lines: the lead, the steps numbered "1) ", then what comes after.
+export const stepLines = ({ lead, steps, after }) => [lead, ...steps.map((s, i) => `${i + 1}) ${s.map((p) => (typeof p === "string" ? p : p.t)).join("")}`), ...(after ? [after] : [])];
 export function pidAlive(pid) {
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
 }
@@ -633,6 +639,15 @@ export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWi
 const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], pending: ["push unknown", "warning"], unknown: ["push unknown", "warning"] };
 const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
 const DOCK = 8;
+// One error line of a project at dir: its message in the error style, then the path it names (a Node fs error's,
+// whose code and syscall are dropped, or `path`), relative to dir when inside it. The path is mono and muted:
+// Tern's `path` style colors a file name over `muted`, and the path is to sit behind the message.
+function problem(prefix, msg, dir, path = null) {
+	const fs = msg?.match(/^[A-Z][A-Z0-9_]+: (.*), [a-z]+ '([^']+)'$/s);
+	if (fs) [msg, path] = fs.slice(1);
+	const at = path && (path === dir || path.startsWith(`${dir}/`) ? relative(dir, path) || "." : path);
+	return [{ t: `${prefix}${msg ?? ""}`, s: "error" }, ...(at ? [" ", { t: at, s: "mono muted" }] : [])];
+}
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
 // repos = [{ dir, name, dirs, status | null, error | null, evidence(id) -> bool, waiting: [roundhouse waiting
@@ -654,7 +669,8 @@ const DOCK = 8;
 //   no .roundhouse.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
 //   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, then Add
 //   for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped,
-//   unwanted loop's failed start (status startError) is in its `error`. A running loop's section has `controls`, its
+//   unwanted loop's failed start (status startError) is among its `errors`: one Tern span list per error (see
+//   problem). A running loop's section has `controls`, its
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
 //   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
 //   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
@@ -703,7 +719,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			...(listed ? [...(setup ? [{ act: "setup", label: "Set up" }] : []), { act: "remove", label: "Remove" }] : [{ act: "add", label: "Add" }]),
 		];
 		const stopped = setup ? { t: "not set up", s: "warning" } : wanted ? { t: "loop starting", s: "info" } : { t: "loop stopped", s: "muted" };
-		const errors = [error, !wanted && s?.startError && `The loop exited at startup: ${s.startError.error}`, ...(s?.unreadable ?? []).map((f) => `Unreadable state: ${f}`), waitingError && `Can't list what's waiting on you: ${waitingError}`].filter(Boolean);
+		const errors = [error && problem("", error, dir), !wanted && s?.startError && problem("The loop exited at startup: ", s.startError.error, dir),
+			...(s?.unreadable ?? []).map((f) => problem("Unreadable state:", null, dir, f)), waitingError && problem("Can't list what's waiting on you: ", waitingError, dir)].filter(Boolean);
 		const waiting = (w ?? []).map((i) => {
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
 			const question = i.question?.body ?? null;
@@ -721,7 +738,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 				{ dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
 			] };
 		});
-		if (!s) return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, error: errors.join("\n"), controls: [] };
+		if (!s) return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, errors, controls: [] };
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
@@ -775,7 +792,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		return { dir, name, listed, setup, actions, meta, rows, waiting, feed, error: errors.join("\n"), controls: s.running ? controls(name, s, active) : [] };
+		return { dir, name, listed, setup, actions, meta, rows, waiting, feed, errors, controls: s.running ? controls(name, s, active) : [] };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);

@@ -29,6 +29,7 @@ const tower = (...args) => {
 };
 const texts = (section) => section.rows.map((r) => r.cells.map((c) => (typeof c === "string" ? c : c.text ?? c.badge.text)).filter(Boolean).join(" "));
 const meta = (section) => section.meta.map((s) => (typeof s === "string" ? s : s.t)).join("");
+const err = (section) => section.errors.map((l) => l.map((s) => (typeof s === "string" ? s : s.t)).join("")).join("\n");
 
 test("one section per repo with a loop or saved sessions; sessions needing you lead; the title sums running loops", () => {
 	const r = root(), now = Date.now();
@@ -59,7 +60,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"waiting a4 waits for a1: same files",
 		"recovery generator a3 tab vanished 0m",
 	]);
-	expect(alpha.error).toBe("");
+	expect(err(alpha)).toBe("");
 	expect(meta(beta)).toBe("loop stopped  ·  1 running without a loop  ·  main not verified");
 	expect(texts(beta)).toEqual(["running generator b1 Left over 0m"]);
 });
@@ -75,9 +76,10 @@ test("a repo whose state can't be read names the file or the error; the others s
 	expect(v.title).toBe("Roundhouse · 0/2 busy");
 	expect(v.sections.map((s) => s.name)).toEqual(["broken", "ok", "torn"]);
 	const [b, o, t] = v.sections;
-	expect(b.error).toContain("ENOTDIR");
+	// the message leads; Node's code and syscall go; a path in the project is relative to it, muted
+	expect(b.errors).toEqual([[{ t: "not a directory", s: "error" }, " ", { t: ".git/roundhouse/runs", s: "mono muted" }]]);
 	expect(meta(o)).toBe(`0/2 busy  ·  draining  ·  checking ${ok.sha.slice(0, 8)}`);
-	expect(t.error).toBe(`Unreadable state: ${join(torn.dir, ".git/roundhouse/runs/bad.json")}`);
+	expect(t.errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]);
 });
 
 test("agents' live states show on their sessions' rows; one waiting for input needs you; the status line covers a running loop's repo and its worktrees", () => {
@@ -151,11 +153,11 @@ test("each section lists the issues waiting on you with their question; the titl
 		{ id: `${a.dir}#h1`, title: "Which\nname?", cells: ["h1", "Issue h1", "Which name?", "generator · 7m ago"] },
 		{ id: `${a.dir}#h2`, title: "pick a name", cells: ["h2", "Issue h2", [{ t: "pick a name", s: "muted" }], ""] },
 	]);
-	expect([beta.waiting, beta.error]).toEqual([[], ""]);
+	expect([beta.waiting, err(beta)]).toEqual([[], ""]);
 	expect(br.waiting).toEqual([]);
 	// a restored block keeps a selection only while its row is in ids: the rows waiting on you are
 	expect(Object.keys(v.ids).sort()).toEqual([`${a.dir}#h1`, `${a.dir}#h2`]);
-	expect(br.error).toStartWith("Can't list what's waiting on you: ");
+	expect(err(br)).toStartWith("Can't list what's waiting on you: ");
 });
 
 test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", () => {
@@ -336,7 +338,7 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	expect([meta(by.ready), by.ready.setup, acts(by.ready), by.ready.rows]).toEqual(["loop stopped", null, ["Start", "Remove"], []]);
 	expect([meta(by.ran), acts(by.ran)]).toEqual(["loop stopped  ·  main not verified", ["Start", "Remove"]]);
 	expect([by.gone.listed, acts(by.gone)]).toEqual([true, ["Remove"]]);
-	expect(by.gone.error).toContain(`${gone} isn't a git checkout`);
+	expect(err(by.gone)).toContain(`${gone} isn't a git checkout`);
 	expect([meta(by.loose), by.loose.listed, acts(by.loose)]).toEqual(["0/1 busy  ·  main not verified", false, ["Add"]]);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
 	expect(Bun.spawnSync([process.execPath, tool, "tower", loose.dir], { env }).exitCode).toBe(2);
@@ -353,16 +355,16 @@ test("a running loop offers only Remove and has no pane; a failed start shows it
 	const v = tower("--project", up.dir, "--project", down.dir);
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
 	const acts = (s) => s.actions.map((a) => a.label);
-	expect([meta(by.up), acts(by.up), by.up.error, "pane" in by.up]).toEqual(["0/2 busy  ·  main not verified", ["Remove"], "", false]);
+	expect([meta(by.up), acts(by.up), err(by.up), "pane" in by.up]).toEqual(["0/2 busy  ·  main not verified", ["Remove"], "", false]);
 	expect([meta(by.down), acts(by.down), "pane" in by.down]).toEqual(["loop stopped  ·  main not verified", ["Start", "Remove"], false]);
-	expect(by.down.error).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found");
+	expect(err(by.down)).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found");
 	// while a loop runs, an error a failed second start left (the lock was held) isn't shown
 	up.put("start-error.json", { at: 2, error: "Another loop is running (pid 1)." });
-	expect(tower("--project", up.dir).sections[0].error).toBe("");
+	expect(err(tower("--project", up.dir).sections[0])).toBe("");
 	// a project the plugin keeps running (--wanted) whose loop isn't up is starting: no Start, Cancel start
 	// instead, and the last failure is stale (a new one would have stopped it); a running one shows as running
 	const w = Object.fromEntries(tower("--project", up.dir, "--project", down.dir, "--wanted", up.dir, "--wanted", down.dir).sections.map((s) => [s.name, s]));
-	expect([meta(w.down), acts(w.down), w.down.error]).toEqual(["loop starting  ·  main not verified", ["Cancel start", "Remove"], ""]);
+	expect([meta(w.down), acts(w.down), err(w.down)]).toEqual(["loop starting  ·  main not verified", ["Cancel start", "Remove"], ""]);
 	expect([meta(w.up), acts(w.up)]).toEqual(["0/2 busy  ·  main not verified", ["Remove"]]);
 });
 
@@ -413,9 +415,10 @@ test("each section carries its loop's feed newest first; an alert in it is an er
 	]);
 	const t = v.targets["run r3"];
 	expect(t.reason).toBe("tab vanished");
-	expect(t.clear).toHaveLength(5);
-	expect(t.clear[0]).toStartWith("Nothing is released or deleted for you.");
-	expect(t.clear[2]).toContain("work.run is tok3");
-	expect(t.clear[3]).toContain("kata label rm a3 evaluating; kata --as evaluator unassign a3 --expect-owner evaluator");
-	expect(t.clear[4]).toContain(`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`);
+	expect(t.clear.lead).toBe("Nothing is released or deleted for you. To clear it, in order:");
+	expect(t.clear.steps).toHaveLength(5);
+	const code = (step) => step.filter((p) => p.s === "code").map((p) => p.t);
+	expect(t.clear.steps.map(code)).toEqual([["roundhouse --stop --now"], ["ps"], ["kata show a3"],
+		["kata label rm a3 evaluating", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`]]);
+	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
 });

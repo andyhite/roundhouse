@@ -5,7 +5,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { lockOwner, ownerAlive, pidAlive } from "../src/core.js";
+import { lockOwner, ownerAlive, pidAlive, stepLines } from "../src/core.js";
 import { cleanup, cli, concurrent as test, exited, fixture, startLoop, waitFor, within } from "./loop-fixture.js";
 
 const bun = process.execPath;
@@ -327,7 +327,7 @@ describe("roundhouse run (no terminal)", () => {
 		const s = await status(fx);
 		expect(s.pending.map((r) => [r.id, r.state])).toEqual([["g1", "blocked"]]);
 		const steps = feed(fx).find((e) => e.text.includes("4) Release only a claim")).text;
-		expect(steps.split("\n").map((l) => l.trim())).toEqual(s.pending[0].clear);
+		expect(steps.split("\n").map((l) => l.trim())).toEqual(stepLines(s.pending[0].clear));
 		expect((await cli(fx, ["--stop"])).code).toBe(0);
 		expect(await exited(fx, loop, "the loop to exit")).toBe(1); // a run left blocked for you
 	}, 30_000);
@@ -1565,8 +1565,8 @@ describe("a relaunched tab", () => {
 		const s = await until(fx, "the blocked run on the board", (s) => s.idle?.slots === 1);
 		expect(s.active).toEqual([]);
 		expect(s.pending).toMatchObject([{ id: "g1", state: "blocked", reason: expect.stringContaining("relaunched its tab 101 without the loop's command") }]);
-		expect(s.pending[0].clear.join("\n")).toContain("Let the agent in tab 101 finish: once it records work.handoff on g1, the loop finalizes this run");
-		expect(s.pending[0].clear.join("\n")).toContain("quit the agent and close tab 101");
+		expect(stepLines(s.pending[0].clear).join("\n")).toContain("Let the agent in tab 101 finish: once it records work.handoff on g1, the loop finalizes this run");
+		expect(stepLines(s.pending[0].clear).join("\n")).toContain("quit the agent and close tab 101");
 		const text = (await cli(fx, ["status"])).out;
 		expect(text).toContain("blocked  generator g1");
 		expect(text).toContain("Let the agent in tab 101 finish");

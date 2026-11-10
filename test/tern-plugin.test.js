@@ -220,9 +220,15 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
 		"free", "nothing is ready", "waiting", "a4", "waits for a1: both touch the parser",
 		"blocked", "a3", "claim intent left by a crashed loop",
-		`Unreadable state: ${gamma.state("runs/torn.json")}`,
+		"Unreadable state:", // gamma's torn record
+		"not a directory", // delta's status --json error
+		".git/roundhouse/runs/torn.json", ".git/roundhouse/runs",
 	]) expect(s).toContain(t);
-	expect(s).toMatch(/ENOTDIR/); // delta's status --json error
+	// the message leads; Node's code and syscall and the temp folder's absolute path don't show; the path is muted
+	for (const t of ["ENOTDIR", "scandir"]) expect(s).not.toContain(t);
+	expect(s).not.toContain("/repos/"); // the fixtures' temp folder
+	// each path one mono, muted span
+	for (const p of [".git/roundhouse/runs/torn.json", ".git/roundhouse/runs"]) expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
 	// sessions that need you come first
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
 	// the head row's meta and the stats strip, from the same state
@@ -247,14 +253,19 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	took.loopStarts = await within5s("beta's loop back", () => owner(beta, 2), () => shown().includes("0/2 busy"));
 	took.draining = await within5s("alpha draining", () => board(alpha, { draining: true, alerts: { r2: "approval" } }), () => block().includes("draining"));
 	// the broken repos kept their errors while the others updated
-	expect(shown()).toContain(`Unreadable state: ${gamma.state("runs/torn.json")}`);
-	expect(shown()).toMatch(/ENOTDIR/);
+	expect(shown()).toContain(".git/roundhouse/runs/torn.json");
+	expect(shown()).toContain("not a directory");
 	ctl("shot", "changed");
 	// selecting the blocked run shows its reason and the steps to clear it
 	click(node((n) => n.text === "claim intent left by a crashed loop"));
-	await until("a3's steps", () => shown().includes("4) Release only a claim you have proven is this run's: kata label rm a3 generating"), 5_000);
-	expect(shown()).toContain("Nothing is released or deleted for you.");
-	expect(shown()).toContain(`5) rm '${alpha.state("runs/r3.json")}'`);
+	const steps = ["roundhouse --stop --now", "ps", "kata show a3", "kata label rm a3 generating", "kata --as generator unassign a3 --expect-owner generator", `rm '${alpha.state("runs/r3.json")}'`];
+	await until("a3's steps", () => block().includes("kata label rm a3 generating"), 5_000);
+	// its reason, then the lead, then the steps numbered 1 to 5, each command in code style
+	const b = block(), at = (t) => b.findIndex((x) => x.includes(t));
+	expect(at("claim intent left by a crashed loop")).toBeLessThan(at("Nothing is released or deleted for you."));
+	const nums = ["1.", "2.", "3.", "4.", "5."].map((n) => b.indexOf(n, at("Nothing is released or deleted for you.")));
+	expect(nums.every((n, i) => n > at("Nothing is released or deleted for you.") && (i === 0 || n > nums[i - 1]))).toBe(true);
+	for (const c of steps) expect(node((n) => n.text === c).class).toMatch(/\bcode\b/);
 	ctl("shot", "blocked-steps");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
 }, 120_000);

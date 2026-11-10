@@ -43,8 +43,9 @@ test("status separates saved active and blocked runs, ignores sidecars and repor
 	expect(s.active.map((r) => [r.id, r.omp.session])).toEqual([["g1", "session-a"]]);
 	expect(s.pending.map((r) => [r.id, r.reason])).toEqual([["g2", "ambiguous launch"]]);
 	// a blocked run's steps, in order, naming its record
-	expect(s.pending[0].clear.map((l) => l.slice(0, 2))).toEqual(["No", "2)", "3)", "4)", "5)"]);
-	expect(s.pending[0].clear[4]).toContain(join(f.state, "runs/b.json"));
+	expect(s.pending[0].clear.lead).toStartWith("Nothing is released or deleted for you.");
+	expect(s.pending[0].clear.steps).toHaveLength(5);
+	expect(s.pending[0].clear.steps[4][0]).toMatchObject({ t: expect.stringContaining(join(f.state, "runs/b.json")), s: "code" });
 	expect(s.main).toEqual({ sha: f.sha, status: "fail", checkedAt: 10, repair: { sha: f.sha, issue: "fix1" } });
 	expect(s.recent).toEqual([{ ...done, publish: null }]); // not landed: no publication
 	expect(readFileSync(join(f.state, "runs/a.json"), "utf8")).toBe(before);
