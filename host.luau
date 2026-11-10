@@ -4,11 +4,13 @@
 -- block lists and the window's agent states (tern.kv `agents`, written by window.luau) to
 -- `roundhouse tower` (src/tower.js, beside this plugin). What that returns feeds:
 -- - the `roundhouse.loops` blocks: a head row (the name, towerView's head meta and freshness, and Add project at its
---   right), the stats strip under it (towerView's stats, none while no project is listed), a card per repo
---   with a table of its sessions, idle slots, waits and blocked runs, then a table of the issues waiting on
---   you, and a card of the latest finished sessions; a project's Feed button selects it (one at a time) and
---   shows its loop's latest feed entries. A bar pinned under the cards (the view's dock) holds the hints for
---   the keys that act on the selection (towerView's keys);
+--   right), the stats strip under it (towerView's stats, none while no project is listed), then tabs (towerView's
+--   views with their counts; Tab/⇧Tab, [ and ] or a click switch) and only the active view: Sessions, one table
+--   of every project's sessions, idle slots, waits and blocked runs beside the selected row's card; Projects, a
+--   card per repo, each followed by its table of the issues waiting on you and, when its Feed button selects it
+--   (one at a time), its loop's latest feed entries; Recent, the latest finished sessions beside the selected
+--   one's card. A bar pinned under the view (the view's dock) holds the hints for the keys that act on the
+--   selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when it changes.
@@ -31,9 +33,11 @@
 -- loop headless, with no tab or pane of its own, and keeps it running (see "keeping loops running" below).
 -- Its section shows it starting (Cancel start drops the mark), then running or the loop's startup error.
 --
--- Row actions: a click selects a row, ↑/↓ move the selection. ↵ or a double-click on a running session
--- shows its Tern tab: focusing is window-only, so the block opens roundhouse://focus/<pane>, which
--- window.luau claims. `e` opens the issue's .evidence/<id>/ in the repo's main checkout, `o` copies
+-- Row actions: a click selects a row (each view keeps its own selection), ↑/↓ move it within the active view.
+-- The selected session's card (towerView's target detail) shows its facts, its agent with a live timer, and
+-- Show tab, Evidence and Copy resume. ↵, Show tab or a double-click on a running session shows its Tern tab:
+-- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
+-- Evidence opens the issue's .evidence/<id>/ in the repo's main checkout, `o` or Copy resume copies
 -- `omp --resume <session id>`.
 --
 -- Selecting an issue waiting on you opens a reply field under its table, focused. Keys typed while one is
@@ -49,17 +53,17 @@
 -- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it. A loop
 -- stopped from here stays shown, as stopped, until it runs again (`--keep`).
 -- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
--- that above an answer field, edited the same way. cx.agents is window-only, so Send publishes the answer
+-- that above an answer field in its card, edited the same way. cx.agents is window-only, so Send publishes the answer
 -- as main.ask and opens roundhouse://answer (see ask); window.luau delivers it and answers with an `answered`
 -- action: the draft goes, or stays with the reason under the field.
 --
--- Selecting a blocked run shows why it's blocked and the steps to clear it (clearSteps in src/core.js).
+-- Selecting a blocked run shows in its card why it's blocked and the steps to clear it (clearSteps in src/core.js).
 -- A loop's alerts toast once, as error toasts naming the project, like the other notices (notify below).
 --
 -- One button on screen is primary (the design guide's rule; primary below): an open confirm strip's, else
 -- the selected field's Send, else Start loop on the panel opened or stepped last. The rest draw default.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
--- one being sent) and their cursors, the selection and the open feed. Its first poll drops a selection or feed that's gone.
+-- one being sent) and their cursors, the view, its selected row and the open feed. Its first poll drops a selection or feed that's gone.
 
 -- The polling periods here, scaled down by the tests (test/tern-plugin.test.js) as the loop's are.
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
@@ -110,14 +114,16 @@ local function roundhouse(args: { string }, cwd: string, timeout: number, done: 
 	end
 	tern.process.run(argv, { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 end
--- When narrow, the role hides first, then the model, the title and the last event, then time and cost.
+-- The Sessions view's table, towerView's rows. When narrow, the role hides first, then the model and the last
+-- event, then time and cost, the project, state and issue; Title, its one grow column, last.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
+	{ id = "project", head = "Project", priority = 3 },
 	{ id = "role", head = "Role" },
 	{ id = "model", head = "Model", mono = true, priority = 1 },
 	{ id = "issue", head = "Issue", mono = true, priority = 4 },
-	{ id = "title", head = "Title", grow = 1, priority = 1 },
-	{ id = "activity", head = "Activity", grow = 1, priority = 1 },
+	{ id = "title", head = "Title", grow = 1, priority = 5 },
+	{ id = "activity", head = "Activity", priority = 1 },
 	{ id = "time", head = "Time", align = "end", mono = true, priority = 2 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
 } :: { any }
@@ -944,9 +950,6 @@ local function answerField(state: any, t: any): { any }
 			elseif type(t.asked) == "string" then tern.ui.text(tern.ui.span("It said nothing before waiting: its tab has the whole conversation.", "muted"))
 			else tern.ui.text(tern.ui.span("Send tries again; its tab has the whole conversation.", "muted")),
 		tern.ui.node("editor", { key = "answer", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8, buttons = { sendButton(state, key, "Type an answer first") } }),
-		tern.ui.row({
-			tern.ui.button("Show its tab", { key = "reveal", variant = "quiet", actions = { click = "reveal" } }),
-		}),
 	}
 	if state.failed[key] then
 		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
@@ -1107,23 +1110,43 @@ local function replyField(state: any, w: any): { any }
 	return nodes
 end
 
--- Row ids ↑/↓ step through, in the order they're drawn: the sections' rows, then the dock's. Disabled rows
--- (idle slots, waits) are skipped: nothing acts on them.
+-- The active view's row ids ↑/↓ step through, in the order they're drawn: Sessions' table, the Projects view's
+-- rows waiting on you, or Recent's. Disabled rows (idle slots, waits) are skipped: nothing acts on them.
 local function order(state: any): { string }
 	local ids = {}
-	if state.data then
-		for _, s in state.data.sections do
-			for _, r in s.rows do
-				if not r.disabled then
-					table.insert(ids, r.id)
+	local data = state.data
+	if not data then
+		return ids
+	end
+	if state.view == "projects" then
+		for _, s in data.sections do
+			for _, w in s.waiting do
+				if not state.hidden[w.row.id] then
+					table.insert(ids, w.row.id)
 				end
 			end
 		end
-		for _, r in state.data.dock do
-			table.insert(ids, r.id)
+	else
+		for _, r in (if state.view == "recent" then data.dock else data.rows) do
+			if not r.disabled then
+				table.insert(ids, r.id)
+			end
 		end
 	end
 	return ids
+end
+
+-- The views, in tab order. Each keeps its own selection: switching puts the one left aside and takes up
+-- the one the view had, if its row is still there.
+local VIEWS = { "sessions", "projects", "recent" }
+local function switch(state: any, to: string)
+	if to == state.view or not table.find(VIEWS, to) then
+		return
+	end
+	state.picked[state.view] = state.sel
+	state.view = to
+	local back = state.picked[to]
+	state.sel = if back and state.data and state.data.ids[back] then back else nil
 end
 
 local function target(state: any): any
@@ -1200,13 +1223,134 @@ local function clearNotes(t: any): { any }
 	return nodes
 end
 
+-- node with its key set (builders that take no props).
+local function keyed(node: any, key: string): any
+	local p: { [string]: any } = node.p or {}
+	p.key = key
+	node.p = p
+	return node
+end
+
+-- The selected row's card beside the Sessions and Recent tables (towerView's target detail): its facts, a
+-- session's agent with its live timer, a blocked run's clear steps, a waiting agent's answer field, then the
+-- buttons for ↵, e and o. With no row of the view selected it stays, so the layout doesn't jump.
+local SIDE = { w = "44ch" }
+local SIDE_MAX = { w = "56ch" }
+local function detailCard(state: any, asking: any): any
+	local t = target(state)
+	local d = t and t.detail
+	if not d then
+		return tern.ui.card("No session selected", { tern.ui.text(tern.ui.span("Select a session", "muted")) }, { key = "detail", min = SIDE, max = SIDE_MAX })
+	end
+	local body = { tern.ui.kv(d.facts) }
+	if d.agent then
+		local agent = table.clone(d.agent)
+		agent.key = "agent"
+		table.insert(body, tern.ui.node("agent", agent))
+	end
+	if type(t.clear) == "table" then
+		table.insert(body, tern.ui.col(clearNotes(t)))
+	end
+	if asking then
+		table.insert(body, tern.ui.col(answerField(state, asking)))
+	end
+	local buttons = {}
+	if t.pane then
+		table.insert(buttons, tern.ui.button("Show tab", { key = "reveal", size = "sm", keys = { "enter" }, actions = { click = "reveal" } }))
+	end
+	table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", size = "sm", keys = { "e" }, actions = { click = "evidence" } }))
+	table.insert(buttons, tern.ui.button("Copy resume", { key = "resume", size = "sm", keys = { "o" }, actions = { click = "resume" } }))
+	table.insert(body, tern.ui.node("row", { key = "actions", gap = "sm" }, buttons))
+	return tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = SIDE, max = SIDE_MAX })
+end
+
+-- A view's table at full width beside the selected row's card; key names the view's root.
+local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
+	return tern.ui.node("row", { key = key, align = "stretch", gap = "lg" }, {
+		tern.ui.node("col", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(cols, rows, { selectable = true, selected = state.sel }) }),
+		detailCard(state, asking),
+	})
+end
+
+-- The Projects view: a card per project with its buttons, controls, errors, Start panel and Set up's notes.
+-- What's waiting on you (with the selected one's reply field) and the open feed follow its card, never in it.
+local function projectsView(state: any): any
+	local nodes = {}
+	for _, s in state.data.sections do
+		local body = {}
+		if #s.controls > 0 then
+			table.insert(body, controlNodes(state, s))
+		end
+		if state.ctlFailed[s.dir] then
+			table.insert(body, tern.ui.text(tern.ui.span(state.ctlFailed[s.dir], "error")))
+		end
+		for _, line in s.errors do
+			table.insert(body, tern.ui.text(line))
+		end
+		if state.setups[s.dir] then
+			table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
+		end
+		local buttons, offered = {}, false
+		for _, a in s.actions do
+			offered = offered or a.act == "start"
+			table.insert(buttons, tern.ui.button(a.label, {
+				key = a.act,
+				size = "sm",
+				variant = if a.act == "remove" then "quiet" else "default",
+				busy = a.act == "setup" and state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true,
+				actions = { click = a.act .. "=" .. s.dir },
+			}))
+		end
+		local st = state.starts[s.dir]
+		if st and offered then
+			table.insert(body, tern.ui.col(startPanel(st, s.dir, primary(state) == "start=" .. s.dir)))
+		end
+		table.insert(buttons, tern.ui.button(if state.project == s.dir then "Hide feed" else "Feed", {
+			key = "feed",
+			size = "sm",
+			variant = "quiet",
+			actions = { click = "feed=" .. s.dir },
+		}))
+		table.insert(body, 1, tern.ui.row(buttons))
+		table.insert(nodes, tern.ui.card(tern.ui.span(s.name, "strong"), body, { meta = s.meta, key = s.dir }))
+		local rows, chosen = {}, nil
+		for _, w in s.waiting do
+			if not state.hidden[w.row.id] then
+				table.insert(rows, w.row)
+				chosen = if w.row.id == state.sel then w else chosen
+			end
+		end
+		if #rows > 0 then
+			table.insert(nodes, keyed(tern.ui.rule(`{s.name} · Waiting on you`), s.dir .. " waiting"))
+			table.insert(nodes, keyed(tern.ui.table(WAIT_COLS, rows, { selectable = true, selected = state.sel }), s.dir .. " waiting table"))
+		end
+		if chosen then
+			table.insert(nodes, keyed(tern.ui.col(replyField(state, chosen)), s.dir .. " reply"))
+		end
+		if state.project == s.dir then
+			table.insert(nodes, keyed(tern.ui.rule(`{s.name} · Feed`), s.dir .. " feed"))
+			table.insert(nodes, keyed(if #s.feed > 0 then tern.ui.table(FEED_COLS, s.feed) else tern.ui.text(tern.ui.span("Nothing in its feed yet", "muted")), s.dir .. " feed table"))
+		end
+	end
+	return keyed(tern.ui.col(nodes), "projects")
+end
+
+-- The tabs strip: towerView's views with their counts.
+local function nav(state: any): any
+	local items = {}
+	for _, v in state.data.views do
+		table.insert(items, { id = v.id, label = { tern.ui.span(v.label .. " "), tern.ui.span(tostring(v.count), "muted") } })
+	end
+	return tern.ui.node("tabs", { key = "nav", active = state.view, items = items })
+end
+
 tern.block.define("loops", {
 	font = "sans",
 	features = { "edit" },
 	init = function(cx, _args, saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
-		local state = { hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
-		-- after a reload or a Tern restart: the drafts, their cursors, the selection and the open feed (save below)
+		local state = { view = "sessions", picked = {}, hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
+		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the open feed (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
 			for key, d in (if type(saved.drafts) == "table" then saved.drafts else {}) do
@@ -1219,6 +1363,7 @@ tern.block.define("loops", {
 					end
 				end
 			end
+			state.view = if type(saved.view) == "string" and table.find(VIEWS, saved.view) then saved.view else "sessions"
 			state.sel = if type(saved.sel) == "string" then saved.sel else nil
 			state.project = if type(saved.project) == "string" then saved.project else nil
 			state.restoring = true
@@ -1237,96 +1382,13 @@ tern.block.define("loops", {
 				drafts[key], cursors[key] = d, state.cursors[key]
 			end
 		end
-		return { drafts = drafts, cursors = cursors, sel = state.sel, project = state.project }
+		return { drafts = drafts, cursors = cursors, view = state.view, sel = state.sel, project = state.project }
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"
 	end,
 	view = function(state, cx)
-		local cards = {}
-		local opts = { selectable = true, selected = state.sel }
-		local asking = answering(state)
-		if state.error then
-			table.insert(cards, tern.ui.card({ tern.ui.span("Can't read the loops", "error") }, {
-				tern.ui.text(tern.ui.span(state.error, "muted")),
-			}))
-		end
-		for _, s in (if state.data then state.data.sections else {}) do
-			local body = {}
-			if #s.controls > 0 then
-				table.insert(body, controlNodes(state, s))
-			end
-			if state.ctlFailed[s.dir] then
-				table.insert(body, tern.ui.text(tern.ui.span(state.ctlFailed[s.dir], "error")))
-			end
-			for _, line in s.errors do
-				table.insert(body, tern.ui.text(line))
-			end
-			if #s.rows > 0 then
-				table.insert(body, tern.ui.table(COLS, s.rows, opts))
-				for _, r in s.rows do
-					if asking and r.id == state.sel then
-						table.insert(body, tern.ui.col(answerField(state, asking)))
-					end
-					local t = r.id == state.sel and state.data.targets[r.id]
-					if t and type(t.clear) == "table" then
-						table.insert(body, tern.ui.col(clearNotes(t)))
-					end
-				end
-			end
-			local rows, chosen = {}, nil
-			for _, w in s.waiting do
-				if not state.hidden[w.row.id] then
-					table.insert(rows, w.row)
-					chosen = if w.row.id == state.sel then w else chosen
-				end
-			end
-			if #rows > 0 then
-				table.insert(body, tern.ui.rule("Waiting on you"))
-				table.insert(body, tern.ui.table(WAIT_COLS, rows, { selectable = true, selected = state.sel }))
-			end
-			if chosen then
-				table.insert(body, tern.ui.col(replyField(state, chosen)))
-			end
-			if state.setups[s.dir] then
-				table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
-			end
-			local buttons, offered = {}, false
-			for _, a in s.actions do
-				offered = offered or a.act == "start"
-				table.insert(buttons, tern.ui.button(a.label, {
-					key = a.act,
-					size = "sm",
-					variant = if a.act == "remove" then "quiet" else "default",
-					busy = a.act == "setup" and state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true,
-					actions = { click = a.act .. "=" .. s.dir },
-				}))
-			end
-			local st = state.starts[s.dir]
-			if st and offered then
-				table.insert(body, tern.ui.col(startPanel(st, s.dir, primary(state) == "start=" .. s.dir)))
-			end
-			table.insert(buttons, tern.ui.button(if state.project == s.dir then "Hide feed" else "Feed", {
-				key = "feed",
-				size = "sm",
-				variant = "quiet",
-				actions = { click = "feed=" .. s.dir },
-			}))
-			if state.project == s.dir then
-				table.insert(body, tern.ui.rule("Feed"))
-				table.insert(body, if #s.feed > 0 then tern.ui.table(FEED_COLS, s.feed) else tern.ui.text(tern.ui.span("Nothing in its feed yet", "muted")))
-			end
-			table.insert(body, 1, tern.ui.row(buttons))
-			table.insert(cards, tern.ui.card(tern.ui.span(s.name, "strong"), body, { meta = s.meta, key = s.dir }))
-		end
-		if #cards == 0 then
-			table.insert(cards, tern.ui.card({ tern.ui.span("No projects yet") }, {
-				tern.ui.text({
-					tern.ui.span("Add project, at the top right, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane."),
-				}),
-			}))
-		end
-		-- the head row and the stats strip sit directly in main, above the cards, never in one
+
 		local data = state.data
 		local add = tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } })
 		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
@@ -1335,31 +1397,46 @@ tern.block.define("loops", {
 		if data and (not state.error or data.head.stale) then
 			updated, tone = " · " .. data.head.updated, if data.head.stale then "warning" else "muted"
 		end
-		local head = tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
-			tern.ui.text({
-				tern.ui.span("Roundhouse", "title"),
-				tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
-				tern.ui.span(updated, tone),
+		-- the page from the top: the head row, the stats strip and the tabs directly in main, never in a card,
+		-- then the active view (only it is drawn)
+		local nodes = {
+			tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
+				tern.ui.text({
+					tern.ui.span("Roundhouse", "title"),
+					tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
+					tern.ui.span(updated, tone),
+				}),
+				add,
 			}),
-			add,
-		})
-		local top = { head }
+		}
 		if data and data.stats then
-			table.insert(top, tern.ui.node("stats", { key = "stats", items = data.stats }))
+			table.insert(nodes, tern.ui.node("stats", { key = "stats", items = data.stats }))
 		end
-		for i, n in top do
-			table.insert(cards, i, n)
+		local any = data ~= nil and #data.sections > 0
+		if any then
+			table.insert(nodes, nav(state))
 		end
-		local dock = state.data and state.data.dock or {}
-		if #dock > 0 then
-			table.insert(cards, tern.ui.card(tern.ui.span("Recent sessions", "strong"), {
-				tern.ui.table(DOCK_COLS, dock, opts),
-			}, { key = "dock" }))
+		if state.error then
+			table.insert(nodes, tern.ui.card({ tern.ui.span("Can't read the loops", "error") }, {
+				tern.ui.text(tern.ui.span(state.error, "muted")),
+			}, { key = "error" }))
+		end
+		if any then
+			local asking = answering(state)
+			table.insert(nodes, if state.view == "projects" then projectsView(state)
+				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, data.dock, nil)
+				else tableView(state, "sessions", COLS, data.rows, asking))
+		elseif not state.error then
+			table.insert(nodes, tern.ui.card({ tern.ui.span("No projects yet") }, {
+				tern.ui.text({
+					tern.ui.span("Add project, at the top right, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane."),
+				}),
+			}, { key = "none" }))
 		end
 		if state.ask then
-			table.insert(cards, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
+			table.insert(nodes, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
-		local main = tern.ui.col(cards)
+		local main = tern.ui.col(nodes)
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live.
 		-- Ops queued here apply after this view's frame, which adds the field.
 		state.field = editorId(main, "main")
@@ -1390,6 +1467,9 @@ tern.block.define("loops", {
 			end
 		elseif ev.ev == "focus" and type(ev.id) == "string" then
 			cx:frame({ { "focus", ev.id } })
+		elseif ev.ev == "select" and ev.id == "main.nav" and type(ev.item) == "string" then
+			switch(state, ev.item)
+			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel = ev.item
 			if ev.ev == "activate" then
@@ -1438,6 +1518,10 @@ tern.block.define("loops", {
 			end
 		elseif ev.ev == "action" and ev.act == "reveal" then
 			reveal(state, cx)
+		elseif ev.ev == "action" and ev.act == "evidence" then
+			evidence(state, cx)
+		elseif ev.ev == "action" and ev.act == "resume" then
+			resume(state, cx)
 		elseif ev.ev == "action" and ev.act == "setup-done" and type(ev.value) == "string" then
 			state.setups[ev.value] = nil
 			cx:render()
@@ -1482,6 +1566,17 @@ tern.block.define("loops", {
 				return true
 			end
 		end
+		-- Tab and ⇧Tab switch views anywhere, an open field included; [ and ] where they aren't typed (below)
+		local function step(by: number): boolean
+			if not (state.data and #state.data.sections > 0) then
+				return false
+			end
+			switch(state, VIEWS[((table.find(VIEWS, state.view) or 1) - 1 + by) % #VIEWS + 1])
+			return true
+		end
+		if key.name == "tab" then
+			return step(if key.shift then -1 else 1)
+		end
 		-- While an issue waiting on you, or a session whose answer field shows, is selected, typing edits
 		-- its draft; keys the draft doesn't take (↑/↓) fall through to the row actions.
 		local sel = state.sel
@@ -1516,6 +1611,9 @@ tern.block.define("loops", {
 			if key.name ~= "up" and key.name ~= "down" then
 				return false
 			end
+		end
+		if key.text == "[" or key.text == "]" then
+			return step(if key.text == "[" then -1 else 1)
 		end
 		if key.name == "up" or key.name == "down" then
 			local ids = order(state)

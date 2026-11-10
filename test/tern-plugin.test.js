@@ -128,6 +128,19 @@ const region = (re) => {
 };
 const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
 const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
+// The block's tabs (Sessions, Projects, Recent): the active one's label, and showView clicks one and waits for
+// it to be active. The tabs show once a project is listed.
+const tabOf = (label) => node((n) => /\bsf-tab\b/.test(n.class ?? "") && n.text?.trim() === label);
+const activeView = () => node((n) => /\bsf-tab\b/.test(n.class ?? "") && /\bon\b/.test(n.class))?.text?.trim() ?? null;
+const showView = async (label) => {
+	await until(`the ${label} tab`, () => tabOf(label), 10_000);
+	if (activeView() !== label) click(tabOf(label));
+	await until(`the ${label} view`, () => activeView() === label, 5_000);
+};
+// Cards in the block that hold a table: none should (a view's table sits beside its card, never in one).
+const cardsWithTables = () => nodes(MAIN).filter((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => /\bsf-table\b/.test(c.class ?? ""))).length;
+// The card holding a text: the selected row's detail card, for one in it.
+const cardWith = (text) => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => c.text === text));
 
 beforeAll(async () => {
 	mkdirSync(env.HOME);
@@ -247,34 +260,54 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 
 	setProjects(alpha.dir, beta.dir, gamma.dir, delta.dir);
 	for (const r of [alpha, beta, gamma, delta]) await shellIn(r.dir);
-	ctl("resize", "2200", "900"); // the block opens beside, at half the width: room for every column, the model's too
+	ctl("resize", "3200", "900"); // the block opens beside, at half the width: room for every column, the model's too, beside the card
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const block = () => texts(MAIN), shown = () => block().join("\n");
-	await until("the four sections", () => ["alpha", "beta", "gamma", "delta"].every((n) => block().includes(n)), 10_000);
+	// the block opens on Sessions: one table of every project's sessions, with a Project column, beside the
+	// selected session's card (none selected yet), and the tabs counting each view
+	await until("the sessions", () => activeView() === "Sessions" && ["alpha", "beta"].every((n) => block().includes(n)), 10_000);
 	expect(ctl("state").focused.label).toBe("Roundhouse · 2/5 busy · 1 needs you");
-	const s = shown();
+	let s = shown();
 	for (const t of [
-		"2/3 busy", "main failing · repair fix1", "0/2 busy", "main ✓ ok",
+		"Project", "Title",
 		"wants approval", "evaluator", "a2", "Check the parser", "3m",
 		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
 		"free", "nothing is ready", "waiting", "a4", "waits for a1: both touch the parser",
 		"blocked", "a3", "claim intent left by a crashed loop",
-		"Unreadable state:", // gamma's torn record
-		"not a directory", // delta's status --json error
-		".git/roundhouse/runs/torn.json", ".git/roundhouse/runs",
+		"No session selected", "Select a session",
 	]) expect(s).toContain(t);
-	// the message leads; Node's code and syscall and the temp folder's absolute path don't show; the path is muted
-	for (const t of ["ENOTDIR", "scandir"]) expect(s).not.toContain(t);
-	expect(s).not.toContain("/repos/"); // the fixtures' temp folder
-	// each path one mono, muted span
-	for (const p of [".git/roundhouse/runs/torn.json", ".git/roundhouse/runs"]) expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
-	// sessions that need you come first
+	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
+	expect(tabs).toEqual(["Sessions 3", "Projects 4", "Recent 0"]);
+	// sessions that need you come first, alpha's rows then beta's, each naming its project
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
+	const projectCells = nodes(MAIN).filter((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && ["alpha", "beta"].includes(n.text)).map((n) => n.text);
+	expect(projectCells).toEqual(["alpha", "alpha", "alpha", "alpha", "alpha", "beta", "beta"]);
+	// only the active view is drawn: no project card and none of their errors; no card holds a table
+	for (const t of ["Unreadable state:", "main failing · repair fix1", "Pause"]) expect(s).not.toContain(t);
+	expect(cardsWithTables()).toBe(0);
 	// the head row's meta and the stats strip, from the same state
 	const trimmed = block().map((t) => t.trim());
 	expect(trimmed).toContain("4 projects · 2 loops running");
 	const strip = trimmed.slice(trimmed.indexOf("Busy"), trimmed.indexOf("Main") + 3);
 	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
+	shot("sessions");
+
+	// Projects: a card per project with its meta and errors, and no sessions table
+	await showView("Projects");
+	s = shown();
+	for (const t of [
+		"2/3 busy", "main failing · repair fix1", "0/2 busy", "main ✓ ok",
+		"Unreadable state:", // gamma's torn record
+		"not a directory", // delta's status --json error
+		".git/roundhouse/runs/torn.json", ".git/roundhouse/runs",
+	]) expect(s).toContain(t);
+	for (const t of ["Parse the config", "No session selected"]) expect(s).not.toContain(t);
+	expect(cardsWithTables()).toBe(0);
+	// the message leads; Node's code and syscall and the temp folder's absolute path don't show; the path is muted
+	for (const t of ["ENOTDIR", "scandir"]) expect(s).not.toContain(t);
+	expect(s).not.toContain("/repos/"); // the fixtures' temp folder
+	// each path one mono, muted span
+	for (const p of [".git/roundhouse/runs/torn.json", ".git/roundhouse/runs"]) expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
 	shot("sections");
 	// the dots carry meaning: approval wants you (warning), idle slots and waits are muted placeholders,
 	// disabled with their reason as the row's tooltip; title and reason cells carry their whole text as title
@@ -301,6 +334,19 @@ return table.concat(out, "; ")`));
 	ctl("carly", "last", JSON.stringify("alpha running 2/3 [session a2 wants approval]; beta running 0/2 []; delta error 0/nil []; gamma not set up 0/nil []"));
 	ctl("shot", "carly-loops");
 	ctl("carly", "close");
+	// Tab, ⇧Tab, [ and ] switch views too, each drawing only its own
+	ctl("key", "Tab");
+	await until("Tab to Recent", () => activeView() === "Recent" && !block().includes("2/3 busy") && !block().includes("Parse the config"), 5_000);
+	ctl("key", "Shift+Tab");
+	await until("⇧Tab back to Projects", () => activeView() === "Projects" && block().includes("2/3 busy"), 5_000);
+	ctl("type", '"["');
+	await until("[ to Sessions", () => activeView() === "Sessions" && block().includes("Parse the config") && !block().includes("2/3 busy"), 5_000);
+	ctl("type", '"]"');
+	await until("] to Projects", () => activeView() === "Projects", 5_000);
+	ctl("key", "Tab");
+	ctl("key", "Tab");
+	await until("Tab wraps to Sessions", () => activeView() === "Sessions", 5_000);
+	await showView("Projects");
 
 	// each change shows within 5 s, in the block already open: the block's update bound (a 2 s poll, then
 	// `roundhouse tower` and the redraw), a contract, not a harness deadline. It stretches only by the CPU share
@@ -312,8 +358,9 @@ return table.concat(out, "; ")`));
 		return Date.now() - start;
 	};
 	const took = { slack: slack() };
-	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => shown().includes("Fresh session") && shown().includes("1/2 busy"));
-	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => !shown().includes("Fresh session") && shown().includes("0/2 busy"));
+	const count = (label) => tabOf(label)?.children?.map((c) => c.text).join("");
+	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => shown().includes("1/2 busy") && count("Sessions") === "4");
+	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => shown().includes("0/2 busy") && count("Sessions") === "3");
 	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !shown().includes("main failing") && block().filter((t) => t === "main ✓ ok").length === 2);
 	took.loopStops = await within5s("beta's loop to stop", () => unlinkSync(beta.state("loop.lock/owner.json")), () => !shown().includes("0/2 busy"));
 	took.loopStarts = await within5s("beta's loop back", () => owner(beta, 2), () => shown().includes("0/2 busy"));
@@ -322,16 +369,23 @@ return table.concat(out, "; ")`));
 	expect(shown()).toContain(".git/roundhouse/runs/torn.json");
 	expect(shown()).toContain("not a directory");
 	shot("changed");
-	// selecting the blocked run shows its reason and the steps to clear it
-	click(node((n) => n.text === "claim intent left by a crashed loop"));
+	// selecting the blocked run shows, in its card beside the table, its reason and the steps to clear it
+	await showView("Sessions");
+	click(node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === "claim intent left by a crashed loop"));
 	const steps = ["roundhouse --stop --now", "ps", "kata show a3", "kata label rm a3 generating", "kata --as generator unassign a3 --expect-owner generator", `rm '${alpha.state("runs/r3.json")}'`];
 	await until("a3's steps", () => block().includes("kata label rm a3 generating"), 5_000);
+	const card = cardWith("kata label rm a3 generating"), table = node((n) => /\bsf-table\b/.test(n.class ?? ""));
+	expect(card).not.toBeNull();
+	expect(card.rect[0]).toBeGreaterThanOrEqual(table.rect[0] + table.rect[2]); // beside the table, not under its row
+	expect(has(card, (n) => n.text === "a3")).toBe(true);
 	// its reason, then the lead, then the steps numbered 1 to 5, each command in code style
-	const b = block(), at = (t) => b.findIndex((x) => x.includes(t));
-	expect(at("claim intent left by a crashed loop")).toBeLessThan(at("Nothing is released or deleted for you."));
-	const nums = ["1.", "2.", "3.", "4.", "5."].map((n) => b.indexOf(n, at("Nothing is released or deleted for you.")));
-	expect(nums.every((n, i) => n > at("Nothing is released or deleted for you.") && (i === 0 || n > nums[i - 1]))).toBe(true);
+	const b = block(), lead = b.findIndex((x) => x.includes("Nothing is released or deleted for you.")), at = (t) => b.findLastIndex((x, i) => i < lead && x.includes(t));
+	expect(at("blocked: claim intent left by a crashed loop")).toBeGreaterThan(-1);
+	const nums = ["1.", "2.", "3.", "4.", "5."].map((n) => b.indexOf(n, lead));
+	expect(nums.every((n, i) => n > lead && (i === 0 || n > nums[i - 1]))).toBe(true);
 	for (const c of steps) expect(node((n) => n.text === c).class).toMatch(/\bcode\b/);
+	// the card's facts and its buttons
+	for (const t of ["State", "Project", "Started", "Cost", "Worktree", "unknown", "Evidence", "Copy resume"]) expect(has(card, (n) => n.text?.trim() === t)).toBe(true);
 	shot("blocked-steps");
 	// ↑/↓ step over the placeholders (alpha's idle slot and wait, put back below r1, and beta's idle slots):
 	// r3 → r1 → r2, then back down to r3 and no further; a click on a placeholder selects nothing
@@ -385,12 +439,14 @@ return table.concat(out, "; ")`));
 	alpha.put("runs", "not a directory");
 	await until("alpha stale", () => shown().includes("running (stale)") && /stale · alpha updated \d+s ago/.test(shown()), 5_000);
 	expect(shown()).toContain("Parse the config");
+	await showView("Projects");
 	expect(shown().match(/not a directory/g)).toHaveLength(2); // alpha's and delta's
 	shot("stale");
 	rmSync(alpha.state("runs"));
 	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
-	await until("alpha fresh again", () => !shown().includes("(stale)") && !shown().includes("stale · alpha"), 5_000);
-	expect(shown().match(/not a directory/g)).toHaveLength(1);
+	await until("alpha fresh again", () => !shown().includes("stale · alpha") && shown().match(/not a directory/g)?.length === 1, 5_000);
+	await showView("Sessions");
+	await until("its rows fresh", () => !shown().includes("(stale)"), 5_000);
 	shot("fresh-again");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
 }, 120_000);

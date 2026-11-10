@@ -888,12 +888,18 @@ function problem(prefix, msg, dir, path = null) {
 //   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
 //   while it drains, only Stop, offering only Stop now. `feed` is its loop's feed, newest first (its latest FEED
 //   entries), as rows under time, level, issue, text.
+// - views: the block's tabs, [{id, label, count}]: Sessions (session rows), Projects (sections), Recent (dock rows).
+// - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
+//   activity, time, cost.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
-//   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null }.
+//   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null,
+//   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
+//   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree; "unknown"
+//   where not recorded), agent (an `agent` node's props, stats { cost, age }, for a session; null for a finished one) } }.
 // - ids: { [row id]: true } for every row the block can select: the sections' rows (not disabled), their waiting rows and the
 //   dock's. A selection a restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
@@ -901,7 +907,7 @@ function problem(prefix, msg, dir, path = null) {
 //   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e and o (a row with
 //   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the row's section's
 //   running loop, else the only running loop): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
-//   controls and Stop's choices allow.
+//   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error), a session whose work
 //   reached main (with its push outcome), a publication whose push failed and is still unpushed, an issue
 //   waiting on you.
@@ -922,11 +928,17 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const targets = {}, finished = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
-	const target = (row, repo, r, pane = null) => {
+	// detail: what the selected row's card shows ({ head: spans, meta, facts: [[label, spans]], agent: agent node props | null })
+	const target = (row, repo, r, pane = null, detail = null) => {
 		const evidence = `${repo.dir}/.evidence/${r.id}`;
 		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null,
-			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, reason: r.reason ?? null, clear: r.clear ?? null };
+			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, reason: r.reason ?? null, clear: r.clear ?? null, detail };
 	};
+	const unknown = [{ t: "unknown", s: "muted" }];
+	const detailOf = (repo, r, facts, agent = null) => ({ head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
+		facts[0], ["Project", [{ t: repo.name }]], ...facts.slice(1),
+		["Cost", cost(r.omp) ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.wt ? [{ t: r.wt, s: "path" }] : unknown],
+	], agent });
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: fresh, last = null, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [] } = repo;
 		const s = fresh ?? last?.status ?? null;
@@ -1054,8 +1066,13 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			return stale || partialRepo ? { dot: "muted", text: `${st.text} (${stale ? "stale" : "partial"})` } : st;
 		};
 		for (const r of active) if (r.tab) sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id };
-		for (const r of s.active) target(`run ${r.runId}`, repo, r, r.tab ? Number(r.tab) : null);
-		for (const r of s.pending) target(`run ${r.runId}`, repo, r);
+		// a session's card: its facts, and its agent with cost and age, the age counting on while it runs
+		const started = (r) => ["Started", r.start ? [{ t: `${age(now - r.start)} ago`, s: "mono" }] : unknown];
+		const agentOf = (r, live) => ({ name: r.id, task: r.title ?? r.id, status: live && !stale && !partialRepo ? "running" : "parked", badges: [{ text: r.role, tone: r.role === "evaluator" ? "accent" : "info" }],
+			stats: { ...(typeof r.omp?.cost === "number" ? { cost: r.omp.cost } : {}), ...(r.start ? { age: Math.max(0, now - r.start) } : {}) } });
+		const stateFact = (st) => ["State", [{ t: st.text, s: st.dot }]];
+		for (const r of s.active) target(`run ${r.runId}`, repo, r, r.tab ? Number(r.tab) : null, detailOf(repo, r, [stateFact(state(r)), started(r)], agentOf(r, true)));
+		for (const r of s.pending) target(`run ${r.runId}`, repo, r, null, detailOf(repo, r, [stateFact({ dot: stale || partialRepo ? "muted" : "error", text: r.state }), started(r)], agentOf(r, false)));
 		for (const r of s.recent ?? []) {
 			finished.push({ repo, r });
 			if (landedOf(r)) notices.push({ key: `main ${dir} ${r.runId}`, dir, level: "success", text: `${name}: ${r.id} reached main, ${pushOf(r.publish)[0]}`, sub: r.title ?? "" });
@@ -1081,11 +1098,15 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
-		target(id, repo, r);
+		const commit = landedOf(r) && r.handoff?.commit ? { dot: pushOf(r.publish)[1], text: `${r.handoff.commit.slice(0, 8)} ${pushOf(r.publish)[0]}` } : "";
+		const when = ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : r.end.slice(0, 10);
+		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
+			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
+			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
 		return { id, cells: [
-			ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : r.end.slice(0, 10), repo.name, r.id, role(r.role), modelCell(r),
+			when, repo.name, r.id, role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
-			acc?.total ? `${acc.closed}/${acc.total}` : "", landedOf(r) && r.handoff?.commit ? { dot: pushOf(r.publish)[1], text: `${r.handoff.commit.slice(0, 8)} ${pushOf(r.publish)[0]}` } : "", cost(r.omp),
+			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
 		] };
 	});
 	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
@@ -1103,7 +1124,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : { label: "Main", value: "all ok", tone: "success" },
 	] : null;
 	const ids = Object.fromEntries([...sections.flatMap((s) => [...s.rows.filter((r) => !r.disabled), ...s.waiting.map((w) => w.row)]), ...dock].map((r) => [r.id, true]));
-	return { title, head, stats, sections, dock, targets, ids, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
+	// the Sessions view's one table: every section's rows, its project's name after the state
+	const rows = sections.flatMap((s) => s.rows.map((r) => ({ ...r, cells: [r.cells[0], s.name, ...r.cells.slice(1)] })));
+	const views = [{ id: "sessions", label: "Sessions", count: rows.filter((r) => targets[r.id]).length }, { id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length }];
+	return { title, head, stats, views, rows, sections, dock, targets, ids, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.
@@ -1119,19 +1143,20 @@ function carlyContext(loops) {
 }
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };
-function hintKeys(sections, dock, targets) {
+function hintKeys(sections, dock, targets, tabs) {
 	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act])) : []);
 	const running = sections.filter((s) => s.controls.length);
 	const only = loopKeys(running.length === 1 ? running[0] : null);
 	const rowKeys = (id, loop) => {
 		const t = targets[id];
-		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }, { key: "o", what: "copy omp --resume" }] : []), ...loop];
+		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }, { key: "o", what: "copy omp --resume" }] : []), ...loop, ...views];
 	};
+	const views = tabs ? [{ key: "⇥", what: "views" }] : [];
 	const rows = {};
 	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(r.id, s.controls.length ? loopKeys(s) : only);
 	for (const r of dock) rows[r.id] = rowKeys(r.id, only);
 	const any = dock.length > 0 || sections.some((s) => s.rows.some((r) => !r.disabled));
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows };
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows };
 }
 
 // A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions.

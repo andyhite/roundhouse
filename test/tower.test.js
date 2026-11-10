@@ -77,6 +77,16 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(err(alpha)).toBe("");
 	expect(meta(beta)).toBe("loop stopped  ·  1 running without a loop  ·  main not verified");
 	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m"]);
+	// the Sessions view: one table of both projects' rows, each project's name after the state; its tab counts the sessions
+	expect(v.rows.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
+		"looks stuck alpha evaluator a2 Second no recorded activity 2m",
+		"running alpha generator a1 First no recorded activity 5m $1.50",
+		"idle alpha nothing is ready",
+		"waiting alpha a4 waits for a1: same files",
+		"recovery alpha generator a3 tab vanished 0m",
+		"running beta generator b1 Left over no recorded activity 0m",
+	]);
+	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4 }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0 }]);
 });
 
 // verify/ as roundhouse verify leaves it (holder.json, wait-<arrival ms>-<pid>.json), with live stand-in processes as their pids.
@@ -361,7 +371,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const a = repo(r, "alpha"), b = repo(r, "beta");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Pick a name", why: "which name?" }] });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json"), model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now - 3 * 60_000, tab: "42", wt: join(a.dir, ".worktrees/a1"), ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json"), model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 });
 	b.put("runs/r2.json", { runId: "r2", id: "b9", role: "evaluator", title: "Unrouted", state: "running", start: now, model: null });
 	b.put("runs/r3.json", { runId: "r3", id: "b8", role: "generator", title: "Pinned", state: "running", start: now, model: "cli/model" });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
@@ -396,8 +406,23 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect([modelOf(v.sections[0], "a1"), modelOf(v.sections[1], "b9"), modelOf(v.sections[1], "b8")]).toEqual(["claude-opus-5-5:high · heavy", "omp default", "model"]);
 	expect(meta(v.sections[0])).toContain("1 unpushed");
 	expect(meta(v.sections[1])).not.toContain("unpushed");
-	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, reason: null, clear: null });
-	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, reason: null, clear: null });
+	// each row's card: its facts and, for a session, its agent with the age that counts on while it runs
+	const { detail: d1, ...t1 } = v.targets["run r1"];
+	expect(t1).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, reason: null, clear: null });
+	const { agent: { stats, ...agent }, ...card } = d1;
+	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", facts: [
+		["State", [{ t: "running", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
+		["Cost", [{ t: "unknown", s: "muted" }]], ["Worktree", [{ t: join(a.dir, ".worktrees/a1"), s: "path" }]],
+	] });
+	expect(agent).toEqual({ name: "a1", task: "Running", status: "running", badges: [{ text: "generator", tone: "info" }] });
+	expect(stats.age).toBeGreaterThanOrEqual(3 * 60_000);
+	expect(stats.age).toBeLessThan(4 * 60_000);
+	const { detail: df1, ...tf1 } = v.targets["done f1"];
+	expect(tf1).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, reason: null, clear: null });
+	expect(df1).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, facts: [
+		["Outcome", [{ t: "closed", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
+		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }]], ["Cost", [{ t: "$1.25", s: "mono" }]], ["Worktree", [{ t: "unknown", s: "muted" }]],
+	] });
 	expect(Object.keys(v.ids).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1", "run r2", "run r3"]); // sessions and the dock, never feed rows
 	expect(v.notices.map((n) => [n.key, n.dir, n.text, n.sub])).toEqual([
 		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main, push failed", "Title a2"],
@@ -443,7 +468,7 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 	expect([kept.name, meta(kept), kept.controls]).toEqual(["beta", "loop stopped  ·  main not verified", []]);
 });
 
-test("the bar's keys name only those that act on the selection: ↵ for a session with a tab, e and o for a row with a target, the loop keys for the loop they'd act on", () => {
+test("the bar's keys name only those that act on the selection: ↵ for a session with a tab, e and o for a row with a target, the loop keys for the loop they'd act on, then ⇥ for the views", () => {
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha"), b = repo(r, "beta");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
@@ -453,12 +478,12 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
 	const keys = (list) => list.map((k) => `${k.key} ${k.what}`);
-	const loop = ["p pause / resume", "s stop", "⇧S stop now"];
+	const loop = ["p pause / resume", "s stop", "⇧S stop now"], tab = "⇥ views";
 	let v = tower(a.dir, b.dir);
-	expect(keys(v.keys.none)).toEqual(["↑↓ select", ...loop]);
-	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", ...loop]);
-	expect(keys(v.keys.rows["run r3"])).toEqual(["e evidence", "o copy omp --resume", ...loop]); // blocked: no tab
-	expect(keys(v.keys.rows["done f1"])).toEqual(["e evidence", "o copy omp --resume", ...loop]); // the only running loop
+	expect(keys(v.keys.none)).toEqual(["↑↓ select", ...loop, tab]);
+	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", ...loop, tab]);
+	expect(keys(v.keys.rows["run r3"])).toEqual(["e evidence", "o copy omp --resume", ...loop, tab]); // blocked: no tab
+	expect(keys(v.keys.rows["done f1"])).toEqual(["e evidence", "o copy omp --resume", ...loop, tab]); // the only running loop
 	expect(v.keys.rows[`idle ${a.dir} 0`]).toBeUndefined(); // a placeholder: nothing selects it
 	expect(keys(v.keys.field)).toEqual(["⌘↵ send", "Esc closes"]);
 
@@ -466,15 +491,15 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	board(b, { draining: true });
 	v = tower(a.dir, b.dir);
-	expect(keys(v.keys.none)).toEqual(["↑↓ select"]);
-	expect(keys(v.keys.rows["done f1"])).toEqual(["e evidence", "o copy omp --resume"]);
-	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", ...loop]);
+	expect(keys(v.keys.none)).toEqual(["↑↓ select", tab]);
+	expect(keys(v.keys.rows["done f1"])).toEqual(["e evidence", "o copy omp --resume", tab]);
+	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", ...loop, tab]);
 	board(a, { paused: true });
-	expect(keys(tower(a.dir).keys.none)).toEqual(["↑↓ select", ...loop]);
+	expect(keys(tower(a.dir).keys.none)).toEqual(["↑↓ select", ...loop, tab]);
 	b.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, slots: 1 }); // beta's loop exited, unkept
-	expect(keys(tower(b.dir).keys.none)).toEqual(["↑↓ select"]);
+	expect(keys(tower(b.dir).keys.none)).toEqual(["↑↓ select", tab]);
 	board(a, { draining: true });
-	expect(keys(tower(a.dir).keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", "⇧S stop now"]);
+	expect(keys(tower(a.dir).keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", "⇧S stop now", tab]);
 	expect(tower().keys.none).toEqual([]); // nothing listed: nothing to select
 });
 
