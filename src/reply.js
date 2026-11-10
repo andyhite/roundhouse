@@ -30,15 +30,15 @@ if (command === "waiting" ? rest.length : rest.length !== 1 && !(rest.length ===
 if (command === "reply") [id, , message = null] = rest;
 
 try {
-	const human = (await kata("whoami")).actor;
+	// waiting's kata calls run side by side: the block gives it 5 s (src/tower.js), and one after another
+	// they took longer under load, one process per waiting issue (roundhouse#7as2)
+	const [{ actor: human }, list] = await Promise.all([kata("whoami"), command === "waiting" ? kata("list", "--label", "needs-human", "--status", "open") : null]);
 	if (command === "waiting") {
-		const list = await kata("list", "--label", "needs-human", "--status", "open");
 		const issues = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
-		const out = [];
-		for (const i of issues) {
+		const out = await Promise.all(issues.map(async (i) => {
 			const q = questionOf(normalizeShow(await kata("show", i.short_id)).comments, human);
-			out.push({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null, question: q && { author: q.author, at: q.created_at, body: q.body } });
-		}
+			return { id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null, question: q && { author: q.author, at: q.created_at, body: q.body } };
+		}));
 		console.log(JSON.stringify(out, null, 2));
 	} else {
 		const shown = normalizeShow(await kata("show", id));
