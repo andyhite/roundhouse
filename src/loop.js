@@ -34,7 +34,7 @@
 // the loop once the sessions this run logged spent it (a self-restart is the same run).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
 import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, parseHandoff, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, stepLines, toolHash, usage, WORKING } from "./core.js";
 
@@ -46,9 +46,12 @@ const tool = resolve(import.meta.dir, "..");
 // The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
 const ms = (n) => n * (Number(process.env.ROUNDHOUSE_TIME_SCALE) || 1);
 const startHash = toolHash(tool); // before anything awaits: a change from here on restarts onto it
-const gitDir = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { stdout: "pipe", stderr: "pipe" });
-if (gitDir.exitCode) { console.error("Run roundhouse inside the project's git repository."); process.exit(1); }
-const common = gitDir.stdout.toString().trim();
+// Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
+// lock, records and feed under ./roundhouse, where no reader (status, --stop, the block) looks.
+const gitDir = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+if (gitDir.code) { console.error("Run roundhouse inside the project's git repository."); process.exit(1); }
+if (!isAbsolute(gitDir.out)) { console.error(`git rev-parse --git-common-dir printed ${JSON.stringify(gitDir.out)}, not a path; start the loop again.`); process.exit(1); }
+const common = gitDir.out;
 const root = dirname(common); // the main checkout, wherever in the repo this was started
 process.chdir(root);
 const name = basename(root);

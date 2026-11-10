@@ -635,7 +635,7 @@ describe("self-restart", () => {
 		await Bun.sleep(3000);
 		expect(runs(fx)).toHaveLength(1); // --slots 1 kept: g2 waits for g1's slot
 		fx.release();
-		await waitFor(fx, "the next session", () => runs(fx).length === 2);
+		await waitFor(fx, "the next session", () => runs(fx).length >= 2); // more may follow at once: g1's evaluator needs no release
 		expect(runs(fx)[1]).toContain("--model 'cli/model'");
 		loop.stop();
 		fx.release("g2");
@@ -685,7 +685,7 @@ describe("self-restart", () => {
 		const fx = fixture();
 		const first = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
+		expect(await cli(fx, ["--stop", "--now"])).toMatchObject({ code: 0 }); // on failure, shows what --stop said
 		expect(await exited(fx, first, "the first loop to detach")).toBe(0);
 		const before = fx.records().map((n) => readRecord(fx, n));
 		const old = Bun.spawn([bun, join(fx.tool, "src/loop.js"), "--slots", "1"], { cwd: fx.repo, env: { ...fx.env, TERN_PANE: "1", ROUNDHOUSE_WRAPPER: String(process.pid) }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -702,10 +702,9 @@ describe("self-restart", () => {
 		const next = startLoop(fx);
 		await waitFor(fx, "the next loop to pick the session up", () => next.out.includes("picked up from the last run"));
 		expect((await status(fx)).startError).toBeNull();
+		next.stop(); // drain first: g1's needs-review would launch an evaluator before a slow test saw g1 logged
 		fx.release();
-		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
-		next.stop();
-		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
+		expect(await exited(fx, next, "the next loop to finalize g1 and exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern run /)).toBe(1); // never launched twice
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
 	}, 60_000);
@@ -1574,7 +1573,7 @@ describe("a relaunched tab", () => {
 
 		kata(fx, "label", "add", "g1", "needs-human"); // so the freed issue isn't launched again
 		handoff(fx);
-		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
+		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1 && !fx.records().length); // logged, then its record removed
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0, notes: expect.arrayContaining([expect.stringContaining("finalized from the handoff its agent recorded")]) }]);
 		expect(fx.records()).toEqual([]);
 		expect(existsSync(fx.f("closed-101"))).toBe(true);
@@ -1608,7 +1607,7 @@ describe("a relaunched tab", () => {
 		await waitFor(fx, "the third loop to start", () => next.out.includes("loop "));
 		kata(fx, "label", "add", "g1", "needs-human");
 		writeFileSync(fx.f("closed-101"), ""); // the human quit the agent and closed the tab
-		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
+		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1 && !fx.records().length);
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
 		expect(fx.records()).toEqual([]);
 		expect(fx.issue()).toMatchObject({ owner: null });
