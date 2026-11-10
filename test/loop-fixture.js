@@ -11,12 +11,17 @@ import { join } from "node:path";
 const bun = process.execPath;
 const fixtures = [];
 const mine = new AsyncLocalStorage(); // the fixtures the running concurrent test made
-// Harness deadlines (how long a test waits before calling something broken) aren't latency contracts: other
-// sessions' agents and builds share the machine, so each wait stretches by its CPU share when it starts:
-// slack() is the 1-minute load per core, at least 1. ponytail: load average lags a sudden burst by up to a minute.
+// slack(): this machine's CPU share, the 1-minute load per core, at least 1. A latency contract (the Tern block's
+// 5 s update bound) stretches by it alone: no process keeps a wall-clock bound on 1/k of a core.
+// ponytail: load average lags a sudden burst by up to a minute, and misses contention it doesn't count.
 export const slack = () => Math.max(1, loadavg()[0] / availableParallelism());
-// A test's own timeout only catches a hang, after its stretched waits: 4x what it names, so a concurrent test
-// gets 2 min by default. Tests naming none get the check's --timeout (30 s), not bun's 5 s.
+// Harness deadlines (how long a test waits before calling something broken) aren't contracts: other sessions'
+// agents, builds and Terns share the machine and slowed waits that take 2-3 s quiet past 20 s at a load
+// average of 15 on 18 cores (roundhouse#v4da), which slack() can't see. Each gets 3x what it names, times
+// slack() when it starts.
+export const patient = (ms) => ms * 3 * slack();
+// A test's own timeout only catches a hang, after its patient waits: 4x what it names, so a concurrent test
+// gets 2 min by default. Tests naming none get the check's --timeout (60 s), not bun's 5 s.
 export const backstop = (ms) => ms * 4;
 export const concurrent = (name, fn, timeout = 30_000) =>
 	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { cleanup(mine.getStore()); } }), backstop(timeout));
@@ -235,7 +240,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 export const startLoop = (fx, args) => { const l = fx.loop(args); fx.loops.push(l); return l; };
 
 export async function within(promise, ms, what) {
-	ms *= slack();
+	ms = patient(ms);
 	let timer;
 	const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${Math.round(ms)}ms: ${what}`)), ms); });
 	try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
@@ -248,7 +253,7 @@ export async function cli(fx, args, ms = 15_000) {
 	return { code, out: r.out, err: r.err };
 }
 export async function waitFor(fx, what, pred, ms = 20_000) {
-	const end = Date.now() + ms * slack();
+	const end = Date.now() + patient(ms);
 	while (!pred()) {
 		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${fx.dump()}`);
 		await Bun.sleep(50);

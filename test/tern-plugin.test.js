@@ -17,7 +17,7 @@
 import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
-import { backstop, cleanup, exited, fixture, slack, startLoop, waitFor } from "./loop-fixture.js";
+import { backstop, cleanup, exited, fixture, patient, slack, startLoop, waitFor } from "./loop-fixture.js";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -50,11 +50,12 @@ const ctl = (...args) => {
 	if (!reply.ok) throw new Error(`tern ctl ${args.join(" ")}: ${r.out}${r.err}`);
 	return reply;
 };
-// A harness deadline, stretched by the machine's load (slack(), test/loop-fixture.js); a test's own timeout is a backstop.
-const until = async (what, ok, ms = 30_000) => {
-	for (const end = Date.now() + ms * slack(); Date.now() < end; await Bun.sleep(200)) if (ok()) return;
+// Polls ok every 200 ms for ms. until is a harness deadline (patient, test/loop-fixture.js); a test's own timeout is a backstop.
+const poll = async (what, ok, ms) => {
+	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (ok()) return;
 	throw new Error(`timed out waiting for ${what}`);
 };
+const until = (what, ok, ms = 30_000) => poll(what, ok, patient(ms));
 const test = (name, fn, ms = 30_000) => bunTest(name, fn, backstop(ms));
 const MAIN = /\bsf-(main|dock)\b/;
 // The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
@@ -241,12 +242,12 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	ctl("shot", "sections");
 
 	// each change shows within 5 s, in the block already open: the block's update bound (a 2 s poll, then
-	// `roundhouse tower` and the redraw), on a machine with a CPU to spare. until stretches it by the CPU share
-	// when other work oversubscribes the machine: no process keeps a wall-clock bound on 1/k of a core.
+	// `roundhouse tower` and the redraw), a contract, not a harness deadline. It stretches only by the CPU share
+	// (slack()) when other work oversubscribes the machine.
 	const within5s = async (what, change, ok) => {
 		change();
 		const start = Date.now();
-		await until(what, ok, 5_000);
+		await poll(what, ok, 5_000 * slack());
 		return Date.now() - start;
 	};
 	const took = { slack: slack() };
@@ -415,7 +416,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	expect(shown().indexOf("main isn't verified yet")).toBeLessThan(shown().lastIndexOf("launched generator z1")); // its first occurrence may be the session's activity
 	const fed = Date.now();
 	zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "info", "z1", "z1 finalized"));
-	await until("the new feed entry", () => shown().includes("z1 finalized"), 5_000);
+	await poll("the new feed entry", () => shown().includes("z1 finalized"), 5_000 * slack()); // the 5 s contract, as within5s
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "feed-took.json"), JSON.stringify({ newEntry: Date.now() - fed }));
 	ctl("shot", "feed");
 	click(at("Hide feed")); // the open feed pushes the dock's rows, which copyToast clicks, off screen
@@ -636,7 +637,7 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	expect(ctl("state").status_bar).toBe(true);
 	const line = () => texts(/\bsl-plugins\b/).join(" | ");
 	const shows = async (dir, want) => {
-		const end = Date.now() + 5_000 * slack();
+		const end = Date.now() + patient(5_000);
 		do {
 			ctl("type", JSON.stringify(`cd ${dir}`));
 			ctl("key", "Enter");
@@ -795,6 +796,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		click(button("Stop now"));
 		expect(await exited(lf2, loop2, "the loop to exit now", 5_000)).toBe(0);
 		took.stopNowExits = Date.now() - start;
+		expect(took.stopNowExits).toBeLessThan(5_000 * slack()); // the 5 s contract, as within5s
 		await until("aardvark2's session running without a loop", () => B().includes("1 running without a loop") && B().includes("loop stopped") && B().includes("running"), 5_000);
 		expect(pidAlive(Number(readFileSync(lf2.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
 		ctl("shot", "stopped-now");
@@ -1240,7 +1242,7 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	running(kappa, { runId: "k2", id: "k2", title: "Kappa two" });
 	const opened = Date.now();
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await until("the open block's fresh kappa", () => shown().includes("1/2 busy") && shown().includes("Kappa two"), 2_000);
+	await poll("the open block's fresh kappa", () => shown().includes("1/2 busy") && shown().includes("Kappa two"), 2_000 * slack()); // the 2 s contract
 	const fresh = Date.now() - opened;
 	ctl("shot", "poll-fresh");
 

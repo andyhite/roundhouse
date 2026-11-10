@@ -7,7 +7,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { lockOwner, ownerAlive, pidAlive, stepLines } from "../src/core.js";
-import { cleanup, cli, concurrent as test, exited, fixture, slack, startLoop, waitFor, within } from "./loop-fixture.js";
+import { cleanup, cli, concurrent as test, exited, fixture, patient, startLoop, waitFor, within } from "./loop-fixture.js";
 
 const bun = process.execPath;
 
@@ -227,7 +227,7 @@ describe("worker model", () => {
 
 // ── status --json: the running loop's board, saved for readers ─────────────────────────────
 const status = async (fx) => JSON.parse((await cli(fx, ["status", "--json"])).out);
-const until = async (fx, what, pred) => { const end = Date.now() + 20_000 * slack(); let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
+const until = async (fx, what, pred) => { const end = Date.now() + patient(20_000); let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
 describe("status --json", () => {
 	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "waits", "checking", "waitingOnYou", "lock", "infra", "done"];
 

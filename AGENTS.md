@@ -12,7 +12,7 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 
 ## Check
 
-`bun test/check.js` (the `check` in `.roundhouse.json`: `bun test --no-orphans --timeout 30000`, one run at a time across this
+`bun test/check.js` (the `check` in `.roundhouse.json`: `bun test --no-orphans --timeout 60000`, one run at a time across this
 repo's worktrees; about 4 minutes, 3 of them the Tern plugin test, plus any wait for another session's check). It must pass before handoff and is what
 `roundhouse merge` reruns.
 
