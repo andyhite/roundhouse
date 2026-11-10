@@ -39,6 +39,11 @@ const env = {
 };
 const control = join(tmp, "ctl.sock");
 let daemon, serve, fx; // fx: the loop repos the block test made, for the status-line test after it
+// Tern's daemon and serve, under a bun --no-orphans parent that passes on SIGTERM/SIGINT: if this test run is
+// killed they exit with it, shells and all, rather than run on in a temp dir that gets removed.
+const ternProc = (args, extraEnv = {}) => Bun.spawn([process.execPath, "--no-orphans", "-e",
+	"const p = Bun.spawn(process.argv.slice(1), { stdio: ['ignore', 'ignore', 'ignore'] }); for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => p.kill(s)); process.exit((await p.exited) ?? 1)",
+	...args], { env: { ...env, ...extraEnv }, cwd: ws, stdout: "ignore", stderr: "ignore" });
 
 const run = (argv) => {
 	const p = Bun.spawnSync(argv, { env, cwd: ws });
@@ -108,8 +113,8 @@ beforeAll(async () => {
 		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // libexec/ is run directly
 	}
 	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/roundhouse"));
-	daemon = Bun.spawn(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
-	serve = Bun.spawn(["tern", "serve", "--control", control, "--out", shots], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
+	daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
+	serve = ternProc(["tern", "serve", "--control", control, "--out", shots]);
 	await until("tern serve's control socket", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
 	await until("the temp daemon's socket", () => run(["test", "-S", env.TERN_DAEMON_SOCKET]).code === 0);
 });
@@ -443,7 +448,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 test("the block lists what's waiting on you and sends your reply; a failed reply keeps it for a retry", async () => {
 	const eps = repo("epsilon"), now = Date.now();
 	const woke = join(eps.dir, "woke.log");
-	const fakeLoop = Bun.spawn(["sh", "-c", `trap 'echo usr2 >> "$0"' USR2; while :; do sleep 0.1; done`, woke]);
+	const fakeLoop = Bun.spawn(["sh", "-c", `trap 'echo usr2 >> "$0"' USR2; while [ -d "\${0%/*}" ]; do sleep 0.1; done`, woke]); // ends with its repo
 	try {
 		eps.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
 		const asked = (id, body, mins, created) => ({ short_id: id, title: `Name the ${id} thing`, status: "open", labels: ["needs-human"], created_at: created, metadata: {}, comments: [{ author: "evaluator", body, created_at: new Date(now - mins * 60_000).toISOString() }] });
@@ -543,7 +548,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 // and no error, even once they're back.
 test("the block keeps drafts, the selection and the open feed across a plugin reload; a sent reply or a row that's gone isn't restored", async () => {
 	const tau = repo("tau"), ups = repo("upsilon"), now = Date.now();
-	const fakeLoop = Bun.spawn(["sh", "-c", "trap : USR2; while :; do sleep 0.1; done"]); // a reply wakes it with SIGUSR2
+	const fakeLoop = Bun.spawn(["sh", "-c", `trap : USR2; while [ -d "$0" ]; do sleep 0.1; done`, tau.dir]); // a reply wakes it with SIGUSR2; it ends with its repo
 	try {
 		tau.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
 		tau.put("feed.jsonl", `${JSON.stringify({ time: new Date(now - 60_000).toISOString(), level: "info", text: "tau's feed entry" })}\n`);
@@ -807,7 +812,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(await exited(lf2, loop3, "the new loop to exit")).toBe(0);
 		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "controls-took.json"), JSON.stringify(took, null, 2));
 	} finally {
-		cleanup();
+		await cleanup();
 	}
 }, 180_000);
 // The projects the block lists (its tern.kv). Buttons are found by label, in the card headed by a
@@ -863,7 +868,7 @@ const listed = (name) => button("Remove", name) !== null;
 const restartTern = async (more = {}) => {
 	ctl("quit");
 	await serve.exited;
-	serve = Bun.spawn([Bun.which("tern"), "serve", "--control", control, "--out", shots], { env: { ...env, ...more }, cwd: ws, stdout: "ignore", stderr: "ignore" });
+	serve = ternProc([Bun.which("tern"), "serve", "--control", control, "--out", shots], more);
 	await until("tern serve again", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
 	ctl("plugins", "fixtures");
 };
@@ -1191,7 +1196,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 	// the temp daemon stops once idle with no session (the tests before used serve's): start it again if so
 	if (!existsSync(env.TERN_DAEMON_SOCKET)) {
 		await daemon.exited;
-		daemon = Bun.spawn(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
+		daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
 		await until("the temp daemon's socket", () => existsSync(env.TERN_DAEMON_SOCKET));
 	}
 	expect(run(["tern", "new", "session", "nu-work", "--cwd", nu.dir, "--json"])).toMatchObject({ code: 0 });

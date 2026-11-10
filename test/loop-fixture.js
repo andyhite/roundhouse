@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
+import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;
 const fixtures = [];
@@ -35,7 +36,7 @@ export const patient = (ms) => ms * 3 * slack();
 // gets 2 min by default. Tests naming none get the check's --timeout (60 s), not bun's 5 s.
 export const backstop = (ms) => ms * 4;
 export const concurrent = (name, fn, timeout = 30_000) =>
-	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { cleanup(mine.getStore()); } }), backstop(timeout));
+	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { await cleanup(mine.getStore()); } }), backstop(timeout));
 
 // ── fake commands ───────────────────────────────────────────────────────────────────────────
 // kata: state in $FAKE_DIR/kata.json, every call logged to kata.log. While hold-claim exists a
@@ -60,7 +61,7 @@ const fakeKata = async () => {
 	}
 	const lock = `${file}.lock`;
 	for (;;) {
-		try { fs.mkdirSync(lock); break; } catch {}
+		try { fs.mkdirSync(lock); break; } catch { if (!fs.existsSync(dir)) process.exit(1); } // cleanup removed the fixture: never spin on it
 		try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmSync(lock, { recursive: true, force: true }); } catch {} // a killed holder
 		await Bun.sleep(5);
 	}
@@ -172,7 +173,7 @@ printf '{"id":"s-%s","file":"%s"}' "$id" "$t" > "$ROUNDHOUSE_OMP"
 [ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"
 [ -e "$FAKE_DIR/vanish-$id" ] && { kill -9 $PPID; exit 0; }
 i=0
-while [ ! -e "$FAKE_DIR/release-$id" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+while [ ! -e "$FAKE_DIR/release-$id" ] && [ -d "$FAKE_DIR" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 [ -e "$FAKE_DIR/release-$id" ] || exit 99
 kata label add "$id" needs-review >/dev/null
 exit 0
@@ -226,7 +227,9 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		// detached: its own process group, which cleanup() kills whole, so a loop the wrapper started is gone
 		// even if it was killed before writing loop.lock/owner.json (kill9 finds the loop only through that).
 		spawn(args, stdin = "ignore") {
-			const p = Bun.spawn([bun, join(tool, "bin/roundhouse"), ...args], { cwd: repo, env, stdin, stdout: "pipe", stderr: "pipe", detached: true });
+			// --no-orphans: a loop whose test run was killed exits (and kills its children) rather than run on, and
+			// once its fixture is removed find the real kata, tern and omp on PATH
+			const p = Bun.spawn([bun, "--no-orphans", join(tool, "bin/roundhouse"), ...args], { cwd: repo, env, stdin, stdout: "pipe", stderr: "pipe", detached: true });
 			const run = { p, out: "", err: "", send: (text) => { p.stdin.write(text); p.stdin.flush(); } };
 			const pump = async (stream, key) => { const dec = new TextDecoder(); for await (const c of stream) run[key] += dec.decode(c, { stream: true }); };
 			run.pumped = Promise.all([pump(p.stdout, "out"), pump(p.stderr, "err")]);
@@ -276,13 +279,28 @@ export const exited = async (fx, loop, what, ms = 25_000) => {
 	try { return await within(loop.p.exited, ms, what); } catch (e) { throw new Error(`${e.message}${fx.dump()}`); } finally { await Promise.race([loop.pumped, Bun.sleep(500)]); }
 };
 
-export function cleanup(list = fixtures) {
+// SIGKILLs roots and everything under them, from one ps snapshot taken before any dies (an orphan is reparented
+// and lost to the tree): a killed loop's kata, tern or check children would otherwise run on, and once the
+// fixture is removed find the real kata, tern and omp on PATH. Roots are only this fixture's live spawns, never a
+// pid read from a file, which may since belong to another test's process. runCommand, not Bun.spawnSync, which
+// misbehaves under load (roundhouse#3rn5); its deadline keeps a stuck ps or pkill from holding up the run.
+async function killTrees(roots) {
+	const kids = new Map();
+	for (const line of (await runCommand(["/bin/ps", "-axo", "pid=,ppid="], { timeout: 10_000 })).out.split("\n")) {
+		const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+		kids.set(ppid, [...(kids.get(ppid) ?? []), pid]);
+	}
+	for (const q = [...roots]; q.length; ) { const pid = q.shift(); try { process.kill(pid, "SIGKILL"); } catch {} q.push(...(kids.get(pid) ?? [])); }
+}
+export async function cleanup(list = fixtures) {
 	for (const fx of list.splice(0)) {
 		if (fixtures.includes(fx)) fixtures.splice(fixtures.indexOf(fx), 1);
-		fx.kill9({ p: { kill() {} } });
-		for (const p of fx.procs) { try { process.kill(-p.pid, "SIGKILL"); } catch {} try { p.kill("SIGKILL"); } catch {} }
+		await killTrees(fx.procs.filter((p) => p.exitCode === null && p.signalCode === null).map((p) => p.pid));
+		fx.kill9({ p: { kill() {} } }); // a loop the tree missed: its wrapper is gone, or it was never a spawn's
+		for (const p of fx.procs) { try { process.kill(-p.pid, "SIGKILL"); } catch {} } // what left the tree but kept the spawn's group
 		if (existsSync(fx.f(".")))
-			for (const n of readdirSync(fx.f(".")).filter((n) => /^omp-.*\.started$/.test(n))) { try { process.kill(Number(readFileSync(fx.f(n), "utf8").split(" ")[0]), "SIGKILL"); } catch {} }
+			for (const n of readdirSync(fx.f(".")).filter((n) => /^(omp-.*\.started|check\.pid)$/.test(n))) { try { process.kill(Number(readFileSync(fx.f(n), "utf8").split(" ")[0]), "SIGKILL"); } catch {} }
+		await runCommand(["pkill", "-9", "-f", `${fx.dir}/`], { timeout: 10_000 }); // detached ones that name the fixture: a session's sh, a test's sh -c
 		rmSync(fx.dir, { recursive: true, force: true });
 	}
 }
