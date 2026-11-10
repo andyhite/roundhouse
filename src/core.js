@@ -627,7 +627,11 @@ export const outcomeOf = (r) => r.exit === -1 ? "tab closed" : r.exit ? "failed"
 	: r.labels?.includes("needs-work") ? "sent back" : r.labels?.includes("needs-review") ? "to review" : "unfinished";
 const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", blocked: "error", failed: "error", "tab closed": "error" };
 // Records logged before `landed` was name it only in their notes.
-const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWith(" is in main")));
+export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWith(" is in main")));
+// A landed record's push outcome (status --json's publish.push; roundhouse merge's published/<sha>.json),
+// as the block and notices name it. unknown: no record (legacy, or published some other way).
+const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], pending: ["push unknown", "warning"], unknown: ["push unknown", "warning"] };
+const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
 const DOCK = 8;
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
@@ -657,7 +661,7 @@ const DOCK = 8;
 //   while it drains, only Stop, offering only Stop now. `feed` is its loop's feed, newest first, as rows under
 //   time, level, issue, text.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
-//   role, outcome, acceptance, commit, cost.
+//   role, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
@@ -671,7 +675,8 @@ const DOCK = 8;
 //   running loop, else the only running loop): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error), a session whose work
-//   reached main, an issue waiting on you.
+//   reached main (with its push outcome), a publication whose push failed and is still unpushed, an issue
+//   waiting on you.
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 // - sessions: { [pane]: { project, issue, role, title } } names each session's tab for the window's toast.
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
@@ -734,6 +739,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			...(needing ? [{ t: plural(needing), s: "warning" }] : []),
 			...asking,
 			main,
+			// publications whose push failed or never finished (status unpushed): they stay until a push carries them
+			...(s.unpushed?.length ? [{ t: `${s.unpushed.length} unpushed`, s: "error" }] : []),
 			// the project lock's holder (with a lock configured), infrastructure failures in a row, sessions this run finished
 			...(s.lock ? [{ t: `lock ${s.lock.holder ?? "free"}`, s: "muted" }] : []),
 			...(s.infra ? [{ t: `${s.infra} infra failure${s.infra === 1 ? "" : "s"}`, s: "error" }] : []),
@@ -752,7 +759,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		for (const r of s.pending) target(`run ${r.runId}`, repo, r);
 		for (const r of s.recent ?? []) {
 			finished.push({ repo, r });
-			if (landedOf(r)) notices.push({ key: `main ${dir} ${r.runId}`, dir, level: "success", text: `${name}: ${r.id} reached main`, sub: r.title ?? "" });
+			if (landedOf(r)) notices.push({ key: `main ${dir} ${r.runId}`, dir, level: "success", text: `${name}: ${r.id} reached main, ${pushOf(r.publish)[0]}`, sub: r.title ?? "" });
+		}
+		for (const p of s.unpushed ?? []) if (p.push === "failed") {
+			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${p.retry}` });
 		}
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.id} needs you`, sub: w.why ?? w.title ?? "" });
 		const rows = [
@@ -773,7 +783,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		return { id, cells: [
 			ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : r.end.slice(0, 10), repo.name, r.id, role(r.role),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
-			acc?.total ? `${acc.closed}/${acc.total}` : "", landedOf(r) && r.handoff?.commit ? r.handoff.commit.slice(0, 8) : "", cost(r.omp),
+			acc?.total ? `${acc.closed}/${acc.total}` : "", landedOf(r) && r.handoff?.commit ? { dot: pushOf(r.publish)[1], text: `${r.handoff.commit.slice(0, 8)} ${pushOf(r.publish)[0]}` } : "", cost(r.omp),
 		] };
 	});
 	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");

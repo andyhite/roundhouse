@@ -247,3 +247,148 @@ test("live lock owner times out; dead owner refused with manual recovery", () =>
   expect(f.merge("feat", "--verified", f.sha).code).toBe(0);
   expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
 });
+
+// ── publication outcomes: .git/roundhouse/published/<sha>.json, shown by status and history ──
+const pub = (f, sha) => JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${sha}.json`), "utf8"));
+const hook = (dir, body) => { const h = join(dir, "hooks/pre-receive"); if (body === null) return rmSync(h, { force: true }); writeFileSync(h, `#!/bin/sh\n${body}\n`); chmodSync(h, 0o755); };
+// A local bare remote added to the fixture; reject: a pre-receive hook body that refuses pushes.
+function bareRemote(f, name, reject = null) {
+  const dir = join(f.root, "..", `${name}.git`);
+  git(f.root, "init", "-q", "--bare", dir);
+  git(f.root, "remote", "add", name, dir);
+  if (reject) hook(dir, reject);
+  return dir;
+}
+const remoteMain = (dir) => run(dir, ["git", "rev-parse", "--verify", "-q", "refs/heads/main"]).out.trim();
+const advance = (f, name) => { writeFileSync(join(f.wt, name), name); git(f.wt, "add", "-A"); git(f.wt, "commit", "-qm", name); return git(f.wt, "rev-parse", "HEAD"); };
+// log.jsonl lines as the loop's finalize writes them for sessions whose work landed at these SHAs
+const landed = (f, shas) => {
+  mkdirSync(join(f.root, ".git/roundhouse"), { recursive: true });
+  writeFileSync(join(f.root, ".git/roundhouse/log.jsonl"), shas.map((sha, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "evaluator", status: "closed", exit: 0, end: `2026-01-0${i + 1}T00:00:00Z`, landed: true, handoff: { commit: sha } })).join("\n") + "\n");
+};
+const cli = (f, ...a) => run(f.root, [toolBin, ...a]);
+const json = (f, ...a) => JSON.parse(cli(f, ...a, "--json").out);
+
+test("pushed, push failed and push disabled each keep main published and are reported apart", () => {
+  // a requested push that succeeds
+  const ok = fixture(), okRemote = bareRemote(ok, "origin");
+  const r1 = ok.merge("feat", "--verified", ok.sha);
+  expect(r1.code).toBe(0);
+  expect(r1.out).toContain(`PUSHED: ${ok.sha}`);
+  expect(remoteMain(okRemote)).toBe(ok.sha);
+  expect(pub(ok, ok.sha)).toMatchObject({ sha: ok.sha, branch: "feat", remote: "origin", push: "pushed" });
+
+  // a requested push the remote rejects: main stays published and verified, the failure says how to retry
+  const bad = fixture(), badRemote = bareRemote(bad, "origin", 'echo "denied by policy" >&2; exit 1');
+  const r2 = bad.merge("feat", "--verified", bad.sha);
+  expect(r2.code).toBe(0);
+  expect(r2.out).toContain(`Published feat at ${bad.sha} to main.`);
+  expect(r2.out).toContain(`UNPUSHED: ${bad.sha}`);
+  expect(r2.out).toContain("Retry: git push origin main");
+  expect(git(bad.root, "rev-parse", "main")).toBe(bad.sha);
+  expect(remoteMain(badRemote)).toBe("");
+  expect(JSON.parse(readFileSync(join(bad.root, ".git/roundhouse/verified.json"), "utf8")).sha).toBe(bad.sha);
+  expect(pub(bad, bad.sha)).toMatchObject({ sha: bad.sha, remote: "origin", push: "failed", retry: "git push origin main" });
+  expect(pub(bad, bad.sha).error).toContain("denied by policy");
+
+  // push: false
+  const off = fixture("exit 0", { push: false }), offRemote = bareRemote(off, "origin");
+  const r3 = off.merge("feat", "--verified", off.sha);
+  expect(r3.code).toBe(0);
+  expect(r3.out).toContain("Not pushed");
+  expect(git(off.root, "rev-parse", "main")).toBe(off.sha);
+  expect(remoteMain(offRemote)).toBe("");
+  expect(pub(off, off.sha)).toMatchObject({ sha: off.sha, push: "disabled" });
+
+  // what status and history say about each
+  for (const f of [ok, bad, off]) landed(f, [f.sha]);
+  expect(json(ok, "history")[0].publish.push).toBe("pushed");
+  expect(json(bad, "history")[0].publish.push).toBe("failed");
+  expect(json(off, "history")[0].publish.push).toBe("disabled");
+  expect(cli(ok, "history").out).toContain("on main, pushed to origin");
+  expect(cli(off, "history").out).toContain("on main, push disabled");
+  expect(cli(bad, "history").out).toContain("on main, push to origin failed: ");
+  expect(cli(bad, "history").out).toContain("Retry: git push origin main");
+  expect(json(ok, "status").unpushed).toEqual([]);
+  expect(json(off, "status").unpushed).toEqual([]);
+  expect(json(bad, "status").unpushed.map((p) => [p.sha, p.push])).toEqual([[bad.sha, "failed"]]);
+  expect(cli(bad, "status").out).toContain(`Unpushed: ${bad.sha.slice(0, 12)} (feat) is on main; its push to origin failed: `);
+}, 60_000);
+
+test("a failed push never shows the credentials in its remote URL", () => {
+  const f = fixture();
+  git(f.root, "config", "branch.main.remote", "https://user:s3cret@127.0.0.1:1/x.git");
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { GIT_TERMINAL_PROMPT: "0" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
+  expect(r.out).toContain("Retry: git push https://127.0.0.1:1/x.git main");
+  expect(r.out).not.toContain("s3cret");
+  expect(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8")).not.toContain("s3cret");
+});
+
+test("outcomes survive re-reading, stay bound to their own SHA, and an interrupted push stays pending; legacy records are unknown", async () => {
+  const f = fixture(), origin = bareRemote(f, "origin", "exit 1");
+  const legacy = "a".repeat(40); // landed before roundhouse recorded pushes
+  expect(f.merge("feat", "--verified", f.sha).code).toBe(0);
+  const first = pub(f, f.sha);
+  // the next publication's push is interrupted: the merge is killed while the remote holds the push
+  const sha2 = advance(f, "g.txt");
+  const mark = join(f.root, "..", "mark");
+  hook(origin, `touch "${mark}.started"; sleep 2; touch "${mark}.done"; exit 1`);
+  // the script itself, not the bin/roundhouse wrapper, so SIGKILL lands on the process recording the push
+  const p = Bun.spawn([join(import.meta.dir, "../libexec/merge-to-main"), "feat", "--verified", sha2], { cwd: f.root, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdout: "ignore", stderr: "ignore" });
+  for (let i = 0; i < 600 && !existsSync(`${mark}.started`); i++) await Bun.sleep(100);
+  expect(pub(f, sha2).push).toBe("pending");
+  p.kill("SIGKILL");
+  await p.exited;
+  for (let i = 0; i < 600 && !existsSync(`${mark}.done`); i++) await Bun.sleep(100);
+  expect(git(f.root, "rev-parse", "main")).toBe(sha2);
+  expect(pub(f, sha2).push).toBe("pending");
+  expect(pub(f, f.sha)).toEqual(first); // the later publication left the earlier one's outcome alone
+
+  landed(f, [f.sha, sha2, legacy]);
+  for (let n = 0; n < 2; n++) { // as a restarted loop or a fresh shell reads them
+    expect(json(f, "history").map((r) => [r.handoff.commit, r.publish.push])).toEqual([[legacy, "unknown"], [sha2, "pending"], [f.sha, "failed"]]);
+    expect(json(f, "status").unpushed.map((p) => `${p.sha} ${p.push}`).sort()).toEqual([`${f.sha} failed`, `${sha2} pending`].sort());
+  }
+  const text = cli(f, "history").out;
+  expect(text).toContain("on main, push unknown (no push recorded)");
+  expect(text).toContain("on main, push to origin unknown (interrupted or still running)");
+  expect(text).not.toContain("pushed to");
+}, 60_000);
+
+test("a later successful push resolves the earlier failures it carries, and only those", () => {
+  const f = fixture();
+  const origin = bareRemote(f, "origin", "exit 1"), other = bareRemote(f, "other", "exit 1");
+  // sha1's push to other fails
+  git(f.root, "config", "branch.main.remote", "other");
+  expect(f.merge("feat", "--verified", f.sha).out).toContain("Retry: git push other main");
+  // sha2's push to origin fails
+  git(f.root, "config", "--unset", "branch.main.remote");
+  const sha2 = advance(f, "g.txt");
+  expect(f.merge("feat", "--verified", sha2).out).toContain(`UNPUSHED: ${sha2}`);
+  // a failed origin record for a commit main doesn't contain
+  git(f.root, "branch", "side", f.sha);
+  writeFileSync(join(f.root, "side.txt"), "s");
+  const side = (() => { git(f.root, "switch", "-q", "side"); git(f.root, "add", "side.txt"); git(f.root, "commit", "-qm", "side"); const s = git(f.root, "rev-parse", "HEAD"); git(f.root, "switch", "-q", "main"); return s; })();
+  writeFileSync(join(f.root, ".git/roundhouse/published", `${side}.json`), JSON.stringify({ sha: side, branch: "side", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "x", retry: "git push origin main" }));
+  // a descendant pushes to origin
+  hook(origin, null);
+  const sha3 = advance(f, "h.txt");
+  const r = f.merge("feat", "--verified", sha3);
+  expect(r.out).toContain(`PUSHED: ${sha3}`);
+  expect(remoteMain(origin)).toBe(sha3);
+  expect(pub(f, sha2)).toMatchObject({ push: "pushed", resolvedBy: sha3 });
+  expect(pub(f, sha2).error).toBeUndefined();
+  expect(pub(f, f.sha).push).toBe("failed"); // another remote
+  expect(pub(f, side).push).toBe("failed"); // not carried by that push
+  landed(f, [f.sha, sha2, sha3]);
+  expect(json(f, "status").unpushed.map((p) => p.sha).sort()).toEqual([f.sha, side].sort());
+  expect(json(f, "history").map((r) => r.publish.push)).toEqual(["pushed", "pushed", "failed"]);
+  // the printed retry, run by hand, resolves sha1 for status through other's tracking ref
+  hook(other, null);
+  git(f.root, "push", "-q", "other", "main");
+  expect(json(f, "status").unpushed.map((p) => p.sha)).toEqual([side]);
+  expect(json(f, "history").at(-1).publish).toMatchObject({ sha: f.sha, push: "pushed", resolvedBy: "refs/remotes/other/main" });
+  expect(remoteMain(other)).toBe(sha3);
+}, 60_000);

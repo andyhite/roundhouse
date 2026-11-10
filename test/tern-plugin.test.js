@@ -273,6 +273,8 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 		logged({ runId: "f0", id: "z8", title: "Older", end: ended(40), labels: ["needs-work"], handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
 		logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: ended(20), status: "closed", landed: true, handoff: { commit: "0123456789abcdef".repeat(2) + "01234567", acceptance: { closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 } }),
 	].join(""));
+	const z0 = "0123456789abcdef".repeat(2) + "01234567", pubAt = "2026-01-01T00:00:00Z";
+	zeta.put(`published/${z0}.json`, { sha: z0, branch: "roundhouse/z0", at: pubAt, remote: "origin", push: "pushed" });
 	mkdirSync(join(zeta.dir, ".evidence/z0"), { recursive: true });
 	writeFileSync(join(zeta.dir, ".evidence/z0/report.txt"), "ok\n");
 	setProjects(zeta.dir);
@@ -288,7 +290,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	const block = () => texts(MAIN), shown = () => block().join("\n");
 	await until("zeta's session and the dock", () => shown().includes("Zeta at work") && block().includes("z0"), 10_000);
 	const s = shown();
-	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567", "$1.25", "40m ago", "sent back", "1/2"]) expect(s).toContain(t);
+	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2"]) expect(s).toContain(t);
 	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
 	ctl("shot", "dock");
 	// the bar: only the keys that act on the selection; zeta's loop runs, so its keys show.
@@ -356,8 +358,16 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 		await copyToast();
 		expect(await noticesWithinTwoPolls()).toEqual([]);
 	};
-	await toastsOnce("merge toast", () => zeta.put("log.jsonl", readFileSync(zeta.state("log.jsonl"), "utf8") + logged({ runId: "f2", id: "z1", title: "Zeta at work", role: "evaluator", end: new Date().toISOString(), status: "closed", landed: true, handoff: { commit: "e".repeat(40), acceptance: { closed: 1, total: 1 } } })),
-		"zeta: z1 reached main | Zeta at work");
+	await toastsOnce("merge toast", () => {
+		zeta.put(`published/${"e".repeat(40)}.json`, { sha: "e".repeat(40), branch: "roundhouse/z1", at: pubAt, remote: "origin", push: "disabled" });
+		zeta.put("log.jsonl", readFileSync(zeta.state("log.jsonl"), "utf8") + logged({ runId: "f2", id: "z1", title: "Zeta at work", role: "evaluator", end: new Date().toISOString(), status: "closed", landed: true, handoff: { commit: "e".repeat(40), acceptance: { closed: 1, total: 1 } } }));
+	}, "zeta: z1 reached main, push disabled | Zeta at work");
+	await until("z1's push outcome in the dock", () => shown().includes("eeeeeeee push disabled"), 5_000);
+	// A publication whose push failed toasts once with its retry, and its section counts it until a push carries it.
+	await toastsOnce("push failed toast", () => zeta.put(`published/${"f".repeat(40)}.json`, { sha: "f".repeat(40), branch: "roundhouse/z2", at: pubAt, remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" }),
+		"zeta: ffffffff is on main but its push to origin failed | Retry: git push origin main");
+	await until("zeta's heading counts it", () => shown().includes("1 unpushed"), 5_000);
+	ctl("shot", "unpushed");
 	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
 		"zeta: z5 needs you | which product name?");
 

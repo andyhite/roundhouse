@@ -46,7 +46,7 @@ test("status separates saved active and blocked runs, ignores sidecars and repor
 	expect(s.pending[0].clear.map((l) => l.slice(0, 2))).toEqual(["No", "2)", "3)", "4)", "5)"]);
 	expect(s.pending[0].clear[4]).toContain(join(f.state, "runs/b.json"));
 	expect(s.main).toEqual({ sha: f.sha, status: "fail", checkedAt: 10, repair: { sha: f.sha, issue: "fix1" } });
-	expect(s.recent).toEqual([done]);
+	expect(s.recent).toEqual([{ ...done, publish: null }]); // not landed: no publication
 	expect(readFileSync(join(f.state, "runs/a.json"), "utf8")).toBe(before);
 	expect(readdirSync(join(f.state, "runs")).sort()).toEqual(["a.json", "a.omp.json", "b.json"]);
 	const text = f.cli("status").out;

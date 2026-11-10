@@ -9,8 +9,13 @@
 # weaken its own gate) in the branch worktree, confirms HEAD and working state did not change, takes
 # an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>, recording that SHA as
 # verified so the loop doesn't run the same check again. Unless main's config says "push": false,
-# it then pushes; a failed push only warns and the output says "UNPUSHED: <sha>"; the next
-# publication pushes again.
+# it then pushes; a failed push only warns (main stays published) and the output says
+# "UNPUSHED: <sha>" with the command that retries it; the next publication pushes again.
+# Each publication's outcome is saved in .git/roundhouse/published/<sha>.json (one file per SHA,
+# written under the lock, so no publication overwrites another's): {sha, branch, at, remote, push}
+# with push "pending" until the push returns (an interrupted push stays pending, never success),
+# then "pushed", "failed" (plus error and retry) or "disabled". A successful push also marks pushed
+# every earlier failed or pending record for the same remote whose SHA it contains.
 # Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the lock (default 300).
 set -eu
 usage='usage: roundhouse merge <branch> --verified <full-sha>'
@@ -107,7 +112,39 @@ fi
 v=$common/roundhouse/verified.json
 { mkdir -p "$common/roundhouse" && jq -n --arg sha "$sha" --arg check "$check" '{$sha, $check}' > "$v.$$" && mv "$v.$$" "$v"; } || true
 echo "Published $branch at $sha to main."
+# Credentials in a URL (scheme://user:token@host) never reach a record or the output.
+clean() { sed 's#://[^/@[:space:]]*@#://#g'; }
 remote=$(git -C "$root" config branch.main.remote || echo origin)
-if [ "$push" = no ]; then echo "Not pushed: .roundhouse.json says \"push\": false."
-elif git -C "$root" push --quiet "$remote" main; then echo "PUSHED: $sha"
-else echo "UNPUSHED: $sha (push failed above; the next publication pushes again, or run: git push $remote main)"; fi
+rname=$(printf '%s' "$remote" | clean)
+pubs=$common/roundhouse/published
+# save <sha> <json>: atomic per-SHA write. Main is already published, so a failed save only warns.
+save() { { mkdir -p "$pubs" && printf '%s\n' "$2" > "$pubs/$1.json.$$" && mv "$pubs/$1.json.$$" "$pubs/$1.json"; } || echo "Warning: couldn't record the push outcome for $1 in $pubs."; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+rec=$(jq -cn --arg sha "$sha" --arg branch "$branch" --arg at "$(now)" --arg remote "$rname" '{$sha, $branch, $at, $remote}')
+if [ "$push" = no ]; then
+  save "$sha" "$(printf '%s' "$rec" | jq -c '.push = "disabled"')"
+  echo "Not pushed: .roundhouse.json says \"push\": false."
+  exit 0
+fi
+save "$sha" "$(printf '%s' "$rec" | jq -c '.push = "pending"')"
+if err=$(git -C "$root" push --quiet "$remote" main 2>&1); then
+  at=$(now)
+  save "$sha" "$(printf '%s' "$rec" | jq -c --arg at "$at" '.push = "pushed" | .pushedAt = $at')"
+  # Earlier failed or interrupted pushes to this remote that this one carried are resolved now.
+  for f in "$pubs"/*.json; do
+    [ -f "$f" ] || continue
+    old=$(jq -r --arg r "$rname" 'select(.remote == $r and (.push == "failed" or .push == "pending")) | .sha // empty' "$f" 2>/dev/null) || continue
+    case $old in ''|*[!0-9a-f]*) continue;; esac
+    [ "$old" != "$sha" ] || continue
+    git -C "$root" merge-base --is-ancestor "$old" "$sha" 2>/dev/null || continue
+    save "$old" "$(jq -c --arg by "$sha" --arg at "$at" '.push = "pushed" | .pushedAt = $at | .resolvedBy = $by | del(.error, .retry)' "$f")"
+  done
+  echo "PUSHED: $sha"
+else
+  [ -z "$err" ] || printf '%s\n' "$err" | clean >&2
+  # The diagnostic: git's last lines, without its "To <url>" and hint lines, so the remote's own message stays.
+  why=$(printf '%s\n' "$err" | clean | awk 'NF && !/^To / && !/^hint:/' | tail -n 3 | tr '\n' ' ' | cut -c1-300 | sed 's/ *$//')
+  retry="git push $rname main"
+  save "$sha" "$(printf '%s' "$rec" | jq -c --arg e "${why:-git push failed}" --arg retry "$retry" '.push = "failed" | .error = $e | .retry = $retry')"
+  echo "UNPUSHED: $sha (main is published locally; the push to $rname failed: ${why:-git push failed}). Retry: $retry (the next publication also pushes again)."
+fi

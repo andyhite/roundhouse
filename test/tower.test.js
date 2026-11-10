@@ -214,6 +214,9 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		logged("g2", "b2", 20, { handoff: { reported: { blocker: "no API key" }, commit: "e".repeat(40), acceptance: { closed: 0, total: 1 } } }),
 		logged("g3", "b3", 40, { status: "closed", landed: undefined, notes: ["roundhouse/b3 is in main"] }), // logged before `landed`
 	].map((x) => JSON.stringify(x)).join("\n") + "\n");
+	// roundhouse merge's record of a2's publication: on main, push failed; b3 has none (logged before them)
+	const a2 = "abcdef0123456789".repeat(2) + "abcdef01";
+	a.put(`published/${a2}.json`, { sha: a2, branch: "roundhouse/a2", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" });
 
 	const v = tower(a.dir, b.dir);
 	const cell = (c) => (typeof c === "string" ? c : c.text ?? c.badge.text);
@@ -221,17 +224,21 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		"5m ago alpha a3 generator needs-human   ",
 		"10m ago beta b1 generator sent back 1/2  ",
 		"20m ago beta b2 generator blocked 0/1  ",
-		"30m ago alpha a2 evaluator closed 3/3 abcdef01 $1.25",
-		"40m ago beta b3 generator closed  cccccccc ",
+		"30m ago alpha a2 evaluator closed 3/3 abcdef01 push failed $1.25",
+		"40m ago beta b3 generator closed  cccccccc push unknown ",
 		"50m ago alpha a4 generator failed   ",
 	]);
+	expect(v.dock[3].cells[6].dot).toBe("error");
+	expect(meta(v.sections[0])).toContain("1 unpushed");
+	expect(meta(v.sections[1])).not.toContain("unpushed");
 	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, reason: null, clear: null });
 	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, reason: null, clear: null });
 	expect(Object.keys(v.ids).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1"]); // sessions and the dock, never feed rows
-	expect(v.notices.map((n) => [n.key, n.dir, n.text])).toEqual([
-		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main"],
-		[`human ${a.dir} a9`, a.dir, "alpha: a9 needs you"],
-		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main"],
+	expect(v.notices.map((n) => [n.key, n.dir, n.text, n.sub])).toEqual([
+		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main, push failed", "Title a2"],
+		[`push ${a.dir} ${a2}`, a.dir, "alpha: abcdef01 is on main but its push to origin failed", "Retry: git push origin main"],
+		[`human ${a.dir} a9`, a.dir, "alpha: a9 needs you", "which name?"],
+		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main, push unknown", "Title b3"],
 	]);
 });
 

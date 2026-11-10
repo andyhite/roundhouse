@@ -52,7 +52,7 @@ flowchart LR
 ```
 
 - **Sessions.** Every session runs `/roundhouse-next <role> <issue>` in omp, in its own worktree, in a tab of the project's Tern session. Without arguments, `/roundhouse-next` claims the next issue itself, so you can also run one session by hand.
-- **Publishing.** The evaluator publishes with `roundhouse merge`. It runs the check committed on `main` against exactly the verified commit, refuses if `main` moved during the check, and then fast-forwards. Your own checkout's branch is never switched.
+- **Publishing.** The evaluator publishes with `roundhouse merge`. It runs the check committed on `main` against exactly the verified commit, refuses if `main` moved during the check, and then fast-forwards. Your own checkout's branch is never switched. It then pushes `main` (unless `push` is `false`) and records the outcome for that commit in `.git/roundhouse/published/<sha>.json`: pushed, push failed (with the error and the `git push <remote> main` that retries it), push disabled, or pending while the push runs (a push that was interrupted stays pending, never counted as pushed). A failed push never undoes the merge: the work stays on `main` and its issue stays done. The failure stays listed until a later push to the same remote carries that commit, whether the next publication's or your own retry.
 - **Main's check.** When `main` fails its check, the loop files a repair issue and holds other work until `main` passes again. If the repair issue is closed while `main` hasn't moved, the loop reruns the check there: a pass releases the queue, a failure reopens the issue.
 - **needs-human.** An issue gets `needs-human` when it stops making progress, is sent back too many times, goes over budget, or asks a question only you can answer. It leaves the queue until you reply, or take `needs-human` off any other way (the kata board, `kata label rm`): either one starts its retry counts again. A `needs-human` you add yourself (by hand or the board's lane) is a hold: the judge never sends it back to an agent.
 - **Approvals and stuck sessions.** The loop raises an alert when a session wants approval or looks stuck.
@@ -71,7 +71,7 @@ Each listed project has its own section. The heading shows how many slots are bu
 - blocked runs; select one to see the steps to clear it
 - issues waiting on you, with their question
 
-A Recent sessions card under them lists the latest finished sessions: outcome, acceptance criteria met, the commit that reached `main`, and cost.
+A Recent sessions card under them lists the latest finished sessions: outcome, acceptance criteria met, the commit that reached `main` with its push outcome (pushed, push failed, push disabled, or push unknown for work published before roundhouse recorded pushes or by hand), and cost. A section's heading counts its unpushed publications.
 
 A bar pinned to the block's bottom holds hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, and `p`, `s` and ⇧S only while they would act on a loop. With no project listed, the block says how to add one.
 
@@ -96,7 +96,7 @@ The plugin also adds the following, which work whether or not the block is open:
 
 - a status-line segment, such as `myapp 3/8 busy`, in panes inside a loop's repo or worktrees
 - a toast when a session's agent starts waiting for input
-- a toast when work reaches `main`, an issue needs you, or the loop raises an alert
+- a toast when work reaches `main` (with its push outcome), a push fails, an issue needs you, or the loop raises an alert
 
 ## `.roundhouse.json`
 
@@ -110,7 +110,7 @@ Every key except `check` is optional. The loop reads this file when it starts, s
 | `caches` | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders. |
 | `busy` | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
 | `lock` | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
-| `push` | `true` | Push `main` after publishing. |
+| `push` | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
 | `model` | `null` | omp model selector. A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` sets them per role. See [Models](#models). |
 | `budget` | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. An issue that reaches `issue` gets `needs-human`. A loop whose sessions reach `run` drains. |
 | `limits` | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | `noProgress`: how many sessions in a row may leave an issue unchanged. `rounds`: how many evaluations in a row may send it back. An issue that reaches either limit gets `needs-human`. `infra`: how many crashed sessions or Tern failures in a row drain the loop. |
@@ -133,8 +133,8 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 
 | Command | Does |
 |---|---|
-| `roundhouse status [--json \| --watch]` | Read-only report: active and pending sessions, main's check, recent outcomes and costs, plus what a running loop shows now. |
-| `roundhouse history [--limit N] [--json]` | Finished sessions, newest first, with their handoffs, models and costs. |
+| `roundhouse status [--json \| --watch]` | Read-only report: active and pending sessions, main's check, publications whose push failed or never finished (with the retry command), recent outcomes with their push outcome and costs, plus what a running loop shows now. |
+| `roundhouse history [--limit N] [--json]` | Finished sessions, newest first, with their handoffs, push outcomes (`publish`), models and costs. |
 | `roundhouse waiting` | JSON list of the issues waiting on you, each with its latest question. |
 | `roundhouse reply <id> [-m <text>]` | Reply to a `needs-human` issue (reads stdin without `-m`) and put it back in the queue. |
 | `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
@@ -143,7 +143,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse init [--check <cmd>] [--project <name>] [--worktrees <path>]` | Set up the current repo (what the block's Set up runs). |
 | `roundhouse run --session <name> [--slots N] [--model …]` | Run a loop headless, for CI or another supervisor. Sessions open in Tern session `<name>`; events go to `.git/roundhouse/feed.jsonl`. |
 | `roundhouse next [--claim]` | The role and issue the next session would take, optionally claiming it. |
-| `roundhouse merge <branch> --verified <sha>` | The evaluator's publish step. |
+| `roundhouse merge <branch> --verified <sha>` | The evaluator's publish step. Prints `PUSHED: <sha>`, `UNPUSHED: <sha>` with the error and retry command, or that `push` is `false`. |
 
 `tower`, `supervise` and `project` print JSON for the plugin and aren't meant to be run by hand.
 
@@ -159,6 +159,7 @@ The loop's state lives in `.git/roundhouse/`:
 
 - `feed.jsonl`: the event feed the block shows
 - `log.jsonl`: one line per finished session, with its handoff, model, cost and omp session id
+- `published/<sha>.json`: each publication's push outcome, per commit
 - run records, counters and main-check results
 
 Sessions run with `ROUNDHOUSE_SESSION=<issue>-<run>` set.

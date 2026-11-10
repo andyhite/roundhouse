@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { clearSteps, loadRecords, ompUsage, ownerAlive, readJson } from "./core.js";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { clearSteps, landedOf, loadRecords, ompUsage, ownerAlive, readJson } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -49,7 +49,38 @@ function history(dir, count) {
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
 // model: null ran on omp's default; absent: recorded before roundhouse logged models.
 const model = (r) => r.model === undefined ? "" : `  model ${r.model ?? "omp default"}`;
-const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.exit ? `exit ${r.exit}` : r.status}${model(r)}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
+const retryOf = (p) => p.retry ?? `git push ${p.remote} main`;
+const pushText = (p) => !p ? "" : `  on main, ${{
+	pushed: `pushed to ${p.remote}`, disabled: "push disabled",
+	failed: `push to ${p.remote} failed: ${p.error}. Retry: ${retryOf(p)}`,
+	pending: `push to ${p.remote} unknown (interrupted or still running). Retry: ${retryOf(p)}`,
+}[p.push] ?? "push unknown (no push recorded)"}`;
+const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.exit ? `exit ${r.exit}` : r.status}${pushText(r.publish)}${model(r)}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
+
+// roundhouse merge's outcome per published SHA (published/<sha>.json; see libexec/merge-to-main), by SHA.
+// A failed or pending push counts as pushed once that remote's tracking ref contains the SHA: a
+// `git push` by hand (the printed retry) updates it, and a ref without the SHA never clears it.
+// git runs only for a remote that has the ref, all at once: the block polls status on a short deadline.
+async function publications(dir, unreadable) {
+	const pubDir = join(dir, "published"), common = dirname(dir);
+	let names = [];
+	try { names = readdirSync(pubDir).filter((n) => n.endsWith(".json")); } catch (e) { if (e.code !== "ENOENT") unreadable.push(pubDir); }
+	let packed = null;
+	const hasRef = (ref) => existsSync(join(common, ref)) || (packed ??= (() => { try { return readFileSync(join(common, "packed-refs"), "utf8"); } catch { return ""; } })()).includes(` ${ref}\n`);
+	const pubs = await Promise.all(names.map(async (n) => {
+		let p;
+		try { p = readJson(join(pubDir, n)); } catch { p = null; }
+		if (!p?.sha) return void unreadable.push(join(pubDir, n));
+		const tracking = `refs/remotes/${p.remote}/main`;
+		if ((p.push === "failed" || p.push === "pending") && p.remote && hasRef(tracking)
+			&& (await runCommand(["git", "merge-base", "--is-ancestor", p.sha, tracking])).code === 0) return { ...p, push: "pushed", resolvedBy: tracking };
+		return p;
+	}));
+	return new Map(pubs.filter(Boolean).map((p) => [p.sha, p]));
+}
+// A finished session's publish: null unless its work landed; then the record for its commit, or push unknown.
+const withPublish = (records, pubs) => records.map((r) => ({ ...r, publish: landedOf(r) ? pubs.get(r.handoff?.commit) ?? { sha: r.handoff?.commit ?? null, push: "unknown" } : null }));
+const unpushedOf = (pubs) => [...pubs.values()].filter((p) => p.push === "failed" || p.push === "pending").sort((a, b) => String(a.at).localeCompare(String(b.at)));
 
 // Reads saved state only; returns the text report (or JSON) and whether every state file was readable.
 async function status() {
@@ -70,6 +101,7 @@ async function status() {
 	const main = { sha: ref.out || null, status: result?.status ?? "unknown", checkedAt: result?.at ?? null, repair: checks.repair ?? null };
 	const recent = history(dir, 5);
 	unreadable.push(...recent.unreadable);
+	const pubs = await publications(dir, unreadable);
 	// What the running loop saved (owner.json, board.json); null unless it's running, never a stopped loop's leftovers.
 	const board = running ? stateJson(join(dir, "loop.lock/board.json")) : null;
 	const live = (v) => (running ? v ?? null : null);
@@ -84,13 +116,16 @@ async function status() {
 		active: sessions.filter((r) => !["blocked", "recovery"].includes(r.state)).map(({ alerted, ...r }) => ({ ...r, alert: live(board?.alerts?.[r.runId]) })),
 		// a blocked run carries the steps that clear it, as the loop's feed gives them
 		pending: sessions.filter((r) => ["blocked", "recovery"].includes(r.state)).map((r) => (r.state === "blocked" ? { ...r, clear: clearSteps(r, join(dir, "runs", `${r.runId}.json`)) } : r)),
-		unreadable, recent: recent.records,
+		unreadable, recent: withPublish(recent.records, pubs),
+		// publications on main whose push failed or never finished, oldest first, until a push carries them
+		unpushed: unpushedOf(pubs),
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
 	const lines = [
 		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, tabs in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""}${state.lock ? `, lock ${state.lock.holder ?? "free"}` : ""}${state.infra ? `, ${state.infra} infra failures` : ""})` : "stopped; saved sessions may still be running"}`,
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
+		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,
 		...sessions.flatMap((r) => [`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`,
 			...(r.state === "blocked" ? clearSteps(r, join(dir, "runs", `${r.runId}.json`)).map((l) => `      ${l}`) : [])]),
@@ -105,7 +140,9 @@ try {
 	if (command === "history") {
 		const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
 		if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
-		const { records: recent, unreadable } = history(join(common.out, "roundhouse"), limit);
+		const dir = join(common.out, "roundhouse");
+		const { records, unreadable } = history(dir, limit);
+		const recent = withPublish(records, await publications(dir, unreadable));
 		console.log(json ? JSON.stringify(recent, null, 2) : recent.length ? recent.map(recentLine).join("\n") : "No finished sessions recorded.");
 		for (const file of unreadable) console.error(`Unreadable history: ${file}`);
 		if (unreadable.length) process.exitCode = 1;
