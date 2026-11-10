@@ -5,6 +5,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runCommand } from "../src/command.js";
 import { lockOwner, ownerAlive, pidAlive, stepLines } from "../src/core.js";
 import { cleanup, cli, concurrent as test, exited, fixture, startLoop, waitFor, within } from "./loop-fixture.js";
 
@@ -88,7 +89,7 @@ describe("graceful shutdown", () => {
 
 	test("a drain stops a hung main check and exits without it; the next loop runs that check again", async () => {
 		const fx = fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
-		const sha = gitIn(fx, "rev-parse", "main");
+		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check.pid")));
 		const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
@@ -236,14 +237,14 @@ describe("status --json", () => {
 		writeFileSync(fx.f("lock"), `#!/bin/sh\n[ "$1" = holder ] && cat "$FAKE_DIR/holder" 2>/dev/null\nexit 0\n`);
 		chmodSync(fx.f("lock"), 0o755);
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check, lock: fx.f("lock") }));
-		gitIn(fx, "commit", "-qam", "lock");
+		await gitIn(fx, "commit", "-qam", "lock");
 		writeFileSync(fx.f("holder"), "g1-run");
 		writeFileSync(fx.f("hold-check"), "");
 		setKata(fx, (s) => {
 			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
 			s.issues.h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], metadata: { "work.attention_msg": "pick a name" } };
 		});
-		const sha = gitIn(fx, "rev-parse", "main");
+		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx, ["--slots", "3"]);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const s = await until(fx, "the board", (s) => s.waits?.length && s.idle?.slots === 2 && s.checking && s.waitingOnYou?.length); // once g2's claim is given back
@@ -769,7 +770,7 @@ describe("self-restart", () => {
 	test("a running main check finishes and is recorded before the restart", async () => {
 		const fx = fixture({ check: `touch "$FAKE_DIR/check-started"; while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done` }, { ownTool: true });
 		writeFileSync(fx.f("hold-check"), "");
-		const sha = gitIn(fx, "rev-parse", "main");
+		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check-started")));
 		const pid = fx.loopPid();
@@ -848,7 +849,7 @@ describe("config", () => {
 		const fx = fixture({ shared: [".evidence"] });
 		mkdirSync(join(fx.repo, ".evidence"));
 		const wt = join(fx.repo, ".worktrees/g1");
-		gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
 		symlinkSync(join(fx.dir, "gone"), join(wt, ".evidence")); // its target was removed
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
@@ -950,7 +951,8 @@ describe("config", () => {
 const runsDir = (fx) => join(fx.repo, ".git/roundhouse/runs");
 const setKata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
 const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx), name), "utf8"));
-const gitIn = (fx, ...args) => { const r = Bun.spawnSync(["git", ...args], { cwd: fx.repo, env: fx.env }); if (r.exitCode) throw new Error(`git ${args}: ${r.stderr}`); return r.stdout.toString().trim(); };
+// Async: Bun.spawnSync can return exit 0 with no output under load, an empty sha (roundhouse#3rn5).
+const gitIn = async (fx, ...args) => { const r = await runCommand(["git", ...args], { cwd: fx.repo, env: fx.env }); if (r.code) throw new Error(`git ${args}: ${r.err}`); return r.out; };
 const checksFile = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/checks.json"), "utf8")); } catch { return null; } };
 const owned = (token, labels = ["generating"]) => ({ owner: "generator", labels, metadata: { "work.run": token } });
 const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue one", role: "generator", token: "t1", session: "g1-t1", state: "claiming", start: Date.now(), wt: join(fx.repo, ".worktrees/g1"), tab: null, statusFile: join(runsDir(fx), "t1.status"), done: {}, notes: [], launch: {}, ...over });
@@ -1051,15 +1053,15 @@ describe("startup recovery", () => {
 });
 
 describe("main check", () => {
-	const commit = (fx, message) => { gitIn(fx, "add", "-A"); gitIn(fx, "commit", "-q", "-m", message); return gitIn(fx, "rev-parse", "main"); };
+	const commit = async (fx, message) => { await gitIn(fx, "add", "-A"); await gitIn(fx, "commit", "-q", "-m", message); return await gitIn(fx, "rev-parse", "main"); };
 	const verdict = async (fx, sha) => { await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]); return checksFile(fx); };
 
 	test("a dirty .main-check is refreshed to the exact commit before the check, so it can't turn a failing main green", async () => {
 		const fx = fixture({ check: "test ! -e bad" });
 		writeFileSync(join(fx.repo, "bad"), "");
-		const sha = commit(fx, "break main");
+		const sha = await commit(fx, "break main");
 		const mc = join(fx.repo, ".worktrees/.main-check");
-		gitIn(fx, "worktree", "add", "--detach", mc, "main");
+		await gitIn(fx, "worktree", "add", "--detach", mc, "main");
 		rmSync(join(mc, "bad")); // a tracked change here would make the check pass on a failing main
 		writeFileSync(join(mc, "stray"), ""); // an untracked file, cleaned too
 		const loop = startLoop(fx);
@@ -1068,13 +1070,13 @@ describe("main check", () => {
 		expect(state.broken).toMatchObject({ sha, check: "test ! -e bad" });
 		expect(loop.out).not.toContain("main passes the check");
 		await waitFor(fx, "the repair issue", () => fx.count("kata.log", /^create .*test ! -e bad/) >= 1);
-		expect(gitIn(fx, "-C", mc, "rev-parse", "HEAD")).toBe(sha);
+		expect(await gitIn(fx, "-C", mc, "rev-parse", "HEAD")).toBe(sha);
 		expect(existsSync(join(mc, "stray"))).toBe(false);
 	}, 60_000);
 
 	test("main is judged by the check committed at that SHA, not the checkout's current config", async () => {
 		const fx = fixture({ check: "exit 1" });
-		const sha = gitIn(fx, "rev-parse", "main");
+		const sha = await gitIn(fx, "rev-parse", "main");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" })); // uncommitted edit of the root config
 		startLoop(fx);
 		const state = await verdict(fx, sha);
@@ -1085,7 +1087,7 @@ describe("main check", () => {
 	test("a committed config with no valid check is unknown, never a pass", async () => {
 		const fx = fixture();
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "" }));
-		const sha = commit(fx, "invalid committed policy");
+		const sha = await commit(fx, "invalid committed policy");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" })); // the checkout itself is valid
 		const loop = startLoop(fx);
 		const state = await verdict(fx, sha);
@@ -1098,12 +1100,12 @@ describe("main check", () => {
 	test("a .main-check deleted while still registered is added again and the check recorded, not unknown", async () => {
 		const fx = fixture();
 		const loop = startLoop(fx);
-		expect((await verdict(fx, gitIn(fx, "rev-parse", "main"))).results).toBeTruthy();
+		expect((await verdict(fx, await gitIn(fx, "rev-parse", "main"))).results).toBeTruthy();
 		const mc = join(fx.repo, ".worktrees/.main-check");
 		rmSync(mc, { recursive: true, force: true }); // git still lists it
-		expect(gitIn(fx, "worktree", "list", "--porcelain")).toContain(mc);
-		gitIn(fx, "commit", "-q", "--allow-empty", "-m", "move main");
-		const sha = gitIn(fx, "rev-parse", "main");
+		expect(await gitIn(fx, "worktree", "list", "--porcelain")).toContain(mc);
+		await gitIn(fx, "commit", "-q", "--allow-empty", "-m", "move main");
+		const sha = await gitIn(fx, "rev-parse", "main");
 		process.kill(fx.loopPid(), "SIGUSR2"); // stands in for the 60 s tick
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("ok");
@@ -1116,7 +1118,7 @@ describe("main check", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started"))); // past the startup prune
 		const wt = join(fx.repo, ".worktrees/g1");
-		gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
 		rmSync(wt, { recursive: true, force: true });
 		rmSync(fx.f("hold-claim"));
 		await waitFor(fx, "the agent to start", () => existsSync(fx.f("omp-g1.started")));
@@ -1129,7 +1131,7 @@ describe("main check", () => {
 
 	test("a check that leaves the tree dirty isn't recorded as ok", async () => {
 		const fx = fixture({ check: "touch litter" });
-		const sha = gitIn(fx, "rev-parse", "main");
+		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx);
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("unknown");
@@ -1138,7 +1140,7 @@ describe("main check", () => {
 
 	test("a deleted repair issue is replaced and admission narrows to the new one", async () => {
 		const fx = fixture({ check: "exit 1" });
-		const sha = gitIn(fx, "rev-parse", "main");
+		const sha = await gitIn(fx, "rev-parse", "main");
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "gone" } }));
 		const loop = startLoop(fx);
@@ -1150,9 +1152,9 @@ describe("main check", () => {
 
 	// A closed repair issue on main's unchanged SHA: the check reruns there rather than admission staying
 	// narrowed to an issue kata ready never lists.
-	const closedRepair = (check) => {
+	const closedRepair = async (check) => {
 		const fx = fixture({ check });
-		const sha = gitIn(fx, "rev-parse", "main");
+		const sha = await gitIn(fx, "rev-parse", "main");
 		const kata = join(fx.dir, "fake/kata.json"), s = JSON.parse(readFileSync(kata, "utf8"));
 		s.issues.fix0 = { short_id: "fix0", title: "Fix main", status: "closed", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: {} };
 		writeFileSync(kata, JSON.stringify(s));
@@ -1162,7 +1164,7 @@ describe("main check", () => {
 	};
 
 	test("a closed repair issue on an unchanged main that now passes lets admission resume", async () => {
-		const { fx, sha } = closedRepair("exit 0");
+		const { fx, sha } = await closedRepair("exit 0");
 		startLoop(fx);
 		await waitFor(fx, "g1 to be claimed", () => fx.count("kata.log", /\bclaim g1\b/) > 0);
 		const state = checksFile(fx);
@@ -1172,7 +1174,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a closed repair issue on an unchanged main that still fails is reopened and admission narrows to it", async () => {
-		const { fx, kata } = closedRepair("exit 1");
+		const { fx, kata } = await closedRepair("exit 1");
 		const loop = startLoop(fx);
 		await waitFor(fx, "admission to narrow to the reopened issue", () => loop.out.includes("fix0 is reopened and the only work admitted"));
 		expect(checksFile(fx).repair.issue).toBe("fix0");

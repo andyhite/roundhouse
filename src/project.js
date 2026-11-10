@@ -106,11 +106,16 @@ if (sub === "candidates") {
 	if (!dir || flag !== "--check" || !check?.trim()) out({ ok: false, error: "usage: roundhouse project setup <dir> --check <command>" }, 2);
 	// Each changed path's status and content, so a file init changes again while already dirty still counts.
 	// -z keeps the first entry's leading space (a trimmed ` M .gitignore` read as `gitignore`) and leaves paths unquoted.
-	const status = () => {
-		let p;
-		try { p = Bun.spawnSync(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: dir, timeout: 10_000 }); } catch { return null; }
-		if (p.exitCode) return null;
-		const files = new Map(), entries = p.stdout.toString().split("\0");
+	// Not Bun.spawnSync: under load it can return exit 0 with no output, which reads as a clean checkout
+	// (roundhouse#3rn5). Not runCommand either: it trims, and the first entry's leading space is its status.
+	const status = async () => {
+		let p, text;
+		try {
+			p = Bun.spawn(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: dir, timeout: 10_000, stdout: "pipe", stderr: "ignore" });
+			text = await new Response(p.stdout).text();
+		} catch { return null; } // a missing dir
+		if ((await p.exited) !== 0) return null; // a timeout's kill too
+		const files = new Map(), entries = text.split("\0");
 		for (let i = 0; i < entries.length; i++) {
 			const e = entries[i];
 			if (!e) continue;
@@ -121,10 +126,10 @@ if (sub === "candidates") {
 		}
 		return files;
 	};
-	const before = status();
+	const before = await status();
 	if (!before) out({ ok: false, wrote: [], output: "", error: `${dir} isn't a git checkout.` }, 1);
 	const r = await runCommand([process.execPath, bin, "init", "--check", check.trim()], { cwd: dir, timeout: 60_000 });
-	const after = status() ?? new Map();
+	const after = (await status()) ?? new Map();
 	const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();
 	out({ ok: !r.code, wrote, output: r.out, error: r.code ? r.err || r.out || `roundhouse init exited ${r.code}` : null }, r.code ? 1 : 0);
 } else {

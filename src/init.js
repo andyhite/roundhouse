@@ -6,8 +6,9 @@
 // that points nowhere (the tool moved) is relinked. Run it on a branch, then commit what it wrote.
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, readJson } from "./core.js";
+import { runCommand } from "./command.js";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
@@ -22,11 +23,12 @@ for (let i = 0; i < argv.length; i++) {
 	opts[key] = argv[++i];
 }
 
-const git = (...a) => Bun.spawnSync(["git", ...a], { stdout: "pipe", stderr: "pipe" });
-const top = git("rev-parse", "--show-toplevel");
-if (top.exitCode) fail("Run roundhouse init inside a git repository.");
-const here = top.stdout.toString().trim();
-const common = git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.toString().trim();
+// Not Bun.spawnSync: under load it can return exit 0 with no output (roundhouse#3rn5).
+const top = await runCommand(["git", "rev-parse", "--show-toplevel"]);
+if (top.code) fail("Run roundhouse init inside a git repository.");
+const here = top.out;
+const common = (await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])).out;
+if (!isAbsolute(here) || !isAbsolute(common)) fail(`git rev-parse printed no path (${JSON.stringify(here)}, ${JSON.stringify(common)}); run roundhouse init again.`);
 const main = dirname(common);
 const done = [], todo = [];
 
@@ -53,8 +55,8 @@ if (!hasConfig && !check) fail(`Pass --check '<command>': the command that passe
 if (existsSync(join(here, ".kata.toml"))) done.push("kept .kata.toml");
 else {
 	const project = opts.project ?? basename(main).toLowerCase();
-	const r = Bun.spawnSync(["kata", "init", "--project", project], { cwd: here, stdout: "pipe", stderr: "pipe" });
-	if (r.exitCode) fail(`kata init failed: ${(r.stderr.toString() || r.stdout.toString()).trim()}`);
+	const r = await runCommand(["kata", "init", "--project", project], { cwd: here });
+	if (r.code) fail(`kata init failed: ${r.err || r.out}`);
 	done.push(`bound kata project ${project} (.kata.toml)`);
 }
 
@@ -71,10 +73,10 @@ try { loadConfig(here); } catch (e) { fail(e.message); }
 let proj;
 try { proj = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
 if (!proj) fail(".kata.toml names no [project] name: can't seed the board lanes.");
-const shown = Bun.spawnSync(["kata", "projects", "show", proj, "--json"], { cwd: here, stdout: "pipe", stderr: "pipe" });
-if (shown.exitCode) fail(`kata projects show ${proj} failed: ${(shown.stderr.toString() || shown.stdout.toString()).trim()}`);
+const shown = await runCommand(["kata", "projects", "show", proj, "--json"], { cwd: here });
+if (shown.code) fail(`kata projects show ${proj} failed: ${shown.err || shown.out}`);
 let info;
-try { info = JSON.parse(shown.stdout.toString()).project; } catch { fail(`kata projects show ${proj} returned unreadable JSON.`); }
+try { info = JSON.parse(shown.out).project; } catch { fail(`kata projects show ${proj} returned unreadable JSON.`); }
 if (!info?.uid) fail(`kata projects show ${proj} returned no uid.`);
 if (info.metadata?.["tern.lanes"]) done.push(`kept the shared board lanes of ${proj}`);
 else {
