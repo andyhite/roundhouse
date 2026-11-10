@@ -506,7 +506,8 @@ describe("--stop, --pause and --resume", () => {
 
 		const next = startLoop(fx);
 		await waitFor(fx, "the next loop to pick the session up", () => next.out.includes("picked up from the last run"));
-		next.stop();
+		next.stop(); // a SIGTERM the loop may not have handled yet: wait for it, or g1's evaluator could launch
+		await waitFor(fx, "the next loop to drain", () => next.out.includes("Draining"));
 		fx.release();
 		expect(await exited(fx, next, "the next loop to finalize and exit")).toBe(0);
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
@@ -760,7 +761,8 @@ describe("self-restart", () => {
 		const next = startLoop(fx);
 		await waitFor(fx, "the next loop to pick the session up", () => next.out.includes("picked up from the last run"));
 		expect((await status(fx)).startError).toBeNull();
-		next.stop(); // drain first: g1's needs-review would launch an evaluator before a slow test saw g1 logged
+		next.stop(); // drain first: g1's needs-review would launch an evaluator before a slow test saw g1 logged.
+		await waitFor(fx, "the next loop to drain", () => next.out.includes("Draining")); // stop() only sends SIGTERM
 		fx.release();
 		expect(await exited(fx, next, "the next loop to finalize g1 and exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern run /)).toBe(1); // never launched twice
