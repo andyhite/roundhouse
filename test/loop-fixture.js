@@ -4,12 +4,23 @@
 // others (each fixture is its own temp repo) and cleans up only the fixtures that test made.
 import { test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const bun = process.execPath;
 const fixtures = [];
+// The fakes' names, failing, behind each fixture's bin on PATH: a process that outlives cleanup() (which
+// removes that bin) must not fall through to the real kata, which starts a daemon in the dead fixture's
+// repo (roundhouse#z9x8), or the real tern, omp or osascript. Shared and never removed, so no orphan outlives it.
+const guard = join(tmpdir(), "roundhouse-test-guard");
+mkdirSync(guard, { recursive: true });
+for (const name of ["kata", "tern", "omp", "osascript", "caffeinate", "ioreg", "pgrep"]) {
+	const tmp = join(guard, `${name}.${process.pid}`); // atomic: other test processes may be running it
+	writeFileSync(tmp, `#!/bin/sh\necho "$0: this test fixture's fake ${name} is gone" >&2\nexit 127\n`);
+	chmodSync(tmp, 0o755);
+	renameSync(tmp, join(guard, name));
+}
 const mine = new AsyncLocalStorage(); // the fixtures the running concurrent test made
 // slack(): this machine's CPU share, the 1-minute load per core, at least 1. A latency contract (the Tern block's
 // 5 s update bound) stretches by it alone: no process keeps a wall-clock bound on 1/k of a core.
@@ -187,7 +198,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
 	const env = {
-		PATH: `${bin}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
+		PATH: `${bin}:${guard}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
 		ROUNDHOUSE_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
@@ -212,8 +223,10 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		kill9(loop) { try { process.kill(fx.loopPid(), "SIGKILL"); } catch {} loop.p.kill("SIGKILL"); },
 		jsonl: () => { const f = join(repo, ".git/roundhouse/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
 		release: (id = "g1") => writeFileSync(join(fake, `release-${id}`), ""),
+		// detached: its own process group, which cleanup() kills whole, so a loop the wrapper started is gone
+		// even if it was killed before writing loop.lock/owner.json (kill9 finds the loop only through that).
 		spawn(args, stdin = "ignore") {
-			const p = Bun.spawn([bun, join(tool, "bin/roundhouse"), ...args], { cwd: repo, env, stdin, stdout: "pipe", stderr: "pipe" });
+			const p = Bun.spawn([bun, join(tool, "bin/roundhouse"), ...args], { cwd: repo, env, stdin, stdout: "pipe", stderr: "pipe", detached: true });
 			const run = { p, out: "", err: "", send: (text) => { p.stdin.write(text); p.stdin.flush(); } };
 			const pump = async (stream, key) => { const dec = new TextDecoder(); for await (const c of stream) run[key] += dec.decode(c, { stream: true }); };
 			run.pumped = Promise.all([pump(p.stdout, "out"), pump(p.stderr, "err")]);
@@ -267,7 +280,7 @@ export function cleanup(list = fixtures) {
 	for (const fx of list.splice(0)) {
 		if (fixtures.includes(fx)) fixtures.splice(fixtures.indexOf(fx), 1);
 		fx.kill9({ p: { kill() {} } });
-		for (const p of fx.procs) { try { p.kill("SIGKILL"); } catch {} }
+		for (const p of fx.procs) { try { process.kill(-p.pid, "SIGKILL"); } catch {} try { p.kill("SIGKILL"); } catch {} }
 		if (existsSync(fx.f(".")))
 			for (const n of readdirSync(fx.f(".")).filter((n) => /^omp-.*\.started$/.test(n))) { try { process.kill(Number(readFileSync(fx.f(n), "utf8").split(" ")[0]), "SIGKILL"); } catch {} }
 		rmSync(fx.dir, { recursive: true, force: true });
