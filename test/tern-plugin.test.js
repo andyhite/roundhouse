@@ -14,10 +14,10 @@
 // test/fake-kata.js there stands in for kata.
 //
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
-import { cleanup, exited, fixture, startLoop, waitFor } from "./loop-fixture.js";
+import { backstop, cleanup, exited, fixture, slack, startLoop, waitFor } from "./loop-fixture.js";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -50,10 +50,12 @@ const ctl = (...args) => {
 	if (!reply.ok) throw new Error(`tern ctl ${args.join(" ")}: ${r.out}${r.err}`);
 	return reply;
 };
+// A harness deadline, stretched by the machine's load (slack(), test/loop-fixture.js); a test's own timeout is a backstop.
 const until = async (what, ok, ms = 30_000) => {
-	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (ok()) return;
+	for (const end = Date.now() + ms * slack(); Date.now() < end; await Bun.sleep(200)) if (ok()) return;
 	throw new Error(`timed out waiting for ${what}`);
 };
+const test = (name, fn, ms = 30_000) => bunTest(name, fn, backstop(ms));
 const MAIN = /\bsf-(main|dock)\b/;
 // The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
 const nodes = (under = null) => {
@@ -238,14 +240,16 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
 	ctl("shot", "sections");
 
-	// each change shows within 5 s, in the block already open
+	// each change shows within 5 s, in the block already open: the block's update bound (a 2 s poll, then
+	// `roundhouse tower` and the redraw), on a machine with a CPU to spare. until stretches it by the CPU share
+	// when other work oversubscribes the machine: no process keeps a wall-clock bound on 1/k of a core.
 	const within5s = async (what, change, ok) => {
 		change();
 		const start = Date.now();
 		await until(what, ok, 5_000);
 		return Date.now() - start;
 	};
-	const took = {};
+	const took = { slack: slack() };
 	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => shown().includes("Fresh session") && shown().includes("1/2 busy"));
 	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => !shown().includes("Fresh session") && shown().includes("0/2 busy"));
 	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !shown().includes("main failing") && block().filter((t) => t === "main ✓ ok").length === 2);
@@ -366,7 +370,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	// Toasts other than the copy toast that show while waiting two polls (2 s each), polling the window.
 	const noticesWithinTwoPolls = async () => {
 		const seen = [];
-		for (const end = Date.now() + 4_500; Date.now() < end; await Bun.sleep(150)) {
+		for (const end = Date.now() + 4_500 * slack(); Date.now() < end; await Bun.sleep(150)) {
 			const t = toast();
 			if (t && !t.startsWith("Copied") && t !== seen.at(-1)) seen.push(t);
 		}
@@ -632,7 +636,7 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	expect(ctl("state").status_bar).toBe(true);
 	const line = () => texts(/\bsl-plugins\b/).join(" | ");
 	const shows = async (dir, want) => {
-		const end = Date.now() + 5_000;
+		const end = Date.now() + 5_000 * slack();
 		do {
 			ctl("type", JSON.stringify(`cd ${dir}`));
 			ctl("key", "Enter");
@@ -1230,7 +1234,7 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	}
 	for (const g of gaps) {
 		expect(g).toBeGreaterThan(8_000);
-		expect(g).toBeLessThan(15_000); // 10 s, then the tower's own run; a 2 s poll would show in under 3
+		expect(g).toBeLessThan(10_000 + 5_000 * slack()); // 10 s, then the tower's own run (slower on a loaded machine); a 2 s poll would show in under 3
 	}
 
 	running(kappa, { runId: "k2", id: "k2", title: "Kappa two" });

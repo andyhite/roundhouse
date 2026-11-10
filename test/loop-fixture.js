@@ -5,15 +5,21 @@
 import { test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const bun = process.execPath;
 const fixtures = [];
 const mine = new AsyncLocalStorage(); // the fixtures the running concurrent test made
-// Tests share the machine, so even a quick one gets 30 s rather than bun's 5 s default.
+// Harness deadlines (how long a test waits before calling something broken) aren't latency contracts: other
+// sessions' agents and builds share the machine, so each wait stretches by its CPU share when it starts:
+// slack() is the 1-minute load per core, at least 1. ponytail: load average lags a sudden burst by up to a minute.
+export const slack = () => Math.max(1, loadavg()[0] / availableParallelism());
+// A test's own timeout only catches a hang, after its stretched waits: 4x what it names, so a concurrent test
+// gets 2 min by default. Tests naming none get the check's --timeout (30 s), not bun's 5 s.
+export const backstop = (ms) => ms * 4;
 export const concurrent = (name, fn, timeout = 30_000) =>
-	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { cleanup(mine.getStore()); } }), timeout);
+	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { cleanup(mine.getStore()); } }), backstop(timeout));
 
 // ── fake commands ───────────────────────────────────────────────────────────────────────────
 // kata: state in $FAKE_DIR/kata.json, every call logged to kata.log. While hold-claim exists a
@@ -229,8 +235,9 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 export const startLoop = (fx, args) => { const l = fx.loop(args); fx.loops.push(l); return l; };
 
 export async function within(promise, ms, what) {
+	ms *= slack();
 	let timer;
-	const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms: ${what}`)), ms); });
+	const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${Math.round(ms)}ms: ${what}`)), ms); });
 	try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
 }
 // A finite command to completion: its exit code and raw output (trim where the text is compared). Live loops use fx.spawn and exited().
@@ -241,7 +248,7 @@ export async function cli(fx, args, ms = 15_000) {
 	return { code, out: r.out, err: r.err };
 }
 export async function waitFor(fx, what, pred, ms = 20_000) {
-	const end = Date.now() + ms;
+	const end = Date.now() + ms * slack();
 	while (!pred()) {
 		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${fx.dump()}`);
 		await Bun.sleep(50);

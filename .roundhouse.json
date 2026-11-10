@@ -1,5 +1,5 @@
 {
-	"check": "bun test --no-orphans",
+	"check": "bun test/check.js",
 	"shared": [
 		".evidence"
 	],

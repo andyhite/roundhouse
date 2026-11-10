@@ -171,10 +171,12 @@ If a loop stops partway through claiming an issue, it blocks that run instead of
 ## Development
 
 ```sh
-bun test --no-orphans
+bun test/check.js
 ```
 
-The check uses Bun's `--no-orphans` guard so an early exit (including `--bail`) cannot leave temporary Tern or CLI processes running. Use the guard for focused test runs too.
+The check (`test/check.js`) runs `bun test --no-orphans --timeout 30000` one run at a time across this repo's checkouts: the next waits for the lock in the git common dir, saying whose. Bun's `--no-orphans` guard makes sure an early exit (including `--bail`) cannot leave temporary Tern or CLI processes running; arguments pass through, so `bun test/check.js test/cli.test.js` checks one file under the same guard and lock.
+
+Test waits are harness deadlines, not latency contracts: `slack()` in `test/loop-fixture.js` stretches each by the machine's 1-minute load per core, and a test's own timeout (`backstop()`) is 4x what it names. The block's 5 s update bound is measured the same way, so it holds on a machine with a CPU to spare.
 
 CLI integration tests reuse `test/loop-fixture.js`'s `cli` helper for completed commands and `spawn` for live processes. Tern tests share scoped tree selectors; add assertions without copying subprocess or tree-walking plumbing.
 
