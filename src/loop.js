@@ -131,7 +131,7 @@ const statusDir = join(common, "roundhouse");
 const lockDir = join(statusDir, "loop.lock");
 mkdirSync(statusDir, { recursive: true });
 const startErrorFile = join(statusDir, "start-error.json");
-let throughStartup = false; // from then on exit clears start-error.json
+let initializing = true; // startup (recovery) not done: signals wait, exit leaves start-error.json
 
 // Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
 // bin/roundhouse keeps across self-restarts) to pauseFile: a loop is paused only while it names its
@@ -173,11 +173,10 @@ const runStart = Number(process.env.ROUNDHOUSE_RUN_START) || Date.now(); // bin/
 const usd = (n) => `$${n.toFixed(2)}`;
 // roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
 // apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
-let woken = () => {};
-process.on("SIGUSR2", () => woken());
+process.on("SIGUSR2", () => { if (!initializing) { applyClears(statusDir, counters); tick(); } });
 // roundhouse --stop --now; acted on once startup is done (detachIfAsked).
-let detachAsked = false, detachSoon = () => {};
-process.on("SIGUSR1", () => { detachAsked = true; detachSoon(); });
+let detachAsked = false;
+process.on("SIGUSR1", () => { detachAsked = true; if (!initializing) detachIfAsked(); });
 let lockToken = null, restarting = false;
 {
 	const wrapper = Number(process.env.ROUNDHOUSE_WRAPPER) || undefined; // bin/roundhouse, which holds the lock while it restarts this loop
@@ -187,7 +186,7 @@ let lockToken = null, restarting = false;
 }
 process.on("exit", () => {
 	if (!restarting) releaseLock(lockDir, lockToken); // restarting: the wrapper's next loop takes it over (acquireLock)
-	if (throughStartup) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
+	if (!initializing) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
 });
 // Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
 // (roundhouse supervise) tells it from a crash by this, written as the loop exits.
@@ -216,7 +215,7 @@ const pending = new Map(); // runId -> record: recovery or blocked: no slot, cla
 const finalizing = new Set();
 const finished = [];
 let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false, restartPending = false;
-let initializing = true, admitting = 0; // no exit until startup is done and no claim is in flight
+let admitting = 0; // no exit until startup is done and no claim is in flight
 // Drain handlers go in before anything awaits, so a signal never meets the default action.
 for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signal));
 process.on("SIGINT", interrupt);
@@ -1076,12 +1075,9 @@ setInterval(checkPause, ms(1000));
 setInterval(checkWindow, ms(2000));
 setInterval(restartIfChanged, ms(5_000)); // hashing a few dozen small files is cheap; a restart lands well within a tick
 setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
-woken = () => { applyClears(statusDir, counters); tick(); };
 checkPause(); // a self-restarted loop says it is still paused
 initializing = false;
-throughStartup = true;
 rmSync(startErrorFile, { force: true });
-detachSoon = detachIfAsked;
 detachIfAsked();
 finishIfDone();
 tick();

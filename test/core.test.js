@@ -622,19 +622,14 @@ describe("main checks by SHA", () => {
 		const c = makeChecks(join(tmp(), "checks.json"), () => t);
 		expect(c.needs("s1")).toBe(true);
 		c.record("s1", "unknown");
-		expect(c.label()).not.toBe("ok");
 		expect(c.needs("s1")).toBe(false);
 		t = 6 * 60_000;
 		expect(c.needs("s1")).toBe(true);
-		c.record("s1", "ok");
-		expect(c.label()).toBe("ok");
 	});
-	test("re-recording a SHA makes it newest for the label and for eviction", () => {
+	test("re-recording a SHA makes it newest for eviction", () => {
 		const c = makeChecks(join(tmp(), "checks.json"));
 		c.record("x", "fail"); c.record("y", "ok"); c.record("x", "ok");
-		expect(c.label()).toBe("ok");
 		c.record("x", "unknown");
-		expect(c.label()).toBe("not verified"); // x's latest result, not y's
 		for (let i = 0; i < 49; i++) c.record(`n${i}`, "ok");
 		expect(Object.keys(c.state.results)).toContain("x");
 		expect(Object.keys(c.state.results)).not.toContain("y");

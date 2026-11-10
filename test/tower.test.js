@@ -141,7 +141,6 @@ test("each section lists the issues waiting on you with their question; the titl
 
 	const v = tower(a.dir, b.dir, broken.dir);
 	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 waiting on you");
-	expect(v.bin).toBe(realpathSync(tool));
 	const [alpha, beta, br] = v.sections;
 	expect(meta(alpha)).toBe("0/1 busy  ·  2 waiting on you  ·  main not verified");
 	expect(alpha.waiting.map(({ row, ...w }) => w)).toEqual([

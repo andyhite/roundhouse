@@ -8,7 +8,7 @@ The **Roundhouse** block is the control tower for every loop on this Mac. From i
 
 - macOS
 - Tern
-- [bun](https://bun.sh)
+- [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
 - git and jq
 - kata
 - omp
@@ -163,7 +163,11 @@ If a loop stops partway through claiming an issue, it blocks that run instead of
 ## Development
 
 ```sh
-bun test
+bun test --no-orphans
 ```
+
+The check uses Bun's `--no-orphans` guard so an early exit (including `--bail`) cannot leave temporary Tern or CLI processes running. Use the guard for focused test runs too.
+
+CLI integration tests reuse `test/loop-fixture.js`'s `cli` helper for completed commands and `spawn` for live processes. Tern tests share scoped tree selectors; add assertions without copying subprocess or tree-walking plumbing.
 
 See [AGENTS.md](AGENTS.md) for how to exercise changes without touching a real loop, including a throwaway Tern instance for the plugin.

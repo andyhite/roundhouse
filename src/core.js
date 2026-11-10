@@ -336,12 +336,10 @@ export function pendingClears(dir) {
 	return names.filter((n) => !n.startsWith(".")).map(decodeURIComponent);
 }
 export function applyClears(dir, counters) {
-	const ids = pendingClears(dir);
-	for (const id of ids) {
+	for (const id of pendingClears(dir)) {
 		counters.clearIssue(id);
 		rmSync(join(dir, "replied", encodeURIComponent(id)), { force: true });
 	}
-	return ids;
 }
 
 // ── snapshots and handoffs ──────────────────────────────────────────────────────────────────
@@ -973,7 +971,7 @@ export function makeChecks(file, now = Date.now) {
 			return !r || (r.status === "unknown" && now() - r.at > 5 * 60_000);
 		},
 		record(sha, status, check = null) {
-			delete s.results[sha]; // re-recording moves the SHA to newest: label() reads the last key, eviction drops the oldest
+			delete s.results[sha]; // re-recording moves the SHA to newest: eviction drops the oldest
 			s.results[sha] = { status, at: now() };
 			for (const k of Object.keys(s.results).slice(0, -50)) delete s.results[k];
 			if (status === "ok") { s.broken = null; s.repair = null; } else if (status === "fail") s.broken = { sha, at: now(), check };
@@ -983,7 +981,6 @@ export function makeChecks(file, now = Date.now) {
 		forget(sha) { delete s.results[sha]; save(); }, // needs(sha) again: the check reruns there
 		// null: admit anything; {only}: just the repair issue; {block}: broken and no repair issue yet.
 		gate() { return !s.broken ? null : s.repair?.issue ? { only: s.repair.issue } : { block: true }; },
-		label() { return s.broken ? `failing at ${s.broken.sha.slice(0, 8)}${s.repair?.issue ? ` (${s.repair.issue})` : ""}` : s.results[Object.keys(s.results).at(-1)]?.status === "ok" ? "ok" : "not verified"; },
 	};
 }
 

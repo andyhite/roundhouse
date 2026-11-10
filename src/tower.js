@@ -9,8 +9,7 @@
 // listed folder that isn't a repo any more (its error says so). The project list is what finds loops: an
 // unlisted repo shows only while it is the repo of a --keep DIR (a loop the block stopped, shown as stopped).
 // Each repo's `waiting` list (what's waiting on you) comes with it, and so does the tail of its loop's
-// feed.jsonl (readFeed). Prints towerView's JSON (src/core.js) plus `bin`, this checkout's bin/roundhouse,
-// which the block runs `reply`, `project` and the loop controls through.
+// feed.jsonl (readFeed). Prints towerView's JSON (src/core.js).
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "./command.js";
@@ -61,4 +60,4 @@ async function waiting(cwd) {
 	try { if (!r.code) return { waiting: JSON.parse(r.out), waitingError: null }; } catch {}
 	return { waiting: null, waitingError: r.err || `roundhouse waiting exited ${r.code}` };
 }
-console.log(JSON.stringify({ ...towerView([...shown, ...lost].sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Date.now(), agents, asked), bin }));
+console.log(JSON.stringify(towerView([...shown, ...lost].sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Date.now(), agents, asked)));

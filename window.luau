@@ -119,7 +119,7 @@ tern.command({
 -- Sends a.text to the agent in pane a.pane while it waits for input. omp's ask tool keeps a prompt queued
 -- until its question closes, so once Tern takes the answer the open question is interrupted and the answer
 -- goes in as the agent's next message. An agent that isn't waiting is left alone: its turn isn't cut.
-local function answerAgent(cx: WindowCx, a: any, done: (string?) -> ())
+local function answerAgent(cx: WindowCx, a: any): string?
 	local state = "exited"
 	for _, ag in cx.agents:list() do
 		if ag.pane == a.pane then
@@ -127,9 +127,9 @@ local function answerAgent(cx: WindowCx, a: any, done: (string?) -> ())
 		end
 	end
 	if state == "exited" then
-		return done("The agent has exited, so it can't take the answer.")
+		return "The agent has exited, so it can't take the answer."
 	elseif state ~= "waiting_input" then
-		return done(`The agent isn't waiting for an answer now (it's {string.gsub(state, "_", " ")}).`)
+		return `The agent isn't waiting for an answer now (it's {string.gsub(state, "_", " ")}).`
 	end
 	local function why(err: any): string
 		-- Tern's error without the Luau prefix and traceback: "agent already has a pending prompt"
@@ -138,10 +138,10 @@ local function answerAgent(cx: WindowCx, a: any, done: (string?) -> ())
 	end
 	local ok, err = pcall(cx.agents.ask, cx.agents, a.pane, a.text)
 	if not ok then
-		return done(`The agent can't take the answer: {why(err)}.`)
+		return `The agent can't take the answer: {why(err)}.`
 	end
 	ok, err = pcall(cx.agents.interrupt, cx.agents, a.pane)
-	done(if ok then nil else `The answer is queued, but the agent's question didn't close: {why(err)}.`)
+	return if ok then nil else `The answer is queued, but the agent's question didn't close: {why(err)}.`
 end
 
 local function findNode(node: any, id: string): any?
@@ -200,9 +200,7 @@ local function claimAsk(req: any, cx: WindowCx, kind: string, seq: number?, trie
 		return
 	end
 	if kind == "answer" then
-		answerAgent(cx, a, function(err: string?)
-			answer(cx, "answered", tern.json.encode({ key = a.key, error = err }))
-		end)
+		answer(cx, "answered", tern.json.encode({ key = a.key, error = answerAgent(cx, a) }))
 		return
 	end
 	if type(a.error) == "string" and a.error ~= "" then

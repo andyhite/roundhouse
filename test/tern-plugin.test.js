@@ -54,36 +54,26 @@ const until = async (what, ok, ms = 30_000) => {
 	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (ok()) return;
 	throw new Error(`timed out waiting for ${what}`);
 };
-// Every text node the window shows; inBlock: only those in the shown plugin blocks' main regions and bars.
-const texts = (inBlock = false) => {
+const MAIN = /\bsf-(main|dock)\b/;
+// The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
+const nodes = (under = null) => {
 	const out = [];
 	const walk = (n, keep) => {
 		if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
 		else if (n && typeof n === "object") {
-			keep ||= /\bsf-(main|dock)\b/.test(n.class ?? "");
-			if (n.text && keep) out.push(n.text);
+			keep ||= !under || under.test(n.class ?? "");
+			if (keep) out.push(n);
 			walk(n.children, keep);
 		}
 	};
-	walk(ctl("tree").tree, !inBlock);
+	walk(ctl("tree").tree, false);
 	return out;
 };
-// The first shown text node in the plugin blocks (main regions and bars) matching ok, and a click at its center.
-const node = (ok) => {
-	let found = null;
-	const walk = (n, keep) => {
-		if (found) return;
-		if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-		else if (n && typeof n === "object") {
-			keep ||= /\bsf-(main|dock)\b/.test(n.class ?? "");
-			if (keep && ok(n)) found = n;
-			else walk(n.children, keep);
-		}
-	};
-	walk(ctl("tree").tree, false);
-	return found;
-};
-const click = (n) => ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
+// Every text node the window shows; under: only those in matching subtrees, e.g. the plugin blocks' main regions and bars.
+const texts = (under = null) => nodes(under).map((n) => n.text).filter(Boolean);
+// The first node in the plugin blocks matching ok.
+const node = (ok) => nodes(MAIN).find(ok) ?? null;
+const click = (n, how = "click") => ctl(how, String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
 // The focused pane's text nodes in the regions whose class matches re (sf-dock: its bar).
 const region = (re) => {
 	const out = [];
@@ -106,7 +96,7 @@ beforeAll(async () => {
 	mkdirSync(env.TMPDIR);
 	mkdirSync(join(env.HOME, ".bun/bin"), { recursive: true });
 	mkdirSync(join(tmp, "ws/crates/plugins/fixtures"), { recursive: true });
-	symlinkSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata"));
+	cpSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata"));
 	mkdirSync(ws, { recursive: true });
 	const repo = resolve(import.meta.dir, "..");
 	const files = Bun.spawnSync(["git", "ls-files", "-co", "--exclude-standard", "-z"], { cwd: repo }).stdout.toString().split("\0");
@@ -216,7 +206,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	for (const r of [alpha, beta, gamma, delta]) await shellIn(r.dir);
 	ctl("resize", "1800", "900"); // the block opens beside, at half the width: room for every column
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	const block = () => texts(true), shown = () => block().join("\n");
+	const block = () => texts(MAIN), shown = () => block().join("\n");
 	await until("the four sections", () => ["alpha", "beta", "gamma", "delta"].every((n) => block().includes(n)), 10_000);
 	expect(ctl("state").focused.label).toBe("Roundhouse · 2/5 busy · 1 needs you");
 	const s = shown();
@@ -286,7 +276,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await shellIn(zeta.dir, ["state"]);
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 
-	const block = () => texts(true), shown = () => block().join("\n");
+	const block = () => texts(MAIN), shown = () => block().join("\n");
 	await until("zeta's session and the dock", () => shown().includes("Zeta at work") && block().includes("z0"), 10_000);
 	const s = shown();
 	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567", "$1.25", "40m ago", "sent back", "1/2"]) expect(s).toContain(t);
@@ -301,51 +291,30 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 
 	// Clicks go to a text's center in the block; toasts are read from the window's toast.
 	const at = (text) => {
-		let rect;
-		const walk = (n, keep) => {
-			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-			else if (n && typeof n === "object") {
-				keep ||= /\bsf-main\b/.test(n.class ?? "");
-				if (keep && n.text === text) rect ??= n.rect;
-				walk(n.children, keep);
-			}
-		};
-		walk(ctl("tree").tree, false);
-		if (!rect) throw new Error(`no "${text}" in the block`);
-		return [String(rect[0] + rect[2] / 2), String(rect[1] + rect[3] / 2)];
+		const n = nodes(MAIN).find((n) => n.text === text);
+		if (!n) throw new Error(`no "${text}" in the block`);
+		return n;
 	};
-	const toast = () => {
-		const out = [];
-		const walk = (n, keep) => {
-			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-			else if (n && typeof n === "object") {
-				keep ||= /\btoast\b/.test(n.class ?? "");
-				if (keep && n.text) out.push(n.text);
-				walk(n.children, keep);
-			}
-		};
-		walk(ctl("tree").tree, false);
-		return out.join(" | ");
-	};
+	const toast = () => texts(/\btoast\b/).join(" | ");
 	const shows = (pane) => { const st = ctl("state"); return st.focused.id === pane && st.sessions.find((x) => x.current).name === "work"; };
 	const backHome = async () => { ctl("session", "switch", "Default"); await until("the block again", () => block().includes("z0")); };
 
-	ctl("click", ...at("Zeta at work"));
+	click(at("Zeta at work"));
 	ctl("key", "Enter");
 	await until("↵ to show z1's tab in the work session", () => shows(pane), 5_000);
 	await backHome();
-	ctl("dblclick", ...at("Zeta at work"));
+	click(at("Zeta at work"), "dblclick");
 	await until("a double-click to show z1's tab in the work session", () => shows(pane), 5_000);
 	await backHome();
 
-	ctl("click", ...at("Zeta at work"));
+	click(at("Zeta at work"));
 	await until("a running session's keys", () => hints() === `Add project ↵ show its tab E evidence O copy omp --resume ${loopKeys}`, 5_000);
 	ctl("shot", "bar-running-session");
 	ctl("key", "e");
 	await until("e on a row with no evidence to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
 	ctl("key", "o");
 	await until("o on a row with no omp session to say so", () => toast().includes("z1's omp session isn't known"), 5_000);
-	ctl("click", ...at("z0"));
+	click(at("z0"));
 	await until("a Recent sessions row's keys: no ↵", () => hints() === `Add project E evidence O copy omp --resume ${loopKeys}`, 5_000);
 	ctl("shot", "bar-recent-session");
 	ctl("key", "o");
@@ -365,7 +334,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	};
 	// A toast replaces the one showing, so a copy toast in between makes a repeat of the same text show.
 	const copyToast = async () => {
-		ctl("click", ...at("z0"));
+		click(at("z0"));
 		ctl("key", "o");
 		await until("the copy toast", () => toast().startsWith("Copied"), 5_000);
 	};
@@ -388,19 +357,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	const entry = (ago, level, issue, text) => JSON.stringify({ time: new Date(Date.now() - ago * 60_000).toISOString(), level, issue, text }) + "\n";
 	zeta.put("feed.jsonl", entry(9, "info", "z1", "launched generator z1") + entry(4, "warn", null, "main isn't verified yet"));
 	// zeta's card is the last section (by name), so its Feed button is the last one
-	const lastFeed = () => {
-		const feeds = [];
-		const walk = (n, keep) => {
-			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-			else if (n && typeof n === "object") {
-				keep ||= /\bsf-main\b/.test(n.class ?? "");
-				if (keep && n.text === "Feed") feeds.push(n);
-				walk(n.children, keep);
-			}
-		};
-		walk(ctl("tree").tree, false);
-		return feeds.at(-1);
-	};
+	const lastFeed = () => nodes(MAIN).filter((n) => n.text === "Feed").at(-1);
 	click(lastFeed());
 	await until("zeta's feed", () => shown().includes("main isn't verified yet"), 5_000);
 	expect(shown().indexOf("main isn't verified yet")).toBeLessThan(shown().indexOf("launched generator z1"));
@@ -409,14 +366,14 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await until("the new feed entry", () => shown().includes("z1 finalized"), 5_000);
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "feed-took.json"), JSON.stringify({ newEntry: Date.now() - fed }));
 	ctl("shot", "feed");
-	ctl("click", ...at("Hide feed")); // the open feed pushes the dock's rows, which copyToast clicks, off screen
+	click(at("Hide feed")); // the open feed pushes the dock's rows, which copyToast clicks, off screen
 	await until("zeta's feed to close", () => !shown().includes("z1 finalized"), 5_000);
 	await toastsOnce("alert toast", () => zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "alert", "z1", "z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.")),
 		"zeta: z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.");
 	click(lastFeed());
 	await until("the alert in zeta's feed", () => shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
 	ctl("shot", "feed-alert");
-	ctl("click", ...at("Hide feed"));
+	click(at("Hide feed"));
 	await until("zeta's feed to close again", () => !shown().includes("z1 finalized"), 5_000);
 
 	// Reopening the block repeats nothing.
@@ -444,7 +401,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		setProjects(eps.dir);
 		await shellIn(eps.dir);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		const block = () => texts(true), shown = () => block().join("\n");
+		const block = () => texts(MAIN), shown = () => block().join("\n");
 		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);
 		expect(ctl("state").focused.label).toContain("2 waiting on you");
 		for (const t of ["Waiting on you", "2 waiting on you", "h1", "Name the h1 thing", "evaluator · 7m ago", "h2", "Keep the old flag?", "evaluator · 3m ago"]) expect(shown()).toContain(t);
@@ -546,19 +503,7 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await until("a new tab's shell", () => ctl("state").focused.prompt);
 	if (!ctl("state").status_bar) ctl("plugins", "run", "status_bar");
 	expect(ctl("state").status_bar).toBe(true);
-	const line = () => {
-		const out = [];
-		const walk = (n, keep) => {
-			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-			else if (n && typeof n === "object") {
-				keep ||= /\bsl-plugins\b/.test(n.class ?? "");
-				if (n.text && keep) out.push(n.text);
-				walk(n.children, keep);
-			}
-		};
-		walk(ctl("tree").tree, false);
-		return out.join(" | ");
-	};
+	const line = () => texts(/\bsl-plugins\b/).join(" | ");
 	const shows = async (dir, want) => {
 		const end = Date.now() + 5_000;
 		do {
@@ -585,7 +530,7 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 // "aardvark2", named to sort first so their sections' buttons are the first the block shows, each with a
 // shell in it. The block's controls drive them as `roundhouse --pause/--resume/--stop [--now]` would.
 test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask first, then drain or exit it", async () => {
-	const block = () => texts(true);
+	const block = () => texts(MAIN);
 	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
 	const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
 	// what one section shows: from its heading to the next card's (this file's repos and the dock)
@@ -713,13 +658,9 @@ const cardText = (name) => {
 	return out.join("\n");
 };
 const press = (label, card = null) => click(button(label, card));
-const block = () => texts(true), shown = () => block().join("\n");
+const block = () => texts(MAIN), shown = () => block().join("\n");
 // The picker's rows: each one's label and detail.
-const picker = () => {
-	const out = [];
-	has(ctl("tree").tree, (n) => { if (/\bck-(label|sub)\b/.test(n.class ?? "") && n.text) out.push(n.text); return false; });
-	return out;
-};
+const picker = () => nodes().filter((n) => /\bck-(label|sub)\b/.test(n.class ?? "")).map((n) => n.text).filter(Boolean);
 // Presses Add project. A block just opened draws before its first poll, whose key hints can then wrap the
 // bar and move Add project: the click waits for it to stay put a poll long, or it lands where the button
 // was. A toast (Added …) shows over the bar at the window's bottom, and serve's clock runs only while

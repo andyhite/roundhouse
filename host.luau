@@ -86,6 +86,14 @@ end
 local PATH = buildPath()
 -- The plugin package is the whole repo, linked or installed, so the tool is always beside this file.
 local BIN = tern.plugin.dir .. "/bin/roundhouse"
+-- Runs `bun BIN <args>` in cwd and calls done with the process result; run errors throw (callers that must survive pcall it).
+local function roundhouse(args: { string }, cwd: string, timeout: number, done: (any) -> ())
+	local argv = { "/usr/bin/env", "bun", BIN }
+	for _, a in args do
+		table.insert(argv, a)
+	end
+	tern.process.run(argv, { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
+end
 -- When narrow, the role hides first, then the title, then time and cost.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
@@ -273,13 +281,9 @@ end
 
 local function launch(p: any, args: { string }, since: number, delay: number)
 	local dir, started = p.path, tern.now()
-	local argv = { "/usr/bin/env", "bun", BIN }
-	for _, a in args do
-		table.insert(argv, a)
-	end
 	procs[dir], exits[dir], due[dir], backoff[dir] = true, nil, nil, delay
 	setEntry(dir, { since = since })
-	local ok, err = pcall(tern.process.run, argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = RUN_LIMIT_MS }, function(r)
+	local ok, err = pcall(roundhouse, args, dir, RUN_LIMIT_MS, function(r)
 		procs[dir] = nil
 		exits[dir] = { status = r.status, ms = tern.now() - started, stderr = string.sub(r.stderr, -4000), timedOut = r.timed_out }
 	end)
@@ -299,8 +303,7 @@ local function supervise()
 	for _, p in want do
 		table.insert(ask, { dir = p.path, slots = p.slots, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0 })
 	end
-	local argv = { "/usr/bin/env", "bun", BIN, "supervise", "--projects", tern.json.encode(ask) }
-	local ok = pcall(tern.process.run, argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r)
+	local ok = pcall(roundhouse, { "supervise", "--projects", tern.json.encode(ask) }, tern.plugin.dir, 15000, function(r)
 		supervising = false
 		local decoded, answer = pcall(tern.json.decode, r.stdout)
 		if r.status ~= 0 or not decoded or type(answer) ~= "table" then
@@ -350,21 +353,21 @@ local function poll()
 	local at = gen
 	local got, agents = pcall(tern.kv.get, "agents") -- a kv read that fails would end the polling
 	local gotAsked, asked = pcall(tern.kv.get, "asked")
-	local argv = { "/usr/bin/env", "bun", BIN, "tower", "--agents", tern.json.encode(if got and agents then agents else {}), "--asked", tern.json.encode(if gotAsked and asked then asked else {}) }
+	local args = { "tower", "--agents", tern.json.encode(if got and agents then agents else {}), "--asked", tern.json.encode(if gotAsked and asked then asked else {}) }
 	for _, path in listed() do
-		table.insert(argv, "--project")
-		table.insert(argv, path)
+		table.insert(args, "--project")
+		table.insert(args, path)
 	end
 	for _, p in wanted() do
-		table.insert(argv, "--wanted")
-		table.insert(argv, p.path)
+		table.insert(args, "--wanted")
+		table.insert(args, p.path)
 	end
 	for dir in kept do
-		table.insert(argv, "--keep")
-		table.insert(argv, dir)
+		table.insert(args, "--keep")
+		table.insert(args, dir)
 	end
 	-- the project list is what finds loops: no pane's working directory is passed
-	tern.process.run(argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = 10000 }, function(r)
+	roundhouse(args, tern.plugin.dir, 10000, function(r)
 		tern.timer(POLL_MS, poll) -- first, so nothing below can end the polling
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if r.status == 0 and ok then
@@ -411,11 +414,7 @@ tern.timer(0, poll)
 
 -- Runs `roundhouse project <args>` and calls done with its JSON answer, or nil and why it failed.
 local function project(args: { string }, timeout: number, done: (any, string?) -> ())
-	local argv = { "/usr/bin/env", "bun", BIN, "project" }
-	for _, a in args do
-		table.insert(argv, a)
-	end
-	tern.process.run(argv, { cwd = tern.plugin.dir, env = { PATH = PATH }, timeout_ms = timeout }, function(r)
+	roundhouse({ "project", table.unpack(args) }, tern.plugin.dir, timeout, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if not ok or type(data) ~= "table" then
 			return done(nil, trim(if r.stderr ~= "" then r.stderr else `roundhouse project exited {r.status}`))
@@ -455,7 +454,6 @@ local function addProject(state: any, cx: BlockCx)
 	project(args, 20000, function(data, err)
 		state.adding = false
 		if blocks[cx] then
-			cx:render()
 			ask(cx, "add", { items = if data then data.items else {}, error = err or (data and data.error) })
 		end
 	end)
@@ -554,8 +552,7 @@ local function preview(state: any, cx: BlockCx, dir: string)
 	st.seq += 1
 	local seq = st.seq
 	st.busy = true
-	local argv = { "/usr/bin/env", "bun", state.data.bin, "--dry-run", "--json", "--slots", tostring(st.slots) }
-	tern.process.run(argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r)
+	roundhouse({ "--dry-run", "--json", "--slots", tostring(st.slots) }, dir, 30000, function(r)
 		if state.starts[dir] ~= st or st.seq ~= seq then
 			return
 		end
@@ -658,7 +655,6 @@ local function answerSend(state: any, cx: BlockCx, key: string)
 	state.sending[key], state.failed[key] = gen, nil
 	local at = gen
 	ask(cx, "answer", { key = key, pane = t.pane, text = text })
-	cx:render()
 	tern.timer(10000, function()
 		if state.sending[key] == at and blocks[cx] then
 			state.sending[key], state.failed[key] = nil, "No Tern window answered: is the roundhouse plugin loaded there?"
@@ -716,8 +712,7 @@ local function send(state: any, cx: BlockCx, key: string)
 		return
 	end
 	state.sending[key], state.failed[key] = true, nil
-	local argv = { "/usr/bin/env", "bun", state.data.bin, "reply", id, "-m", text }
-	tern.process.run(argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r)
+	roundhouse({ "reply", id, "-m", text }, dir, 30000, function(r)
 		state.sending[key] = nil
 		if r.status == 0 then
 			state.drafts[key], state.cursors[key], state.hidden[key] = nil, nil, gen
@@ -753,11 +748,7 @@ local function control(state: any, cx: BlockCx, dir: string, act: string)
 		return
 	end
 	state.confirm, state.running[dir], state.ctlFailed[dir] = nil, act, nil
-	local argv = { "/usr/bin/env", "bun", state.data.bin }
-	for _, a in c.args do
-		table.insert(argv, a)
-	end
-	tern.process.run(argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r)
+	roundhouse(c.args, dir, 15000, function(r)
 		state.running[dir] = nil
 		if r.status == 0 then
 			if act == "stop" or act == "stop-now" then
@@ -1008,18 +999,9 @@ tern.block.define("loops", {
 			if state.setups[s.dir] then
 				table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
 			end
-			local st = state.starts[s.dir]
-			if st then
-				local offered = false
-				for _, a in s.actions do
-					offered = offered or a.act == "start"
-				end
-				if offered then
-					table.insert(body, tern.ui.col(startPanel(st, s.dir)))
-				end
-			end
-			local buttons = {}
+			local buttons, offered = {}, false
 			for _, a in s.actions do
+				offered = offered or a.act == "start"
 				table.insert(buttons, tern.ui.button(a.label, {
 					key = a.act,
 					size = "sm",
@@ -1027,6 +1009,10 @@ tern.block.define("loops", {
 					busy = a.act == "setup" and state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true,
 					actions = { click = a.act .. "=" .. s.dir },
 				}))
+			end
+			local st = state.starts[s.dir]
+			if st and offered then
+				table.insert(body, tern.ui.col(startPanel(st, s.dir)))
 			end
 			table.insert(buttons, tern.ui.button(if state.project == s.dir then "Hide feed" else "Feed", {
 				key = "feed",

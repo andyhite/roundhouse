@@ -1,5 +1,5 @@
 {
-	"check": "bun test",
+	"check": "bun test --no-orphans",
 	"shared": [
 		".evidence"
 	],

@@ -220,7 +220,6 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 			run.stop = () => run.p.kill("SIGTERM");
 			return run;
 		},
-		async stop() { const run = fx.spawn(["--stop"]); const code = await within(run.p.exited, 15_000, "--stop"); await run.pumped; return { code, out: run.out.trim(), err: run.err.trim() }; },
 		dump: () => `\n--- loop stdout/stderr ---\n${fx.loops.map((l) => `${l.out}${l.err}`).join("\n=====\n")}\n--- kata.log ---\n${fx.lines("kata.log").join("\n")}\n--- tern.log ---\n${fx.lines("tern.log").join("\n")}`,
 	};
 	fixtures.push(fx);
@@ -233,6 +232,13 @@ export async function within(promise, ms, what) {
 	let timer;
 	const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms: ${what}`)), ms); });
 	try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
+}
+// A finite command to completion: its exit code and raw output (trim where the text is compared). Live loops use fx.spawn and exited().
+export async function cli(fx, args, ms = 15_000) {
+	const r = fx.spawn(args);
+	const code = await within(r.p.exited, ms, args.join(" "));
+	await r.pumped;
+	return { code, out: r.out, err: r.err };
 }
 export async function waitFor(fx, what, pred, ms = 20_000) {
 	const end = Date.now() + ms;

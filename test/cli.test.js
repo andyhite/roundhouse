@@ -6,7 +6,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lockOwner, ownerAlive, pidAlive } from "../src/core.js";
-import { cleanup, concurrent as test, exited, fixture, startLoop, waitFor, within } from "./loop-fixture.js";
+import { cleanup, cli, concurrent as test, exited, fixture, startLoop, waitFor, within } from "./loop-fixture.js";
 
 const bun = process.execPath;
 
@@ -18,7 +18,7 @@ describe("graceful shutdown", () => {
 		SIGTERM: (fx, loop) => loop.p.kill("SIGTERM"),
 		"--stop": async (fx, loop) => {
 			const pid = fx.loopPid(); // the loop under the bin/roundhouse wrapper
-			const r = await fx.stop();
+			const r = await cli(fx, ["--stop"]);
 			expect(r).toMatchObject({ code: 0 });
 			expect(r.out).toContain(`Asked loop ${pid} to drain`);
 		},
@@ -113,7 +113,7 @@ describe("graceful shutdown", () => {
 		const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const agent = Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]);
-		expect(await within(fx.spawn(["--stop", "--now"]).p.exited, 15_000, "--stop --now")).toBe(0);
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
 		expect(await exited(fx, loop, "the loop to detach", 10_000)).toBe(0);
 		await waitFor(fx, "the check to be gone", () => !pidAlive(check));
 		expect(pidAlive(agent)).toBe(true);
@@ -169,28 +169,25 @@ describe("worker model", () => {
 	// The Tern block shows a stopped project's failed start from status --json; a lock held elsewhere is one too.
 	test("a failed start leaves its error for status --json until a loop gets through startup", async () => {
 		const fx = fixture({ model: "bad/typo" });
-		const statusJson = async () => { const s = fx.spawn(["status", "--json"]); await s.p.exited; await s.pumped; return JSON.parse(s.out); };
 		expect(await exited(fx, startLoop(fx), "the loop to refuse")).toBe(1);
-		const failed = await statusJson();
+		const failed = await status(fx);
 		expect(failed.running).toBe(false);
 		expect(failed.startError.error).toContain("Model bad/typo (generator, evaluator) failed its startup probe");
-		const text = fx.spawn(["status"]);
-		await text.p.exited; await text.pumped;
-		expect(text.out).toContain("Last start failed: Model bad/typo (generator, evaluator) failed its startup probe");
+		expect((await cli(fx, ["status"])).out).toContain("Last start failed: Model bad/typo (generator, evaluator) failed its startup probe");
 
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
 		const loop = startLoop(fx);
 		await waitFor(fx, "the loop to launch", () => existsSync(fx.f("omp-g1.argv")));
 		expect(existsSync(join(fx.repo, ".git/roundhouse/start-error.json"))).toBe(false);
-		expect((await statusJson()).startError).toBe(null);
+		expect((await status(fx)).startError).toBe(null);
 		const second = startLoop(fx);
 		expect(await exited(fx, second, "the second loop to refuse")).toBe(1);
 		expect(second.err).toContain("Another loop is running");
-		expect((await statusJson()).startError).toBe(null); // not shown while one runs
+		expect((await status(fx)).startError).toBe(null); // not shown while one runs
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect((await statusJson()).startError).toBe(null); // the loop that ran took the second one's error with it
+		expect((await status(fx)).startError).toBe(null); // the loop that ran took the second one's error with it
 	}, 60_000);
 
 	test("role flags pick each role's model, the judge keeps its own, and status and history show them", async () => {
@@ -204,9 +201,7 @@ describe("worker model", () => {
 		expect(new Set(fx.lines("judge.models"))).toEqual(new Set(["cfg/judge"]));
 		await waitFor(fx, "the judge failure warning", () => loop.out.includes("The judge model cfg/judge failed (fake judge is down)"));
 		expect(fx.lines("probe.log").sort()).toEqual(["cfg/judge", "eval/B", "gen/A"]);
-		const status = fx.spawn(["status"]);
-		await status.p.exited; await status.pumped;
-		expect(status.out).toMatch(/generator g1 .*model gen\/A/);
+		expect((await cli(fx, ["status"])).out).toMatch(/generator g1 .*model gen\/A/);
 
 		fx.release(); // g1 goes to review: the evaluator takes it
 		await waitFor(fx, "both sessions to finish", () => fx.jsonl().filter((r) => r.id === "g1").length >= 2);
@@ -214,10 +209,9 @@ describe("worker model", () => {
 		fx.release("g2");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.jsonl().filter((r) => r.id === "g1").slice(0, 2)).toMatchObject([{ role: "generator", model: "gen/A" }, { role: "evaluator", model: "eval/B" }]);
-		const history = fx.spawn(["history"]);
-		await history.p.exited; await history.pumped;
-		expect(history.out).toMatch(/evaluator g1 .*model eval\/B/);
-		expect(history.out).toMatch(/generator g1 .*model gen\/A/);
+		const history = (await cli(fx, ["history"])).out;
+		expect(history).toMatch(/evaluator g1 .*model eval\/B/);
+		expect(history).toMatch(/generator g1 .*model gen\/A/);
 		expect(loop.out.split("The judge model cfg/judge failed").length - 1).toBe(1);
 	}, 60_000);
 
@@ -231,7 +225,7 @@ describe("worker model", () => {
 });
 
 // ── status --json: the running loop's board, saved for readers ─────────────────────────────
-const status = async (fx) => { const r = fx.spawn(["status", "--json"]); await r.p.exited; await r.pumped; return JSON.parse(r.out); };
+const status = async (fx) => JSON.parse((await cli(fx, ["status", "--json"])).out);
 const until = async (fx, what, pred) => { const end = Date.now() + 20_000; let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
 describe("status --json", () => {
 	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "waits", "checking", "waitingOnYou", "lock", "infra", "done"];
@@ -302,7 +296,7 @@ describe("roundhouse run (no terminal)", () => {
 		fx.release("g1");
 		fx.release("e1");
 		await waitFor(fx, "both outcomes in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("→ review"))));
-		expect((await fx.stop()).code).toBe(0);
+		expect((await cli(fx, ["--stop"])).code).toBe(0);
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		const entries = feed(fx);
 		for (const e of entries) expect(Object.keys(e)).toEqual(["time", "level", "issue", "text"]);
@@ -319,7 +313,7 @@ describe("roundhouse run (no terminal)", () => {
 		await waitFor(fx, "the alert in the feed", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("main fails the check")));
 		await waitFor(fx, "the hook", () => fx.lines("hook.log").some((l) => l.startsWith("main fails the check")));
 		expect(fx.lines("osascript.log").some((l) => l.includes("main fails the check"))).toBe(true);
-		expect((await fx.stop()).code).toBe(0);
+		expect((await cli(fx, ["--stop"])).code).toBe(0);
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(loop.out).toBe("");
 	}, 30_000);
@@ -334,7 +328,7 @@ describe("roundhouse run (no terminal)", () => {
 		expect(s.pending.map((r) => [r.id, r.state])).toEqual([["g1", "blocked"]]);
 		const steps = feed(fx).find((e) => e.text.includes("4) Release only a claim")).text;
 		expect(steps.split("\n").map((l) => l.trim())).toEqual(s.pending[0].clear);
-		expect((await fx.stop()).code).toBe(0);
+		expect((await cli(fx, ["--stop"])).code).toBe(0);
 		expect(await exited(fx, loop, "the loop to exit")).toBe(1); // a run left blocked for you
 	}, 30_000);
 
@@ -358,7 +352,7 @@ describe("roundhouse run (no terminal)", () => {
 		expect((await status(fx)).waitingForWindow).toBe(false);
 		expect(sessionOf(fx)).toEqual(["T"]);
 		fx.release();
-		expect((await fx.stop()).code).toBe(0);
+		expect((await cli(fx, ["--stop"])).code).toBe(0);
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(loop.out).toBe("");
 	}, 60_000);
@@ -366,18 +360,17 @@ describe("roundhouse run (no terminal)", () => {
 
 // ── control from another terminal: --stop [--now], --pause, --resume ────────────────────────
 describe("--stop, --pause and --resume", () => {
-	const ctl = async (fx, ...args) => { const r = fx.spawn(args); const code = await within(r.p.exited, 15_000, args.join(" ")); await r.pumped; return { code, out: r.out.trim(), err: r.err.trim() }; };
 	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l));
 	const pauseFile = (fx) => join(fx.repo, ".git/roundhouse/paused");
 
 	test("say so when no loop runs; --now goes only with --stop", async () => {
 		const fx = fixture();
 		for (const args of [["--stop"], ["--stop", "--now"], ["--pause"], ["--resume"]]) {
-			const r = await ctl(fx, ...args);
+			const r = await cli(fx, args);
 			expect(r.code).toBe(1);
 			expect(r.err).toContain("No loop is running");
 		}
-		expect((await ctl(fx, "--now")).code).toBe(2);
+		expect((await cli(fx, ["--now"])).code).toBe(2);
 	}, 30_000);
 
 	test("a paused loop finalizes its running generator but launches neither its evaluator nor another ready issue until --resume", async () => {
@@ -385,7 +378,7 @@ describe("--stop, --pause and --resume", () => {
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const pid = fx.loopPid();
-		const r = await ctl(fx, "--pause");
+		const r = await cli(fx, ["--pause"]);
 		expect(r.code).toBe(0);
 		expect(r.out).toContain(`Paused loop ${pid}`);
 		await waitFor(fx, "the pause notice", () => loop.out.includes("⏸ Paused"));
@@ -397,7 +390,9 @@ describe("--stop, --pause and --resume", () => {
 		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
 		expect(await status(fx)).toMatchObject({ running: true, paused: true, idle: { slots: 2, reason: "paused" } });
 
-		expect(await ctl(fx, "--resume")).toMatchObject({ code: 0, out: `Resumed loop ${pid}.` });
+		const resumed = await cli(fx, ["--resume"]);
+		expect(resumed.code).toBe(0);
+		expect(resumed.out.trim()).toBe(`Resumed loop ${pid}.`);
 		const launched = () => runs(fx).slice(1).map((l) => /roundhouse-next (\w+ \w+)/.exec(l)[1]);
 		await waitFor(fx, "both to launch", () => launched().includes("evaluator g1") && launched().includes("generator g2")); // the fake evaluator may run again: it leaves g1 in review
 		expect(loop.out).toContain("▶ Resumed");
@@ -412,7 +407,7 @@ describe("--stop, --pause and --resume", () => {
 		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing ready yet
 		const loop = startLoop(fx);
 		await until(fx, "the loop to run", (s) => s.running && s.paused === false);
-		expect((await ctl(fx, "--pause")).code).toBe(0);
+		expect((await cli(fx, ["--pause"])).code).toBe(0);
 		await until(fx, "paused", (s) => s.paused);
 		setKata(fx, (s) => { s.issues.g1.labels = []; }); // ready: a loop that isn't paused launches it
 		const pid = fx.loopPid();
@@ -442,7 +437,7 @@ describe("--stop, --pause and --resume", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const pid = fx.loopPid();
-		const r = await ctl(fx, "--stop", "--now");
+		const r = await cli(fx, ["--stop", "--now"]);
 		expect(r.code).toBe(0);
 		expect(r.out).toContain(`Asked loop ${pid} to exit now`);
 		expect(await exited(fx, loop, "the loop to exit now", 10_000)).toBe(0);
@@ -465,7 +460,7 @@ describe("--stop, --pause and --resume", () => {
 		writeFileSync(fx.f("hold-claim"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
-		expect((await ctl(fx, "--stop", "--now")).code).toBe(0);
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
 		await waitFor(fx, "the deferred exit notice", () => loop.out.includes("Asked to exit now"));
 		await Bun.sleep(1500);
 		expect(loop.p.exitCode).toBeNull(); // the claim is still in flight
@@ -480,9 +475,8 @@ describe("--stop, --pause and --resume", () => {
 // ── supervise: what the Tern plugin does about a project it keeps running ───────────────────
 describe("supervise", () => {
 	const ask = async (fx, p = {}) => {
-		const r = fx.spawn(["supervise", "--projects", JSON.stringify([{ dir: fx.repo, slots: 2, own: false, exit: null, since: null, backoff: 0, ...p }])]);
-		expect(await within(r.p.exited, 15_000, "supervise")).toBe(0);
-		await r.pumped;
+		const r = await cli(fx, ["supervise", "--projects", JSON.stringify([{ dir: fx.repo, slots: 2, own: false, exit: null, since: null, backoff: 0, ...p }])]);
+		expect(r.code).toBe(0);
 		const a = JSON.parse(r.out);
 		return { now: a.now, ...a.projects[0] };
 	};
@@ -501,8 +495,7 @@ describe("supervise", () => {
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		expect(await ask(fx, { since: a.now, own: true })).toMatchObject({ act: "running" });
 		expect(await ask(fx, { since: null })).toMatchObject({ act: "running" }); // after a reload, or started by hand
-		const stop = fx.spawn(["--stop", "--now"]);
-		await stop.p.exited;
+		await cli(fx, ["--stop", "--now"]);
 		const exit = await ended(fx, loop, "the loop to detach");
 		expect(exit.status).toBe(0);
 		expect(await ask(fx, { since: a.now, exit: { ...exit, ms: 5_000 } })).toMatchObject({ act: "stopped" });
@@ -532,10 +525,7 @@ describe("supervise", () => {
 		const late = (await ask(fx)).now;
 		expect(await ask(fx, { since: late, exit: { status: 127, ms: 40, stderr: "env: bun: No such file or directory\n", timedOut: false } }))
 			.toMatchObject({ act: "failed", error: "env: bun: No such file or directory" });
-		const s = fx.spawn(["status", "--json"]);
-		await s.p.exited;
-		await s.pumped;
-		expect(JSON.parse(s.out).startError).toMatchObject({ error: "env: bun: No such file or directory" }); // the block shows it
+		expect((await status(fx)).startError).toMatchObject({ error: "env: bun: No such file or directory" }); // the block shows it
 	}, 60_000);
 
 	test("a git that times out or fails transiently is retried, not a failure; a missing folder or one that isn't a checkout still fails", async () => {
@@ -571,7 +561,7 @@ describe("restart", () => {
 		const fx = fixture();
 		const first = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		expect(await within(fx.spawn(["--stop", "--now"]).p.exited, 15_000, "--stop --now")).toBe(0); // detach: leaves the agent running
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0); // detach: leaves the agent running
 		expect(await exited(fx, first, "the first loop to detach", 15_000)).toBe(0);
 		expect(fx.records()).toHaveLength(1);
 		const rec = JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/runs", fx.records()[0]), "utf8"));
@@ -580,10 +570,14 @@ describe("restart", () => {
 
 		fx.release();
 		await waitFor(fx, "the agent's status file", () => existsSync(rec.statusFile), 15_000);
+		// Hold finalization until the new loop is draining, so its next evaluator cannot race the stop.
+		writeFileSync(fx.f("hold-show-g1"), "");
 
 		const second = startLoop(fx);
 		await waitFor(fx, "the second loop to pick the run up", () => second.out.includes("picked up from the last run"));
 		second.stop();
+		await waitFor(fx, "the recovered loop to drain", () => second.out.includes("Draining"));
+		rmSync(fx.f("hold-show-g1"));
 		expect(await exited(fx, second, "the second loop to finalize and exit")).toBe(0);
 
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", runId: rec.runId, exit: 0, omp: { session: "s-g1" } }]); // the omp sidecar sat in runs/ across the restart
@@ -610,12 +604,14 @@ describe("self-restart", () => {
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const pid = fx.loopPid();
 		setKata(fx, (s) => { s.issues.g2 = issue("g2"); });
-		change(fx, `console.log("new code running");`);
 		// the lock never looks free between the two loops: its wrapper holds it, so no other loop could start
-		const seen = [];
+		const seen = [lockOwner(fx.lockDir)];
 		const watch = setInterval(() => seen.push(lockOwner(fx.lockDir)), 1);
-		await restarted(fx, loop, pid);
-		clearInterval(watch);
+		try {
+			change(fx, `console.log("new code running");`);
+			await restarted(fx, loop, pid);
+			seen.push(lockOwner(fx.lockDir));
+		} finally { clearInterval(watch); }
 		expect(seen.filter((o) => !ownerAlive(o))).toEqual([]);
 		expect(new Set(seen.map((o) => o.wrapper))).toEqual(new Set([loop.p.pid]));
 		expect(new Set(seen.map((o) => o.pid)).size).toBe(2);
@@ -676,7 +672,7 @@ describe("self-restart", () => {
 		const fx = fixture();
 		const first = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		expect(await within(fx.spawn(["--stop", "--now"]).p.exited, 15_000, "--stop --now")).toBe(0);
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
 		expect(await exited(fx, first, "the first loop to detach")).toBe(0);
 		const before = fx.records().map((n) => readRecord(fx, n));
 		const old = Bun.spawn([bun, join(fx.tool, "src/loop.js"), "--slots", "1"], { cwd: fx.repo, env: { ...fx.env, TERN_PANE: "1", ROUNDHOUSE_WRAPPER: String(process.pid) }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -1142,9 +1138,8 @@ describe("launch failures", () => {
 test("bare roundhouse and roundhouse --slots N start no loop: they point at the Roundhouse block and the headless command, and exit 2", async () => {
 	const fx = fixture();
 	for (const args of [[], ["--slots", "2"], ["--model", "a/b"]]) {
-		const r = fx.spawn(args);
-		expect(await within(r.p.exited, 15_000, `roundhouse ${args.join(" ")}`)).toBe(2);
-		await r.pumped;
+		const r = await cli(fx, args);
+		expect(r.code).toBe(2);
 		expect(r.out).toBe("");
 		expect(r.err).toContain("Loops are started from the Roundhouse block in Tern");
 		expect(r.err).toContain("roundhouse run --session <name>");
@@ -1156,7 +1151,6 @@ test("bare roundhouse and roundhouse --slots N start no loop: they point at the 
 
 // ── waiting and reply: what the block's reply runs, from any terminal ───────────────────────
 describe("waiting and reply from another terminal", () => {
-	const run = async (fx, args) => { const r = fx.spawn(args); const code = await within(r.p.exited, 15_000, args.join(" ")); await r.pumped; return { code, out: r.out, err: r.err }; };
 	const asked = (id, comments, more = {}) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {}, comments, ...more });
 	const c = (author, body, at) => ({ author, body, created_at: `2026-01-0${at}T00:00:00Z` });
 
@@ -1166,7 +1160,7 @@ describe("waiting and reply from another terminal", () => {
 			s.issues.h2 = asked("h2", [c("roundhouse", "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply.", 4)], { created_at: "2026-01-03T00:00:00Z" });
 			s.issues.h1 = asked("h1", [c("generator", "old question", 2), c("evaluator", "which one?", 3), c("human", "a note of mine", 4)], { metadata: { "work.attention_msg": "pick a name" } });
 		});
-		const r = await run(fx, ["waiting"]);
+		const r = await cli(fx, ["waiting"]);
 		expect(r.code).toBe(0);
 		expect(JSON.parse(r.out)).toEqual([
 			{ id: "h1", title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" } },
@@ -1211,7 +1205,7 @@ describe("waiting and reply from another terminal", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
 		rmSync(fx.f("exit-g1")); // the next session waits for release
-		const r = await run(fx, ["reply", "g1", "-m", "carry on"]);
+		const r = await cli(fx, ["reply", "g1", "-m", "carry on"]);
 		expect(r.code).toBe(0);
 		expect(r.out).toContain("Posted your reply on g1; removed needs-human. It's back in the queue: the running loop picks it up now.");
 		expect(fx.issue().comments.at(-1)).toMatchObject({ author: "human", body: "carry on" });
@@ -1229,11 +1223,11 @@ describe("waiting and reply from another terminal", () => {
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator h1": 3 }, rounds: {}, counted: [] }));
 		writeFileSync(fx.f("fail-label-rm"), "");
-		let r = await run(fx, ["reply", "h1", "-m", "an answer"]);
+		let r = await cli(fx, ["reply", "h1", "-m", "an answer"]);
 		expect(r.code).toBe(1);
 		expect(r.err).toContain("Posted your reply on h1, but removing needs-human failed: kata label rm: label rm failed");
 		rmSync(fx.f("fail-label-rm"));
-		r = await run(fx, ["reply", "h1", "-m", "an answer"]);
+		r = await cli(fx, ["reply", "h1", "-m", "an answer"]);
 		expect(r.code).toBe(0);
 		expect(r.out).toContain("Your reply on h1 was already the newest comment, so nothing was posted again; removed needs-human. It's back in the queue: the next loop picks it up.");
 		expect(fx.count("kata.log", /^comment h1 -m/)).toBe(1);
@@ -1252,9 +1246,9 @@ describe("waiting and reply from another terminal", () => {
 	test("reply refuses an issue that isn't waiting on you, and an empty reply", async () => {
 		const fx = fixture();
 		setKata(fx, (s) => { s.issues.h1 = asked("h1", [c("generator", "which one?", 2)]); });
-		let r = await run(fx, ["reply", "g1", "-m", "hi"]);
+		let r = await cli(fx, ["reply", "g1", "-m", "hi"]);
 		expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on you (no needs-human label): nothing posted."]);
-		r = await run(fx, ["reply", "h1", "-m", "  "]);
+		r = await cli(fx, ["reply", "h1", "-m", "  "]);
 		expect([r.code, r.err.trim()]).toEqual([2, "Empty reply: nothing posted."]);
 		expect(fx.count("kata.log", /^(comment|label)/)).toBe(0);
 	});
@@ -1370,8 +1364,7 @@ describe("limits", () => {
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.out + loop.err).toContain("limits must be an object with only noProgress, rounds and infra, each a positive integer");
 		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
-		const p = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "--dry-run"], { cwd: fx.repo, env: fx.env, stdout: "pipe", stderr: "pipe" });
-		const [code, out, err] = await Promise.all([within(p.exited, 30_000, "dry run"), new Response(p.stdout).text(), new Response(p.stderr).text()]);
+		const { code, out, err } = await cli(fx, ["--dry-run"], 30_000);
 		expect(code).not.toBe(0);
 		expect(out + err).toContain("limits must be");
 	}, 60_000);
@@ -1417,12 +1410,7 @@ describe("dry run", () => {
 		const d = join(fx.repo, ".git/roundhouse");
 		return existsSync(d) ? readdirSync(d, { recursive: true }).sort().map((f) => [f, existsSync(join(d, f)) && !statSync(join(d, f)).isDirectory() ? readFileSync(join(d, f), "utf8") : "dir"]) : null;
 	};
-	const dryRun = async (fx, args) => {
-		const env = { ...fx.env };
-		const p = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "--dry-run", ...args], { cwd: fx.repo, env, stdout: "pipe", stderr: "pipe" });
-		const [code, out, err] = await Promise.all([within(p.exited, 30_000, "dry run"), new Response(p.stdout).text(), new Response(p.stderr).text()]);
-		return { code, out, err };
-	};
+	const dryRun = (fx, args) => cli(fx, ["--dry-run", ...args], 30_000);
 	const readOnly = (fx) => {
 		expect(fx.lines("kata.log").every((l) => /^(ready|list)\b/.test(l))).toBe(true); // no claim, label, meta or comment
 		expect(fx.lines("tern.log")).toEqual([]);
@@ -1511,8 +1499,7 @@ describe("dry run", () => {
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		const reply = fx.spawn(["reply", "g1", "-m", "ok"]);
-		expect(await within(reply.p.exited, 15_000, "reply")).toBe(0);
+		expect((await cli(fx, ["reply", "g1", "-m", "ok"])).code).toBe(0);
 		const dir = join(fx.repo, ".git/roundhouse"), before = stateOf(fx);
 		expect(before.map(([f]) => f)).toContain("replied/g1");
 		expect(JSON.parse(readFileSync(join(dir, "counters.json"), "utf8")).noProgress).toEqual({ "generator g1": 1 });
@@ -1526,7 +1513,7 @@ describe("dry run", () => {
 		const fx = fixture();
 		const loop = startLoop(fx, ["--slots", "1"]); // g1 fills its one slot, so the resumed loop doesn't take g2 itself
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		const ctl = async (arg) => { const c = fx.spawn([arg]); expect(await within(c.p.exited, 15_000, arg)).toBe(0); };
+		const ctl = async (arg) => expect((await cli(fx, [arg])).code).toBe(0);
 		await ctl("--pause");
 		await until(fx, "paused", (s) => s.paused);
 		setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 1 }); });
@@ -1567,10 +1554,9 @@ describe("a relaunched tab", () => {
 		expect(s.pending).toMatchObject([{ id: "g1", state: "blocked", reason: expect.stringContaining("relaunched its tab 101 without the loop's command") }]);
 		expect(s.pending[0].clear.join("\n")).toContain("Let the agent in tab 101 finish: once it records work.handoff on g1, the loop finalizes this run");
 		expect(s.pending[0].clear.join("\n")).toContain("quit the agent and close tab 101");
-		const text = fx.spawn(["status"]);
-		await text.p.exited; await text.pumped;
-		expect(text.out).toContain("blocked  generator g1");
-		expect(text.out).toContain("Let the agent in tab 101 finish");
+		const text = (await cli(fx, ["status"])).out;
+		expect(text).toContain("blocked  generator g1");
+		expect(text).toContain("Let the agent in tab 101 finish");
 		expect(fx.issue()).toMatchObject({ owner: "generator" });
 
 		kata(fx, "label", "add", "g1", "needs-human"); // so the freed issue isn't launched again
@@ -1589,8 +1575,7 @@ describe("a relaunched tab", () => {
 		writeFileSync(fx.f("vanish-g1"), "");
 		const first = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		const stop = fx.spawn(["--stop", "--now"]);
-		expect(await within(stop.p.exited, 15_000, "--stop --now")).toBe(0);
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
 		expect(await exited(fx, first, "the first loop to detach", 10_000)).toBe(0);
 		// a record from a loop that didn't note its tab's shell: a block that runs omp itself is the relaunch
 		const [name] = fx.records();
