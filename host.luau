@@ -59,7 +59,7 @@
 -- One button on screen is primary (the design guide's rule; primary below): an open confirm strip's, else
 -- the selected field's Send, else Start loop on the panel opened or stepped last. The rest draw default.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
--- one being sent), the selected row and the open feed. Its first poll drops a selection or feed that's gone.
+-- one being sent) and their cursors, the selection and the open feed. Its first poll drops a selection or feed that's gone.
 
 -- The polling periods here, scaled down by the tests (test/tern-plugin.test.js) as the loop's are.
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
@@ -1203,11 +1203,17 @@ tern.block.define("loops", {
 	init = function(cx, _args, saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
 		local state = { hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
-		-- after a reload or a Tern restart: the drafts, the selection and the open feed (save below)
+		-- after a reload or a Tern restart: the drafts, their cursors, the selection and the open feed (save below)
 		if type(saved) == "table" then
+			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
 			for key, d in (if type(saved.drafts) == "table" then saved.drafts else {}) do
 				if type(key) == "string" and type(d) == "string" then
 					state.drafts[key] = d
+					-- a cursor past its draft's end (or not a number) is dropped: the caret goes to the end
+					local c = cursors[key]
+					if type(c) == "number" and c >= 0 and c <= u16(d) then
+						state.cursors[key] = c
+					end
 				end
 			end
 			state.sel = if type(saved.sel) == "string" then saved.sel else nil
@@ -1222,13 +1228,13 @@ tern.block.define("loops", {
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
 	-- and one sent already is gone from drafts. Sending, failures and hidden rows start afresh.
 	save = function(state)
-		local drafts = {}
+		local drafts, cursors = {}, {}
 		for key, d in state.drafts do
 			if d ~= "" and not state.sending[key] then
-				drafts[key] = d
+				drafts[key], cursors[key] = d, state.cursors[key]
 			end
 		end
-		return { drafts = drafts, sel = state.sel, project = state.project }
+		return { drafts = drafts, cursors = cursors, sel = state.sel, project = state.project }
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"

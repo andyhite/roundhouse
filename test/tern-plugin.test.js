@@ -644,12 +644,18 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		await until("t1's reply field", () => draft() === "");
 		ctl("type", '"Blue, I think, but"');
 		await until("t1's draft", () => draft() === "Blue, I think, but");
+		// the caret placed at the draft's start, not its end, where a restored draft without its cursor puts it
+		const ed = ctl("tree", ".sf-ed-text").nodes[0].rect;
+		ctl("click", String(ed[0] + 1), String(ed[1] + 8));
+		await until("the caret at the start", () => Math.abs(ctl("tree", ".sf-caret").nodes[0].rect[0] - ed[0]) < 2, 5_000);
 		press("Feed", "tau");
 		await until("tau's feed", () => shown().includes("tau's feed entry"), 5_000);
 		shot("before-reload");
 
 		await reload();
 		await until("t1's draft back", () => draft() === "Blue, I think, but", 10_000);
+		ctl("type", '"Oh, "');
+		await until("typing at the restored caret", () => draft() === "Oh, Blue, I think, but", 5_000).catch((e) => { throw new Error(`${e.message}; it reads "${draft()}"`); });
 		expect(bar().join(" ")).toContain("send"); // t1 selected: the bar names its field's keys
 		expect(shown()).toContain("tau's feed entry");
 		expect(button("Hide feed", "tau")).not.toBeNull();
@@ -664,7 +670,7 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 
 		// select t1 and open tau's feed again, then t1 and tau are gone by the next reload
 		click(row("t1"));
-		await until("t1's draft", () => draft() === "Blue, I think, but");
+		await until("t1's draft", () => draft() === "Oh, Blue, I think, but");
 		relabel("t1", []);
 		setProjects(ups.dir);
 		await reload();
