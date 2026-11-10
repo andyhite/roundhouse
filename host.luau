@@ -182,9 +182,10 @@ local function editorId(n: any, id: string): string?
 	end
 	return nil
 end
+-- The Recent view's table, towerView's dock. Project, its grow column, hides last.
 local DOCK_COLS = {
 	{ id = "ended", head = "Ended", mono = true, priority = 3 },
-	{ id = "project", head = "Project", grow = 1, priority = 3 },
+	{ id = "project", head = "Project", grow = 1, priority = 5 },
 	{ id = "issue", head = "Issue", mono = true, priority = 4 },
 	{ id = "role", head = "Role" },
 	{ id = "model", head = "Model", mono = true, priority = 1 },

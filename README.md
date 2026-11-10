@@ -65,31 +65,35 @@ flowchart LR
 
 ## The block
 
-The block opens with a head row: its name, how many projects are listed and loops running, how fresh that is, and Add project at the right. Under it, while a project is listed, a strip of four numbers: Busy (busy slots of running loops), Needs you (issues waiting on you plus agents waiting for input), Blocked (blocked runs) and Main (running loops whose main fails, named, else all ok).
+The block opens with a head row: its name, how many projects are listed and loops running, how fresh that is, and Add project at the right. Under it, while a project is listed, a strip of four numbers: Busy (busy slots of running loops), Needs you (issues waiting on you plus agents waiting for input), Blocked (blocked runs) and Main (running loops whose main fails, named, else all ok). Under the strip, tabs switch between three views, each with its count: Sessions, Projects and Recent. Only the active view is drawn; each keeps its own selection.
 
 The head row's meta ends `updated just now` after each refresh (every 2 s). When a project's state can't be read, its section keeps the last rows it read (and its worktrees' status line), with the error, marked `stale · updated 4m ago`, their state dots muted; the head row names the oldest stale project with its age, and the status line shows the same age. A partly unreadable state is drawn but never called fresh (`partial · … not fully read`). The last clean read of each project is kept in the plugin's data dir (`tower.json`), so when the whole refresh fails the plugin runs `roundhouse tower --outage WHY`, which draws that snapshot stale with the error; with no snapshot the head says `unavailable · no data read yet`. The next refresh that succeeds clears all of it. The status line shows `updated just now` beside a fresh loop.
 
-Each listed project has its own section. The heading shows how many slots are busy, main's check, the project lock (if any), and anyone waiting on you. While a check holds the verification lock or waits for it, the heading adds `check: a2 4 min · 3 waiting, longest 12 min`. A hold or wait over 15 minutes uses the warning tone in the heading and its row. `roundhouse status` lists the same durations; `--json` includes `since` and `elapsedMs` for the holder and every waiter. Under the heading are rows for the following:
+**Sessions** is one table of every project's sessions, with a Project column:
 
 - running sessions: role, model, issue, state, activity, elapsed time and cost. Activity is what the session's omp reports (`running bun test · 4 min`, `waiting for approval`, `waiting for an answer`, `working`, `idle`), or for a session that reports nothing the last event the loop's feed recorded for it with its age (`no recorded activity` when there's none: unknown, not stuck); a session holding the check lock shows `checking` and `runs the check · 4 min`; one waiting shows its place in line, `waits for the check, 2nd in line · 12 min · held by a2 (4 min)`, separate from its total session time. The model is the selector without its provider prefix (`claude-opus-5-5:high`), followed by the tier when routed (`claude-opus-5-5:high · heavy`), or `omp default`
 - idle slots, with the reason they're idle
 - sessions held back so they don't collide with work in flight
 - other checks holding or waiting for the verification lock, each with its hold or wait duration and a waiter's place in line; the loop's main check shows on main (with its place) instead of a separate row
-- blocked runs; select one to see the steps to clear it
-- issues waiting on you, with their question
+- blocked runs
 
 Idle slots and held-back sessions are placeholders: dimmed, not selectable, their reason in their tooltip. A session's dot is muted while its agent is idle, amber while it wants approval or input, and red when it looks stuck. Hover a cut-off title or reason to read all of it.
 
-A Recent sessions card under them lists the latest finished sessions: the model it ran with (as on the running rows; empty for a session logged before roundhouse logged models), outcome, acceptance criteria met, the commit that reached `main` with its push outcome (pushed, push failed, push disabled, or push unknown for work published before roundhouse recorded pushes or by hand), and cost. A section's heading counts its unpushed publications.
+Beside the table, the selected session's card shows its facts (state, project, when it started, cost, worktree), its agent with a timer that counts while it runs, and Show tab, Evidence and Copy resume. A blocked run's card adds the steps to clear it; a session whose agent waits for input adds its question and an answer field. With nothing selected the card reads "Select a session".
 
-A bar pinned to the block's bottom holds hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, and `p`, `s` and ⇧S only while they would act on a loop. With no project listed, the block says how to add one.
+**Projects** has a card per listed project. The heading shows how many slots are busy, main's check, the project lock (if any), anyone waiting on you and its unpushed publications. While a check holds the verification lock or waits for it, the heading adds `check: a2 4 min · 3 waiting, longest 12 min`. A hold or wait over 15 minutes uses the warning tone in the heading and its row. `roundhouse status` lists the same durations; `--json` includes `since` and `elapsedMs` for the holder and every waiter. Under the heading are the project's buttons, its loop's controls and its errors. The issues waiting on you, with their question, and the open feed follow the card.
+
+**Recent** lists the latest finished sessions: the model it ran with (as on the running rows; empty for a session logged before roundhouse logged models), outcome, acceptance criteria met, the commit that reached `main` with its push outcome (pushed, push failed, push disabled, or push unknown for work published before roundhouse recorded pushes or by hand), and cost. The selected one's card beside it has its facts, Evidence and Copy resume.
+
+A bar pinned to the block's bottom holds hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, `p`, `s` and ⇧S only while they would act on a loop, and ⇥ views. With no project listed, the block says how to add one.
 
 | Key or button | Does |
 |---|---|
-| ↑ / ↓, click | Select a row (placeholders are skipped) |
-| ↵, double-click | Show a running session's Tern tab |
-| `e` | Open the issue's `.evidence/<id>/` |
-| `o` | Copy `omp --resume <session>` |
+| ⇥ / ⇧⇥, `[` / `]`, click a tab | Switch between Sessions, Projects and Recent |
+| ↑ / ↓, click | Select a row in the view (placeholders are skipped) |
+| ↵, double-click, Show tab | Show a running session's Tern tab |
+| `e`, Evidence | Open the issue's `.evidence/<id>/` |
+| `o`, Copy resume | Copy `omp --resume <session>` |
 | `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish |
 | Stop | Ask in a confirm strip at the block's bottom: Let them finish, Stop now or Cancel (Esc). While the loop drains it offers only Stop now |
 | `s` | Open Stop's strip with Let them finish on ↵: running sessions finish, then the loop exits |
@@ -99,7 +103,7 @@ A bar pinned to the block's bottom holds hints for the keys that act on what's s
 
 Select an issue waiting on you to open a reply field, focused and ready to type. A click places the caret, and with Tern's Native composer editing on (Settings › Terminal), selecting part of the draft and typing replaces just that part. Send it with ⌘↵ or the Send button; Esc closes it. The reply is posted as your kata comment, `needs-human` is removed, and the issue goes back into the queue. Select a session whose agent is waiting for input to see its question and an answer field that edits the same way; your answer goes to the agent as its next message.
 
-A plugin reload or Tern restart keeps the block's unsent drafts with their cursors, the selected row and the open feed. A selection or feed whose row or project is gone by then is dropped.
+A plugin reload or Tern restart keeps the block's unsent drafts with their cursors, its view and selected row, and the open feed. A selection or feed whose row or project is gone by then is dropped.
 
 The plugin also adds the following, which work whether or not the block is open:
 

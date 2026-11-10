@@ -129,9 +129,23 @@ const region = (re) => {
 const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
 const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
 // The block's tabs (Sessions, Projects, Recent): the active one's label, and showView clicks one and waits for
-// it to be active. The tabs show once a project is listed.
-const tabOf = (label) => node((n) => /\bsf-tab\b/.test(n.class ?? "") && n.text?.trim() === label);
-const activeView = () => node((n) => /\bsf-tab\b/.test(n.class ?? "") && /\bon\b/.test(n.class))?.text?.trim() ?? null;
+// it to be active. The tabs show once a project is listed. Several blocks can show at once: the focused
+// pane's tabs, else the first block's.
+const isTab = (n) => /\bsf-tab\b/.test(n.class ?? "");
+const tabs = () => {
+	const own = [];
+	const walk = (n, on) => {
+		if (Array.isArray(n)) return n.forEach((c) => walk(c, on));
+		if (!n || typeof n !== "object") return;
+		on ||= /\btn-pane\b/.test(n.class ?? "") && /\bon\b/.test(n.class);
+		if (on && isTab(n)) own.push(n);
+		walk(n.children, on);
+	};
+	walk(ctl("tree").tree, false);
+	return own.length ? own : nodes(MAIN).filter(isTab).slice(0, 3);
+};
+const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
+const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
 const showView = async (label) => {
 	await until(`the ${label} tab`, () => tabOf(label), 10_000);
 	if (activeView() !== label) click(tabOf(label));
@@ -455,8 +469,9 @@ return table.concat(out, "; ")`));
 // log, one with an evidence folder and an omp session id. The block above is closed and a new one opened
 // beside a shell in zeta: in tern serve, a session made after start-up stops blocks already open from
 // polling.
-test("rows act: ↵ and double-click show a running session's tab, e opens evidence, o copies omp --resume; the dock lists finished sessions; merges and needs-human toast once", async () => {
+test("rows act: selecting a session shows its card beside the table with its facts, a live timer, Show tab, Evidence and Copy resume; ↵, double-click and Show tab show its tab, e opens evidence, o copies omp --resume; Recent lists finished sessions beside their card; merges and needs-human toast once", async () => {
 	const zeta = repo("zeta"), now = Date.now();
+	ctl("resize", "3200", "900"); // room for the tables' columns, the model's too, beside the card
 	owner(zeta, 1);
 	board(zeta, {});
 	const ended = (ago) => new Date(now - ago * 60_000).toISOString();
@@ -471,7 +486,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	writeFileSync(join(zeta.dir, ".evidence/z0/report.txt"), "ok\n");
 	setProjects(zeta.dir);
 	const pane = await shellIn(zeta.dir, ["session", "new", "work"]);
-	running(zeta, { runId: "z1", id: "z1", title: "Zeta at work", tab: String(pane), model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 });
+	running(zeta, { runId: "z1", id: "z1", title: "Zeta at work", tab: String(pane), wt: join(zeta.dir, ".worktrees/z1"), model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 });
 	ctl("session", "switch", "Default");
 	ctl("focus", "right");
 	expect(ctl("state").focused.label).toStartWith("Roundhouse");
@@ -480,16 +495,12 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 
 	const block = () => texts(MAIN), shown = () => block().join("\n");
-	await until("zeta's session and the dock", () => shown().includes("Zeta at work") && block().includes("z0"), 10_000);
-	const s = shown();
-	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "Model", "claude-opus-5-5:high · heavy", "claude-sonnet-5-5:low · light"]) expect(s).toContain(t);
-	expect(block().filter((t) => t.includes("omp default") || t.includes("anthropic/"))).toEqual([]); // z8 predates models: an empty cell
-	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
-	shot("dock");
+	await until("zeta's session", () => activeView() === "Sessions" && shown().includes("Zeta at work"), 10_000);
+	for (const t of ["Model", "claude-sonnet-5-5:low · light"]) expect(shown()).toContain(t); // the Sessions table's model column
 	// the bar: only the keys that act on the selection; zeta's loop runs, so its keys show.
 	// Keycaps draw their key in capitals: s as S, and S as ⇧S.
 	const hints = () => bar().join(" ").replace(/\s+/g, " ").trim();
-	const loopKeys = "P pause / resume S stop ⇧S stop now";
+	const loopKeys = "P pause / resume S stop ⇧S stop now ⇥ views";
 	expect(hints()).toBe(`↑↓ select ${loopKeys}`);
 	shot("bar-nothing-selected");
 
@@ -501,11 +512,44 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	};
 	const toast = () => texts(/\btoast\b/).join(" | ");
 	const shows = (pane) => { const st = ctl("state"); return st.focused.id === pane && st.sessions.find((x) => x.current).name === "work"; };
-	const backHome = async () => { ctl("session", "switch", "Default"); await until("the block again", () => block().includes("z0")); };
+	const backHome = async () => { ctl("session", "switch", "Default"); await until("the block again", () => block().includes("Zeta at work")); };
 
+	// selecting the running session shows its card beside the table: its facts, its agent with a timer that
+	// counts on between polls, and Show tab, Evidence and Copy resume with their keys
 	click(at("Zeta at work"));
+	await until("z1's card", () => cardWith("Show tab") && has(cardWith("Show tab"), (n) => n.text === "Worktree"), 5_000);
+	const card = () => cardWith("Show tab");
+	const table = node((n) => /\bsf-table\b/.test(n.class ?? ""));
+	expect(card().rect[0]).toBeGreaterThanOrEqual(table.rect[0] + table.rect[2]);
+	const inCard = [];
+	has(card(), (n) => { if (n.text) inCard.push(n.text.trim()); return false; });
+	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Show tab", "Evidence", "Copy resume"]) expect(inCard).toContain(t);
+	expect(inCard.join("")).toContain(join(zeta.dir, ".worktrees/z1")); // a path span: its folder, then its name
+	const timer = () => { let t = null; has(card(), (n) => Boolean(/\bsf-agent\b/.test(n.class ?? "") && has(n, (c) => /\btime\b/.test(c.class ?? "") && (t = c.text)))); return t; };
+	const seconds = (t) => t.split(/\s+/).reduce((sum, p) => sum + Number(p.slice(0, -1)) * { h: 3600, m: 60, s: 1 }[p.at(-1)], 0);
+	await until("the agent's timer", () => timer(), 5_000);
+	const first = seconds(timer());
+	expect(first).toBeGreaterThanOrEqual(12 * 60);
+	await until("the timer counting on", () => seconds(timer()) >= first + 2, 5_000);
+	shot("running-session-card");
+	// its agent waiting for input (kv agents and asked, as the window writes them): what it asked and the
+	// answer field show in its card beside the table, not under its row; once it works again they go
+	const asking = () => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => c.text?.includes("Which colour should it be?")));
+	setKv({ agents: { [pane]: "waiting_input" }, asked: { [pane]: "Which colour should it be?" } });
+	await until("z1's answer field in its card", () => asking() && has(asking(), (n) => /\bsf-editor\b/.test(n.class ?? "")), 10_000);
+	expect(asking().rect[0]).toBeGreaterThanOrEqual(table.rect[0] + table.rect[2]);
+	expect(has(asking(), (n) => n.text === "Show tab")).toBe(true);
+	await until("the field's keys", () => hints() === "⌘↵ send esc closes", 5_000);
+	shot("answer-field");
+	setKv({ agents: {}, asked: {} });
+	await until("the field gone", () => !asking() && cardWith("Show tab"), 10_000);
+	click(at("Zeta at work"));
+	// ↵, Show tab and a double-click show its tab
 	ctl("key", "Enter");
 	await until("↵ to show z1's tab in the work session", () => shows(pane), 5_000);
+	await backHome();
+	click(at("Show tab"));
+	await until("Show tab to show z1's tab in the work session", () => shows(pane), 5_000);
 	await backHome();
 	click(at("Zeta at work"), "dblclick");
 	await until("a double-click to show z1's tab in the work session", () => shows(pane), 5_000);
@@ -518,8 +562,25 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await until("e on a row with no evidence to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
 	ctl("key", "o");
 	await until("o on a row with no omp session to say so", () => toast().includes("z1's omp session isn't known"), 5_000);
+	click(at("Evidence"));
+	await until("Evidence, as e, to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
+
+	// Recent: the finished sessions at full width, newest first, beside the selected one's card
+	await showView("Recent");
+	await until("the finished sessions", () => block().includes("z0") && !shown().includes("Zeta at work"), 5_000);
+	const s = shown();
+	for (const t of ["20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "No session selected", "Model", "claude-opus-5-5:high · heavy"]) expect(s).toContain(t);
+	expect(block().filter((t) => t.includes("omp default") || t.includes("anthropic/"))).toEqual([]); // z8 predates models: an empty cell
+	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
+	expect(cardsWithTables()).toBe(0);
+	shot("dock");
 	click(at("z0"));
-	await until("a Recent sessions row's keys: no ↵", () => hints() === `E evidence O copy omp --resume ${loopKeys}`, 5_000);
+	await until("a Recent row's keys: no ↵", () => hints() === `E evidence O copy omp --resume ${loopKeys}`, 5_000);
+	await until("z0's card", () => cardWith("Outcome"), 5_000);
+	const recentCard = [];
+	has(cardWith("Outcome"), (n) => { if (n.text) recentCard.push(n.text.trim()); return false; });
+	for (const t of ["z0", "Merged", "zeta · evaluator", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25", "Evidence", "Copy resume"]) expect(recentCard).toContain(t);
+	expect(recentCard).not.toContain("Show tab");
 	shot("bar-recent-session");
 	ctl("key", "o");
 	await until("o to copy z0's resume command", () => toast() === "Copied omp --resume sess-z0", 5_000);
@@ -539,6 +600,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	};
 	// A toast replaces the one showing, so a copy toast in between makes a repeat of the same text show.
 	const copyToast = async () => {
+		await showView("Recent");
 		click(at("z0"));
 		ctl("key", "o");
 		await until("the copy toast", () => toast().startsWith("Copied"), 5_000);
@@ -560,6 +622,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	// A publication whose push failed toasts once with its retry, and its section counts it until a push carries it.
 	await toastsOnce("push failed toast", () => zeta.put(`published/${"f".repeat(40)}.json`, { sha: "f".repeat(40), branch: "roundhouse/z2", at: pubAt, remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" }),
 		"zeta: ffffffff is on main but its push to origin failed | Retry: git push origin main");
+	await showView("Projects");
 	await until("zeta's heading counts it", () => shown().includes("1 unpushed"), 5_000);
 	shot("unpushed");
 	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
@@ -571,18 +634,20 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	zeta.put("feed.jsonl", entry(9, "info", "z1", "launched generator z1") + entry(4, "warn", null, "main isn't verified yet"));
 	// zeta's card is the last section (by name), so its Feed button is the last one
 	const lastFeed = () => nodes(MAIN).filter((n) => n.text === "Feed").at(-1);
+	await showView("Projects");
 	click(lastFeed());
 	await until("zeta's feed", () => buttonLabels().includes("Hide feed") && shown().includes("main isn't verified yet"), 5_000);
-	expect(shown().indexOf("main isn't verified yet")).toBeLessThan(shown().lastIndexOf("launched generator z1")); // its first occurrence may be the session's activity
+	expect(shown().indexOf("main isn't verified yet")).toBeLessThan(shown().lastIndexOf("launched generator z1"));
 	const fed = Date.now();
 	zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "info", "z1", "z1 finalized"));
 	await poll("the new feed entry", () => shown().includes("z1 finalized"), 5_000 * slack()); // the 5 s contract, as within5s
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "feed-took.json"), JSON.stringify({ newEntry: Date.now() - fed }));
 	shot("feed");
-	click(at("Hide feed")); // the open feed pushes the dock's rows, which copyToast clicks, off screen
+	click(at("Hide feed"));
 	await until("zeta's feed to close", () => !buttonLabels().includes("Hide feed"), 5_000); // its latest event remains in the session's activity
 	await toastsOnce("alert toast", () => zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "alert", "z1", "z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.")),
 		"zeta: z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.");
+	await showView("Projects");
 	click(lastFeed());
 	await until("the alert in zeta's feed", () => buttonLabels().includes("Hide feed") && shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
 	shot("feed-alert");
@@ -593,7 +658,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await copyToast();
 	ctl("close");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await until("the reopened block", () => block().includes("z0"), 10_000);
+	await until("the reopened block", () => block().includes("Zeta at work"), 10_000);
 	expect(await noticesWithinTwoPolls()).toEqual([]);
 }, 120_000);
 
@@ -615,6 +680,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		await shellIn(eps.dir);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => texts(MAIN), shown = () => block().join("\n");
+		await showView("Projects"); // the issues waiting on you follow their project's card
 		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);
 		expect(ctl("state").focused.label).toContain("2 waiting on you");
 		for (const t of ["Waiting on you", "2 waiting on you", "h1", "Name the h1 thing", "evaluator · 7m ago", "h2", "Keep the old flag?", "evaluator · 3m ago"]) expect(shown()).toContain(t);
@@ -738,6 +804,7 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 			ctl("plugins", "fixtures");
 			await until("the reloaded block", () => ctl("state").focused.id === before && button("Add project"), 10_000);
 		};
+		await showView("Projects");
 		await until("tau's waiting issues", () => row("t1") && row("t2"), 10_000);
 
 		click(row("t2"));
@@ -762,6 +829,7 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		await until("t1's draft back", () => draft() === "Blue, I think, but", 10_000);
 		ctl("type", '"Oh, "');
 		await until("typing at the restored caret", () => draft() === "Oh, Blue, I think, but", 5_000).catch((e) => { throw new Error(`${e.message}; it reads "${draft()}"`); });
+		expect(activeView()).toBe("Projects"); // the view it was on
 		expect(bar().join(" ")).toContain("send"); // t1 selected: the bar names its field's keys
 		expect(shown()).toContain("tau's feed entry");
 		expect(button("Hide feed", "tau")).not.toBeNull();
@@ -855,8 +923,8 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 	const block = () => texts(MAIN);
 	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
 	const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
-	// what one section shows: from its heading to the next card's (this file's repos and the dock)
-	const heads = ["aardvark", "aardvark2", "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "Recent sessions"];
+	// what one project shows in the Projects view: from its card's heading to the next one's
+	const heads = ["aardvark", "aardvark2"];
 	const section = (name) => {
 		const b = block(), at = b.indexOf(name);
 		if (at < 0) return [];
@@ -874,6 +942,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await shellIn(lf.repo);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const A = () => section("aardvark"), B = () => section("aardvark2");
+		await showView("Projects");
 		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop"), 10_000);
 		expect(A()).not.toContain("Stop now");
 		shot("controls");
@@ -919,14 +988,16 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(loop.p.exitCode).toBeNull();
 		expect(existsSync(lf.f("omp-g2.started"))).toBe(true);
 
-		// s on a selected row opens it with Let them finish on ↵: the section says draining until the loop
-		// exits, then shows the project as stopped
+		// s on a selected session row opens it with Let them finish on ↵: the section says draining until the
+		// loop exits, then shows the project as stopped
+		await showView("Sessions");
 		click(row("g2"));
 		ctl("type", '"s"');
 		await until("Stop's strip again", () => asks("aardvark"), 5_000);
 		expect(enterOn()).toBe("Let them finish");
 		shot("stop-asks-s");
 		ctl("key", "Enter");
+		await showView("Projects");
 		await until("aardvark draining", () => A().includes("draining"), 5_000);
 		expect(asks("aardvark")).toBe(false);
 		shot("draining");
@@ -939,6 +1010,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		shot("draining-asks");
 		ctl("key", "Escape");
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
+		await showView("Sessions");
 		click(row("g2"));
 		ctl("type", '"s"');
 		await polls(1);
@@ -948,6 +1020,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(strip()).not.toContain("Let them finish");
 		ctl("key", "Escape");
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
+		await showView("Projects");
 		await lf.rounds("status", 3); // the loop's status polls go on: still draining
 		expect(loop.p.exitCode).toBeNull(); // its sessions finish first
 		expect(A()).toContain("draining");
@@ -965,7 +1038,9 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await waitFor(lf2, "aardvark2's g1 to start", () => existsSync(lf2.f("omp-g1.started")));
 		await shellIn(lf2.repo);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
+		await showView("Projects");
 		await until("aardvark2's controls", () => B().includes("Stop"), 10_000);
+		await showView("Sessions");
 		click(row("g1"));
 		ctl("type", '"S"');
 		await until("⇧S's strip", () => asks("aardvark2"), 5_000);
@@ -981,7 +1056,11 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(await exited(lf2, loop2, "the loop to exit now", 5_000)).toBe(0);
 		took.stopNowExits = Date.now() - start;
 		expect(took.stopNowExits).toBeLessThan(5_000 * slack()); // the 5 s contract, as within5s
-		await until("aardvark2's session running without a loop", () => B().includes("1 running without a loop") && B().includes("loop stopped") && B().includes("running"), 5_000);
+		await showView("Projects");
+		await until("aardvark2's session running without a loop", () => B().includes("1 running without a loop") && B().includes("loop stopped"), 5_000);
+		await showView("Sessions");
+		await until("its session still running", () => row("g1") && block().includes("running"), 5_000);
+		await showView("Projects");
 		expect(pidAlive(Number(readFileSync(lf2.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
 		shot("stopped-now");
 		const loop3 = startLoop(lf2);
@@ -1036,13 +1115,15 @@ const pressAdd = async () => {
 	press("Add project");
 	await until("the Add project overlay", () => picker().includes("Other folder…"), 10_000);
 };
-// Add project, Other folder… (a click on its row), then the typed path and ↵.
+// Add project, Other folder… (a click on its row), then the typed path and ↵; then the Projects view, where its
+// card shows once a poll lists it.
 const addTyped = async (dir) => {
 	await pressAdd();
 	click(overlay().find((n) => n.text === "Other folder…"));
 	await until("the path field", () => overlay().some((n) => n.text === "Full path of the project's checkout"), 5_000);
 	ctl("type", JSON.stringify(dir));
 	ctl("key", "Enter");
+	await showView("Projects");
 };
 const listed = (name) => button("Remove", name) !== null;
 // more: variables serve (and so the plugin's host half in it) gets in place of this test's.
@@ -1085,6 +1166,7 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	expect(picker()).toContain("Other folder…");
 	shot("add-filtered");
 	ctl("key", "Enter");
+	await showView("Projects");
 	await until("sigma listed", () => listed("sigma"), 10_000);
 	expect(overlay()).toEqual([]); // choosing closes it
 	await addTyped(rho.dir);
@@ -1105,6 +1187,7 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 
 	await restartTern();
 	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await showView("Projects");
 	await until("sigma and rho after the restart", () => listed("sigma") && listed("rho"), 10_000);
 	expect(listed("omega")).toBe(false);
 	shot("after-restart");
@@ -1183,6 +1266,7 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	setProjects(...many.map((r) => r.dir));
 	ctl("resize", "1800", "700");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await showView("Projects");
 	// The focused block (other tests' blocks stay open beside it): its regions' boxes, the texts that show
 	// inside its main region's box and its bar's, the head row's title and Add project, a stats tile's label.
 	const find = (root, ok) => { let f = null; has(root, (n) => Boolean(!f && ok(n) && (f = n))); return f; };
@@ -1202,7 +1286,7 @@ test("the head row shows the title, its meta and Add project at its right, the s
 			inCard: has(main, (n) => cls("sf-card")(n) && has(n.children, (t) => t.text === "Busy")) };
 	};
 	const bottom = (r) => r[1] + r[3], middle = (r) => r[1] + r[3] / 2;
-	const hints = "↑↓ select P pause / resume S stop ⇧S stop now"; // keycaps draw in capitals
+	const hints = "↑↓ select P pause / resume S stop ⇧S stop now ⇥ views"; // keycaps draw in capitals
 	await until("the cards and the bar's keys", () => view()?.cards.includes("many00") && view().bar === hints, 10_000);
 	const v = view();
 	expect(v.cards).not.toContain("many11"); // below the fold
@@ -1309,6 +1393,7 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	const kataProjects = readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8");
 	const before = { sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") };
 	await reopenBlock();
+	await showView("Projects");
 	await until("both listed", () => listed("sigma") && listed("kappa"), 10_000);
 	press("Remove", "sigma");
 	await until("sigma gone", () => !block().includes("sigma"), 10_000);
@@ -1533,7 +1618,7 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	running(kappa, { runId: "k2", id: "k2", title: "Kappa two" });
 	const opened = Date.now();
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await poll("the open block's fresh kappa", () => shown().includes("1/2 busy") && shown().includes("Kappa two"), 2_000 * slack()); // the 2 s contract
+	await poll("the open block's fresh kappa", () => block().includes("1/2") && shown().includes("Kappa two"), 2_000 * slack()); // the 2 s contract: the Busy tile and its session
 	const fresh = Date.now() - opened;
 	shot("poll-fresh");
 
@@ -1547,7 +1632,7 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	shot("poll-cant-start");
 	setProjects(kappa.dir);
 	unlinkSync(kappa.state("runs/k2.json"));
-	await until("polling back, with fresh data", () => !shown().includes("couldn't start") && shown().includes("0/2 busy") && !shown().includes("Kappa two"), 10_000);
+	await until("polling back, with fresh data", () => !shown().includes("couldn't start") && block().includes("0/2") && !shown().includes("Kappa two"), 10_000);
 	expect(shown()).not.toContain("(stale)");
 	expect(JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir)).segments.some((s) => /stale|unavailable/.test(s.text))).toBe(false);
 	shot("poll-recovered");
