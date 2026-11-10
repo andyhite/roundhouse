@@ -15,7 +15,7 @@
 //
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
 import { cleanup, exited, fixture, startLoop, waitFor } from "./loop-fixture.js";
 import { tmpdir } from "node:os";
@@ -267,6 +267,24 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(nums.every((n, i) => n > at("Nothing is released or deleted for you.") && (i === 0 || n > nums[i - 1]))).toBe(true);
 	for (const c of steps) expect(node((n) => n.text === c).class).toMatch(/\bcode\b/);
 	ctl("shot", "blocked-steps");
+	// each active row: its issue's last recorded event since it started, with its age; none is no recorded activity
+	alpha.put("feed.jsonl", JSON.stringify({ time: new Date(Date.now() - 4 * 60_000).toISOString(), level: "info", issue: "a1", text: "14:06  a1: handoff written" }) + "\n");
+	await until("a1's last event", () => shown().includes("a1: handoff written") && shown().includes("no recorded activity"), 5_000);
+	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4m ago ·", "Last recorded event"]));
+	expect(shown()).toContain("not fully read"); // gamma/delta are unavailable, not a fresh block
+	ctl("shot", "activity");
+	// alpha's status read fails: its last rows stay, stale, with the error; the next read that succeeds clears it
+	renameSync(alpha.state("runs"), alpha.state("runs.kept"));
+	alpha.put("runs", "not a directory");
+	await until("alpha stale", () => shown().includes("running (stale)") && /stale · alpha updated \d+s ago/.test(shown()), 5_000);
+	expect(shown()).toContain("Parse the config");
+	expect(shown().match(/ENOTDIR/g)).toHaveLength(2); // alpha's and delta's
+	ctl("shot", "stale");
+	rmSync(alpha.state("runs"));
+	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
+	await until("alpha fresh again", () => !shown().includes("(stale)") && !shown().includes("stale · alpha"), 5_000);
+	expect(shown().match(/ENOTDIR/g)).toHaveLength(1);
+	ctl("shot", "fresh-again");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
 }, 120_000);
 
@@ -389,22 +407,22 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	// zeta's card is the last section (by name), so its Feed button is the last one
 	const lastFeed = () => nodes(MAIN).filter((n) => n.text === "Feed").at(-1);
 	click(lastFeed());
-	await until("zeta's feed", () => shown().includes("main isn't verified yet"), 5_000);
-	expect(shown().indexOf("main isn't verified yet")).toBeLessThan(shown().indexOf("launched generator z1"));
+	await until("zeta's feed", () => buttonLabels().includes("Hide feed") && shown().includes("main isn't verified yet"), 5_000);
+	expect(shown().indexOf("main isn't verified yet")).toBeLessThan(shown().lastIndexOf("launched generator z1")); // its first occurrence may be the session's activity
 	const fed = Date.now();
 	zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "info", "z1", "z1 finalized"));
 	await until("the new feed entry", () => shown().includes("z1 finalized"), 5_000);
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "feed-took.json"), JSON.stringify({ newEntry: Date.now() - fed }));
 	ctl("shot", "feed");
 	click(at("Hide feed")); // the open feed pushes the dock's rows, which copyToast clicks, off screen
-	await until("zeta's feed to close", () => !shown().includes("z1 finalized"), 5_000);
+	await until("zeta's feed to close", () => !buttonLabels().includes("Hide feed"), 5_000); // its latest event remains in the session's activity
 	await toastsOnce("alert toast", () => zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "alert", "z1", "z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.")),
 		"zeta: z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.");
 	click(lastFeed());
-	await until("the alert in zeta's feed", () => shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
+	await until("the alert in zeta's feed", () => buttonLabels().includes("Hide feed") && shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
 	ctl("shot", "feed-alert");
 	click(at("Hide feed"));
-	await until("zeta's feed to close again", () => !shown().includes("z1 finalized"), 5_000);
+	await until("zeta's feed to close again", () => !buttonLabels().includes("Hide feed"), 5_000);
 
 	// Reopening the block repeats nothing.
 	await copyToast();
@@ -619,20 +637,28 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 			ctl("type", JSON.stringify(`cd ${dir}`));
 			ctl("key", "Enter");
 			await Bun.sleep(400);
-			if (ctl("state").focused.cwd === dir && line() === want) return;
+			if (ctl("state").focused.cwd === dir && (want instanceof RegExp ? want.test(line()) : line() === want)) return;
 		} while (Date.now() < end);
 		throw new Error(`the status line in ${dir} reads "${line()}", not "${want}"`);
 	};
-	const alphaLine = "alpha 2/3 busy | main ✓ ok | 1 needs you";
+	const alphaLine = "alpha 2/3 busy | main ✓ ok | 1 needs you | updated just now";
 	await shows(alpha.dir, alphaLine);
 	await shows(outside, "");
 	await shows(join(alpha.dir, ".worktrees/w1"), alphaLine);
 	await shows(gamma.dir, "");
 	await shows(join(tmp, "alpha-w2"), alphaLine);
-	await shows(beta.dir, "beta 0/2 busy | main ✓ ok | none need you");
+	await shows(beta.dir, "beta 0/2 busy | main ✓ ok | none need you | updated just now");
 	ctl("shot", "status-line");
 	running(beta, { runId: "b2", id: "b2", title: "Another", start: Date.now() });
-	await shows(beta.dir, "beta 1/2 busy | main ✓ ok | none need you");
+	await shows(beta.dir, "beta 1/2 busy | main ✓ ok | none need you | updated just now");
+	// alpha's status read fails: its line says so, with the last read's age, until a read succeeds
+	renameSync(alpha.state("runs"), alpha.state("runs.kept"));
+	alpha.put("runs", "not a directory");
+	await shows(alpha.dir, /^alpha 2\/3 busy \| stale · updated \d+s ago$/);
+	ctl("shot", "status-line-stale");
+	rmSync(alpha.state("runs"));
+	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
+	await shows(alpha.dir, alphaLine);
 }, 60_000);
 
 // Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
@@ -1216,10 +1242,17 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 
 	setProjects(kappa.dir, join(tmp, "x".repeat(2 * 1024 * 1024))); // over macOS's 1 MiB ARG_MAX
 	await until("the poll's start error", () => /roundhouse tower couldn't start: .*Argument list too long/.test(shown()), 10_000);
+	expect(shown()).toContain("Kappa two"); // retain the successful snapshot, visibly not live
+	expect(shown()).toContain("running (stale)");
+	expect(shown()).toMatch(/stale.*updated \d+s ago/);
+	const failedStatus = JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir));
+	expect(failedStatus.segments.some((s) => /stale.*updated \d+s ago/.test(s.text))).toBe(true);
 	ctl("shot", "poll-cant-start");
 	setProjects(kappa.dir);
 	unlinkSync(kappa.state("runs/k2.json"));
 	await until("polling back, with fresh data", () => !shown().includes("couldn't start") && shown().includes("0/2 busy") && !shown().includes("Kappa two"), 10_000);
+	expect(shown()).not.toContain("(stale)");
+	expect(JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir)).segments.some((s) => /stale|unavailable/.test(s.text))).toBe(false);
 	ctl("shot", "poll-recovered");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "poll.json"), JSON.stringify({ idleGapsMs: gaps, openToFreshMs: fresh }, null, 2));
 }, 120_000);

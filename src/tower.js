@@ -1,36 +1,69 @@
-// roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...: what
+// roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]: what
 // the Tern plugin shows (the roundhouse.loops block, the status line, the toast for a session waiting on you);
 // host.luau runs it every 2 s (10 s with no block open and no loop to keep running) with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
 // up shows as starting) and, as --agents and --asked, the window's { [pane]: agent state } and { [pane]: what
-// a waiting agent asked }. Read-only. Dirs are grouped by repo (git common dir); each repo with roundhouse
+// a waiting agent asked }. Read-only but for its snapshot (below). Dirs are grouped by repo (git common dir); each repo with roundhouse
 // state runs `status --json` on its own deadline, so a slow or broken repo costs only its own section. A
 // listed project always gets a section, stopped or not set up (no .roundhouse.json) included, and so does a
 // listed folder that isn't a repo any more (its error says so). The project list is what finds loops: an
 // unlisted repo shows only while it is the repo of a --keep DIR (a loop the block stopped, shown as stopped).
 // Each repo's `waiting` list (what's waiting on you) comes with it, and so does the tail of its loop's
-// feed.jsonl (readFeed). Prints towerView's JSON (src/core.js).
-import { existsSync, realpathSync } from "node:fs";
+// feed.jsonl (readFeed). Each repo's last clean status read is kept in $TERN_PLUGIN_DATA/tower.json (the plugin's data dir,
+// set for every process Tern runs; nothing is kept without it) with the dirs its status line covers, so a repo
+// whose next read fails (git, status, or a partial read) shows that one, stale (towerView's `last`). --outage WHY
+// (the host passes it, alone or with --project, when this command itself failed) runs nothing: it draws the kept
+// snapshot, every repo stale with WHY as the error. Prints towerView's JSON (src/core.js).
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "./command.js";
 import { readFeed, towerView } from "./core.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
+const file = process.env.TERN_PLUGIN_DATA ? join(process.env.TERN_PLUGIN_DATA, "tower.json") : null;
+const kept = (() => { try { return file ? JSON.parse(readFileSync(file, "utf8")).repos ?? {} : {}; } catch { return {}; } })(); // { [dir]: entry }
+const save = (repos) => { if (!file) return; try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify({ repos })); renameSync(`${file}.tmp`, file); } catch {} };
 const listed = new Set(), keep = new Set(), wanted = new Set();
-let agents = {}, asked = {};
+let agents = {}, asked = {}, outage = null;
 for (let a = process.argv.slice(3), i = 0; i < a.length; i++) {
 	if (a[i] === "--project") listed.add(a[++i]);
 	else if (a[i] === "--keep") keep.add(a[++i]);
 	else if (a[i] === "--wanted") wanted.add(a[++i]);
+	else if (a[i] === "--outage") outage = a[++i] || "roundhouse tower failed";
 	else if (a[i] === "--agents") { try { agents = JSON.parse(a[++i]) ?? {}; } catch {} } // a torn kv value only costs the live states
 	else if (a[i] === "--asked") { try { asked = JSON.parse(a[++i]) ?? {}; } catch {} }
-	else { console.error("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]..."); process.exit(2); }
+	else { console.error("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]"); process.exit(2); }
 }
+const evidenceOf = (dir) => (id) => existsSync(join(dir, ".evidence", id));
+const print = (rs) => console.log(JSON.stringify(towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Date.now(), agents, asked, outage)));
+// a kept entry as a repo whose read failed: its last clean status, stale, with the error
+const fromSnapshot = (e, error) => ({
+	dir: e.dir, name: e.name, evidence: evidenceOf(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
+	feed: readFeed(join(e.common, "roundhouse/feed.jsonl"), 200), status: null, last: { at: e.at, status: e.status }, dirs: e.dirs,
+	error, waiting: e.waiting, waitingError: e.waitingError,
+});
+const next = {}; // the snapshot to keep: this read's clean repos, the old entry of one that failed
+
+if (outage !== null) {
+	// every kept repo (with --project: only the listed ones among the listed); a listed project never read has only the error
+	const shown = Object.values(kept).filter((e) => !listed.size || !e.listed || listed.has(e.dir)).map((e) => fromSnapshot(e, outage));
+	for (const dir of listed) if (!shown.some((r) => r.dir === dir)) shown.push({ dir, name: basename(dir), listed: true, status: null, error: outage, waiting: [] });
+	print(shown);
+	process.exit(0);
+}
+
 const repos = new Map(); // git common dir -> { cwds: the dirs inside it, a listed one first; listed }
 const lost = []; // listed dirs that aren't in a repo
 await Promise.all([...new Set([...listed, ...keep])].map(async (cwd) => {
 	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, timeout: 2_000 });
-	if (r.code) { if (listed.has(cwd)) lost.push({ dir: cwd, name: basename(cwd), listed: true, status: null, error: `${cwd} isn't a git checkout: ${r.err || `git exited ${r.code}`}`, waiting: [] }); return; }
+	if (r.code) {
+		if (!listed.has(cwd)) return;
+		const old = kept[cwd]; // a git failure keeps the last clean read and its snapshot entry
+		const error = `${cwd} isn't a git checkout: ${r.err || `git exited ${r.code}`}`;
+		if (old) next[cwd] = old;
+		lost.push(old ? fromSnapshot(old, error) : { dir: cwd, name: basename(cwd), listed: true, status: null, error, waiting: [] });
+		return;
+	}
 	const known = repos.get(r.out);
 	if (listed.has(cwd)) repos.set(r.out, { cwds: [cwd, ...(known?.cwds ?? [])], listed: true });
 	else if (known) known.cwds.push(cwd);
@@ -40,24 +73,36 @@ await Promise.all([...new Set([...listed, ...keep])].map(async (cwd) => {
 const unresolved = (p) => { try { return p.startsWith("/private/") && realpathSync(p.slice(8)) === p ? [p.slice(8)] : []; } catch { return []; } };
 const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]) => {
 	const dir = dirname(common), name = basename(dir), cwd = cwds[0];
-	const evidence = (id) => existsSync(join(dir, ".evidence", id));
 	const setup = !listed || existsSync(join(dir, ".roundhouse.json")) ? null : { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "" };
-	const base = { dir, name, evidence, listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)), feed: readFeed(join(common, "roundhouse/feed.jsonl")) };
+	const base = { dir, name, evidence: evidenceOf(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)), feed: readFeed(join(common, "roundhouse/feed.jsonl"), 200) };
 	if (!existsSync(join(common, "roundhouse"))) return { ...base, status: null, error: null, waiting: [] }; // listed, never run
-	const r = await runCommand([process.execPath, bin, "status", "--json"], { cwd, timeout: 3_000 });
+	// Both reads are independent; don't add the waiting-list latency to every status refresh.
+	const [r, w] = await Promise.all([
+		runCommand([process.execPath, bin, "status", "--json"], { cwd, timeout: 3_000 }),
+		waiting(cwd),
+	]);
 	let s = null;
 	try { s = JSON.parse(r.out); } catch {}
-	// exit 1 with a report names its unreadable files (towerView shows them); anything else is the error
-	if (!s || s.error) return { ...base, status: null, error: s?.error || r.err || `roundhouse status --json exited ${r.code}`, ...(await waiting(cwd)) };
+	const old = kept[dir];
+	// no status, a status naming an error, or a partial one (exit 1: its unreadable files): not a clean read.
+	// With one kept, that is drawn, stale, with this read's error; without, a partial status is drawn muted.
+	const partial = s && !s.error && (r.code || s.unreadable?.length);
+	if (!s || s.error || partial) {
+		const error = s?.unreadable?.length ? s.unreadable.map((f) => `Unreadable state: ${f}`).join("\n") : s?.error || r.err || `roundhouse status --json exited ${r.code}`;
+		if (old) { next[dir] = old; return { ...fromSnapshot(old, error), ...base, ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }; }
+		if (!partial) return { ...base, status: null, error, ...w };
+	}
 	// a running loop's status line shows in its repo and every worktree of it wherever those are, in the spellings panes report
 	const wt = s.running ? await runCommand(["git", "worktree", "list", "--porcelain"], { cwd, timeout: 2_000 }) : { out: "" };
 	const resolved = [dir, ...wt.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))];
 	const dirs = s.running ? [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])] : [];
-	return { ...base, dirs, status: s, error: r.code && !s.unreadable.length ? r.err || `roundhouse status --json exited ${r.code}` : null, ...(await waiting(cwd)) };
+	if (!partial) next[dir] = { at: Date.now(), common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
+	return { ...base, dirs, status: s, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
 }));
 async function waiting(cwd) {
 	const r = await runCommand([process.execPath, bin, "waiting"], { cwd, timeout: 5_000 });
 	try { if (!r.code) return { waiting: JSON.parse(r.out), waitingError: null }; } catch {}
 	return { waiting: null, waitingError: r.err || `roundhouse waiting exited ${r.code}` };
 }
-console.log(JSON.stringify(towerView([...shown, ...lost].sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Date.now(), agents, asked)));
+save(next);
+print([...shown, ...lost]);

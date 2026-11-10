@@ -597,6 +597,8 @@ export function ompUsage(statsFile) {
 
 // ── time ────────────────────────────────────────────────────────────────────────────────────
 export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
+// An age to the second under a minute ("4s"), else as mins does.
+const age = (ms) => (ms < 60_000 ? `${Math.floor(Math.max(0, ms) / 1000)}s` : mins(ms));
 
 // ── supervision ─────────────────────────────────────────────────────────────────────────────
 // What the Tern plugin does about a project it keeps running (`roundhouse supervise`, src/supervise.js).
@@ -638,7 +640,7 @@ export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWi
 // as the block and notices name it. unknown: no record (legacy, or published some other way).
 const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], pending: ["push unknown", "warning"], unknown: ["push unknown", "warning"] };
 const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
-const DOCK = 8;
+const DOCK = 8, FEED = 20;
 // One error line of a project at dir: its message in the error style, then the path it names (a Node fs error's,
 // whose code and syscall are dropped, or `path`), relative to dir when inside it. The path is mono and muted:
 // Tern's `path` style colors a file name over `muted`, and the path is to sit behind the message.
@@ -650,21 +652,31 @@ function problem(prefix, msg, dir, path = null) {
 }
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
-// repos = [{ dir, name, dirs, status | null, error | null, evidence(id) -> bool, waiting: [roundhouse waiting
+// repos = [{ dir, name, dirs, status | null, error | null, last: { at, status } | null (the last clean status
+// that was read, kept for when this refresh's fails), evidence(id) -> bool, waiting: [roundhouse waiting
 // entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check }, wanted
 // (the plugin keeps its loop running: stopped means starting), feed: readFeed's entries }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
 // as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
-// asked = { [pane]: what a waiting agent asked } (window.luau). Returns:
+// asked = { [pane]: what a waiting agent asked } (window.luau); outage = why the whole refresh failed (tower
+// run again from its kept snapshot, every repo `last` only), else null. A repo whose status can't be read this
+// time but was before (last) is drawn from that status, stale: its error kept, its meta saying how old it is,
+// its rows' state dots muted and a stale segment on its status line. A status that is partial (an error or
+// unreadable files) is drawn, never called fresh. Returns:
 // - title: sums the running loops' slots and sessions needing you, and every section's issues waiting on you.
-// - head: { meta } for the block's head row: how many projects are listed and loops running.
+// - head: { meta, updated, stale, error } for the block's head row: how many projects are listed and loops
+//   running; updated: "updated just now", or "stale · <name> updated <age> ago" for the oldest stale section,
+//   or "partial · <names> not fully read", or "unavailable · no data read yet" (stale: true for all but the
+//   first); error: outage, else null.
 // - stats: the strip under the head row, four tiles ({label, value, sub, tone?}): Busy (busy/slots across
 //   running loops), Needs you (issues waiting on you plus sessions needing you), Blocked (blocked runs) and
 //   Main (running loops whose main fails, named in sub). null while no project is listed.
 // - sections: one per repo, its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells})
-//   under the columns state, role, issue, title, time, cost. Sessions that need you (an alert from the
-//   loop's watch, or an agent waiting for input) lead, then the other sessions, idle slots, waits and
-//   blocked runs. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
+//   under the columns state, role, issue, title, activity, time, cost. A session's activity (the block heads
+//   it "Last recorded event": the feed is sparse, so never a current step) is the newest feed entry naming
+//   its issue since it started, as "<age> ago · <text>", else "no recorded activity" (unknown, never stuck). Sessions that
+//   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
+//   idle slots, waits and blocked runs. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
 //   issue, title, question, asked). `listed` and `setup` (the check to suggest, "" for none, while it has
 //   no .roundhouse.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
 //   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, then Add
@@ -674,8 +686,8 @@ function problem(prefix, msg, dir, path = null) {
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
 //   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
 //   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
-//   while it drains, only Stop, offering only Stop now. `feed` is its loop's feed, newest first, as rows under
-//   time, level, issue, text.
+//   while it drains, only Stop, offering only Stop now. `feed` is its loop's feed, newest first (its latest FEED
+//   entries), as rows under time, level, issue, text.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   role, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
@@ -696,9 +708,11 @@ function problem(prefix, msg, dir, path = null) {
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 // - sessions: { [pane]: { project, issue, role, title } } names each session's tab for the window's toast.
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
-//   under any of dirs.
-export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
-	let busy = 0, slots = 0, alerts = 0, asks = 0, loops = 0, blocked = 0;
+//   under any of dirs: loop, main, who needs you, then `updated just now` (muted; `partly read`, warning, for a
+//   partial status), or while stale the muted loop and `stale · updated <age> ago` (warning).
+export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outage = null) {
+	let busy = 0, slots = 0, alerts = 0, asks = 0, loops = 0, blocked = 0, oldest = null;
+	const partial = [], unavailable = [];
 	const failing = [];
 	const targets = {}, finished = [], notices = [], alerted = [], sessions = {}, status = [];
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
@@ -709,7 +723,13 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, reason: r.reason ?? null, clear: r.clear ?? null };
 	};
 	const sections = repos.map((repo) => {
-		const { dir, name, dirs = [dir], status: s, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [] } = repo;
+		const { dir, name, dirs = [dir], status: fresh, last = null, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [] } = repo;
+		const s = fresh ?? last?.status ?? null;
+		const partialRepo = Boolean(fresh && (error || fresh.unreadable?.length));
+		if (partialRepo) partial.push(name); else if (!s && error) unavailable.push(name);
+		const staleAt = !fresh && s ? last.at : null;
+		if (staleAt !== null && (oldest === null || staleAt < oldest.at)) oldest = { at: staleAt, name };
+		const stale = staleAt !== null ? `stale · updated ${age(now - staleAt)} ago` : null;
 		// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
 		// (wanted: it keeps the loop running, so a stopped one is about to start).
 		const canStart = listed && !setup && !error && !wanted && (s ? s.running === false : true);
@@ -719,7 +739,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			...(listed ? [...(setup ? [{ act: "setup", label: "Set up" }] : []), { act: "remove", label: "Remove" }] : [{ act: "add", label: "Add" }]),
 		];
 		const stopped = setup ? { t: "not set up", s: "warning" } : wanted ? { t: "loop starting", s: "info" } : { t: "loop stopped", s: "muted" };
-		const errors = [error && problem("", error, dir), !wanted && s?.startError && problem("The loop exited at startup: ", s.startError.error, dir),
+		// error is one line per problem; tower.js gives a stale read's unreadable files as "Unreadable state: <path>" lines
+		const unread = "Unreadable state: ";
+		const errors = [...(error ? error.split("\n").map((l) => (l.startsWith(unread) ? problem("Unreadable state:", null, dir, l.slice(unread.length)) : problem("", l, dir))) : []),
+			!wanted && s?.startError && problem("The loop exited at startup: ", s.startError.error, dir),
 			...(s?.unreadable ?? []).map((f) => problem("Unreadable state:", null, dir, f)), waitingError && problem("Can't list what's waiting on you: ", waitingError, dir)].filter(Boolean);
 		const waiting = (w ?? []).map((i) => {
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
@@ -730,7 +753,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		});
 		asks += waiting.length;
 		const asking = waiting.length ? [{ t: `${waiting.length} waiting on you`, s: "warning" }] : [];
-		const feed = entries.map((e, i) => {
+		const feed = entries.slice(0, FEED).map((e, i) => {
 			const ago = now - Date.parse(e.time);
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: "" });
 			return { id: `feed ${dir} ${i}`, cells: [
@@ -738,6 +761,17 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 				{ dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
 			] };
 		});
+		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
+		// The newest valid event naming the issue since this run started; a bad date or an older run's is skipped.
+		const activity = (r) => {
+			let e = null, at = -Infinity;
+			for (const c of entries) {
+				const t = Date.parse(c.time);
+				if (c.issue === r.id && Number.isFinite(t) && t >= r.start && t > at) { e = c; at = t; }
+			}
+			return e ? [{ t: `${age(now - at)} ago · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
+				: [{ t: "no recorded activity", s: "muted" }];
+		};
 		if (!s) return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, errors, controls: [] };
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -763,14 +797,20 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 			...(s.infra ? [{ t: `${s.infra} infra failure${s.infra === 1 ? "" : "s"}`, s: "error" }] : []),
 			...(s.done ? [{ t: `${s.done} done this run`, s: "muted" }] : []),
 		].flatMap((span, i) => (i ? [{ t: "  ·  ", s: "muted" }, span] : [span]));
-		if (s.running) status.push({ dirs, segments: [
-			{ text: `${name} ${active.length}/${s.slots ?? "?"} busy`, icon: "repeat", command: "plugin.roundhouse.loops" },
+		const loopSegment = { text: `${name} ${active.length}/${s.slots ?? "?"} busy`, icon: "repeat", command: "plugin.roundhouse.loops" };
+		if (s.running) status.push({ dirs, segments: stale ? [{ ...loopSegment, tone: "muted" }, { text: stale, tone: "warning" }] : [
+			loopSegment,
 			{ text: main.t, tone: main.s },
 			needing ? { text: plural(needing), tone: "warning" } : { text: "none need you", tone: "muted" },
+			{ text: partialRepo ? "partly read" : "updated just now", tone: partialRepo ? "warning" : "muted" },
 		] });
-		const state = (r) => (r.alert ? { dot: "warning", text: r.alert === "approval" ? "wants approval" : "looks stuck" }
-			: { working: { dot: "success", text: "working" }, waiting_input: { dot: "warning", text: "needs you" }, idle: { dot: "info", text: "idle" } }[agents[r.tab]]
-			?? { dot: r.state === "running" ? "success" : "info", text: r.state });
+		// a stale or partly read row's state is what it was: its dot muted, never drawn as live
+		const state = (r) => {
+			const st = r.alert ? { dot: "warning", text: r.alert === "approval" ? "wants approval" : "looks stuck" }
+				: { working: { dot: "success", text: "working" }, waiting_input: { dot: "warning", text: "needs you" }, idle: { dot: "info", text: "idle" } }[agents[r.tab]]
+				?? { dot: r.state === "running" ? "success" : "info", text: r.state };
+			return stale || partialRepo ? { dot: "muted", text: `${st.text} (${stale ? "stale" : "partial"})` } : st;
+		};
 		for (const r of active) if (r.tab) sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id };
 		for (const r of s.active) target(`run ${r.runId}`, repo, r, r.tab ? Number(r.tab) : null);
 		for (const r of s.pending) target(`run ${r.runId}`, repo, r);
@@ -784,12 +824,12 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.id} needs you`, sub: w.why ?? w.title ?? "" });
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
-				state(r), role(r.role), r.id, r.title ?? r.id, mins(now - r.start), cost(r.omp),
+				state(r), role(r.role), r.id, r.title ?? r.id, activity(r), mins(now - r.start), cost(r.omp),
 			] })),
-			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", s.idle.reason ?? "free", "", ""] })),
-			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", w.id, `waits for ${w.with}: ${w.why}`, "", ""] })),
+			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", s.idle.reason ?? "free", "", "", ""] })),
+			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", w.id, `waits for ${w.with}: ${w.why}`, "", "", ""] })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
-				{ dot: "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", r.start ? mins(now - r.start) : "", "",
+				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
 		return { dir, name, listed, setup, actions, meta, rows, waiting, feed, errors, controls: s.running ? controls(name, s, active) : [] };
@@ -806,7 +846,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
 	const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 	const projects = repos.filter((r) => r.listed).length;
-	const head = { meta: `${count(projects, "project")} · ${count(loops, "loop")} running` };
+	const bad = [...partial, ...unavailable];
+	const head = { meta: `${count(projects, "project")} · ${count(loops, "loop")} running`, error: outage,
+		updated: [oldest && `stale · ${oldest.name} updated ${age(now - oldest.at)} ago`, bad.length && `${oldest ? "" : "partial · "}${bad.join(", ")} not fully read`,
+			outage && !oldest && "unavailable · no data read yet"].filter(Boolean).join(" · ") || "updated just now",
+		stale: Boolean(oldest || bad.length || outage) };
 	const stats = projects ? [
 		{ label: "Busy", value: `${busy}/${slots}`, sub: `${count(loops, "loop")} running` },
 		{ label: "Needs you", value: String(asks + alerts), sub: `${count(asks, "issue")} · ${count(alerts, "session")}`, ...(asks + alerts ? { tone: "pending" } : {}) },

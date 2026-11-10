@@ -61,11 +61,13 @@ flowchart LR
 
 ## The block
 
-The block opens with a head row: its name, how many projects are listed and loops running, and Add project at the right. Under it, while a project is listed, a strip of four numbers: Busy (busy slots of running loops), Needs you (issues waiting on you plus agents waiting for input), Blocked (blocked runs) and Main (running loops whose main fails, named, else all ok).
+The block opens with a head row: its name, how many projects are listed and loops running, how fresh that is, and Add project at the right. Under it, while a project is listed, a strip of four numbers: Busy (busy slots of running loops), Needs you (issues waiting on you plus agents waiting for input), Blocked (blocked runs) and Main (running loops whose main fails, named, else all ok).
+
+The head row's meta ends `updated just now` after each refresh (every 2 s). When a project's state can't be read, its section keeps the last rows it read (and its worktrees' status line), with the error, marked `stale · updated 4m ago`, their state dots muted; the head row names the oldest stale project with its age, and the status line shows the same age. A partly unreadable state is drawn but never called fresh (`partial · … not fully read`). The last clean read of each project is kept in the plugin's data dir (`tower.json`), so when the whole refresh fails the plugin runs `roundhouse tower --outage WHY`, which draws that snapshot stale with the error; with no snapshot the head says `unavailable · no data read yet`. The next refresh that succeeds clears all of it. The status line shows `updated just now` beside a fresh loop.
 
 Each listed project has its own section. The heading shows how many slots are busy, main's check, the project lock (if any), and anyone waiting on you. Under it are rows for the following:
 
-- running sessions: role, issue, state, elapsed time and cost
+- running sessions: role, issue, state, the last event the loop's feed recorded for it with its age (`no recorded activity` when there's none: unknown, not stuck), elapsed time and cost
 - idle slots, with the reason they're idle
 - sessions held back so they don't collide with work in flight
 - blocked runs; select one to see the steps to clear it

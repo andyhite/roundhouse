@@ -306,6 +306,63 @@ describe("roundhouse run (no terminal)", () => {
 		expect(loop.err).toBe("");
 	}, 60_000);
 
+	// What the Tern block draws for that loop (roundhouse tower, as the plugin runs it with its data dir).
+	// A `git` that can't read main, on status's PATH alone, makes its status read fail; the loop's git is the real one.
+	test("the block's row shows its session's last recorded event; a failed status read keeps the last rows, stale, until a read succeeds", async () => {
+		const fx = fixture({}, { name: "alpha" });
+		const shim = join(fx.dir, "shim"), real = Bun.which("git");
+		mkdirSync(shim);
+		writeFileSync(join(shim, "git"), `#!/bin/sh\n[ "$1 $2" = "rev-parse --verify" ] && { echo "fatal: main is unreadable" >&2; exit 128; }\nexec ${real} "$@"\n`);
+		chmodSync(join(shim, "git"), 0o755);
+		const tower = (broken, outage = null) => {
+			const env = { ...fx.env, TERN_PLUGIN_DATA: join(fx.dir, "plugin-data"), PATH: broken ? `${shim}:${fx.env.PATH}` : fx.env.PATH };
+			const p = Bun.spawnSync([bun, join(fx.tool, "bin/roundhouse"), "tower", ...(outage ? ["--outage", outage] : ["--project", fx.repo])], { cwd: fx.repo, env });
+			expect(p.exitCode).toBe(0);
+			return JSON.parse(p.stdout.toString());
+		};
+		const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t).join("") : c.text ?? c.badge.text);
+		const row = (v) => v.sections[0].rows.find((r) => r.id.startsWith("run ")).cells.map(cell);
+		const worktree = join(fx.dir, "status-worktree");
+		expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "status-worktree", worktree], { cwd: fx.repo, env: fx.env }).exitCode).toBe(0);
+		const loop = headless(fx);
+		await waitFor(fx, "g1's launch in the feed", () => feed(fx).some((e) => e.issue === "g1" && e.text.includes("▶")));
+
+		let v = tower(false);
+		expect(row(v)[0]).toBe("running");
+		expect(row(v)[4]).toMatch(/^\d+s ago · ▶ generator g1 Issue one$/);
+		expect([v.head.updated, v.head.stale, v.sections[0].error]).toEqual(["updated just now", false, ""]);
+		expect(v.status[0].segments[0].text).toBe("alpha 1/8 busy"); // headless: 8 slots
+		expect(v.status[0].dirs).toContain(worktree);
+
+		v = tower(true);
+		const [alpha] = v.sections;
+		expect(alpha.error).toContain("main is unreadable");
+		expect(row(v)[0]).toBe("running (stale)");
+		expect(alpha.rows.find((r) => r.id.startsWith("run ")).cells[0].dot).toBe("muted");
+		expect(row(v)[4]).toMatch(/ago · ▶ generator g1 Issue one$/);
+		expect(v.head).toMatchObject({ stale: true, updated: expect.stringMatching(/^stale · alpha updated \d+s ago$/) });
+		expect(v.status[0].segments[1]).toEqual({ text: expect.stringMatching(/^stale · updated \d+s ago$/), tone: "warning" });
+		expect(v.status[0].dirs).toContain(worktree); // cached coverage survives the failed read
+		const snapshotFile = join(fx.dir, "plugin-data/tower.json");
+		const snapshot = JSON.parse(readFileSync(snapshotFile, "utf8"));
+		snapshot.repos[fx.repo].at = Date.now() - 4 * 60_000;
+		writeFileSync(snapshotFile, JSON.stringify(snapshot));
+		v = tower(false, "tower failed");
+		expect(v.head).toMatchObject({ error: "tower failed", stale: true, updated: "stale · alpha updated 4m ago" });
+		expect(row(v)[0]).toBe("running (stale)");
+		expect(v.sections[0].error).toContain("tower failed");
+		expect(v.status[0].dirs).toContain(worktree);
+		expect(v.status[0].segments[1]).toEqual({ text: "stale · updated 4m ago", tone: "warning" });
+
+		v = tower(false);
+		expect(row(v)[0]).toBe("running");
+		expect([v.head.updated, v.head.stale, v.sections[0].error, v.sections[0].meta[0]]).toEqual(["updated just now", false, "", "1/8 busy"]);
+		expect(v.status[0].segments[1].tone).not.toBe("warning");
+		fx.release("g1");
+		expect((await cli(fx, ["--stop"])).code).toBe(0);
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("an alert goes to the feed, the macOS notification and the notify hook", async () => {
 		const fx = fixture({ check: "exit 1", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
 		setKata(fx, (s) => { delete s.issues.g1; });

@@ -27,7 +27,8 @@ const tower = (...args) => {
 	expect(p.exitCode).toBe(0);
 	return JSON.parse(p.stdout.toString());
 };
-const texts = (section) => section.rows.map((r) => r.cells.map((c) => (typeof c === "string" ? c : c.text ?? c.badge.text)).filter(Boolean).join(" "));
+const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t).join("") : c.text ?? c.badge.text);
+const texts = (section) => section.rows.map((r) => r.cells.map(cell).filter(Boolean).join(" "));
 const meta = (section) => section.meta.map((s) => (typeof s === "string" ? s : s.t)).join("");
 const err = (section) => section.errors.map((l) => l.map((s) => (typeof s === "string" ? s : s.t)).join("")).join("\n");
 
@@ -54,15 +55,15 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	const [alpha, beta] = v.sections;
 	expect(meta(alpha)).toBe("2/4 busy  ·  1 needs you  ·  main failing · repair fix1");
 	expect(texts(alpha)).toEqual([
-		"looks stuck evaluator a2 Second 2m",
-		"running generator a1 First 5m $1.50",
+		"looks stuck evaluator a2 Second no recorded activity 2m",
+		"running generator a1 First no recorded activity 5m $1.50",
 		"idle nothing is ready",
 		"waiting a4 waits for a1: same files",
 		"recovery generator a3 tab vanished 0m",
 	]);
 	expect(err(alpha)).toBe("");
 	expect(meta(beta)).toBe("loop stopped  ·  1 running without a loop  ·  main not verified");
-	expect(texts(beta)).toEqual(["running generator b1 Left over 0m"]);
+	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m"]);
 });
 
 test("a repo whose state can't be read names the file or the error; the others still show", () => {
@@ -80,6 +81,18 @@ test("a repo whose state can't be read names the file or the error; the others s
 	expect(b.errors).toEqual([[{ t: "not a directory", s: "error" }, " ", { t: ".git/roundhouse/runs", s: "mono muted" }]]);
 	expect(meta(o)).toBe(`0/2 busy  ·  draining  ·  checking ${ok.sha.slice(0, 8)}`);
 	expect(t.errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]);
+});
+
+// A stale read (a clean one kept, then the state tears) names the torn file the same way.
+test("a kept repo whose state tears shows the file relative and muted, not its absolute path", () => {
+	const r = root(), a = repo(r, "alpha");
+	const kept = (...args) => { const p = Bun.spawnSync([process.execPath, tool, "tower", ...towerArgs(args)], { env: { ...env, TERN_PLUGIN_DATA: join(r, "plugin-data") } }); expect(p.exitCode).toBe(0); return JSON.parse(p.stdout.toString()); };
+	a.put("runs/ok.json", { runId: "ok", id: "a1", role: "generator", state: "recovery", start: Date.now() });
+	expect(kept(a.dir).sections[0].errors).toEqual([]);
+	a.put("runs/bad.json", "{");
+	const v = kept(a.dir);
+	expect(v.head.stale).toBe(true);
+	expect(v.sections[0].errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]);
 });
 
 test("agents' live states show on their sessions' rows; one waiting for input needs you; the status line covers a running loop's repo and its worktrees", () => {
@@ -102,10 +115,10 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	let v = view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
 	expect(v.title).toBe("Roundhouse · 4/4 busy · 2 need you");
 	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -1).join(" "))).toEqual([
-		"needs you generator ar3 Tr3", "wants approval generator ar4 Tr4", "running generator ar1 Tr1", "working generator ar2 Tr2",
+		"needs you generator ar3 Tr3 no recorded activity", "wants approval generator ar4 Tr4 no recorded activity", "running generator ar1 Tr1 no recorded activity", "working generator ar2 Tr2 no recorded activity",
 	]);
 	expect(meta(v.sections[0])).toBe("4/4 busy  ·  2 need you  ·  main ✓ ok");
-	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over 0m"]);
+	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m"]);
 	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3" });
 	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over" });
 	// what a waiting agent asked goes to its row's target ("" when it said nothing); others have none
@@ -114,6 +127,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 		{ text: "alpha 4/4 busy", icon: "repeat", command: "plugin.roundhouse.loops" },
 		{ text: "main ✓ ok", tone: "success" },
 		{ text: "2 need you", tone: "warning" },
+		{ text: "updated just now", tone: "muted" },
 	];
 	expect(v.status).toEqual([{ dirs: expect.any(Array), segments }]); // beta runs no loop: nothing
 	// the repo, its worktree, and on macOS the /var spelling an agent's pane reports for /private/var
@@ -173,7 +187,7 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 	} }));
 
 	const v = tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "waiting_input" }));
-	expect(v.head).toEqual({ meta: "2 projects · 2 loops running" });
+	expect(v.head).toEqual({ meta: "2 projects · 2 loops running", updated: "updated just now", stale: false, error: null });
 	expect(v.stats).toEqual([
 		{ label: "Busy", value: "1/4", sub: "2 loops running" },
 		{ label: "Needs you", value: "2", sub: "1 issue · 1 session", tone: "pending" },
@@ -192,7 +206,7 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 	]);
 	// no project listed: a head, no strip
 	const none = tower();
-	expect([none.head, none.stats]).toEqual([{ meta: "0 projects · 0 loops running" }, null]);
+	expect([none.head, none.stats]).toEqual([{ meta: "0 projects · 0 loops running", updated: "updated just now", stale: false, error: null }, null]);
 });
 
 // log.jsonl records as finalize writes them; end is minutes ago.
@@ -421,4 +435,45 @@ test("each section carries its loop's feed newest first; an alert in it is an er
 	expect(t.clear.steps.map(code)).toEqual([["roundhouse --stop --now"], ["ps"], ["kata show a3"],
 		["kata label rm a3 evaluating", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`]]);
 	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
+});
+
+// A session's activity is its issue's newest feed entry since it started: the feed is sparse, so it's the
+// last recorded event with its age, never a current step; none is unknown, never stuck.
+test("an active row shows its issue's last recorded event and its age; one with none says no recorded activity and isn't stuck", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
+	const at = (ago) => new Date(now - ago * 60_000).toISOString();
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 10 * 60_000 });
+	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Second", state: "running", start: now - 3 * 60_000 });
+	a.put("feed.jsonl", [
+		{ time: at(9), level: "info", issue: "a1", text: "14:01  ▶ generator  a1  First" },
+		{ time: at(8), level: "info", issue: "a2", text: "14:02  a2: an earlier session's entry, before this one started" },
+		{ time: at(4), level: "info", issue: "a1", text: "14:06  a1: handoff written" },
+		{ time: at(7), level: "info", issue: "a1", text: "delayed older event" },
+		{ time: "invalid", level: "info", issue: "a1", text: "undated event" },
+		{ time: at(1), level: "info", issue: null, text: "14:09  Nothing is ready." },
+	].map((e) => JSON.stringify(e)).join("\n") + "\n");
+	const v = tower(a.dir);
+	expect(texts(v.sections[0])).toEqual([
+		"running generator a1 First 4m ago · a1: handoff written 10m",
+		"running evaluator a2 Second no recorded activity 3m",
+	]);
+	expect(v.notices).toEqual([]);
+	expect(v.stats[1]).toMatchObject({ label: "Needs you", value: "0" });
+});
+
+test("an outage before any successful read is unavailable, not fresh or stuck", () => {
+	const r = root(), a = repo(r, "alpha");
+	const p = Bun.spawnSync([process.execPath, tool, "tower", "--outage", "refresh failed", "--project", a.dir], {
+		env: { ...env, TERN_PLUGIN_DATA: join(r, "plugin-data") },
+	});
+	expect(p.exitCode).toBe(0);
+	const v = JSON.parse(p.stdout.toString());
+	expect(v.head).toMatchObject({ stale: true, error: "refresh failed" });
+	expect(v.head.updated).toContain("unavailable");
+	expect(err(v.sections[0])).toBe("refresh failed");
+	expect(v.sections[0].rows).toEqual([]);
+	expect(v.notices).toEqual([]);
 });

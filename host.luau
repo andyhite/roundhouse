@@ -3,7 +3,7 @@
 -- every 10 s (opening a block or Start polls at once), it hands the projects the
 -- block lists and the window's agent states (tern.kv `agents`, written by window.luau) to
 -- `roundhouse tower` (src/tower.js, beside this plugin). What that returns feeds:
--- - the `roundhouse.loops` blocks: a head row (the name, towerView's head meta and Add project at its
+-- - the `roundhouse.loops` blocks: a head row (the name, towerView's head meta and freshness, and Add project at its
 --   right), the stats strip under it (towerView's stats, none while no project is listed), a card per repo
 --   with a table of its sessions, idle slots, waits and blocked runs, then a table of the issues waiting on
 --   you, and a card of the latest finished sessions; a project's Feed button selects it (one at a time) and
@@ -13,7 +13,9 @@
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments), set only when
 --   it changes.
 -- What to show, in what order, what each row's actions act on and what deserves a toast are decided
--- there, where `bun test` covers it.
+-- there, where `bun test` covers it. A poll whose `roundhouse tower` fails runs it again with --outage: its
+-- kept snapshot drawn stale (towerView's head, rows and status-line segments). If that fails too the old
+-- answer stays with the error card.
 --
 -- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown
 -- whether or not their loop runs. Add project offers `roundhouse project candidates` in the window's
@@ -103,12 +105,13 @@ local function roundhouse(args: { string }, cwd: string, timeout: number, done: 
 	end
 	tern.process.run(argv, { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 end
--- When narrow, the role hides first, then the title, then time and cost.
+-- When narrow, the role hides first, then the title and the last event, then time and cost.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
 	{ id = "role", head = "Role" },
 	{ id = "issue", head = "Issue", mono = true, priority = 4 },
 	{ id = "title", head = "Title", grow = 1, priority = 1 },
+	{ id = "activity", head = "Last recorded event", grow = 1, priority = 1 },
 	{ id = "time", head = "Time", align = "end", mono = true, priority = 2 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
 } :: { any }
@@ -190,6 +193,15 @@ local latest: any = {} -- { data, error } from the last poll; every block draws 
 local blocks: { [BlockCx]: any } = {} -- each open block and its state (selection, drafts, replies)
 local gen = 0 -- polls started; a sent reply hides its issue until a later one answers
 local written: string? = nil
+-- tern.kv `tower` for the window, set only when it changes (a stale answer carries towerView's stale segments).
+local function writeTower(data: any)
+	local tower = { sessions = data.sessions, status = data.status }
+	local text = tern.json.encode(tower)
+	if text ~= written then
+		written = text
+		tern.kv.set("tower", tower)
+	end
+end
 -- Repos whose loop was stopped from a block: false until a poll shows it stopped, then true until a poll
 -- shows it running again, when it's dropped.
 local kept: { [string]: boolean } = {}
@@ -384,9 +396,10 @@ local hurry = false -- poll again as soon as the running one ends
 local pending: any = nil -- the timer of the next poll
 local poll: () -> ()
 
-local function arm()
+local function arm(started: number)
 	local busy = next(blocks) ~= nil or #wanted() > 0
-	pending = tern.timer(if hurry then 0 elseif busy then POLL_MS else IDLE_POLL_MS, poll)
+	local interval = if busy then POLL_MS else IDLE_POLL_MS
+	pending = tern.timer(if hurry then 0 else math.max(0, interval - (tern.now() - started)), poll)
 	hurry = false
 end
 
@@ -432,6 +445,7 @@ end
 function poll()
 	gen += 1
 	local at = gen
+	local startedAt = tern.now()
 	polling = true
 	local got, agents = pcall(tern.kv.get, "agents") -- a kv read that fails would end the polling
 	local gotAsked, asked = pcall(tern.kv.get, "asked")
@@ -449,9 +463,33 @@ function poll()
 		table.insert(args, dir)
 	end
 	-- the project list is what finds loops: no pane's working directory is passed
-	local started, err = pcall(roundhouse, args, tern.plugin.dir, 10000, function(r)
+	local function finish() -- the poll ends (and the next is armed) only once its answer, or its projection, is in
 		polling = false
-		arm() -- first, so nothing below can end the polling
+		arm(startedAt)
+	end
+	local function failed(why: string)
+		-- the tower command failed: ask it for its kept snapshot drawn stale (--outage, with none of this
+		-- request's arguments: they may be what failed). If that fails too, the old answer stays with the error;
+		-- head.error is the error of a projection that worked.
+		local function keep(data: any)
+			if data then
+				latest = { data = data, error = data.head.error }
+				writeTower(data)
+			else
+				latest = { data = latest.data, error = why }
+			end
+			finish()
+			publish(at)
+		end
+		local asked, _ = pcall(roundhouse, { "tower", "--outage", string.sub(why, 1, 2000) }, tern.plugin.dir, 10000, function(r)
+			local ok, data = pcall(tern.json.decode, r.stdout)
+			keep(if r.status == 0 and ok and type(data) == "table" then data else nil)
+		end)
+		if not asked then
+			keep(nil)
+		end
+	end
+	local started, err = pcall(roundhouse, args, tern.plugin.dir, 10000, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if r.status == 0 and ok then
 			latest = { data = data }
@@ -461,24 +499,17 @@ function poll()
 					kept[s.dir] = if running then nil else true
 				end
 			end
-			local tower = { sessions = data.sessions, status = data.status }
-			local text = tern.json.encode(tower)
-			if text ~= written then
-				written = text
-				tern.kv.set("tower", tower)
-			end
+			writeTower(data)
+			finish()
+			publish(at)
 		else
-			latest = { data = latest.data, error = if r.stderr ~= "" then r.stderr else `roundhouse tower exited {r.status}` }
+			failed(if r.stderr ~= "" then r.stderr else `roundhouse tower exited {r.status}`)
 		end
-		publish(at)
 	end)
 	if not started then
 		-- raised at the call (the program couldn't start, an argument list too long): no callback comes
-		polling = false
-		arm()
 		local why = string.gsub(string.match(tostring(err), "^[^\n]*") or "", "^runtime error: ", "") -- not its traceback
-		latest = { data = latest.data, error = `roundhouse tower couldn't start: {why}` }
-		publish(at)
+		failed(`roundhouse tower couldn't start: {why}`)
 	end
 end
 pending = tern.timer(0, poll)
@@ -1149,8 +1180,18 @@ tern.block.define("loops", {
 		-- the head row and the stats strip sit directly in main, above the cards, never in one
 		local data = state.data
 		local add = tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } })
+		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
+		-- with its error card, and its old freshness isn't drawn
+		local updated, tone = "", "muted"
+		if data and (not state.error or data.head.stale) then
+			updated, tone = " · " .. data.head.updated, if data.head.stale then "warning" else "muted"
+		end
 		local head = tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
-			tern.ui.text({ tern.ui.span("Roundhouse", "title"), tern.ui.span(if data then "   " .. data.head.meta else "", "muted") }),
+			tern.ui.text({
+				tern.ui.span("Roundhouse", "title"),
+				tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
+				tern.ui.span(updated, tone),
+			}),
 			add,
 		})
 		local top = { head }
