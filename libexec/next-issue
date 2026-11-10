@@ -11,25 +11,29 @@
 # issue is tried; any other kata error exits 1. Without --claim nothing changes. The loop picks without
 # --claim, then claims its pick with --only <id> --role <role> --run <token>: the token (work.run) is
 # one it saved first, so a crash mid-claim can be told from someone else's claim. --role skips picks of the other role.
+# --released <id> (repeatable) picks as if that issue's claim were already given back (no owner, no
+# generating/evaluating label): --dry-run, for a dead loop's claim its startup recovery will release.
 set -eu
 
-exclude='[]' only= claim= role= token=
+exclude='[]' released='[]' only= claim= role= token=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--exclude) [ $# -ge 2 ] || { echo "--exclude needs an id" >&2; exit 2; }; exclude=$(printf '%s' "$exclude" | jq -c --arg id "$2" '. + [$id]'); shift 2 ;;
+	--released) [ $# -ge 2 ] || { echo "--released needs an id" >&2; exit 2; }; released=$(printf '%s' "$released" | jq -c --arg id "$2" '. + [$id]'); shift 2 ;;
 	--only) [ $# -ge 2 ] || { echo "--only needs an id" >&2; exit 2; }; only=$2; shift 2 ;;
 	--role) case ${2-} in generator|evaluator) role=$2; shift 2 ;; *) echo "--role needs generator or evaluator" >&2; exit 2 ;; esac ;;
 	--run) [ $# -ge 2 ] || { echo "--run needs a token" >&2; exit 2; }; token=$2; shift 2 ;;
 	--claim) claim=1; shift ;;
-	*) echo "usage: roundhouse next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]" >&2; exit 2 ;;
+	*) echo "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]" >&2; exit 2 ;;
 	esac
 done
 
 json=$(kata ready --no-label needs-human --limit 0 --json) || exit 1
-picks=$(printf '%s\n' "$json" | jq -r --argjson ex "$exclude" --arg only "$only" '
+picks=$(printf '%s\n' "$json" | jq -r --argjson ex "$exclude" --argjson rel "$released" --arg only "$only" '
 	def lab(l): (.labels | index(l)) != null;
 	[(if type == "array" then . else .issues end)[]
 	 | select(.short_id as $id | ($ex | index($id) | not) and ($only == "" or $id == $only))
+	 | if (.short_id as $id | $rel | index($id)) then .owner = null | .labels = ((.labels // []) - ["generating", "evaluating"]) else . end
 	 | select(.owner == null and (lab("generating") or lab("evaluating") | not))]
 	| sort_by([(.priority // 1e9), (if lab("needs-review") then 0 else 1 end), .created_at])[]
 	| if lab("needs-review") then "evaluator " + .short_id

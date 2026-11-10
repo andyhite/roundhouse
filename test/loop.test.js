@@ -1284,4 +1284,39 @@ describe("dry run", () => {
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
+
+	test("with no loop running, leftover records count as startup recovery leaves them: claimed frees its slot and issue, claiming holds neither slot nor launch", async () => {
+		const fx = fixture();
+		seed(fx, [issue("x1", { priority: 1, ...owned("t1") }), issue("c1", { priority: 1 }), issue("y1", { priority: 2 })]);
+		mkdirSync(runsDir(fx), { recursive: true });
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { id: "x1", state: "claimed" })));
+		writeFileSync(join(runsDir(fx), "t2.json"), JSON.stringify(claimRecord(fx, { runId: "t2", token: "t2", id: "c1", state: "claiming" })));
+		const before = stateOf(fx);
+		let out = JSON.parse((await dryRun(fx, ["--slots", "1", "--json"])).out);
+		expect(out).toMatchObject({ inUse: [], launch: [{ role: "generator", id: "x1", title: "Issue x1" }] });
+		expect(out.skipped.map((s) => s.id)).toEqual(["c1", "y1"]);
+		expect(stateOf(fx)).toEqual(before);
+
+		// Launching that never typed is freed the same way; a claim no longer the record's isn't launched.
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { id: "x1", state: "launching", launch: {} })));
+		setKata(fx, (s) => { s.issues.x1.metadata["work.run"] = "other"; });
+		out = JSON.parse((await dryRun(fx, ["--slots", "1", "--json"])).out);
+		expect(out).toMatchObject({ inUse: [], launch: [{ role: "generator", id: "y1", title: "Issue y1" }] });
+		expect(out.skipped).toContainEqual({ id: "x1", title: "Issue x1", why: "owned by generator (generating)" });
+		readOnly(fx);
+	}, 60_000);
+
+	test("while a loop runs, its claimed record holds the slot", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("hold-show-g1"), ""); // the loop stops right after claiming g1, its record claimed
+		const loop = startLoop(fx, ["--slots", "1"]);
+		await waitFor(fx, "the claimed record", () => fx.records().some((n) => readRecord(fx, n).state === "claimed"));
+		setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 1 }); });
+		const out = JSON.parse((await dryRun(fx, ["--slots", "1", "--json"])).out);
+		expect(out).toMatchObject({ inUse: [{ role: "generator", id: "g1" }], launch: [] });
+		rmSync(fx.f("hold-show-g1"));
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
 });

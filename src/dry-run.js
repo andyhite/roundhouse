@@ -5,11 +5,14 @@
 // the counters in memory only, as a loop applies them before admitting; a running loop that --pause paused
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
 // still wait for a running one. With a route, neither is each launch's model tier: that needs its judge.
+// With no loop running, leftover run records count as the next loop's startup recovery will leave them
+// (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching-before-typing as
+// gone, with the claim released when it is still theirs.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
 // main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked },
 // or { error } with exit 1.
 import { join, resolve } from "node:path";
-import { loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, readJson, skipReason, usage } from "./core.js";
+import { claimState, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, readJson, skipReason, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 
 const args = parseArgs(process.argv.slice(2));
@@ -35,10 +38,22 @@ try {
 	// Paused only while the pause file names the running loop's run, as the loop itself reads it.
 	const owner = lockOwner(join(dir, "loop.lock"));
 	const pauseRun = (() => { try { return readJson(join(dir, "paused"), null)?.run; } catch { return undefined; } })();
-	const paused = ownerAlive(owner) && owner.run != null && pauseRun === owner.run;
-	const { records, unreadable } = loadRecords(join(dir, "runs"));
-	if (unreadable.length) throw new Error(`Unreadable run records (the loop would refuse to start):\n  ${unreadable.join("\n  ")}`);
+	const live = ownerAlive(owner);
+	const paused = live && owner.run != null && pauseRun === owner.run;
+	const loaded = loadRecords(join(dir, "runs"));
+	if (loaded.unreadable.length) throw new Error(`Unreadable run records (the loop would refuse to start):\n  ${loaded.unreadable.join("\n  ")}`);
+	const freed = (r) => !live && (r.state === "claimed" || (r.state === "launching" && !r.launch?.typing)); // never reached the shell
+	const records = loaded.records.filter((r) => !freed(r)).map((r) => (!live && r.state === "claiming" ? { ...r, state: "blocked" } : r));
 	const active = records.filter((r) => !["blocked", "recovery"].includes(r.state)); // what holds a slot
+
+	const open = list(await kata("list", "--limit", "0"));
+	const byId = new Map(open.map((i) => [i.short_id, i]));
+	// Recovery gives a freed record's claim back only while it is still the record's (claimState); in memory here.
+	const released = loaded.records.filter(freed).map((r) => [r, byId.get(r.id)]).filter(([r, i]) => i && claimState({ issue: i }, r.role, r.token) === "ours").map(([r, i]) => {
+		i.owner = null;
+		i.labels = (i.labels ?? []).filter((l) => !WORKING.includes(l));
+		return r.id;
+	});
 	const limit = (role, id) => {
 		const cap = config.budget?.issue, spent = cap == null ? 0 : loggedSpend(join(dir, "log.jsonl"), { id });
 		if (cap != null && spent >= cap) return `${id}'s sessions spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} budget (budget.issue)`;
@@ -52,7 +67,7 @@ try {
 		busy: () => [...records.map((r) => r.id), ...launches.map((l) => l.id)],
 		draining: () => paused,
 		gate: () => checks.gate(),
-		nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
+		nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...released.flatMap((id) => ["--released", id]), ...(only ? ["--only", only] : [])]),
 		reserve: (role, id) => ({ role, id }),
 		unreserve() {},
 		clash: () => null,
@@ -61,7 +76,6 @@ try {
 		launch(rec) { launches.push(rec); return true; },
 	})();
 
-	const open = list(await kata("list", "--limit", "0"));
 	const ready = new Set(list(await kata("ready", "--limit", "0")).map((i) => i.short_id));
 	const title = new Map(open.map((i) => [i.short_id, i.title]));
 	const ctx = { open, ready, gate: checks.gate(), limit, slots: args.slots, inUse: active.length, paused };

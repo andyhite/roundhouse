@@ -149,7 +149,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse reply <id> [-m <text>]` | Reply to a `needs-human` issue (reads stdin without `-m`) and put it back in the queue. |
 | `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
 | `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. Either one stops a main check in progress. |
-| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now, and why each other open issue is skipped. Counts pending replies as cleared and a paused running loop as launching nothing. Changes nothing. |
+| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now, and why each other open issue is skipped. Counts pending replies as cleared and a paused running loop as launching nothing; with no loop running, counts leftover run records as the next loop's startup recovery will leave them. Changes nothing. |
 | `roundhouse init [--check <cmd>] [--project <name>] [--worktrees <path>]` | Set up the current repo (what the block's Set up runs). |
 | `roundhouse run --session <name> [--slots N] [--model …]` | Run a loop headless, for CI or another supervisor. Sessions open in Tern session `<name>`; events go to `.git/roundhouse/feed.jsonl`. |
 | `roundhouse next [--claim]` | The role and issue the next session would take, optionally claiming it. |
