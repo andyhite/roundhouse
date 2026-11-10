@@ -33,8 +33,9 @@ Then read `kata show <id>`: its children and comments. The comments hold the las
 1. If the issue is labelled `needs-work`, fix the criteria the last evaluator comment marked failed before anything else.
 2. Before coding, comment your plan: which acceptance criteria you cover, how you will check each one, and what is out of scope. Acceptance criteria are the child issues labelled `acceptance`. If the issue has none, use its own acceptance criteria.
 3. Use `work.branch` if it is set. Otherwise create a branch from current `main` and record it: `kata meta set <id> work.branch <branch>`.
-4. Build until the check passes and you have exercised every acceptance criterion yourself.
-5. Finish, then `kata label rm <id> needs-work` and `kata label add <id> needs-review`.
+4. Build until you have exercised every acceptance criterion yourself. While building, run only the tests that cover what you changed (`AGENTS.md` says how), not the full check.
+5. Run the full check once, on the commit you hand off. It MUST pass on that exact commit. If it fails, fix it, rerun the failing tests until they pass, commit, then run the full check once more on the new commit.
+6. Finish, then `kata label rm <id> needs-work` and `kata label add <id> needs-review`.
 
 NEVER close acceptance issues. NEVER run `roundhouse merge`.{{/when}}
 
@@ -42,7 +43,7 @@ NEVER close acceptance issues. NEVER run `roundhouse merge`.{{/when}}
 
 1. NEVER evaluate work this session built.
 2. Check out `work.branch`. Merge current `main` into it and commit any conflict resolution.
-3. Run the check. Then verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
+3. Run the full check once on that commit. Rerun it only if the commit changes (a fix, another merge of `main`). If a test fails and you believe it flaky, report it as flaky with its output in your comment; NEVER retry it in a loop. Then verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
 4. If every criterion passes on that commit:
    1. Close each acceptance child with that commit.
    2. Run `roundhouse merge <branch> --verified <full-sha>`. It reruns the check on that commit and fast-forwards `main`.
