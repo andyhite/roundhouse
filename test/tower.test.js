@@ -303,6 +303,43 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 	expect([none.head, none.stats]).toEqual([{ meta: "0 projects · 0 loops running", updated: "updated just now", stale: false, error: null }, null]);
 });
 
+test("carly: the context names running loops and what needs you in at most 400 characters; loops lists each listed project's state, busy/slots and its waiting items", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta"), k = repo(r, "kept");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r3: "approval" } });
+	const run = (id, tab) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now, tab });
+	run("r1", "7"); run("r2", "8"); run("r3", "9");
+	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
+	b.put("checks.json", {});
+	k.put("checks.json", {}); // a stopped loop the block isn't listing: not Carly's
+	const issue = (id, body) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: body ? [{ author: "evaluator", body, created_at: new Date(now).toISOString() }] : [] });
+	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { h1: issue("h1", "Which name?") } }));
+
+	const v = tower(a.dir, b.dir, "--keep", k.dir, "--agents", JSON.stringify({ 7: "waiting_input", 8: "working" }), "--asked", JSON.stringify({ 7: "Pick one" }));
+	expect(v.carly.context).toBe("1 loop running; 3 need you: alpha ar1, alpha ar3, beta h1");
+	expect(v.carly.loops).toEqual([
+		{ project: "alpha", dir: a.dir, state: "running", busy: 3, slots: 3, needsYou: [
+			{ kind: "session", issue: "ar1", title: "Tr1", role: "generator", pane: 7, why: "waiting for input", question: "Pick one" },
+			{ kind: "session", issue: "ar3", title: "Tr3", role: "generator", pane: 9, why: "wants approval", question: null },
+		] },
+		{ project: "beta", dir: b.dir, state: "stopped", busy: 0, slots: null, needsYou: [
+			{ kind: "issue", issue: "h1", title: "Issue h1", why: "waiting on you", question: "Which name?" },
+		] },
+	]);
+
+	// more than 400 characters of waiting items: cut at an item, an ellipsis saying more follow
+	const ids = Array.from({ length: 12 }, (_, i) => `waiting-on-a-rather-long-issue-name-${i}`);
+	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(ids.map((id) => [id, issue(id)])) }));
+	const c = tower(a.dir, b.dir).carly;
+	expect(c.loops[1].needsYou).toHaveLength(12);
+	expect(c.context.length).toBeLessThanOrEqual(400);
+	expect(c.context).toStartWith("1 loop running; 13 need you: alpha ar3, beta waiting-on-a-rather-long-issue-name-");
+	expect(c.context).toEndWith(", …");
+	// nothing listed: no loops, none need you
+	expect(tower().carly).toEqual({ context: "0 loops running; 0 need you", loops: [] });
+}, 20_000);
+
 // log.jsonl records as finalize writes them; end is minutes ago.
 const logged = (runId, id, ago, over = {}) => ({ runId, id, role: "generator", title: `Title ${id}`, start: new Date(Date.now() - (ago + 10) * 60_000).toISOString(), end: new Date(Date.now() - ago * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, notes: [], omp: null, ...over });
 

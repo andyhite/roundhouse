@@ -9,9 +9,9 @@
 --   you, and a card of the latest finished sessions; a project's Feed button selects it (one at a time) and
 --   shows its loop's latest feed entries. A bar pinned under the cards (the view's dock) holds the hints for
 --   the keys that act on the selection (towerView's keys);
--- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast) and
---   `status` (each running loop's repo and worktree dirs, with its status-line segments), set only when
---   it changes.
+-- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast),
+--   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
+--   (towerView's context line and loops export for Carly), set only when it changes.
 -- What to show, in what order, what each row's actions act on and what deserves a toast are decided
 -- there, where `bun test` covers it. A poll whose `roundhouse tower` fails runs it again with --outage: its
 -- kept snapshot drawn stale (towerView's head, rows and status-line segments). If that fails too the old
@@ -202,7 +202,7 @@ local gen = 0 -- polls started; a sent reply hides its issue until a later one a
 local written: string? = nil
 -- tern.kv `tower` for the window, set only when it changes (a stale answer carries towerView's stale segments).
 local function writeTower(data: any)
-	local tower = { sessions = data.sessions, status = data.status }
+	local tower = { sessions = data.sessions, status = data.status, carly = data.carly }
 	local text = tern.json.encode(tower)
 	if text ~= written then
 		written = text

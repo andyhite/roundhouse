@@ -7,6 +7,7 @@
 --   every agent_state event and every 2 s, when they changed;
 -- - one toast when a loop session's agent starts waiting for input, named from host.luau's tern.kv `tower`;
 -- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
+-- - Carly's context line and her `loops` export, both towerView's `carly` as host.luau left it in kv `tower`;
 -- - the routes the block opens for what only the window can do (host.luau says why):
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
 --   - roundhouse://answer/<seq>: sends the answer in the block's hidden main.ask node to the agent waiting
@@ -100,6 +101,17 @@ tern.chrome.status(function(pane: StatusPaneInfo)
 		end
 	end
 	return best
+end)
+
+tern.carly.context(function(cx)
+	return ((get("tower") or {}).carly or {}).context
+end)
+
+tern.carly.export("loops", {
+	sig = "() -> {{project: string, dir: string, state: string, busy: number, slots: number?, needsYou: {{kind: string, issue: string, title: string, why: string, question: string?, role: string?, pane: number?}}}}",
+	doc = "Each Roundhouse project listed in this Tern: its loop's state (running, paused, draining, stopped, starting, not set up, unknown, error), busy sessions of its slots, and what needs you (sessions waiting for input or wanting approval, issues waiting on your reply).",
+}, function(cx, call)
+	return ((get("tower") or {}).carly or {}).loops or {}
 end)
 
 tern.command({

@@ -833,11 +833,16 @@ function problem(prefix, msg, dir, path = null) {
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
 //   under any of dirs: loop, main, who needs you, then `updated just now` (muted; `partly read`, warning, for a
 //   partial status), or while stale the muted loop and `stale · updated <age> ago` (warning).
+// - carly: what window.luau hands Carly. context: `N loops running; M need you: <project issue, …>` over the
+//   listed projects, cut to CARLY_MAX characters. loops (the `loops` export): per listed project { project, dir,
+//   state (running, paused, draining, stopped, starting, not set up, unknown, error), busy, slots, needsYou:
+//   [{ kind: session | issue, issue, title, why, question (what it asked, else null), role?, pane? }] }.
+export const CARLY_MAX = 400;
 export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outage = null) {
 	let busy = 0, slots = 0, alerts = 0, asks = 0, loops = 0, blocked = 0, oldest = null;
 	const partial = [], unavailable = [];
 	const failing = [];
-	const targets = {}, finished = [], notices = [], alerted = [], sessions = {}, status = [];
+	const targets = {}, finished = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
 	const target = (row, repo, r, pane = null) => {
@@ -884,6 +889,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 				{ dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
 			] };
 		});
+		const loopState = s?.running ? (s.draining ? "draining" : s.paused ? "paused" : "running") : s?.running === null ? "unknown"
+			: error ? "error" : setup ? "not set up" : wanted ? "starting" : "stopped";
+		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: i.why ?? "waiting on you", question: i.question?.body ?? null }));
+		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
 		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
 		// The newest valid event naming the issue since this run started; a bad date or an older run's is skipped.
 		const activity = (r) => {
@@ -895,9 +904,14 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			return e ? [{ t: `${age(now - at)} ago · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
 				: [{ t: "no recorded activity", s: "muted" }];
 		};
-		if (!s) return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, errors, controls: [] };
+		if (!s) {
+			loopOf(0, []);
+			return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, errors, controls: [] };
+		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
+		loopOf(active.length, active.filter(needs).map((r) => ({ kind: "session", issue: r.id, title: r.title ?? r.id, role: r.role, pane: r.tab ? Number(r.tab) : null,
+			why: r.alert ? (r.alert === "approval" ? "wants approval" : "looks stuck") : "waiting for input", question: asked[r.tab] || null })));
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
 		blocked += s.pending.length;
 		const repair = s.main.repair?.issue;
@@ -1008,7 +1022,19 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : { label: "Main", value: "all ok", tone: "success" },
 	] : null;
 	const ids = Object.fromEntries([...sections.flatMap((s) => [...s.rows, ...s.waiting.map((w) => w.row)]), ...dock].map((r) => [r.id, true]));
-	return { title, head, stats, sections, dock, targets, ids, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status };
+	return { title, head, stats, sections, dock, targets, ids, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
+}
+
+// One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.
+function carlyContext(loops) {
+	const running = loops.filter((l) => ["running", "paused", "draining"].includes(l.state)).length;
+	const items = [...new Set(loops.flatMap((l) => l.needsYou.map((n) => `${l.project} ${n.issue}`)))];
+	const head = `${running} loop${running === 1 ? "" : "s"} running; ${items.length} need${items.length === 1 ? "s" : ""} you`;
+	for (let n = items.length; n >= 0; n--) {
+		const line = head + (n ? `: ${items.slice(0, n).join(", ")}${n < items.length ? ", …" : ""}` : items.length ? ": …" : "");
+		if (line.length <= CARLY_MAX) return line;
+	}
+	return head.slice(0, CARLY_MAX);
 }
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };

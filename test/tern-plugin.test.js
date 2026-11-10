@@ -277,6 +277,22 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
 	shot("sections");
 
+	// Carly: the context line under Plugins and the loops export, from the same state
+	ctl("carly", "open");
+	ctl("carly", "context");
+	ctl("carly", "last", JSON.stringify("- Roundhouse: 2 loops running; 1 needs you: alpha a2; exports: loops"));
+	ctl("shot", "carly-context");
+	ctl("carly", "lua", JSON.stringify(`local out = {}
+for _, l in await(plugins.roundhouse.loops()) do
+	local n = {}
+	for _, x in l.needsYou do table.insert(n, x.kind .. " " .. x.issue .. " " .. x.why) end
+	table.insert(out, l.project .. " " .. l.state .. " " .. l.busy .. "/" .. tostring(l.slots) .. " [" .. table.concat(n, ", ") .. "]")
+end
+return table.concat(out, "; ")`));
+	ctl("carly", "last", JSON.stringify("alpha running 2/3 [session a2 wants approval]; beta running 0/2 []; delta error 0/nil []; gamma not set up 0/nil []"));
+	ctl("shot", "carly-loops");
+	ctl("carly", "close");
+
 	// each change shows within 5 s, in the block already open: the block's update bound (a 2 s poll, then
 	// `roundhouse tower` and the redraw), a contract, not a harness deadline. It stretches only by the CPU share
 	// (slack()) when other work oversubscribes the machine.
