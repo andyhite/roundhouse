@@ -662,6 +662,103 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	expect(await noticesWithinTwoPolls()).toEqual([]);
 }, 120_000);
 
+// Eta runs two sessions, e1 and e2, each in a tab of the Tern session "agents" where a fake omp (a shell
+// command named omp, as the loop types it) waits for input: paused progress (OSC 9;4;4) is waiting_input
+// to Tern. It logs each line it's given, and INT for the Ctrl-C that closes an open question.
+test("palette: Answer waiting agent and Next waiting agent show only while a loop session's agent waits; Answer reaches it, Next cycles through their tabs, Add project opens the block's picker; the two keys run their commands", async () => {
+	const eta = repo("eta");
+	owner(eta, 2);
+	board(eta, {});
+	setProjects(eta.dir);
+	const bin = join(tmp, "agent-bin");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "omp"), `#!/bin/sh\ntrap 'echo INT >> agent.log' INT\nprintf '\\033]9;4;4;0\\007'\nwhile :; do IFS= read -r line && echo "$line" >> agent.log; done\n`, { mode: 0o755 });
+	const [a, b] = ["e1", "e2"].map((id) => { const d = join(eta.dir, id); mkdirSync(d); return d; });
+	const paneA = await shellIn(a, ["session", "new", "agents"]);
+	const paneB = await shellIn(b);
+	running(eta, { runId: "r1", id: "e1", title: "Eta one", tab: String(paneA) });
+	running(eta, { runId: "r2", id: "e2", role: "evaluator", title: "Eta two", tab: String(paneB) });
+	ctl("session", "switch", "Default");
+	// a session made after start-up stops open blocks from polling (see zeta's test): the key opens a new one
+	ctl("key", "Control+Alt+Shift+r");
+	await until("the block's eta sessions", () => block().includes("e1") && block().includes("e2"), 10_000);
+	expect(ctl("state").focused.label).toStartWith("Roundhouse");
+	const home = ctl("state").focused.id;
+
+	// The palette's rows for "Roundhouse": the match is drawn apart from the rest of a row's label, so a row
+	// is all the text under its label. None for a waiting agent while none waits.
+	const toast = () => texts(/\btoast\b/).join(" | ");
+	const paletteRows = () => {
+		ctl("plugins", "run", "palette");
+		ctl("type", '"Roundhouse"');
+		const rows = nodes(/\btn-pal\b/).filter((n) => /\bck-label\b/.test(n.class ?? "")).map((n) => {
+			const t = [];
+			has(n, (c) => { if (c.text) t.push(c.text); return false; });
+			return t.join(" ");
+		});
+		ctl("key", "Escape");
+		return rows;
+	};
+	const listed = (rows, title) => rows.some((r) => r.includes(title));
+	let rows = paletteRows();
+	expect(listed(rows, "Add project…")).toBe(true);
+	expect(listed(rows, "Answer waiting agent…")).toBe(false);
+	expect(listed(rows, "Next waiting agent")).toBe(false);
+
+	for (const [dir, pane] of [[a, paneA], [b, paneB]]) {
+		ctl("session", "switch", "agents");
+		ctl("plugins", "run", `goto_tab:${pane === paneA ? 1 : 2}`);
+		await until(`the shell in ${dir}`, () => ctl("state").focused.id === pane, 5_000);
+		ctl("type", JSON.stringify(`PATH=${bin}:$PATH; omp`));
+		ctl("key", "Enter");
+		await until(`omp running in ${dir}`, () => /omp/.test(JSON.stringify(ctl("state").focused.running ?? "")), 10_000);
+	}
+	ctl("session", "switch", "Default");
+	await until("both agents waiting, as the palette shows", () => {
+		rows = paletteRows();
+		return listed(rows, "Answer waiting agent…") && listed(rows, "Next waiting agent");
+	}, 20_000);
+	ctl("plugins", "run", "palette");
+	ctl("type", '"Roundhouse"');
+	ctl("shot", "palette-waiting");
+	ctl("key", "Escape");
+
+	// Next waiting agent's key: the focused block's pane is newer than both, so e1's tab, then e2's, then e1's again.
+	const shows = (pane) => { const st = ctl("state"); return st.focused.id === pane && st.sessions.find((x) => x.current).name === "agents"; };
+	for (const [pane, what] of [[paneA, "e1's tab"], [paneB, "e2's tab"], [paneA, "e1's tab again"]]) {
+		ctl("key", "Control+Alt+Shift+n");
+		await until(`Next to show ${what}`, () => shows(pane), 5_000);
+	}
+	ctl("shot", "next-waiting");
+
+	// Answer waiting agent: a pick of both, by issue and role under the project; e2's gets the answer.
+	ctl("session", "switch", "Default");
+	await until("the block again", () => ctl("state").focused.id === home, 5_000);
+	ctl("plugins", "run", "plugin.roundhouse.answer");
+	await until("the pick", () => texts().includes("e1 (generator)") && texts().includes("e2 (evaluator)"), 5_000);
+	ctl("shot", "answer-pick");
+	ctl("type", '"e2"');
+	ctl("key", "Enter");
+	await until("the answer prompt", () => JSON.stringify(ctl("tree")).includes("Answer e2's agent"), 5_000);
+	ctl("type", '"Keep the old flag"');
+	ctl("key", "Enter");
+	await until("the answer toast", () => toast().includes("Answered e2's agent"), 5_000);
+	const log = (dir) => (existsSync(join(dir, "agent.log")) ? readFileSync(join(dir, "agent.log"), "utf8") : "");
+	await until("e2's agent to get it", () => log(b).includes("Keep the old flag") && log(b).includes("INT"), 5_000);
+	expect(log(a)).toBe("");
+
+	// Add project: the block opens with its picker.
+	ctl("plugins", "run", "plugin.roundhouse.add");
+	await until("the Add project picker", () => texts().includes("Other folder…"), 10_000);
+	expect(ctl("state").focused.label).toStartWith("Roundhouse");
+	ctl("shot", "add-project");
+	ctl("key", "Escape");
+	ctl("close");
+	// no agent waits after this: later tests' toasts stay theirs
+	for (const f of ["r1", "r2"]) unlinkSync(eta.state(`runs/${f}.json`));
+	Bun.spawnSync(["pkill", "-f", join(bin, "omp")]);
+}, 120_000);
+
 // epsilon's loop (a shell standing in for it, which logs each SIGUSR2) has two issues waiting on you. The
 // block lists them; a reply typed into it goes out as yours and the issue leaves the list; a reply whose
 // label removal fails shows the error, keeps the draft, and sending it again posts nothing twice.

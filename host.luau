@@ -1348,7 +1348,7 @@ end
 tern.block.define("loops", {
 	font = "sans",
 	features = { "edit" },
-	init = function(cx, _args, saved)
+	init = function(cx, args, saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
 		local state = { view = "sessions", picked = {}, hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the open feed (save below)
@@ -1372,6 +1372,14 @@ tern.block.define("loops", {
 		end
 		blocks[cx] = state
 		pollNow() -- fresh data at once, not up to IDLE_POLL_MS later
+		-- window.luau's Add project… opens the block with args { "add" }. Not on a reload (saved): it was asked once.
+		if not saved and type(args) == "table" and table.find(args, "add") then
+			tern.timer(0, function()
+				if blocks[cx] then
+					addProject(state, cx)
+				end
+			end)
+		end
 		return state
 	end,
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,

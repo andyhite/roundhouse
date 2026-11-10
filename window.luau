@@ -1,6 +1,9 @@
 --!strict
 -- Window half (runs in the UI):
--- - the Roundhouse palette command, which opens the host's `loops` block;
+-- - palette commands: Roundhouse (ctrl+alt+shift+r) opens the host's `loops` block; Add project… opens it
+--   asking for Add project (its init starts it); Answer waiting agent… and Next waiting agent
+--   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input, answer it from a pick and
+--   prompt, or show its tab, cycling through the waiting ones;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, typed into its tab's shell, is listed
 --   by that tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for host.luau to hand to `roundhouse tower`; written on
@@ -18,6 +21,7 @@
 
 local TICK_MS = 2000
 local wrote: string? = nil -- the agents and asked texts this window last wrote
+local asked: { [string]: string } = {} -- what sync last found waiting: { [pane]: what it asked }
 local drawn: string? = nil -- the loops the status line was last redrawn for
 
 local function get(key: string): any
@@ -44,20 +48,21 @@ local function askedOf(cx: WindowCx, a: AgentBlock): string
 end
 
 local function sync(cx: WindowCx)
-	local agents, asked = {}, {}
+	local agents, now = {}, {}
 	for _, a in cx.agents:list() do
 		if a.state ~= "exited" then
 			agents[tostring(a.pane)] = a.state
 			if a.state == "waiting_input" then
-				asked[tostring(a.pane)] = askedOf(cx, a)
+				now[tostring(a.pane)] = askedOf(cx, a)
 			end
 		end
 	end
-	local text = tern.json.encode({ agents, asked })
+	asked = now
+	local text = tern.json.encode({ agents, now })
 	if text ~= wrote then
 		wrote = text
 		tern.kv.set("agents", agents)
-		tern.kv.set("asked", asked)
+		tern.kv.set("asked", now)
 	end
 end
 
@@ -118,9 +123,83 @@ tern.command({
 	id = "loops",
 	title = "Roundhouse",
 	icon = "repeat",
+	keys = { "ctrl+alt+shift+r" },
 	run = function(cx)
 		if not cx:new_block("roundhouse.loops", nil, "beside") then
 			cx:toast("error", "The roundhouse plugin is not loaded on this host")
+		end
+	end,
+})
+
+tern.command({
+	id = "add",
+	title = "Roundhouse: Add project…",
+	icon = "repeat",
+	run = function(cx)
+		if not cx:new_block("roundhouse.loops", { "add" }, "beside") then
+			cx:toast("error", "The roundhouse plugin is not loaded on this host")
+		end
+	end,
+})
+
+-- The loop sessions whose agent waits for input, by pane: { pane, project, issue, role, title, asked }.
+-- A waiting agent no loop session runs isn't one (kv `tower` names the loops' panes).
+local function waiting(): { any }
+	local list, sessions = {}, (get("tower") or {}).sessions or {}
+	for pane, text in asked do
+		local s = sessions[pane]
+		if s then
+			table.insert(list, { pane = tonumber(pane), project = s.project, issue = s.issue, role = s.role, title = s.title, asked = text })
+		end
+	end
+	table.sort(list, function(a, b)
+		return a.pane < b.pane
+	end)
+	return list
+end
+
+local function anyWaiting(): boolean
+	return #waiting() > 0
+end
+
+-- Shows pane's tab, switching to the Tern session it lives in first; false when its tab is gone.
+local function focus(cx: WindowCx, pane: number): boolean
+	local tab = cx.session:tab_of(pane)
+	if not tab then
+		return false
+	end
+	for _, s in cx.session:sessions() do
+		if table.find(s.tabs, tab) then
+			if not s.current then
+				cx.sessions:switch(s.id)
+			end
+			break
+		end
+	end
+	cx.layout:focus(pane)
+	return true
+end
+
+-- The first waiting session after the focused pane, else the first: each press shows the next in turn.
+tern.command({
+	id = "next",
+	title = "Roundhouse: Next waiting agent",
+	icon = "repeat",
+	keys = { "ctrl+alt+shift+n" },
+	available = anyWaiting,
+	run = function(cx)
+		local list, at = waiting(), cx.session:focused() or -1
+		local w = list[1]
+		for _, x in list do
+			if x.pane > at then
+				w = x
+				break
+			end
+		end
+		if not w then
+			cx:toast("info", "No loop session's agent is waiting")
+		elseif not focus(cx, w.pane) then
+			cx:toast("error", "That session's tab is gone")
 		end
 	end,
 })
@@ -152,6 +231,36 @@ local function answerAgent(cx: WindowCx, a: any): string?
 	ok, err = pcall(cx.agents.interrupt, cx.agents, a.pane)
 	return if ok then nil else `The answer is queued, but the agent's question didn't close: {why(err)}.`
 end
+
+tern.command({
+	id = "answer",
+	title = "Roundhouse: Answer waiting agent…",
+	icon = "repeat",
+	available = anyWaiting,
+	run = function(cx)
+		local items: { PickItem } = {}
+		for _, w in waiting() do
+			local q = string.gsub(w.asked, "%s+", " ")
+			table.insert(items, { label = `{w.issue} ({w.role})`, detail = if string.find(q, "%S") then q else w.title, group = w.project, pane = w.pane, issue = w.issue })
+		end
+		cx:pick({ items = items, placeholder = "Answer waiting agent…", icon = "repeat", action = "answer" }):next(function(item, _, cx2)
+			if not item or not cx2 then
+				return
+			end
+			cx2:prompt({ placeholder = `Answer {item.issue}'s agent`, icon = "repeat", action = "send" }):next(function(text, _, cx3)
+				if not cx3 or not text or not string.find(text, "%S") then
+					return
+				end
+				local err = answerAgent(cx3, { pane = item.pane, text = text })
+				if err then
+					cx3:toast("error", `{item.issue}'s agent didn't get the answer`, err)
+				else
+					cx3:toast("success", `Answered {item.issue}'s agent`)
+				end
+			end)
+		end)
+	end,
+})
 
 local function findNode(node: any, id: string): any?
 	if type(node) ~= "table" then
@@ -211,20 +320,8 @@ tern.route.link(function(req, cx)
 	if not pane then
 		return nil
 	end
-	local tab = cx.session:tab_of(pane)
-	if not tab then
+	if not focus(cx, pane) then
 		cx:toast("error", "That session's tab is gone")
-		return { handled = true }
 	end
-	-- Its tab may live in another Tern session: show that one first.
-	for _, s in cx.session:sessions() do
-		if table.find(s.tabs, tab) then
-			if not s.current then
-				cx.sessions:switch(s.id)
-			end
-			break
-		end
-	end
-	cx.layout:focus(pane)
 	return { handled = true }
 end)

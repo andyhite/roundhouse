@@ -29,7 +29,7 @@ ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 
 ## Set up a project
 
-Open **Roundhouse** from Tern's command palette.
+Open **Roundhouse** from Tern's command palette, or press ⌃⌥⇧R.
 
 1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`). It opens over the block: type to filter it, ↑↓ and ↵ or a click to choose, Other folder… to type a path, Esc to close.
 2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.kata.toml`, `.gitignore` and `.roundhouse.json`; Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
@@ -114,6 +114,18 @@ The plugin also adds the following, which work whether or not the block is open:
 - a toast when a session's agent starts waiting for input
 - a toast when work reaches `main` (with its push outcome), a push fails, an issue needs you, or the loop raises an alert
 - Carly's context, a line such as `2 loops running; 1 needs you: myapp a2`, and her `loops` export: each listed project's loop state, busy and slots, and what needs you
+- the palette commands and keys below
+
+### Palette commands
+
+| Command | Key | Does |
+|---|---|---|
+| Roundhouse | ⌃⌥⇧R | Open the block |
+| Roundhouse: Add project… | | Open the block with Add project's picker |
+| Roundhouse: Answer waiting agent… | | Pick a loop session whose agent waits for input (project, issue, role, and what it asked), type the answer, and it goes to the agent as its next message. Listed only while one waits |
+| Roundhouse: Next waiting agent | ⌃⌥⇧N | Show the next waiting loop session's tab, switching Tern session if needed; each press moves to the next. Listed only while one waits |
+
+If your keymap preset already binds ⌃⌥⇧R or ⌃⌥⇧N, Tern leaves the plugin's key out (`plugin bind left out` in its log) and the command stays in the palette. Bind it yourself in `settings.json` `keybinds`, for example `"cmd+shift+r": "plugin.roundhouse.loops"` or `"plugin.roundhouse.next"`.
 
 ## `.roundhouse.json`
 
