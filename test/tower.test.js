@@ -236,8 +236,8 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m"]);
 	expect(v.sections[1].rows[0].cells[0]).toEqual({ dot: "muted", text: "idle" }); // idle: nothing to act on
 	expect(v.sections[0].rows[1].cells[0]).toEqual({ dot: "warning", text: "wants approval" });
-	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3" });
-	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over" });
+	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3", tab: "Tr3 · generator" });
+	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over", tab: "Left over · evaluator" });
 	// what a waiting agent asked goes to its row's target ("" when it said nothing); others have none
 	expect([v.targets["run r3"].asked, v.targets["run r4"].asked, v.targets["run r2"].asked, v.targets["run r1"].asked]).toEqual(["Pick one", "", null, null]);
 	const segments = [

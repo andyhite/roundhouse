@@ -44,7 +44,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, tabName, toolHash, usage, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -765,7 +765,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			before = null;
 			records.save(rec);
 			await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
-			await must(["tern", "rename", rec.tab, `${rec.title} · ${role}`]);
+			await must(["tern", "rename", rec.tab, tabName(rec.title, role)]);
 			const shell = await tabBlock(rec.tab).catch(() => null); // unknown: relaunchedTab's fallback decides
 			if (shell) rec.shell = shellOf(shell);
 		} catch (e) {

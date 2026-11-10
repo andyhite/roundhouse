@@ -1044,6 +1044,79 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await shows(alpha.dir, alphaLine);
 }, 60_000);
 
+// Tab titles: a loop session's tab (named as the loop names it, and listed by kappa's run records) whose agent
+// waits for input reads "<name> · needs you", and goes back when the agent works again. A session's tab the
+// user renamed, and a tab that is no session's, keep their titles while their agents wait. The agents are a
+// fake omp typed at each tab's prompt: Tern reads its state from OSC 9;4 progress (paused: waiting_input),
+// which it prints from the file named by its argument whenever that changes.
+test("a loop session's tab title says when its agent needs you; renamed and other tabs keep theirs", async () => {
+	const kappa = repo("kappa"), bin = join(tmp, "agent-bin");
+	owner(kappa, 3);
+	board(kappa, {});
+	setProjects(kappa.dir);
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "omp"), `#!/bin/sh\nlast=\nwhile :; do s=$(cat "$1" 2>/dev/null); [ "$s" = exit ] && printf '\\033]9;4;0;0\\007' && exit 0; [ -n "$s" ] && [ "$s" != "$last" ] && printf '\\033]9;4;%s;50\\007' "$s" && last=$s; sleep 0.1; done\n`, { mode: 0o755 });
+	const agents = [];
+	const agentIn = async (name, state) => {
+		const pane = await shellIn(kappa.dir);
+		if (name) ctl("rename", JSON.stringify(name));
+		const file = join(bin, `state-${pane}`);
+		writeFileSync(file, state);
+		ctl("type", JSON.stringify(`PATH=${bin}:$PATH; omp ${file}`));
+		ctl("key", "Enter");
+		agents.push(file);
+		return { pane, set: (s) => writeFileSync(file, s) };
+	};
+	const ours = await agentIn("Name the thing · generator", "1");
+	running(kappa, { runId: "k1", id: "k1", title: "Name the thing", tab: String(ours.pane) });
+	const renamed = await agentIn("my tab", "4");
+	running(kappa, { runId: "k2", id: "k2", title: "Renamed", tab: String(renamed.pane) });
+	await agentIn(null, "4"); // a tab that is no session's
+	// the titles the tab strip draws (ctl state's tabs give Tern's own, before any formatter)
+	const titles = () => {
+		const out = [];
+		const walk = (n, keep) => {
+			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+			else if (n && typeof n === "object") {
+				keep ||= /\btb-tabs\b/.test(n.class ?? "");
+				if (keep && /\bnm\b/.test(n.class ?? "") && n.text) out.push(n.text);
+				walk(n.children, keep);
+			}
+		};
+		walk(ctl("tree").tree, false);
+		return out;
+	};
+	// serve's window runs its timers only while it draws: wait advances its clock
+	const titled = async (what, ok) => {
+		const end = Date.now() + 30_000;
+		do {
+			if (ok(titles())) return;
+			ctl("wait", "500");
+			await Bun.sleep(300);
+		} while (Date.now() < end);
+		throw new Error(`${what}: the tabs read ${JSON.stringify(titles())}`);
+	};
+	// the last three tabs are this test's; the others (the Roundhouse block's among them) have titles of their own
+	const ours3 = () => titles().slice(-3);
+	await titled("the three tabs' titles", () => { const [a, b, c] = ours3(); return a === "Name the thing · generator" && b === "my tab" && c.includes("omp "); });
+	const [, mine, others] = ours3();
+	ours.set("4");
+	await titled("ours needing you", () => ours3()[0] === "Name the thing · generator · needs you");
+	expect(ours3()).toEqual(["Name the thing · generator · needs you", mine, others]);
+	ctl("shot", "tab-needs-you");
+	ours.set("1");
+	await titled("ours back", () => ours3()[0] === "Name the thing · generator");
+	expect(ours3()).toEqual(["Name the thing · generator", mine, others]);
+	ctl("shot", "tab-back");
+	// the three tabs are the last ones: end each agent, then close its tab
+	for (const f of agents) writeFileSync(f, "exit");
+	for (let i = 0; i < 3; i++) {
+		ctl("tab", String(ctl("state").tabs.length));
+		ctl("ready");
+		ctl("close");
+	}
+}, 120_000);
+
 // Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
 // "aardvark2", named to sort first so their sections' buttons are the first the block shows, each with a
 // shell in it. The block's controls drive them as `roundhouse --pause/--resume/--stop [--now]` would.

@@ -11,6 +11,8 @@
 -- - one toast when a loop session's agent starts waiting for input, named from host.luau's tern.kv `tower`;
 -- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
 -- - Carly's context line and her `loops` export, both towerView's `carly` as host.luau left it in kv `tower`;
+-- - a tab title: a loop session's tab (its name is a kv `tower` session's `tab`, so one the user renamed
+--   isn't) reads `<name> · needs you` while that session's agent waits for input (kv `agents`);
 -- - the routes the block opens for what only the window can do (host.luau says why):
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
 --   - roundhouse://answer/<seq>: sends the answer in the block's hidden main.ask node to the agent waiting
@@ -22,7 +24,7 @@
 local TICK_MS = 2000
 local wrote: string? = nil -- the agents and asked texts this window last wrote
 local asked: { [string]: string } = {} -- what sync last found waiting: { [pane]: what it asked }
-local drawn: string? = nil -- the loops the status line was last redrawn for
+local drawn: string? = nil -- the loops the status line and tab titles were last redrawn for
 
 local function get(key: string): any
 	local ok, value = pcall(tern.kv.get, key) -- a torn kv.json raises; it retries on the next call
@@ -63,17 +65,19 @@ local function sync(cx: WindowCx)
 		wrote = text
 		tern.kv.set("agents", agents)
 		tern.kv.set("asked", now)
+		tern.chrome.refresh() -- the tab titles read kv `agents`
 	end
 end
 
--- Every 2 s: the agents for the host, and a redraw of the status line when the loops changed since the
--- last (its formatter's answers are cached per pane until then).
+-- Every 2 s: the agents for the host, and a redraw of the status line and tab titles when the loops
+-- changed since the last (formatters' answers are cached per input until then).
 local function tick(cx: WindowCx?)
 	tern.timer(TICK_MS, tick) -- first, so nothing below can end the ticking
 	if cx then
 		sync(cx)
 	end
-	local text = tern.json.encode((get("tower") or {}).status or {})
+	local tower = get("tower") or {}
+	local text = tern.json.encode({ tower.status or {}, tower.sessions or {} })
 	if text ~= drawn then
 		drawn = text
 		tern.chrome.refresh()
@@ -117,6 +121,16 @@ tern.carly.export("loops", {
 	doc = "Each Roundhouse project listed in this Tern: its loop's state (running, paused, draining, stopped, starting, not set up, unknown, error), busy sessions of its slots, and what needs you (sessions waiting for input or wanting approval, issues waiting on your reply).",
 }, function(cx, call)
 	return ((get("tower") or {}).carly or {}).loops or {}
+end)
+
+tern.chrome.tab_title(function(tab: any)
+	local agents = get("agents") or {}
+	for pane, s in (get("tower") or {}).sessions or {} do
+		if tab.name ~= nil and s.tab == tab.name and agents[pane] == "waiting_input" then
+			return `{s.tab} · needs you`
+		end
+	end
+	return nil
 end)
 
 tern.command({
