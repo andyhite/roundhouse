@@ -662,6 +662,8 @@ const DOCK = 8;
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null }.
+// - ids: { [row id]: true } for every row the block can select: the sections' rows, their waiting rows and the
+//   dock's. A selection a restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
 //   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e and o (a row with
@@ -784,7 +786,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		{ label: "Blocked", value: String(blocked), sub: count(blocked, "blocked run"), ...(blocked ? { tone: "error" } : {}) },
 		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : { label: "Main", value: "all ok", tone: "success" },
 	] : null;
-	return { title, head, stats, sections, dock, targets, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status };
+	const ids = Object.fromEntries([...sections.flatMap((s) => [...s.rows, ...s.waiting.map((w) => w.row)]), ...dock].map((r) => [r.id, true]));
+	return { title, head, stats, sections, dock, targets, ids, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status };
 }
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };

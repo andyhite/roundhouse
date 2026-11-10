@@ -493,6 +493,85 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 	}
 }, 120_000);
 
+// tau's loop has issues t1 and t2 waiting on you, upsilon's nothing. Across a plugin reload the block keeps
+// t1's half-typed reply, its selection and tau's open feed, but not t2's reply sent before it. Saved state
+// naming a row and a project that are gone by the next reload opens the block with nothing selected, no feed
+// and no error, even once they're back.
+test("the block keeps drafts, the selection and the open feed across a plugin reload; a sent reply or a row that's gone isn't restored", async () => {
+	const tau = repo("tau"), ups = repo("upsilon"), now = Date.now();
+	const fakeLoop = Bun.spawn(["sh", "-c", "trap : USR2; while :; do sleep 0.1; done"]); // a reply wakes it with SIGUSR2
+	try {
+		tau.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
+		tau.put("feed.jsonl", `${JSON.stringify({ time: new Date(now - 60_000).toISOString(), level: "info", text: "tau's feed entry" })}\n`);
+		const asked = (id, body) => ({ short_id: id, title: `Name the ${id} thing`, status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "evaluator", body, created_at: new Date(now - 60_000).toISOString() }] });
+		const kataFile = join(tau.dir, "fake-kata.json");
+		writeFileSync(kataFile, JSON.stringify({ issues: { t1: asked("t1", "Which colour?"), t2: asked("t2", "Which size?") } }));
+		const relabel = (id, labels) => { const k = JSON.parse(readFileSync(kataFile, "utf8")); k.issues[id].labels = labels; writeFileSync(kataFile, JSON.stringify(k)); };
+		setProjects(tau.dir, ups.dir);
+		await shellIn(tau.dir);
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
+		const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
+		// a plugin reload, as an edit to the package makes one: every block restarts from what it saved
+		const reload = async () => {
+			const before = ctl("state").focused.id;
+			ctl("plugins", "fixtures");
+			await until("the reloaded block", () => ctl("state").focused.id === before && button("Add project"), 10_000);
+		};
+		await until("tau's waiting issues", () => row("t1") && row("t2"), 10_000);
+
+		click(row("t2"));
+		await until("t2's reply field", () => draft() === "");
+		ctl("type", '"Large"');
+		await until("t2's draft", () => draft() === "Large");
+		ctl("key", "Meta+Enter");
+		await until("t2 to leave the list", () => !row("t2"), 10_000);
+		click(row("t1"));
+		await until("t1's reply field", () => draft() === "");
+		ctl("type", '"Blue, I think, but"');
+		await until("t1's draft", () => draft() === "Blue, I think, but");
+		press("Feed", "tau");
+		await until("tau's feed", () => shown().includes("tau's feed entry"), 5_000);
+		ctl("shot", "before-reload");
+
+		await reload();
+		await until("t1's draft back", () => draft() === "Blue, I think, but", 10_000);
+		expect(bar().join(" ")).toContain("send"); // t1 selected: the bar names its field's keys
+		expect(shown()).toContain("tau's feed entry");
+		expect(button("Hide feed", "tau")).not.toBeNull();
+		ctl("shot", "after-reload");
+		// t2 asks again: its field opens empty, the reply sent before the reload isn't a draft
+		relabel("t2", ["needs-human"]);
+		await until("t2 back", () => row("t2"), 10_000);
+		click(row("t2"));
+		await until("t2's reply field", () => draft() !== null && shown().includes("Reply to t2"));
+		expect(draft()).toBe("");
+		ctl("shot", "sent-not-restored");
+
+		// select t1 and open tau's feed again, then t1 and tau are gone by the next reload
+		click(row("t1"));
+		await until("t1's draft", () => draft() === "Blue, I think, but");
+		relabel("t1", []);
+		setProjects(ups.dir);
+		await reload();
+		await until("tau gone", () => cardOf("tau") === null && cardOf("upsilon") !== null, 10_000);
+		expect(draft()).toBeNull();
+		expect(shown()).not.toContain("Can't read the loops");
+		ctl("shot", "stale-dropped");
+		// back again, nothing is selected and no feed is open
+		relabel("t1", ["needs-human"]);
+		setProjects(tau.dir, ups.dir);
+		await until("t1 back", () => row("t1"), 10_000);
+		await Bun.sleep(2_500); // a poll past the one that showed it
+		expect(draft()).toBeNull();
+		expect(button("Feed", "tau")).not.toBeNull();
+		expect(shown()).not.toContain("tau's feed entry");
+		ctl("shot", "stale-back");
+	} finally {
+		fakeLoop.kill();
+	}
+}, 120_000);
+
 // The status line, for the focused pane: alpha's loop wherever its repo or a worktree of it is (one inside
 // its folder and one beside it), beta's in beta; nothing in gamma (no loop) or a folder outside any repo.
 // It follows the loop's state, with no block needed.

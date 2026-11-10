@@ -53,6 +53,8 @@
 --
 -- Selecting a blocked run shows why it's blocked and the steps to clear it (clearSteps in src/core.js).
 -- A loop's alerts toast once, as error toasts naming the project, like the other notices (notify below).
+-- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
+-- one being sent), the selected row and the open feed. Its first poll drops a selection or feed that's gone.
 
 local POLL_MS = 2000
 local IDLE_POLL_MS = 10000 -- no block open and no loop to keep running: only the status line and toasts wait on it
@@ -358,6 +360,23 @@ local function superviseTick()
 end
 tern.timer(500, superviseTick)
 
+-- A restored block's saved selection and open feed, checked against the first poll it gets: a row or project
+-- that's gone is dropped without a word.
+local function restored(state: any)
+	if not (state.restoring and state.data) then
+		return
+	end
+	state.restoring = nil
+	if state.sel and not state.data.ids[state.sel] then
+		state.sel = nil
+	end
+	local open = state.project
+	state.project = nil
+	for _, s in state.data.sections do
+		state.project = if s.dir == open then open else state.project
+	end
+end
+
 -- One poll at a time; the next starts 2 s after this one's answer (10 s when idle, see IDLE_POLL_MS).
 -- ponytail: Tern has no file watch or stat API, so this polls; watch the loops' state files if one comes.
 local polling = false -- a poll's process is running
@@ -393,6 +412,7 @@ local function publish(at: number)
 	for cx, state in blocks do
 		if panes[cx.pane] then
 			state.data, state.error = latest.data, latest.error
+			restored(state)
 			if latest.error == nil then
 				-- this poll started after those replies went out: it says whether they're still waiting
 				for key, sent in state.hidden do
@@ -1001,12 +1021,35 @@ end
 tern.block.define("loops", {
 	font = "sans",
 	features = { "edit" },
-	init = function(cx, _args, _saved)
+	init = function(cx, _args, saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
 		local state = { hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
+		-- after a reload or a Tern restart: the drafts, the selection and the open feed (save below)
+		if type(saved) == "table" then
+			for key, d in (if type(saved.drafts) == "table" then saved.drafts else {}) do
+				if type(key) == "string" and type(d) == "string" then
+					state.drafts[key] = d
+				end
+			end
+			state.sel = if type(saved.sel) == "string" then saved.sel else nil
+			state.project = if type(saved.project) == "string" then saved.project else nil
+			state.restoring = true
+			restored(state)
+		end
 		blocks[cx] = state
 		pollNow() -- fresh data at once, not up to IDLE_POLL_MS later
 		return state
+	end,
+	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
+	-- and one sent already is gone from drafts. Sending, failures and hidden rows start afresh.
+	save = function(state)
+		local drafts = {}
+		for key, d in state.drafts do
+			if d ~= "" and not state.sending[key] then
+				drafts[key] = d
+			end
+		end
+		return { drafts = drafts, sel = state.sel, project = state.project }
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"

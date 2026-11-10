@@ -153,6 +153,8 @@ test("each section lists the issues waiting on you with their question; the titl
 	]);
 	expect([beta.waiting, beta.error]).toEqual([[], ""]);
 	expect(br.waiting).toEqual([]);
+	// a restored block keeps a selection only while its row is in ids: the rows waiting on you are
+	expect(Object.keys(v.ids).sort()).toEqual([`${a.dir}#h1`, `${a.dir}#h2`]);
 	expect(br.error).toStartWith("Can't list what's waiting on you: ");
 });
 
@@ -225,6 +227,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	]);
 	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, reason: null, clear: null });
 	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, reason: null, clear: null });
+	expect(Object.keys(v.ids).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1"]); // sessions and the dock, never feed rows
 	expect(v.notices.map((n) => [n.key, n.dir, n.text])).toEqual([
 		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main"],
 		[`human ${a.dir} a9`, a.dir, "alpha: a9 needs you"],
