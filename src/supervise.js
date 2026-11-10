@@ -1,18 +1,21 @@
 // roundhouse supervise --projects JSON: what the Tern plugin (host.luau) does about each project it keeps
 // running, by supervision() in src/core.js, which says why. JSON: [{ dir (the main checkout), slots, own, exit,
-// since, backoff }], what the plugin knows (see supervision()). Reads each repo's loop lock, stopped.json and
+// since, backoff, retrying }], what the plugin knows (see supervision(); retrying: this clock's `now` on the first
+// of the unbroken run of "retry" answers it's had for dir). Reads each repo's loop lock, stopped.json and
 // start-error.json; a failure it finds on stderr is saved as start-error.json, so `status --json` (and the
 // block) show it like the loop's own. Prints { now (epoch ms: the plugin's `since` for a launch it makes on
 // this answer), projects: [{ dir, act, delay?, error?, args? }] }, args being what follows bin/roundhouse for a
 // start: run --session <the Tern session holding a pane in the repo, else one named after it> --slots N.
 // act "retry": git couldn't say where the repo's state is (timed out, or failed other than "not a git
-// repository"), so nothing is known; the plugin changes nothing and asks again next round. Only a missing
-// folder, or one git says isn't a checkout, is "failed".
+// repository"), so nothing is known; the plugin changes nothing and asks again next round. A missing folder,
+// one git says isn't a checkout, or a git failure other than a timeout that has lasted RETRY_MS (dubious
+// ownership, no permission, a broken .git: none of them go away by asking again) is "failed".
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runCommand } from "./command.js";
 import { atomicWrite, lockOwner, ownerAlive, readJson, supervision } from "./core.js";
 
+const RETRY_MS = 60_000; // long enough for a busy index or a moving .git; a timeout alone retries forever (a live loop's git under load)
 let projects;
 try {
 	const at = process.argv.indexOf("--projects");
@@ -28,9 +31,11 @@ const inside = (cwd, dir) => typeof cwd === "string" && (cwd === dir || cwd.star
 const out = await Promise.all(projects.map(async (p) => {
 	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: p.dir, env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
 	if (r.code) {
-		const error = `${p.dir} isn't a git checkout: ${r.err || `git exited ${r.code}`}`;
+		const why = r.err || `git exited ${r.code}`;
 		const gone = !existsSync(p.dir) || (r.code === 128 && /not a git repository/.test(r.err));
-		return gone ? { dir: p.dir, act: "failed", error } : { dir: p.dir, act: "retry", error: `git rev-parse in ${p.dir} failed: ${r.err || `git exited ${r.code}`}` };
+		if (gone) return { dir: p.dir, act: "failed", error: `${p.dir} isn't a git checkout: ${why}` };
+		const error = `git rev-parse in ${p.dir} failed: ${why}`;
+		return !r.timedOut && now - (p.retrying ?? now) >= RETRY_MS ? { dir: p.dir, act: "failed", error } : { dir: p.dir, act: "retry", error };
 	}
 	const state = join(r.out, "roundhouse");
 	const d = supervision(p, { alive: ownerAlive(lockOwner(join(state, "loop.lock"))), stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });

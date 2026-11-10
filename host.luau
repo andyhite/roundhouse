@@ -1,12 +1,14 @@
 --!strict
--- Host half (runs in the daemon). Every 2 s, whether or not a block is open, it hands the projects the
+-- Host half (runs in the daemon). Every 2 s while a block is open or a listed project is marked to run, else
+-- every 10 s (opening a block or Start polls at once), it hands the projects the
 -- block lists and the window's agent states (tern.kv `agents`, written by window.luau) to
 -- `roundhouse tower` (src/tower.js, beside this plugin). What that returns feeds:
--- - the `roundhouse.loops` blocks: the title, a card per repo with a table of its sessions, idle slots,
---   waits and blocked runs, then a table of the issues waiting on you, and a card of the latest finished
---   sessions; a project's Feed button selects it (one at a time) and shows its loop's latest feed entries.
---   A bar pinned under the cards (the view's dock) holds Add project and the hints for the keys that act on
---   the selection (towerView's keys);
+-- - the `roundhouse.loops` blocks: a head row (the name, towerView's head meta and Add project at its
+--   right), the stats strip under it (towerView's stats, none while no project is listed), a card per repo
+--   with a table of its sessions, idle slots, waits and blocked runs, then a table of the issues waiting on
+--   you, and a card of the latest finished sessions; a project's Feed button selects it (one at a time) and
+--   shows its loop's latest feed entries. A bar pinned under the cards (the view's dock) holds the hints for
+--   the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast) and
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments), set only when
 --   it changes.
@@ -53,6 +55,9 @@
 -- A loop's alerts toast once, as error toasts naming the project, like the other notices (notify below).
 
 local POLL_MS = 2000
+local IDLE_POLL_MS = 10000 -- no block open and no loop to keep running: only the status line and toasts wait on it
+-- tern.kv keys: each has one writer, since two VMs setting at once race (kv.json is rewritten whole and the
+-- later rename wins). Host (this file): projects, tower, toasted. Window (window.luau): agents, asked.
 local PROJECTS = "projects"
 -- The daemon's environment isn't the login shell's (it takes the PATH of whatever started Tern): every
 -- process here gets bun's usual homes (~/.bun/bin, mise's install), ~/.local/bin and Tern's omp first, then
@@ -251,6 +256,7 @@ local procs: { [string]: boolean } = {} -- dirs whose loop process this VM start
 local exits: { [string]: any } = {} -- how that process ended ({ status, ms, stderr, timedOut }), until the next launch
 local backoff: { [string]: number } = {} -- the delay its last restart waited
 local due: { [string]: number } = {} -- tern.now() at which a start supervise answered may launch
+local retrying: { [string]: number } = {} -- supervise's `now` on the first of an unbroken run of retry answers
 local supervising = false
 
 local function entries(): { any }
@@ -303,7 +309,7 @@ local function supervise()
 	supervising = true
 	local ask = {}
 	for _, p in want do
-		table.insert(ask, { dir = p.path, slots = p.slots, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0 })
+		table.insert(ask, { dir = p.path, slots = p.slots, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0, retrying = retrying[p.path] })
 	end
 	local ok = pcall(roundhouse, { "supervise", "--projects", tern.json.encode(ask) }, tern.plugin.dir, 15000, function(r)
 		supervising = false
@@ -321,7 +327,11 @@ local function supervise()
 			if not p then
 				continue -- stopped from the block meanwhile
 			end
+			retrying[d.dir] = if d.act == "retry" then retrying[d.dir] or answer.now else nil
 			if d.act == "stopped" or d.act == "failed" then
+				if d.error then
+					tern.log.warn(`roundhouse: {d.dir}: {d.error}`)
+				end
 				setEntry(d.dir, { run = false })
 				exits[d.dir], due[d.dir], backoff[d.dir] = nil, nil, nil
 			elseif d.act == "start" then
@@ -348,11 +358,61 @@ local function superviseTick()
 end
 tern.timer(500, superviseTick)
 
--- One poll at a time; the next starts 2 s after this one's answer.
--- ponytail: polls with no block open too (the status line and toast need it); slow it down when idle if it costs.
-local function poll()
+-- One poll at a time; the next starts 2 s after this one's answer (10 s when idle, see IDLE_POLL_MS).
+-- ponytail: Tern has no file watch or stat API, so this polls; watch the loops' state files if one comes.
+local polling = false -- a poll's process is running
+local hurry = false -- poll again as soon as the running one ends
+local pending: any = nil -- the timer of the next poll
+local poll: () -> ()
+
+local function arm()
+	local busy = next(blocks) ~= nil or #wanted() > 0
+	pending = tern.timer(if hurry then 0 elseif busy then POLL_MS else IDLE_POLL_MS, poll)
+	hurry = false
+end
+
+-- Polls now (a block opened, Start): moves the pending poll to the next tick (never inside the caller's
+-- handler), or has a running poll start another as it ends.
+local function pollNow()
+	if polling then
+		hurry = true
+	else
+		if pending then
+			pending:cancel()
+		end
+		pending = tern.timer(0, poll)
+	end
+end
+
+-- Hands the last poll's answer (latest) to every open block; poll `at` is the one that produced it.
+local function publish(at: number)
+	local panes = {}
+	for _, p in tern.pane.list() do
+		panes[p.pane] = true
+	end
+	for cx, state in blocks do
+		if panes[cx.pane] then
+			state.data, state.error = latest.data, latest.error
+			if latest.error == nil then
+				-- this poll started after those replies went out: it says whether they're still waiting
+				for key, sent in state.hidden do
+					if sent < at then
+						state.hidden[key] = nil
+					end
+				end
+				notify(state, cx, latest.data)
+			end
+			cx:render()
+		else
+			blocks[cx] = nil
+		end
+	end
+end
+
+function poll()
 	gen += 1
 	local at = gen
+	polling = true
 	local got, agents = pcall(tern.kv.get, "agents") -- a kv read that fails would end the polling
 	local gotAsked, asked = pcall(tern.kv.get, "asked")
 	local args = { "tower", "--agents", tern.json.encode(if got and agents then agents else {}), "--asked", tern.json.encode(if gotAsked and asked then asked else {}) }
@@ -369,8 +429,9 @@ local function poll()
 		table.insert(args, dir)
 	end
 	-- the project list is what finds loops: no pane's working directory is passed
-	roundhouse(args, tern.plugin.dir, 10000, function(r)
-		tern.timer(POLL_MS, poll) -- first, so nothing below can end the polling
+	local started, err = pcall(roundhouse, args, tern.plugin.dir, 10000, function(r)
+		polling = false
+		arm() -- first, so nothing below can end the polling
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if r.status == 0 and ok then
 			latest = { data = data }
@@ -389,30 +450,18 @@ local function poll()
 		else
 			latest = { data = latest.data, error = if r.stderr ~= "" then r.stderr else `roundhouse tower exited {r.status}` }
 		end
-		local panes = {}
-		for _, p in tern.pane.list() do
-			panes[p.pane] = true
-		end
-		for cx, state in blocks do
-			if panes[cx.pane] then
-				state.data, state.error = latest.data, latest.error
-				if latest.error == nil then
-					-- this poll started after those replies went out: it says whether they're still waiting
-					for key, sent in state.hidden do
-						if sent < at then
-							state.hidden[key] = nil
-						end
-					end
-					notify(state, cx, data)
-				end
-				cx:render()
-			else
-				blocks[cx] = nil
-			end
-		end
+		publish(at)
 	end)
+	if not started then
+		-- raised at the call (the program couldn't start, an argument list too long): no callback comes
+		polling = false
+		arm()
+		local why = string.gsub(string.match(tostring(err), "^[^\n]*") or "", "^runtime error: ", "") -- not its traceback
+		latest = { data = latest.data, error = `roundhouse tower couldn't start: {why}` }
+		publish(at)
+	end
 end
-tern.timer(0, poll)
+pending = tern.timer(0, poll)
 
 -- Runs `roundhouse project <args>` and calls done with its JSON answer, or nil and why it failed.
 local function project(args: { string }, timeout: number, done: (any, string?) -> ())
@@ -589,6 +638,7 @@ local function start(state: any, cx: BlockCx, dir: string)
 	exits[dir], backoff[dir], due[dir] = nil, nil, nil
 	state.starts[dir] = nil
 	supervise()
+	pollNow()
 	cx:render()
 end
 
@@ -955,6 +1005,7 @@ tern.block.define("loops", {
 		-- the latest poll's answer until the next; that one only learns the notices already there
 		local state = { hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
 		blocks[cx] = state
+		pollNow() -- fresh data at once, not up to IDLE_POLL_MS later
 		return state
 	end,
 	title = function(state)
@@ -1040,9 +1091,23 @@ tern.block.define("loops", {
 		if #cards == 0 then
 			table.insert(cards, tern.ui.card({ tern.ui.span("No projects yet") }, {
 				tern.ui.text({
-					tern.ui.span("Add project, in the bar below, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane."),
+					tern.ui.span("Add project, at the top right, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane."),
 				}),
 			}))
+		end
+		-- the head row and the stats strip sit directly in main, above the cards, never in one
+		local data = state.data
+		local add = tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } })
+		local head = tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
+			tern.ui.text({ tern.ui.span("Roundhouse", "title"), tern.ui.span(if data then "   " .. data.head.meta else "", "muted") }),
+			add,
+		})
+		local top = { head }
+		if data and data.stats then
+			table.insert(top, tern.ui.node("stats", { key = "stats", items = data.stats }))
+		end
+		for i, n in top do
+			table.insert(cards, i, n)
 		end
 		local dock = state.data and state.data.dock or {}
 		if #dock > 0 then
@@ -1050,8 +1115,6 @@ tern.block.define("loops", {
 				tern.ui.table(DOCK_COLS, dock, opts),
 			}, { key = "dock" }))
 		end
-		local bar = { tern.ui.button("Add project", { key = "add-project", icon = "plus", busy = state.adding, actions = { click = "add-project" } }) }
-		table.insert(bar, hint(state))
 		if state.ask then
 			table.insert(cards, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
@@ -1066,8 +1129,15 @@ tern.block.define("loops", {
 		state.focused = want
 		-- a region's root isn't drawn, only its children: the row inside it lays the bar out
 		-- the confirm strip, while one is open, sits above the key legend
-		local strip = confirmStrip(state)
-		return { main = main, dock = tern.ui.col(if strip then { strip, tern.ui.row(bar) } else { tern.ui.row(bar) }) }
+		local strip, keys = confirmStrip(state), hint(state)
+		local docked = {}
+		if strip then
+			table.insert(docked, strip)
+		end
+		if keys then
+			table.insert(docked, tern.ui.row({ keys }))
+		end
+		return { main = main, dock = if #docked > 0 then tern.ui.col(docked) else nil }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
 		if ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then

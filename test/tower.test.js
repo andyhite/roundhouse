@@ -156,6 +156,41 @@ test("each section lists the issues waiting on you with their question; the titl
 	expect(br.error).toStartWith("Can't list what's waiting on you: ");
 });
 
+test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta");
+	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7" });
+	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Stuck claim", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
+	a.put("checks.json", { results: { [a.sha]: { status: "fail", at: 1 } } });
+	b.put("checks.json", { results: { [b.sha]: { status: "ok", at: 1 } } });
+	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: {
+		h1: { short_id: "h1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "generator", body: "Which name?", created_at: new Date(now).toISOString() }] },
+	} }));
+
+	const v = tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "waiting_input" }));
+	expect(v.head).toEqual({ meta: "2 projects · 2 loops running" });
+	expect(v.stats).toEqual([
+		{ label: "Busy", value: "1/4", sub: "2 loops running" },
+		{ label: "Needs you", value: "2", sub: "1 issue · 1 session", tone: "pending" },
+		{ label: "Blocked", value: "1", sub: "1 blocked run", tone: "error" },
+		{ label: "Main", value: "1 failing", sub: "alpha", tone: "error" },
+	]);
+	// mains passing, nothing waiting or blocked: no tones but Main's all ok
+	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
+	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
+	rmSync(join(a.dir, ".git/roundhouse/runs/r2.json"));
+	expect(tower(a.dir, b.dir).stats).toEqual([
+		{ label: "Busy", value: "1/4", sub: "2 loops running" },
+		{ label: "Needs you", value: "0", sub: "0 issues · 0 sessions" },
+		{ label: "Blocked", value: "0", sub: "0 blocked runs" },
+		{ label: "Main", value: "all ok", tone: "success" },
+	]);
+	// no project listed: a head, no strip
+	const none = tower();
+	expect([none.head, none.stats]).toEqual([{ meta: "0 projects · 0 loops running" }, null]);
+});
+
 // log.jsonl records as finalize writes them; end is minutes ago.
 const logged = (runId, id, ago, over = {}) => ({ runId, id, role: "generator", title: `Title ${id}`, start: new Date(Date.now() - (ago + 10) * 60_000).toISOString(), end: new Date(Date.now() - ago * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, notes: [], omp: null, ...over });
 

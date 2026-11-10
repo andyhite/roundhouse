@@ -638,6 +638,10 @@ const DOCK = 8;
 // as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
 // asked = { [pane]: what a waiting agent asked } (window.luau). Returns:
 // - title: sums the running loops' slots and sessions needing you, and every section's issues waiting on you.
+// - head: { meta } for the block's head row: how many projects are listed and loops running.
+// - stats: the strip under the head row, four tiles ({label, value, sub, tone?}): Busy (busy/slots across
+//   running loops), Needs you (issues waiting on you plus sessions needing you), Blocked (blocked runs) and
+//   Main (running loops whose main fails, named in sub). null while no project is listed.
 // - sections: one per repo, its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, issue, title, time, cost. Sessions that need you (an alert from the
 //   loop's watch, or an agent waiting for input) lead, then the other sessions, idle slots, waits and
@@ -671,7 +675,8 @@ const DOCK = 8;
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
 //   under any of dirs.
 export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
-	let busy = 0, slots = 0, alerts = 0, asks = 0;
+	let busy = 0, slots = 0, alerts = 0, asks = 0, loops = 0, blocked = 0;
+	const failing = [];
 	const targets = {}, finished = [], notices = [], alerted = [], sessions = {}, status = [];
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
@@ -712,11 +717,13 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		if (!s) return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], waiting, feed, error: errors.join("\n"), controls: [] };
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
-		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; }
+		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
+		blocked += s.pending.length;
 		const repair = s.main.repair?.issue;
 		const main = s.checking ? { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }
 			: repair || s.main.status === "fail" ? { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }
 			: s.main.status === "ok" ? { t: "main ✓ ok", s: "success" } : { t: "main not verified", s: "muted" };
+		if (s.running && main.s === "error") failing.push(name);
 		const meta = [
 			s.running ? `${active.length}/${s.slots ?? "?"} busy` : s.running === null ? { t: "loop unknown", s: "muted" } : stopped,
 			...(s.running === false && active.length ? [{ t: `${active.length} running without a loop`, s: "warning" }] : []),
@@ -768,7 +775,16 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 		] };
 	});
 	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
-	return { title, sections, dock, targets, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status };
+	const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+	const projects = repos.filter((r) => r.listed).length;
+	const head = { meta: `${count(projects, "project")} · ${count(loops, "loop")} running` };
+	const stats = projects ? [
+		{ label: "Busy", value: `${busy}/${slots}`, sub: `${count(loops, "loop")} running` },
+		{ label: "Needs you", value: String(asks + alerts), sub: `${count(asks, "issue")} · ${count(alerts, "session")}`, ...(asks + alerts ? { tone: "pending" } : {}) },
+		{ label: "Blocked", value: String(blocked), sub: count(blocked, "blocked run"), ...(blocked ? { tone: "error" } : {}) },
+		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : { label: "Main", value: "all ok", tone: "success" },
+	] : null;
+	return { title, head, stats, sections, dock, targets, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status };
 }
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };

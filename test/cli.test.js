@@ -553,6 +553,19 @@ describe("supervise", () => {
 		expect(await ask(fx, { dir: missing })).toMatchObject({ act: "failed", error: expect.stringContaining(`${missing} isn't a git checkout`) });
 		expect(await ask(fx, { dir: plain })).toMatchObject({ act: "failed", error: expect.stringContaining(`${plain} isn't a git checkout: fatal: not a git repository`) });
 	}, 60_000);
+
+	test("a git that keeps failing other than by timing out is reported failed with its error once it has lasted a minute", async () => {
+		const fx = fixture();
+		const real = Bun.which("git");
+		writeFileSync(join(fx.dir, "bin/git"), `#!/bin/sh\ncase "$*" in *--git-common-dir*) [ -e "$FAKE_DIR/git-hang" ] && exec sleep 30; echo "fatal: detected dubious ownership in repository at '$PWD'" >&2; exit 128 ;; esac\nexec ${real} "$@"\n`);
+		chmodSync(join(fx.dir, "bin/git"), 0o755);
+		const first = await ask(fx, { since: 1 });
+		expect(first).toMatchObject({ act: "retry", error: expect.stringContaining("detected dubious ownership") });
+		expect(await ask(fx, { since: 1, retrying: first.now - 30_000 })).toMatchObject({ act: "retry" });
+		expect(await ask(fx, { since: 1, retrying: first.now - 61_000 })).toMatchObject({ act: "failed", error: expect.stringContaining("fatal: detected dubious ownership") });
+		writeFileSync(fx.f("git-hang"), "");
+		expect(await ask(fx, { since: 1, retrying: first.now - 600_000 })).toMatchObject({ act: "retry", error: expect.stringContaining("timed out") }); // a timeout never ends a live loop's run
+	}, 60_000);
 });
 
 // ── restart ─────────────────────────────────────────────────────────────────────────────────

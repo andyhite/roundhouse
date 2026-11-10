@@ -134,16 +134,20 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 	expect(run(["tern", "plugin", "remove", "roundhouse"]).code).toBe(0);
 }, 30_000);
 
-test("the Roundhouse command opens the block, which says no project is listed and how to add one, with Add project in its bar", () => {
+test("the Roundhouse command opens the block, which says no project is listed and how to add one, with Add project in its head row, no stats strip and an empty bar", async () => {
 	ctl("plugins", "fixtures");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	// Waits until the focused pane (the block just opened) shows the text.
 	ctl("plugins", "expect", '"No projects yet"');
 	expect(ctl("state").focused.label).toBe("Roundhouse");
+	// the head row's meta comes with the first poll
+	await until("the head row's meta", () => region(/\bsf-main\b/).some((n) => n.text.trim() === "0 projects · 0 loops running"), 10_000);
 	const shown = texts();
-	expect(shown).toContain("Add project, in the bar below, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane.");
-	// the bar holds Add project, the only button, and no key hints: there's nothing to select or act on
-	expect(bar()).toEqual(["Add project"]);
+	expect(shown).toContain("Add project, at the top right, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane.");
+	// the head row holds Add project, the only button; with no project listed there are no stats tiles,
+	// and the bar has no key hints: there's nothing to select or act on
+	expect(shown).not.toContain("Busy");
+	expect(bar()).toEqual([]);
 	expect(buttonLabels()).toEqual(["Add project"]);
 	expect(ctl("shot", "loops").png).toBe(join(shots, "serve/loops.png"));
 }, 60_000);
@@ -221,6 +225,11 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(s).toMatch(/ENOTDIR/); // delta's status --json error
 	// sessions that need you come first
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
+	// the head row's meta and the stats strip, from the same state
+	const trimmed = block().map((t) => t.trim());
+	expect(trimmed).toContain("4 projects · 2 loops running");
+	const strip = trimmed.slice(trimmed.indexOf("Busy"), trimmed.indexOf("Main") + 3);
+	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
 	ctl("shot", "sections");
 
 	// each change shows within 5 s, in the block already open
@@ -282,11 +291,11 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567", "$1.25", "40m ago", "sent back", "1/2"]) expect(s).toContain(t);
 	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
 	ctl("shot", "dock");
-	// the bar: Add project, then only the keys that act on the selection; zeta's loop runs, so its keys show.
+	// the bar: only the keys that act on the selection; zeta's loop runs, so its keys show.
 	// Keycaps draw their key in capitals: s as S, and S as ⇧S.
 	const hints = () => bar().join(" ").replace(/\s+/g, " ").trim();
 	const loopKeys = "P pause / resume S stop ⇧S stop now";
-	expect(hints()).toBe(`Add project ↑↓ select ${loopKeys}`);
+	expect(hints()).toBe(`↑↓ select ${loopKeys}`);
 	ctl("shot", "bar-nothing-selected");
 
 	// Clicks go to a text's center in the block; toasts are read from the window's toast.
@@ -308,14 +317,14 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await backHome();
 
 	click(at("Zeta at work"));
-	await until("a running session's keys", () => hints() === `Add project ↵ show its tab E evidence O copy omp --resume ${loopKeys}`, 5_000);
+	await until("a running session's keys", () => hints() === `↵ show its tab E evidence O copy omp --resume ${loopKeys}`, 5_000);
 	ctl("shot", "bar-running-session");
 	ctl("key", "e");
 	await until("e on a row with no evidence to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
 	ctl("key", "o");
 	await until("o on a row with no omp session to say so", () => toast().includes("z1's omp session isn't known"), 5_000);
 	click(at("z0"));
-	await until("a Recent sessions row's keys: no ↵", () => hints() === `Add project E evidence O copy omp --resume ${loopKeys}`, 5_000);
+	await until("a Recent sessions row's keys: no ↵", () => hints() === `E evidence O copy omp --resume ${loopKeys}`, 5_000);
 	ctl("shot", "bar-recent-session");
 	ctl("key", "o");
 	await until("o to copy z0's resume command", () => toast() === "Copied omp --resume sess-z0", 5_000);
@@ -416,7 +425,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		await until("the field focused", () => /\bfocused\b/.test(one(".sf-editor").class), 5_000);
 		expect(shown()).toContain("Reply to h1");
 		// with the field open, the bar names its keys only, and the field no longer says Esc closes itself
-		await until("the field's keys", () => bar().join(" ").replace(/\s+/g, " ").trim() === "Add project ⌘↵ send esc closes", 5_000); // the Esc keycap draws as esc
+		await until("the field's keys", () => bar().join(" ").replace(/\s+/g, " ").trim() === "⌘↵ send esc closes", 5_000); // the Esc keycap draws as esc
 		expect(region(/\bsf-main\b/).map((n) => n.text.trim())).not.toContain("Esc closes");
 		ctl("shot", "bar-reply-field");
 		ctl("key", "Meta+Enter");
@@ -689,8 +698,8 @@ const press = (label, card = null) => click(button(label, card));
 const block = () => texts(MAIN), shown = () => block().join("\n");
 // The picker's rows: each one's label and detail.
 const picker = () => nodes().filter((n) => /\bck-(label|sub)\b/.test(n.class ?? "")).map((n) => n.text).filter(Boolean);
-// Presses Add project. A block just opened draws before its first poll, whose key hints can then wrap the
-// bar and move Add project: the click waits for it to stay put a poll long, or it lands where the button
+// Presses Add project. A block just opened draws before its first poll, which can then move Add project
+// (other blocks' layout around it, the head row's meta): the click waits for it to stay put a poll long, or it lands where the button
 // was. A toast (Added …) shows over the bar at the window's bottom, and serve's clock runs only while
 // something draws: the click lets app time pass until it goes.
 const pressAdd = async () => {
@@ -772,9 +781,10 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 }, 120_000);
 
 // Twelve listed projects, more cards than the block's height holds: its main region scrolls under the bar,
-// which keeps Add project and the key hints in view at the block's bottom. The first runs a loop, so the
+// which keeps the key hints in view at the block's bottom. Add project heads the page, at the head row's
+// right, with the stats strip under the row and above the cards, in no card. The first runs a loop, so the
 // bar has keys to name.
-test("Add project, the key hints and an open confirm strip stay at the block's bottom while the cards scroll; Add project opens the picker", async () => {
+test("the head row shows the title, its meta and Add project at its right, the stats strip under it in no card; the key hints and an open confirm strip stay at the block's bottom while the cards scroll; Add project opens the picker", async () => {
 	const many = Array.from({ length: 12 }, (_, i) => repo(`many${String(i).padStart(2, "0")}`));
 	owner(many[0], 1);
 	board(many[0], {});
@@ -783,7 +793,7 @@ test("Add project, the key hints and an open confirm strip stay at the block's b
 	ctl("resize", "1800", "700");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	// The focused block (other tests' blocks stay open beside it): its regions' boxes, the texts that show
-	// inside its cards' box and its bar's, and the bar's Add project.
+	// inside its main region's box and its bar's, the head row's title and Add project, a stats tile's label.
 	const find = (root, ok) => { let f = null; has(root, (n) => Boolean(!f && ok(n) && (f = n))); return f; };
 	const cls = (c) => (n) => new RegExp(`\\b${c}\\b`).test(n.class ?? "");
 	const view = () => {
@@ -795,23 +805,33 @@ test("Add project, the key hints and an open confirm strip stay at the block's b
 			has(region, (n) => { if (n.text && n.rect[1] >= top - 1 && n.rect[1] + n.rect[3] <= top + h + 1) out.push(n.text); return false; });
 			return out;
 		};
-		return { main: main.rect, dock: dock.rect, cards: shownIn(main), bar: shownIn(dock).join(" ").replace(/\s+/g, " ").trim(), add: find(dock, isButton("Add project"))?.rect };
+		const at = (text) => find(main, (n) => n.text?.trim() === text)?.rect;
+		return { main: main.rect, dock: dock.rect, cards: shownIn(main), bar: shownIn(dock).join(" ").replace(/\s+/g, " ").trim(),
+			add: find(main, isButton("Add project"))?.rect, inBar: Boolean(find(dock, isButton("Add project"))), title: at("Roundhouse"), busy: at("Busy"), first: at("many00"),
+			inCard: has(main, (n) => cls("sf-card")(n) && has(n.children, (t) => t.text === "Busy")) };
 	};
-	const bottom = (r) => r[1] + r[3];
-	const hints = "Add project ↑↓ select P pause / resume S stop ⇧S stop now"; // keycaps draw in capitals
+	const bottom = (r) => r[1] + r[3], middle = (r) => r[1] + r[3] / 2;
+	const hints = "↑↓ select P pause / resume S stop ⇧S stop now"; // keycaps draw in capitals
 	await until("the cards and the bar's keys", () => view()?.cards.includes("many00") && view().bar === hints, 10_000);
 	const v = view();
 	expect(v.cards).not.toContain("many11"); // below the fold
 	expect(v.dock[1]).toBeGreaterThanOrEqual(bottom(v.main) - 1); // the bar sits under the cards
-	expect(v.add[1]).toBeGreaterThanOrEqual(v.dock[1]);
-	expect(bottom(v.add)).toBeLessThanOrEqual(bottom(v.dock));
-	expect(v.cards).not.toContain("Add project");
-	ctl("shot", "bar-top");
+	// the head row: the title, its meta, and Add project at its right on the same line; Add project isn't in the bar
+	expect(v.cards.map((t) => t.trim())).toContain("12 projects · 1 loop running");
+	expect(v.add[0]).toBeGreaterThan(v.title[0] + v.title[2]);
+	expect(Math.abs(middle(v.add) - middle(v.title))).toBeLessThan(v.add[3]);
+	expect(v.inBar).toBe(false);
+	// the stats strip: under the head row, above the first card, in none
+	for (const t of ["Busy", "1/1", "1 loop running", "Needs you", "Blocked", "Main", "all ok"]) expect(v.cards).toContain(t);
+	expect(v.busy[1]).toBeGreaterThanOrEqual(bottom(v.add));
+	expect(bottom(v.busy)).toBeLessThanOrEqual(v.first[1]);
+	expect(v.inCard).toBe(false);
+	ctl("shot", "head-stats");
 	ctl("move", String(v.main[0] + v.main[2] / 2), String(v.main[1] + v.main[3] / 2));
 	await until("the last card scrolled into view", () => { ctl("wheel", "0", "400"); return view().cards.includes("many11"); }, 10_000);
 	const after = view();
 	expect(after.cards).not.toContain("many00");
-	expect([after.dock, after.add, after.bar]).toEqual([v.dock, v.add, hints]); // the bar didn't move
+	expect([after.dock, after.bar]).toEqual([v.dock, hints]); // the bar didn't move
 	ctl("shot", "bar-scrolled");
 	// s opens many00's Stop strip in the dock while its card is scrolled out of sight; scrolling back leaves
 	// the strip where it is, above the key legend; Esc closes it
@@ -827,9 +847,10 @@ test("Add project, the key hints and an open confirm strip stay at the block's b
 	ctl("shot", "strip-top");
 	ctl("key", "Escape");
 	await until("the strip gone", () => view().bar === hints, 5_000);
-	click({ rect: after.add });
+	await until("the head row scrolled back", () => { ctl("wheel", "0", "-400"); return view().cards.includes("Roundhouse"); }, 10_000);
+	click({ rect: view().add });
 	await until("the picker", () => texts().includes("Other folder…"), 10_000);
-	ctl("shot", "bar-add-picker");
+	ctl("shot", "head-add-picker");
 	ctl("key", "Escape");
 	await until("the picker gone", () => !texts().includes("Other folder…"), 5_000);
 	ctl("close");
@@ -1053,3 +1074,52 @@ test("a loop that exits at startup shows its error on the stopped project and is
 	ctl("shot", "start-failed");
 }, 120_000);
 
+// kappa runs a loop the plugin didn't start (none is marked to run) and, after a fresh Tern, no block is
+// open: the host polls every 10 s, which the kv `tower` it sets shows (kappa's busy count follows its runs).
+// Opening the block polls at once. Then a listed path too long for an argument list (E2BIG) makes the
+// poll's process fail to start: the block shows why, and the polls go on once the path is gone.
+test("with nothing open or kept running the host polls every 10 s; opening the block shows fresh data within 2 s; a poll that can't start shows its error and polling goes on", async () => {
+	const kappa = repo("kappa");
+	owner(kappa, 2);
+	board(kappa, {});
+	setProjects(kappa.dir);
+	await restartTern();
+	// serve's clock runs only while something draws: a shell ticking once a second keeps it going, as a
+	// real Tern's daemon clock always does
+	await shellIn(kappa.dir);
+	ctl("type", JSON.stringify("while :; do date; sleep 1; done"));
+	ctl("key", "Enter");
+	const kv = join(tmp, "config/plugin-data/roundhouse/kv.json");
+	const busy = () => {
+		try { return JSON.parse(readFileSync(kv, "utf8")).tower?.status?.find((s) => s.dirs.includes(kappa.dir))?.segments[0].text ?? null; } catch { return null; }
+	};
+	await until("kappa in the tower", () => busy() === "kappa 0/2 busy", 15_000);
+	// each change lands a whole idle period after the poll that showed the last one
+	const gaps = [];
+	for (const [n, change] of [[1, () => running(kappa, { runId: "k1", id: "k1", title: "Kappa one" })], [0, () => unlinkSync(kappa.state("runs/k1.json"))]]) {
+		change();
+		const at = Date.now();
+		await until(`kappa ${n}/2 busy`, () => busy() === `kappa ${n}/2 busy`, 15_000);
+		gaps.push(Date.now() - at);
+	}
+	for (const g of gaps) {
+		expect(g).toBeGreaterThan(8_000);
+		expect(g).toBeLessThan(15_000); // 10 s, then the tower's own run; a 2 s poll would show in under 3
+	}
+
+	running(kappa, { runId: "k2", id: "k2", title: "Kappa two" });
+	const opened = Date.now();
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("the open block's fresh kappa", () => shown().includes("1/2 busy") && shown().includes("Kappa two"), 2_000);
+	const fresh = Date.now() - opened;
+	ctl("shot", "poll-fresh");
+
+	setProjects(kappa.dir, join(tmp, "x".repeat(2 * 1024 * 1024))); // over macOS's 1 MiB ARG_MAX
+	await until("the poll's start error", () => /roundhouse tower couldn't start: .*Argument list too long/.test(shown()), 10_000);
+	ctl("shot", "poll-cant-start");
+	setProjects(kappa.dir);
+	unlinkSync(kappa.state("runs/k2.json"));
+	await until("polling back, with fresh data", () => !shown().includes("couldn't start") && shown().includes("0/2 busy") && !shown().includes("Kappa two"), 10_000);
+	ctl("shot", "poll-recovered");
+	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "poll.json"), JSON.stringify({ idleGapsMs: gaps, openToFreshMs: fresh }, null, 2));
+}, 120_000);

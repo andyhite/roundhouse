@@ -61,6 +61,8 @@ flowchart LR
 
 ## The block
 
+The block opens with a head row: its name, how many projects are listed and loops running, and Add project at the right. Under it, while a project is listed, a strip of four numbers: Busy (busy slots of running loops), Needs you (issues waiting on you plus agents waiting for input), Blocked (blocked runs) and Main (running loops whose main fails, named, else all ok).
+
 Each listed project has its own section. The heading shows how many slots are busy, main's check, the project lock (if any), and anyone waiting on you. Under it are rows for the following:
 
 - running sessions: role, issue, state, elapsed time and cost
@@ -71,7 +73,7 @@ Each listed project has its own section. The heading shows how many slots are bu
 
 A Recent sessions card under them lists the latest finished sessions: outcome, acceptance criteria met, the commit that reached `main`, and cost.
 
-A bar pinned to the block's bottom holds Add project and hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, and `p`, `s` and ⇧S only while they would act on a loop. With no project listed, the block says how to add one.
+A bar pinned to the block's bottom holds hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, and `p`, `s` and ⇧S only while they would act on a loop. With no project listed, the block says how to add one.
 
 | Key or button | Does |
 |---|---|
