@@ -27,7 +27,9 @@
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
-// that SHA unless roundhouse merge just ran it there; a failing main admits only its repair issue
+// that SHA unless roundhouse merge just ran it there, through roundhouse verify (src/verify.js), so it
+// takes its turn with the sessions' and merges' checks; a wait that gives up runs nothing and records
+// nothing. A failing main admits only its repair issue
 // until a later SHA passes. Finished sessions are logged to .git/roundhouse/log.jsonl with their
 // handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
 // issue whose logged sessions spent it from launching again and asks you about it; budget.run drains
@@ -36,7 +38,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realp
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, parseHandoff, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, stepLines, toolHash, usage, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, parseHandoff, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -374,7 +376,9 @@ async function checkMain() {
 				await refreshMainCheck(sha);
 				checkingSha = sha;
 				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
-				const r = await run(["sh", "-c", check], { cwd: mainCheck, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline
+				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
+				const { ROUNDHOUSE_SESSION: _, ...env } = process.env;
+				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK, "--", "sh", "-c", check], { cwd: mainCheck, env, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline
 				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
 				if (stopCheck.signal.aborted) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
 				if (!r.code) {
@@ -382,6 +386,7 @@ async function checkMain() {
 					if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
 					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
 				} else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
+				else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${r.err.split("\n").at(-1).replace(/^roundhouse verify: /, "")} It runs again.`));
 				else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
 			}
 		} catch (e) {
@@ -956,6 +961,8 @@ async function watch() {
 			}
 			const still = (Date.now() - t.changed) / 60_000;
 			if (t.alerted || still < 15) continue;
+			// a check waiting its turn for the verification lock is waiting, not stuck: the block shows who holds it
+			if (verifyState(join(statusDir, "verify")).waiting.some((w) => w.session === t.session)) { t.changed = Date.now(); continue; }
 			const a = await judge(state, { busy: "Is a long-running command, such as a build, test run, download or training, still in progress?" });
 			if ((a?.busy ?? 0) >= 0.5 && still < 45) continue;
 			t.alerted = "stuck";

@@ -26,7 +26,7 @@ You are starting a manual build session: one issue, in one role (generator or ev
 3. `export KATA_AUTHOR=<role>`. Read the claimed issue's `work.run` and `export ROUNDHOUSE_SESSION=<id>-<work.run>`. Keep both until the session ends. NEVER replace another session's token. An owned or active issue is never yours to resume, even when its comments look unfinished.
 {{/if}}
 
-Then read `kata show <id>`: its children and comments. The comments hold the last session's state. `AGENTS.md` says how the project is built, tested and verified. The check every change MUST pass is `check` in `.roundhouse.json`.
+Then read `kata show <id>`: its children and comments. The comments hold the last session's state. `AGENTS.md` says how the project is built, tested and verified. The check every change MUST pass is `check` in `.roundhouse.json`. Run it with `roundhouse verify`, never directly: it runs that check once no other check of this repo is running, and while it waits it prints who holds the turn. Waiting is normal: give the command a timeout of at least 30 minutes plus the check's own time, and let it finish.
 
 {{#when args.[0] "!=" "evaluator"}}## Generator{{#unless args.[0]}} (only if your role is generator){{/unless}}
 
@@ -43,7 +43,7 @@ NEVER close acceptance issues. NEVER run `roundhouse merge`.{{/when}}
 
 1. NEVER evaluate work this session built.
 2. Check out `work.branch`. Merge current `main` into it and commit any conflict resolution.
-3. Run the full check once on that commit. Rerun it only if the commit changes (a fix, another merge of `main`). If a test fails and you believe it flaky, report it as flaky with its output in your comment; NEVER retry it in a loop. Then verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
+3. Run the full check once on that commit, with `roundhouse verify`. Rerun it only if the commit changes (a fix, another merge of `main`). If a test fails and you believe it flaky, report it as flaky with its output in your comment; NEVER retry it in a loop. Then verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
 4. If every criterion passes on that commit:
    1. Close each acceptance child with that commit.
    2. Run `roundhouse merge <branch> --verified <full-sha>`. It reruns the check on that commit and fast-forwards `main`.

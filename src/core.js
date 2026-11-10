@@ -26,6 +26,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse waiting       JSON: the issues waiting on you, each with its question
        roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
+       roundhouse verify [--for <label>] [--timeout <seconds>] [-- <command>...]   run the check (or command) holding the repo's verification lock, waiting its turn; 75 when it gave up waiting
        roundhouse --help`;
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
 export const paneless = `roundhouse no longer runs a loop in a terminal pane. Loops are started from the Roundhouse block in Tern: open it from the palette (Roundhouse), Add project, then Start. With no block, run one headless: roundhouse run --session <name> [--slots N].`;
@@ -115,6 +116,22 @@ export const stepLines = ({ lead, steps, after }) => [lead, ...steps.map((s, i) 
 export function pidAlive(pid) {
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
 }
+// The repo's verification lock as `roundhouse verify` (src/verify.js) leaves it in dir (<git common dir>/roundhouse/verify):
+// { holder: who runs a check now, waiting: who waits for it, oldest first }, each { pid, for, session, issue, since, cwd },
+// and only live processes: a killed one's files stay behind, but the kernel already released its lock. The holder also
+// names its guard, which keeps the lock while the command of a killed verify still runs: it counts as live while either does.
+// ponytail: liveness is kill(pid, 0), so a reused pid shows a stale record until the next holder writes
+// holder.json or the next verify prunes dead waits; record process start times if that ever misleads.
+export function verifyState(dir) {
+	const live = (r) => (r && Number.isInteger(r.pid) && (pidAlive(r.pid) || (Number.isInteger(r.guard) && pidAlive(r.guard))) ? r : null);
+	let names = [];
+	try { names = readdirSync(dir); } catch {}
+	const waiting = names.filter((n) => /^wait-\d+\.json$/.test(n)).map((n) => live(readJsonSafe(join(dir, n), null))).filter(Boolean);
+	return { holder: live(readJsonSafe(join(dir, "holder.json"), null)), waiting: waiting.sort((a, b) => a.since - b.since) };
+}
+// Who holds the verification lock, for the waiters' messages, status and the block.
+export const verifyHolder = (h) => (h ? `${h.for} (pid ${h.pid})` : "another process");
+export const MAIN_CHECK = "main check"; // the loop's main check's --for: the block shows its wait on main
 
 // ── config ──────────────────────────────────────────────────────────────────────────────────
 // .roundhouse.json at the repo root, committed. check (required): the command, run with sh -c in a
@@ -676,7 +693,9 @@ function problem(prefix, msg, dir, path = null) {
 //   it "Last recorded event": the feed is sparse, so never a current step) is the newest feed entry naming
 //   its issue since it started, as "<age> ago · <text>", else "no recorded activity" (unknown, never stuck). Sessions that
 //   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
-//   idle slots, waits and blocked runs. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
+//   idle slots, waits, checks waiting for the verification lock (status `verify`) and blocked runs. A session whose
+//   check waits for that lock says so, and who holds it, in its own row, and the loop's main check in the heading's
+//   main. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
 //   issue, title, question, asked). `listed` and `setup` (the check to suggest, "" for none, while it has
 //   no .roundhouse.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
 //   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, then Add
@@ -778,7 +797,13 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
 		blocked += s.pending.length;
 		const repair = s.main.repair?.issue;
-		const main = s.checking ? { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }
+		// roundhouse verify's waiters: a session's shows on its row, the loop's main check on main, any other as a row of its own
+		const verify = s.verify ?? { holder: null, waiting: [] }, held = `held by ${verifyHolder(verify.holder)}`;
+		const sessionWait = (r) => verify.waiting.find((w) => w.session && w.session === r.session);
+		const mainWait = s.checking ? verify.waiting.find((w) => !w.session && w.for === MAIN_CHECK) : null;
+		const otherWaits = verify.waiting.filter((w) => w !== mainWait && !s.active.some((r) => sessionWait(r) === w));
+		const main = mainWait ? { t: "main check waits for verification", s: "warning" }
+			: s.checking ? { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }
 			: repair || s.main.status === "fail" ? { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }
 			: s.main.status === "ok" ? { t: "main ✓ ok", s: "success" } : { t: "main not verified", s: "muted" };
 		if (s.running && main.s === "error") failing.push(name);
@@ -790,6 +815,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			...(needing ? [{ t: plural(needing), s: "warning" }] : []),
 			...asking,
 			main,
+			// checks waiting for the verification lock, and who holds it: the heading keeps it when a narrow block hides the titles
+			...(verify.waiting.length ? [{ t: `${verify.waiting.length} waiting for verification, ${held}`, s: "warning" }] : []),
 			// publications whose push failed or never finished (status unpushed): they stay until a push carries them
 			...(s.unpushed?.length ? [{ t: `${s.unpushed.length} unpushed`, s: "error" }] : []),
 			// the project lock's holder (with a lock configured), infrastructure failures in a row, sessions this run finished
@@ -807,6 +834,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// a stale or partly read row's state is what it was: its dot muted, never drawn as live
 		const state = (r) => {
 			const st = r.alert ? { dot: "warning", text: r.alert === "approval" ? "wants approval" : "looks stuck" }
+				: sessionWait(r) ? { dot: "warning", text: "waiting for verification" }
 				: { working: { dot: "success", text: "working" }, waiting_input: { dot: "warning", text: "needs you" }, idle: { dot: "info", text: "idle" } }[agents[r.tab]]
 				?? { dot: r.state === "running" ? "success" : "info", text: r.state };
 			return stale || partialRepo ? { dot: "muted", text: `${st.text} (${stale ? "stale" : "partial"})` } : st;
@@ -824,10 +852,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.id} needs you`, sub: w.why ?? w.title ?? "" });
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
-				state(r), role(r.role), r.id, r.title ?? r.id, activity(r), mins(now - r.start), cost(r.omp),
+				state(r), role(r.role), r.id, sessionWait(r) ? `${r.title ?? r.id} · waits for verification, ${held}` : r.title ?? r.id, activity(r), mins(now - r.start), cost(r.omp),
 			] })),
 			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", s.idle.reason ?? "free", "", "", ""] })),
 			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", w.id, `waits for ${w.with}: ${w.why}`, "", "", ""] })),
+			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: "warning", text: "waiting for verification" }, "", w.issue ?? "", `${w.for} waits for verification, ${held}`, "", mins(Math.max(0, now - w.since)), ""] })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", "", r.start ? mins(now - r.start) : "", "",
 			] })),

@@ -912,6 +912,55 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	ctl("shot", "after-restart");
 }, 120_000);
 
+// omicron's evaluator o1 runs `roundhouse merge`, whose check waits for the verification lock that a check by hand
+// holds; a third check waits too. Real `roundhouse verify` processes make the state; the block shows the waits and
+// who holds the lock, and drops each wait when its check starts or is cancelled.
+test("a check waiting for the verification lock shows in the block with its holder, and the wait clears when its check starts or is cancelled", async () => {
+	const om = repo("omicron");
+	owner(om, 2);
+	board(om, {});
+	running(om, { runId: "o1", id: "o1", role: "evaluator", title: "Publish omicron", session: "o1-run" });
+	const { ROUNDHOUSE_SESSION: _, ...vEnv } = { ...gitEnv };
+	const rh = join(plugin, "bin/roundhouse"), procs = [];
+	const verify = (args, cmd, extra = {}) => {
+		const p = Bun.spawn([rh, "verify", ...args, "--", "sh", "-c", cmd], { cwd: om.dir, env: { ...vEnv, ...extra }, stdout: "ignore", stderr: "ignore" });
+		procs.push(p);
+		return p;
+	};
+	const go = join(om.dir, ".git/go");
+	try {
+		const holder = verify(["--for", "check by hand"], `until [ -e ${go} ]; do sleep 0.05; done`);
+		await until("the holder", () => existsSync(om.state("verify/holder.json")));
+		const merge = verify(["--for", "merge roundhouse/o1"], "sleep 30", { ROUNDHOUSE_SESSION: "o1-run" });
+		const other = verify(["--for", "o2"], "true");
+		await until("both waits", () => readdirSync(om.state("verify")).filter((n) => n.startsWith("wait-")).length === 2);
+		setProjects(om.dir);
+		ctl("resize", "3200", "900"); // earlier tests' block and shell share the window: room for the heading and every column
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n"); // this block only: earlier tests' stay open beside it
+		const held = `held by check by hand (pid ${holder.pid})`;
+		// the heading names the holder (a narrow block hides the titles, which say it per row); each wait's row says it's waiting
+		const waits = () => block().filter((t) => t === "waiting for verification").length;
+		await until("the waits", () => block().includes(`2 waiting for verification, ${held}`) && waits() === 2, 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		expect(block()).toContain("o1");
+		ctl("shot", "verification-waits");
+		other.kill("SIGTERM"); // cancelled: its row goes
+		await other.exited;
+		await until("the cancelled wait to go", () => block().includes(`1 waiting for verification, ${held}`) && waits() === 1, 10_000);
+		writeFileSync(go, ""); // the holder finishes: the merge's check starts, and its session row is just running again
+		await holder.exited;
+		await until("the merge's check to start", () => !shown().includes("waiting for verification") && block().includes("o1"), 10_000);
+		expect(JSON.parse(readFileSync(om.state("verify/holder.json"), "utf8"))).toMatchObject({ pid: merge.pid, session: "o1-run" });
+		ctl("shot", "verification-started");
+	} finally {
+		for (const p of procs) p.kill("SIGTERM"); // a holder passes it to its check
+		await Promise.all(procs.map((p) => p.exited));
+		if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close"); // later tests measure their own block's layout, so leave no extra block beside it
+		setProjects();
+		ctl("resize", "1800", "900");
+	}
+}, 60_000);
+
 // Twelve listed projects, more cards than the block's height holds: its main region scrolls under the bar,
 // which keeps the key hints in view at the block's bottom. Add project heads the page, at the head row's
 // right, with the stats strip under the row and above the cards, in no card. The first runs a loop, so the

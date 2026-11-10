@@ -1,10 +1,20 @@
 import { test, expect, afterEach } from "bun:test";
-import { existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { backstop, patient } from "./loop-fixture.js";
 
-const scratch = [];
-afterEach(() => { for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true }); });
+const scratch = [], procs = [];
+// Spawned processes run detached; their whole groups go even when a test fails before releasing them.
+afterEach(() => {
+  for (const p of procs.splice(0)) try { process.kill(-p.pid, "SIGKILL"); } catch {}
+  for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+const until = async (what, ok, ms = 10_000) => {
+  for (const end = Date.now() + patient(ms); Date.now() < end; await Bun.sleep(20)) if (ok()) return;
+  throw new Error(`timed out waiting for ${what}`);
+};
+const spawnTracked = (cmd, opts) => { const p = Bun.spawn(cmd, { ...opts, detached: true }); procs.push(p); return p; };
 const toolBin = join(import.meta.dir, "../bin/roundhouse");
 const run = (cwd, cmd, env = {}) => {
   const p = Bun.spawnSync(cmd, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...env } });
@@ -246,7 +256,53 @@ test("live lock owner times out; dead owner refused with manual recovery", () =>
   rmSync(lock, { recursive: true });
   expect(f.merge("feat", "--verified", f.sha).code).toBe(0);
   expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
-});
+}, backstop(15_000)); // three merges, each starting roundhouse verify (a bun process) for its check, plus the 2 s lock wait
+
+// The merge's main-owned check runs through roundhouse verify: the same boundary as sessions' and the loop's checks.
+const holdVerify = (root, go) => {
+  const { ROUNDHOUSE_SESSION: _, ...env } = process.env;
+  const p = spawnTracked([toolBin, "verify", "--for", "session check", "--", "sh", "-c", `until [ -e ${go} ]; do sleep 0.02; done`], { cwd: root, env, stdout: "ignore", stderr: "ignore" });
+  const holder = join(root, ".git/roundhouse/verify/holder.json");
+  return { p, held: () => until("the holder to hold", () => existsSync(holder)) };
+};
+
+test("the merge's check waits for the verification lock another check holds, then runs and publishes", async () => {
+  const f = fixture();
+  f.setCheck(f.wt, `echo ran >> "${join(f.root, "..", "check.log")}"`);
+  git(f.wt, "commit", "-qam", "logging check");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  const go = join(f.root, "../go");
+  const h = holdVerify(f.root, go);
+  await h.held();
+  const m = spawnTracked([toolBin, "merge", "feat", "--verified", sha], { cwd: f.root, env: { ...process.env, ROUNDHOUSE_SESSION: "" }, stdout: "pipe", stderr: "pipe" });
+  const waits = join(f.root, ".git/roundhouse/verify");
+  await until("the merge's check to wait", () => readdirSync(waits).some((n) => n.startsWith("wait-")));
+  await Bun.sleep(300);
+  expect(existsSync(join(f.root, "../check.log"))).toBe(false); // the merge's check hasn't started beside the holder
+  expect(m.exitCode).toBeNull();
+  writeFileSync(go, "");
+  expect(await m.exited).toBe(0);
+  const out = await new Response(m.stdout).text() + await new Response(m.stderr).text();
+  expect(out).toContain("waiting for the verification lock, held by session check");
+  expect(readFileSync(join(f.root, "../check.log"), "utf8")).toBe("ran\n");
+  expect(git(f.root, "rev-parse", "main")).toBe(sha);
+}, backstop(15_000));
+
+test("a merge whose check gives up waiting for the verification lock publishes nothing", async () => {
+  const f = fixture();
+  const go = join(f.root, "../go");
+  const h = holdVerify(f.root, go);
+  await h.held();
+  const before = git(f.root, "rev-parse", "main");
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_VERIFY_TIMEOUT: "1", ROUNDHOUSE_SESSION: "" });
+  writeFileSync(go, "");
+  await h.p.exited;
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("gave up after 1s waiting for verification, held by session check");
+  expect(r.out).toContain("the check failed or didn't run");
+  expect(git(f.root, "rev-parse", "main")).toBe(before);
+  expect(existsSync(join(f.root, ".git/roundhouse/verified.json"))).toBe(false);
+}, backstop(15_000));
 
 // ── publication outcomes: .git/roundhouse/published/<sha>.json, shown by status and history ──
 const pub = (f, sha) => JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${sha}.json`), "utf8"));

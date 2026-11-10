@@ -53,6 +53,7 @@ flowchart LR
 
 - **Sessions.** Every session runs `/roundhouse-next <role> <issue>` in omp, in its own worktree, in a tab of the project's Tern session. Without arguments, `/roundhouse-next` claims the next issue itself, so you can also run one session by hand. Sessions run the full check once per commit: the generator runs only the tests covering its change while it works and the full check on the commit it hands off; the evaluator runs it once on the commit it verifies, again only if that commit changes.
 - **Publishing.** The evaluator publishes with `roundhouse merge`. It runs the check committed on `main` against exactly the verified commit, refuses if `main` moved during the check, and then fast-forwards. Your own checkout's branch is never switched. It then pushes `main` (unless `push` is `false`) and records the outcome for that commit in `.git/roundhouse/published/<sha>.json`: pushed, push failed (with the error and the `git push <remote> main` that retries it), push disabled, or pending while the push runs (a push that was interrupted stays pending, never counted as pushed). A failed push never undoes the merge: the work stays on `main` and its issue stays done. The failure stays listed until a later push to the same remote carries that commit, whether the next publication's or your own retry.
+- **One check at a time.** Every check in a repo runs through `roundhouse verify`: sessions run their check with it, `roundhouse merge` runs main's check with it, and so does the loop's main check. It holds the repo's verification lock while the check runs, so expensive checks don't compete for the machine; everything else (sessions' other work, another repo's checks) goes on. A check that has to wait says who holds the lock, in its output, the feed, `roundhouse status` and the block. The lock is the kernel's (`flock` on `.git/roundhouse/verify/lock`): it's released when its holder exits however it exits, nothing ever deletes it, and no other process can take it from a live holder. The check itself holds it too, through a guard: if `roundhouse verify` is killed outright while its check runs, the guard stops the check (SIGTERM to its process group, SIGKILL after 10 s) and keeps the lock until it has exited, so the next check never starts beside it. A wait gives up after `ROUNDHOUSE_VERIFY_TIMEOUT` seconds (1800 by default) and runs nothing; Ctrl-C or SIGTERM cancel it. A merge whose check gave up publishes nothing, and a main check that gave up records nothing and runs again.
 - **Main's check.** When `main` fails its check, the loop files a repair issue and holds other work until `main` passes again. If the repair issue is closed while `main` hasn't moved, the loop reruns the check there: a pass releases the queue, a failure reopens the issue.
 - **needs-human.** An issue gets `needs-human` when it stops making progress, is sent back too many times, goes over budget, or asks a question only you can answer. It leaves the queue until you reply, or take `needs-human` off any other way (the kata board, `kata label rm`): either one starts its retry counts again. A `needs-human` you add yourself (by hand or the board's lane) is a hold: the judge never sends it back to an agent.
 - **Approvals and stuck sessions.** The loop raises an alert when a session wants approval or looks stuck.
@@ -67,9 +68,10 @@ The head row's meta ends `updated just now` after each refresh (every 2 s). When
 
 Each listed project has its own section. The heading shows how many slots are busy, main's check, the project lock (if any), and anyone waiting on you. Under it are rows for the following:
 
-- running sessions: role, issue, state, the last event the loop's feed recorded for it with its age (`no recorded activity` when there's none: unknown, not stuck), elapsed time and cost
+- running sessions: role, issue, state, the last event the loop's feed recorded for it with its age (`no recorded activity` when there's none: unknown, not stuck), elapsed time and cost; a session whose check waits for the verification lock shows `waiting for verification` and who holds it
 - idle slots, with the reason they're idle
 - sessions held back so they don't collide with work in flight
+- other checks waiting for the verification lock (the heading counts every waiting check and names the holder; a waiting main check shows on main)
 - blocked runs; select one to see the steps to clear it
 - issues waiting on you, with their question
 
@@ -146,6 +148,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse run --session <name> [--slots N] [--model …]` | Run a loop headless, for CI or another supervisor. Sessions open in Tern session `<name>`; events go to `.git/roundhouse/feed.jsonl`. |
 | `roundhouse next [--claim]` | The role and issue the next session would take, optionally claiming it. |
 | `roundhouse merge <branch> --verified <sha>` | The evaluator's publish step. Prints `PUSHED: <sha>`, `UNPUSHED: <sha>` with the error and retry command, or that `push` is `false`. |
+| `roundhouse verify [--for <label>] [--timeout <seconds>] [-- <command>…]` | Run the checkout's check (or `<command>`) holding the repo's verification lock, waiting its turn. Exits with the check's status, or 75 when it gave up waiting. `--for` names it to the others (default: the session's issue). |
 
 `tower`, `supervise` and `project` print JSON for the plugin and aren't meant to be run by hand.
 

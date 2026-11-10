@@ -66,6 +66,37 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m"]);
 });
 
+// verify/ as roundhouse verify leaves it (holder.json, wait-<pid>.json), with live stand-in processes as their pids.
+test("checks waiting for the verification lock say so and name the holder: a session's in its row, the main check on main, others as rows; dead ones vanish", async () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha");
+	const live = [0, 1, 2].map(() => Bun.spawn(["sleep", "30"]));
+	try {
+		a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+		a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: a.sha, waitingOnYou: [], alerts: {} });
+		a.put("runs/r1.json", { runId: "r1", id: "a1", role: "evaluator", title: "First", state: "running", session: "a1-r1", start: now - 5 * 60_000 });
+		a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Second", state: "running", session: "a2-r2", start: now - 5 * 60_000 });
+		const rec = (p, over) => ({ pid: p.pid, session: null, issue: null, since: now - 2 * 60_000, cwd: a.dir, ...over });
+		a.put("verify/holder.json", { pid: process.pid, for: "a2", session: "a2-r2", issue: "a2", since: now, cwd: a.dir });
+		a.put(`verify/wait-${live[0].pid}.json`, rec(live[0], { for: "merge feat", session: "a1-r1", issue: "a1" }));
+		a.put(`verify/wait-${live[1].pid}.json`, rec(live[1], { for: "main check" }));
+		a.put(`verify/wait-${live[2].pid}.json`, rec(live[2], { for: "by hand" }));
+		a.put("verify/wait-999999.json", rec({ pid: 999999 }, { for: "dead" }));
+		const held = `held by a2 (pid ${process.pid})`;
+		let [alpha] = tower(a.dir).sections;
+		expect(meta(alpha)).toBe(`2/2 busy  ·  main check waits for verification  ·  3 waiting for verification, ${held}`);
+		expect(texts(alpha)).toEqual([
+			`waiting for verification evaluator a1 First · waits for verification, ${held} no recorded activity 5m`,
+			"running generator a2 Second no recorded activity 5m",
+			`waiting for verification by hand waits for verification, ${held} 2m`,
+		]);
+		for (const p of live) { p.kill(); await p.exited; } // the waits ended (started, failed or cancelled): their files may stay behind
+		[alpha] = tower(a.dir).sections;
+		expect(meta(alpha)).toBe(`2/2 busy  ·  checking ${a.sha.slice(0, 8)}`);
+		expect(texts(alpha)).toEqual(["running evaluator a1 First no recorded activity 5m", "running generator a2 Second no recorded activity 5m"]);
+	} finally { for (const p of live) p.kill(); }
+});
+
 test("a repo whose state can't be read names the file or the error; the others still show", () => {
 	const r = root();
 	const ok = repo(r, "ok"), torn = repo(r, "torn"), broken = repo(r, "broken");

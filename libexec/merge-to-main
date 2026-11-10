@@ -6,7 +6,9 @@
 # untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
 # (stale/divergent: merge main into the branch, then recheck and re-walk affected slices).
 # Then runs the check named in main's .roundhouse.json (never the branch's: a candidate can't
-# weaken its own gate) in the branch worktree, confirms HEAD and working state did not change, takes
+# weaken its own gate) in the branch worktree through `roundhouse verify`, so it waits for the repo's
+# verification lock like every other check (bounded: ROUNDHOUSE_VERIFY_TIMEOUT; a wait that gives up
+# runs nothing and publishes nothing), confirms HEAD and working state did not change, takes
 # an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>, recording that SHA as
 # verified so the loop doesn't run the same check again. Unless main's config says "push": false,
 # it then pushes; a failed push only warns (main stays published) and the output says
@@ -72,7 +74,9 @@ config=$(git -C "$root" show "$base:.roundhouse.json") || fail "main has no .rou
 check=$(printf '%s' "$config" | jq -r '.check // empty') || fail "can't parse main's .roundhouse.json."
 [ -n "$check" ] || fail "main's .roundhouse.json has no check."
 push=$(printf '%s' "$config" | jq -r 'if .push == false then "no" else "yes" end') || fail "can't parse main's .roundhouse.json."
-(cd "$wt" && sh -c "$check") || { echo "Stopping: the check failed for $sha; main untouched."; exit 1; }
+roundhouse=$(cd "$(dirname "$0")/.." && pwd)/bin/roundhouse
+rc=0; (cd "$wt" && "$roundhouse" verify --for "merge $branch" -- sh -c "$check") || rc=$?
+[ "$rc" = 0 ] || { echo "Stopping: the check failed or didn't run for $sha (exit $rc; roundhouse verify exits 75 when it gave up waiting, see above); main untouched."; exit 1; }
 (snapshot) || { echo "Stopping: $branch HEAD, branch or working state changed during the check; main untouched."; exit 1; }
 
 lock=$common/roundhouse-merge.lock

@@ -1097,6 +1097,46 @@ describe("main check", () => {
 		expect(loop.out).toContain("has no check command");
 	}, 60_000);
 
+	test("the main check waits its turn at the verification lock, says so in status and the feed, and runs once it's free", async () => {
+		const fx = fixture();
+		const log = fx.f("order.log");
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `echo main-check >> ${log}` }));
+		const sha = await commit(fx, "check that logs");
+		const go = fx.f("go");
+		const holder = fx.spawn(["verify", "--for", "merge feat", "--", "sh", "-c", `echo enter-holder >> ${log}; until [ -e ${go} ]; do sleep 0.05; done; echo exit-holder >> ${log}`]);
+		await waitFor(fx, "the holder to run", () => fx.lines("order.log").includes("enter-holder"));
+		const loop = startLoop(fx);
+		const status = () => JSON.parse(Bun.spawnSync([join(fx.tool, "bin/roundhouse"), "status", "--json"], { cwd: fx.repo, env: fx.env }).stdout.toString());
+		await waitFor(fx, "the main check to wait", () => status().verify.waiting.some((w) => w.for === "main check"));
+		const s = status();
+		expect(s.checking).toBe(sha);
+		expect(s.verify.holder).toMatchObject({ for: "merge feat", pid: holder.p.pid });
+		expect(fx.lines("order.log")).toEqual(["enter-holder"]); // the main check hasn't entered
+		await waitFor(fx, "the wait in the feed", () => loop.out.includes(`main check: waiting for verification, held by merge feat (pid ${holder.p.pid})`));
+		writeFileSync(go, "");
+		const state = await verdict(fx, sha);
+		expect(state.results[sha].status).toBe("ok");
+		expect(fx.lines("order.log")).toEqual(["enter-holder", "exit-holder", "main-check"]);
+		expect(loop.out).toContain("main check: verification starts after waiting");
+		expect(status().verify).toEqual({ holder: null, waiting: [] });
+	}, 60_000);
+
+	test("a main check that gives up waiting for the verification lock records nothing failed and files no repair", async () => {
+		const fx = fixture({ check: "exit 1" });
+		fx.env.ROUNDHOUSE_VERIFY_TIMEOUT = "1";
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const go = fx.f("go");
+		fx.spawn(["verify", "--for", "someone", "--", "sh", "-c", `until [ -e ${go} ]; do sleep 0.05; done`]);
+		await waitFor(fx, "the holder", () => existsSync(join(fx.repo, ".git/roundhouse/verify/holder.json")));
+		const loop = startLoop(fx);
+		const state = await verdict(fx, sha);
+		expect(state.results[sha].status).toBe("unknown");
+		expect(state.broken).toBeNull();
+		expect(loop.out).toContain("didn't run: main check: gave up after 1s waiting for verification, held by someone");
+		expect(fx.count("kata.log", /^create /)).toBe(0);
+		writeFileSync(go, "");
+	}, 60_000);
+
 	test("a .main-check deleted while still registered is added again and the check recorded, not unknown", async () => {
 		const fx = fixture();
 		const loop = startLoop(fx);

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { clearSteps, landedOf, loadRecords, ompUsage, ownerAlive, readJson, stepLines } from "./core.js";
+import { clearSteps, landedOf, loadRecords, ompUsage, ownerAlive, readJson, stepLines, verifyHolder, verifyState } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -109,6 +109,8 @@ async function status() {
 		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),
 		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), waits: live(board?.waits), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
+		// the verification lock (roundhouse verify): who runs a check and who waits for it, loop or not
+		verify: verifyState(join(dir, "verify")),
 		// why the last start failed ({at, error}), saved by the loop until one gets through startup; null while one runs
 		startError: running === false ? stateJson(join(dir, "start-error.json")) : null,
 		main,
@@ -125,6 +127,7 @@ async function status() {
 		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, tabs in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""}${state.lock ? `, lock ${state.lock.holder ?? "free"}` : ""}${state.infra ? `, ${state.infra} infra failures` : ""})` : "stopped; saved sessions may still be running"}`,
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
+		`Verification: ${state.verify.holder ? `${verifyHolder(state.verify.holder)} running` : "free"}${state.verify.waiting.map((w) => `; ${w.for} (pid ${w.pid}) waiting`).join("")}`,
 		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,
 		...sessions.flatMap((r) => [`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`,
