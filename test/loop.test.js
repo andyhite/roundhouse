@@ -1320,3 +1320,32 @@ describe("dry run", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 });
+
+// ── finalization retries: one pending retry per run, nothing after it finished ──────────────
+test("ticks during repeated finalization failures add no retries; once it succeeds the run says its outcome once and leaves no record", async () => {
+	const fx = fixture();
+	const loop = startLoop(fx);
+	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+	const feed = () => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+	const errors = () => feed().filter((e) => e.text.includes("finalizing g1:"));
+	const [first] = fx.records(); // this run's record: a later session gets its own
+	writeFileSync(fx.f("fail-show-g1"), "");
+	fx.release();
+	await waitFor(fx, "finalizing to fail", () => errors().length > 0);
+	// Ticks, each of which used to start another retry chain: signalled ones and the 60 s ones the clock reaches.
+	for (let i = 0; i < 20; i++) { loop.p.kill("SIGUSR2"); for (let j = 0; j < 10; j++) await fx.step(); }
+	await waitFor(fx, "a few minutes of failures", () => fx.clock.now() - Date.parse(errors()[0].time) > 300_000);
+	// One schedule: the k-th failure's retry comes 5k s later, capped at 60 s (x0.05, the fixture's time scale), never sooner.
+	const at = errors().map((e) => Date.parse(e.time));
+	expect(at.length).toBeGreaterThan(20);
+	for (let k = 1; k < at.length; k++) expect(at[k] - at[k - 1]).toBeGreaterThanOrEqual(Math.min(250 * k, 3000));
+	rmSync(fx.f("fail-show-g1"));
+	await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
+	const settled = fx.clock.now();
+	await waitFor(fx, "past the longest retry delay and a tick", () => fx.clock.now() - settled > 61_000);
+	expect(feed().filter((e) => /^\d\d:\d\d\s+(■|✗|✓|⚑|↺|→|…) .*generator g1 /.test(e.text))).toHaveLength(1); // evaluator sessions follow it
+	expect(fx.records()).not.toContain(first);
+	loop.stop();
+	fx.release(); // a next session the freed slot started
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+}, 60_000);

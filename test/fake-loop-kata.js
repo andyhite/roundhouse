@@ -1,7 +1,8 @@
 // The loop fixture's fake kata (test/loop-fixture.js): the fake `kata` command on a fixture's PATH runs it, and
 // so does the in-process harness (test/loop-harness.js), on the same files. State is in $FAKE_DIR/kata.json and
 // every call is logged to kata.log. While hold-claim exists a claim blocks (and writes claim-started), so a test
-// can stop the loop mid-claim; while hold-show-<id> exists a show of <id> blocks. Calls run one at a time under
+// can stop the loop mid-claim; while hold-show-<id> exists a show of <id> blocks, and while fail-show-<id> exists it
+// fails (exit 4, not found: no in-call retries). Calls run one at a time under
 // kata.json.lock (taken after the holds): the loop and a test's own `kata` call write concurrently, and an
 // unlocked load → save would drop the other's change. kataCall(argv, env) → { code, out, err }.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -18,6 +19,7 @@ export async function kataCall(argv, env) {
 	const print = (v) => { out += `${JSON.stringify(v)}\n`; };
 	const sub = a[0] === "label" || a[0] === "meta" ? a[2] : a[1];
 	if (a[0] === "show") while (existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
+	if (a[0] === "show" && existsSync(`${dir}/fail-show-${a[1]}`)) return { code: 4, out, err: "show failed\n" };
 	if (a[0] === "claim" && existsSync(`${dir}/hold-claim`)) {
 		appendFileSync(`${dir}/claim-started`, `${a[1]}\n`);
 		while (existsSync(`${dir}/hold-claim`)) await Bun.sleep(50);

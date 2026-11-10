@@ -305,6 +305,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
 	const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
 	const finalizing = new Set();
+	const retries = new Set(); // runIds with the one pending finalization retry: other callers leave it to that timer
 	const finished = [];
 	let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false, restartPending = false;
 	let admitting = 0; // no exit until startup is done and no claim is in flight
@@ -829,8 +830,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (code > 0) rec.notes.push(`exited ${code}`);
 		await finalizeRun(rec);
 	}
-	async function finalizeRun(rec) {
-		if (finalizing.has(rec.runId)) return;
+	async function finalizeRun(rec, retrying = false) {
+		if (retrying) retries.delete(rec.runId);
+		else if (retries.has(rec.runId)) return;
+		if (rec.state === "done" || finalizing.has(rec.runId)) return;
 		finalizing.add(rec.runId);
 		try {
 			await finalize(ctx, rec);
@@ -850,7 +853,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			say(red(`${clock()}  finalizing ${rec.id}: ${e.message}`));
 			if (e.ambiguous) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${e.message}`);
 			else if (draining && rec.failures >= 3) block(rec, `finalizing failed ${rec.failures} times: ${e.message}`);
-			else { rec.state = "finalizing"; records.save(rec); after(() => finalizeRun(rec), ms(Math.min(60, 5 * rec.failures) * 1000)); }
+			else { rec.state = "finalizing"; records.save(rec); retries.add(rec.runId); after(() => finalizeRun(rec, true), ms(Math.min(60, 5 * rec.failures) * 1000)); }
 		} finally {
 			finalizing.delete(rec.runId);
 		}
