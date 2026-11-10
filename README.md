@@ -80,8 +80,9 @@ A bar pinned to the block's bottom holds Add project and hints for the keys that
 | `e` | Open the issue's `.evidence/<id>/` |
 | `o` | Copy `omp --resume <session>` |
 | `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish |
-| `s` / Stop | Drain: running sessions finish, then the loop exits |
-| ⇧S / Stop now | Exit at once; running sessions keep going and the next loop picks them up |
+| Stop | Ask in a confirm strip at the block's bottom: Let them finish, Stop now or Cancel (Esc). While the loop drains it offers only Stop now |
+| `s` | Open Stop's strip with Let them finish on ↵: running sessions finish, then the loop exits |
+| ⇧S | Open Stop's strip with Stop now on ↵: the loop exits at once; running sessions keep going and the next loop picks them up |
 | Feed | The loop's latest 20 events |
 | Remove | Drop the project from the block; nothing else changes |
 

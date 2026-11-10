@@ -647,9 +647,11 @@ const DOCK = 8;
 //   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, then Add
 //   for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped,
 //   unwanted loop's failed start (status startError) is in its `error`. A running loop's section has `controls`, its
-//   loop buttons ({act, label, args: the roundhouse flags it runs, confirm?: {text, yes}: what Stop and
-//   Stop now ask first}): Pause or Resume, Stop and Stop now; while it drains, only Stop now. `feed` is its
-//   loop's feed, newest first, as rows under time, level, issue, text.
+//   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
+//   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
+//   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
+//   while it drains, only Stop, offering only Stop now. `feed` is its loop's feed, newest first, as rows under
+//   time, level, issue, text.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   role, outcome, acceptance, commit, cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
@@ -660,7 +662,8 @@ const DOCK = 8;
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
 //   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e and o (a row with
 //   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the row's section's
-//   running loop, else the only running loop): p pause / resume, s stop, ⇧S stop now, as its controls allow.
+//   running loop, else the only running loop): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
+//   controls and Stop's choices allow.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error), a session whose work
 //   reached main, an issue waiting on you.
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
@@ -770,7 +773,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}) {
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };
 function hintKeys(sections, dock, targets) {
-	const loopKeys = (s) => (s ? s.controls.map((c) => LOOP_KEYS[c.act]) : []);
+	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act])) : []);
 	const running = sections.filter((s) => s.controls.length);
 	const only = loopKeys(running.length === 1 ? running[0] : null);
 	const rowKeys = (id, loop) => {
@@ -784,21 +787,19 @@ function hintKeys(sections, dock, targets) {
 	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows };
 }
 
-// A running loop's buttons; Stop and Stop now say first what happens to its running sessions.
+// A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions.
 function controls(name, s, active) {
 	const n = active.length, list = active.map((r) => `${r.id} (${r.role})`);
 	const them = n === 1 ? `its running session ${list[0]}` : `its ${n} running sessions ${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
-	const now = { act: "stop-now", label: "Stop now", args: ["--stop", "--now"], confirm: { yes: "Yes, stop now", text: n
-		? `Stop ${name}'s loop now? It exits at once; ${them} keep${n === 1 ? "s" : ""} running without a loop until a loop is started again.`
-		: `Stop ${name}'s loop now? It exits at once; no session is running.` } };
-	if (s.draining) return [now];
-	return [
-		s.paused ? { act: "resume", label: "Resume", args: ["--resume"] } : { act: "pause", label: "Pause", args: ["--pause"] },
-		{ act: "stop", label: "Stop", args: ["--stop"], confirm: { yes: "Yes, stop", text: n
-			? `Stop ${name}'s loop? It starts nothing new, lets ${them} finish first, then exits.`
-			: `Stop ${name}'s loop? It starts nothing new and exits; no session is running.` } },
-		now,
-	];
+	const finish = { act: "stop", label: "Let them finish", args: ["--stop"], what: n
+		? `It starts nothing new, lets ${them} finish first, then exits.`
+		: "It starts nothing new and exits; no session is running." };
+	const now = { act: "stop-now", label: "Stop now", args: ["--stop", "--now"], danger: true, what: n
+		? `It exits at once; ${them} keep${n === 1 ? "s" : ""} running without a loop until a loop is started again.`
+		: "It exits at once; no session is running." };
+	const stop = { act: "stop", label: "Stop", confirm: { head: `Stop ${name}'s loop?`, choices: s.draining ? [now] : [finish, now] } };
+	if (s.draining) return [stop];
+	return [s.paused ? { act: "resume", label: "Resume", args: ["--resume"] } : { act: "pause", label: "Pause", args: ["--pause"] }, stop];
 }
 const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
 const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "");

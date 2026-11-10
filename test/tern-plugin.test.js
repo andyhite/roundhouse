@@ -529,7 +529,7 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 // Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
 // "aardvark2", named to sort first so their sections' buttons are the first the block shows, each with a
 // shell in it. The block's controls drive them as `roundhouse --pause/--resume/--stop [--now]` would.
-test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask first, then drain or exit it", async () => {
+test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm strip in the dock, then drains or exits it", async () => {
 	const block = () => texts(MAIN);
 	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
 	const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
@@ -552,7 +552,8 @@ test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask f
 		await shellIn(lf.repo);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const A = () => section("aardvark"), B = () => section("aardvark2");
-		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop now"), 10_000);
+		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop"), 10_000);
+		expect(A()).not.toContain("Stop now");
 		ctl("shot", "controls");
 
 		// Pause: the section says paused and the loop launches nothing: not g1's evaluator, not the ready g2
@@ -576,56 +577,83 @@ test("Pause and Resume hold and free a loop's admission; Stop and Stop now ask f
 		expect(launches(lf).slice(1).sort()).toEqual(["evaluator g1", "generator g2"]);
 		await until("both sessions shown", () => A().includes("2/2 busy"), 5_000);
 
-		// Stop asks first, naming the sessions that finish first; Cancel changes nothing
+		// Stop opens one strip in the dock (not the card): its question, what each choice does to the running
+		// sessions, Cancel, Let them finish (on ↵) and Stop now; Cancel changes nothing
+		const asks = (name) => bar().includes(`Stop ${name}'s loop?`);
+		const strip = () => bar().join(" ");
+		const enterOn = () => { const b = bar(), at = b.indexOf("⏎"); return at > 0 ? b[at - 1] : null; }; // the ⏎ keycap follows its button's label
 		click(button("Stop"));
-		const asks = () => block().find((t) => t.startsWith("Stop aardvark's loop?"));
-		await until("Stop's question", () => asks(), 5_000);
-		for (const t of ["g1 (evaluator)", "g2 (generator)", "finish first", "then exits"]) expect(asks()).toContain(t);
+		await until("Stop's strip", () => asks("aardvark"), 5_000);
+		expect(enterOn()).toBe("Let them finish");
+		for (const t of ["g1 (evaluator)", "g2 (generator)", "finish first, then exits", "keep running without a loop", "Cancel", "Let them finish", "Stop now"]) expect(strip()).toContain(t);
+		expect(A().join(" ")).not.toContain("loop?");
 		ctl("shot", "stop-asks");
 		click(button("Cancel"));
-		await until("the question gone", () => !asks(), 5_000);
+		await until("the strip gone", () => !asks("aardvark"), 5_000);
 		await Bun.sleep(2_500);
 		expect(A()).not.toContain("draining");
 		expect(loop.p.exitCode).toBeNull();
 		expect(existsSync(lf.f("omp-g2.started"))).toBe(true);
 
-		// s on a selected row asks the same; ↵ confirms: the section says draining until the loop exits,
-		// then shows the project as stopped
+		// s on a selected row opens it with Let them finish on ↵: the section says draining until the loop
+		// exits, then shows the project as stopped
 		click(row("g2"));
 		ctl("type", '"s"');
-		await until("Stop's question again", () => asks(), 5_000);
+		await until("Stop's strip again", () => asks("aardvark"), 5_000);
+		expect(enterOn()).toBe("Let them finish");
+		ctl("shot", "stop-asks-s");
 		ctl("key", "Enter");
 		await until("aardvark draining", () => A().includes("draining"), 5_000);
+		expect(asks("aardvark")).toBe(false);
 		ctl("shot", "draining");
-		await Bun.sleep(2_500);
+
+		// while it drains, Stop's strip offers only Stop now; s opens nothing, ⇧S does; Esc cancels
+		click(button("Stop"));
+		await until("the draining strip", () => asks("aardvark"), 5_000);
+		expect(enterOn()).toBe("Stop now");
+		expect(strip()).not.toContain("Let them finish");
+		ctl("shot", "draining-asks");
+		ctl("key", "Escape");
+		await until("the strip gone", () => !asks("aardvark"), 5_000);
+		click(row("g2"));
+		ctl("type", '"s"');
+		await Bun.sleep(1_000);
+		expect(asks("aardvark")).toBe(false);
+		ctl("type", '"S"');
+		await until("⇧S's draining strip", () => asks("aardvark"), 5_000);
+		expect(strip()).not.toContain("Let them finish");
+		ctl("key", "Escape");
+		await until("the strip gone", () => !asks("aardvark"), 5_000);
+		await Bun.sleep(1_500);
 		expect(loop.p.exitCode).toBeNull(); // its sessions finish first
 		expect(A()).toContain("draining");
 		lf.release("g1");
 		lf.release("g2");
 		expect(await exited(lf, loop, "the drained loop to exit")).toBe(0);
 		await until("aardvark shown as stopped", () => !A().includes("draining") && A().includes("loop stopped"), 5_000);
-		expect(A()).not.toContain("Stop now");
+		expect(A()).not.toContain("Stop");
 		ctl("shot", "stopped");
 
-		// Stop now asks, saying the sessions keep running without a loop; then the loop exits within 5 s
-		// and its session shows as running with no loop until a loop starts again
+		// ⇧S opens the strip with Stop now on ↵, saying the sessions keep running without a loop; Esc
+		// cancels; Stop now's button exits the loop within 5 s and its session shows as running with no loop
+		// until a loop starts again
 		const loop2 = startLoop(lf2);
 		await waitFor(lf2, "aardvark2's g1 to start", () => existsSync(lf2.f("omp-g1.started")));
 		await shellIn(lf2.repo);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		await until("aardvark2's controls", () => B().includes("Stop now"), 10_000);
-		click(button("Stop now"));
-		const asksNow = () => block().find((t) => t.startsWith("Stop aardvark2's loop now?"));
-		await until("Stop now's question", () => asksNow(), 5_000);
-		for (const t of ["g1 (generator)", "keeps running without a loop until a loop is started again"]) expect(asksNow()).toContain(t);
-		ctl("shot", "stop-now-asks");
-		ctl("key", "Escape");
-		await until("the question gone", () => !asksNow(), 5_000);
+		await until("aardvark2's controls", () => B().includes("Stop"), 10_000);
 		click(row("g1"));
 		ctl("type", '"S"');
-		await until("Stop now's question again", () => asksNow(), 5_000);
+		await until("⇧S's strip", () => asks("aardvark2"), 5_000);
+		expect(enterOn()).toBe("Stop now");
+		for (const t of ["g1 (generator)", "keeps running without a loop until a loop is started again", "Let them finish"]) expect(strip()).toContain(t);
+		ctl("shot", "stop-now-asks");
+		ctl("key", "Escape");
+		await until("the strip gone", () => !asks("aardvark2"), 5_000);
+		ctl("type", '"S"');
+		await until("⇧S's strip again", () => asks("aardvark2"), 5_000);
 		start = Date.now();
-		click(button("Yes, stop now"));
+		click(button("Stop now"));
 		expect(await exited(lf2, loop2, "the loop to exit now", 5_000)).toBe(0);
 		took.stopNowExits = Date.now() - start;
 		await until("aardvark2's session running without a loop", () => B().includes("1 running without a loop") && B().includes("loop stopped") && B().includes("running"), 5_000);
@@ -746,7 +774,7 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 // Twelve listed projects, more cards than the block's height holds: its main region scrolls under the bar,
 // which keeps Add project and the key hints in view at the block's bottom. The first runs a loop, so the
 // bar has keys to name.
-test("Add project and the key hints stay at the block's bottom while the cards scroll; Add project opens the picker", async () => {
+test("Add project, the key hints and an open confirm strip stay at the block's bottom while the cards scroll; Add project opens the picker", async () => {
 	const many = Array.from({ length: 12 }, (_, i) => repo(`many${String(i).padStart(2, "0")}`));
 	owner(many[0], 1);
 	board(many[0], {});
@@ -785,6 +813,20 @@ test("Add project and the key hints stay at the block's bottom while the cards s
 	expect(after.cards).not.toContain("many00");
 	expect([after.dock, after.add, after.bar]).toEqual([v.dock, v.add, hints]); // the bar didn't move
 	ctl("shot", "bar-scrolled");
+	// s opens many00's Stop strip in the dock while its card is scrolled out of sight; scrolling back leaves
+	// the strip where it is, above the key legend; Esc closes it
+	ctl("type", '"s"');
+	await until("the strip in the dock", () => view().bar.startsWith("Stop many00's loop?"), 5_000);
+	const asking = view();
+	expect(asking.cards).not.toContain("many00");
+	expect(asking.bar).toContain("Let them finish");
+	expect(asking.bar.endsWith(hints)).toBe(true); // the key legend under it
+	ctl("shot", "strip-scrolled");
+	await until("the first card back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000);
+	expect([view().dock, view().bar]).toEqual([asking.dock, asking.bar]);
+	ctl("shot", "strip-top");
+	ctl("key", "Escape");
+	await until("the strip gone", () => view().bar === hints, 5_000);
 	click({ rect: after.add });
 	await until("the picker", () => texts().includes("Other folder…"), 10_000);
 	ctl("shot", "bar-add-picker");
@@ -977,9 +1019,9 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		await until("nu's loop started again", () => { const o = ownerOf(nu); return o && o.pid !== owner.pid && pidAlive(o.pid); }, 15_000);
 		await until("nu running again", () => cardText("nu").includes("0/2 busy"), 10_000);
 
-		press("Stop now", "nu");
-		await until("Stop now's question", () => button("Yes, stop now", "nu"), 5_000);
-		press("Yes, stop now", "nu");
+		press("Stop", "nu");
+		await until("Stop's strip", () => button("Stop now", "Stop nu's loop?"), 5_000);
+		press("Stop now", "Stop nu's loop?");
 		await until("nu stopped, with Start", () => cardText("nu").includes("loop stopped") && button("Start", "nu"), 15_000);
 		await Bun.sleep(5_000); // two supervise rounds
 		expect(statusOf(nu.dir).running).toBe(false);

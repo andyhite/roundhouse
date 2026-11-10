@@ -197,7 +197,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	]);
 });
 
-test("a running loop's section has Pause or Resume, Stop and Stop now, the stops asking first; draining keeps Stop now; a stopped loop has none, and --keep shows it", () => {
+test("a running loop's section has Pause or Resume and one Stop, whose confirm offers Let them finish and Stop now; draining offers only Stop now; a stopped loop has none, and --keep shows it", () => {
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha"), b = repo(r, "beta"), gone = repo(r, "gone");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
@@ -209,22 +209,24 @@ test("a running loop's section has Pause or Resume, Stop and Stop now, the stops
 	gone.put("runs/g1.json", { runId: "g1", id: "g1", role: "generator", title: "g1", state: "running", start: now }); // no loop
 	writeFileSync(join(gone.dir, ".roundhouse.json"), "{}");
 	let [sa, sb, sg] = tower(a.dir, b.dir, gone.dir).sections;
-	expect(sa.controls.map((c) => [c.act, c.label, c.args.join(" "), c.confirm?.yes ?? null])).toEqual([
+	const shape = (s) => s.controls.map((c) => [c.act, c.label, c.args?.join(" ") ?? null, c.confirm ? [c.confirm.head, ...c.confirm.choices.map((x) => `${x.act} ${x.label} ${x.args.join(" ")}${x.danger ? " danger" : ""}`)] : null]);
+	expect(shape(sa)).toEqual([
 		["pause", "Pause", "--pause", null],
-		["stop", "Stop", "--stop", "Yes, stop"],
-		["stop-now", "Stop now", "--stop --now", "Yes, stop now"],
+		["stop", "Stop", null, ["Stop alpha's loop?", "stop Let them finish --stop", "stop-now Stop now --stop --now danger"]],
 	]);
-	expect(sa.controls[1].confirm.text).toBe("Stop alpha's loop? It starts nothing new, lets its 2 running sessions a1 (generator) and a2 (evaluator) finish first, then exits.");
-	expect(sa.controls[2].confirm.text).toBe("Stop alpha's loop now? It exits at once; its 2 running sessions a1 (generator) and a2 (evaluator) keep running without a loop until a loop is started again.");
+	expect(sa.controls[1].confirm.choices.map((x) => x.what)).toEqual([
+		"It starts nothing new, lets its 2 running sessions a1 (generator) and a2 (evaluator) finish first, then exits.",
+		"It exits at once; its 2 running sessions a1 (generator) and a2 (evaluator) keep running without a loop until a loop is started again.",
+	]);
 	expect(meta(sb)).toBe("0/1 busy  ·  paused  ·  main not verified");
-	expect(sb.controls.map((c) => c.act)).toEqual(["resume", "stop", "stop-now"]);
-	expect(sb.controls[1].confirm.text).toBe("Stop beta's loop? It starts nothing new and exits; no session is running.");
+	expect(sb.controls.map((c) => c.act)).toEqual(["resume", "stop"]);
+	expect(sb.controls[1].confirm.choices.map((x) => x.what)).toEqual(["It starts nothing new and exits; no session is running.", "It exits at once; no session is running."]);
 	expect(sg.controls).toEqual([]);
 	expect(meta(sg)).toBe("loop stopped  ·  1 running without a loop  ·  main not verified");
 
 	board(a, { draining: true });
 	[sa] = tower(a.dir).sections;
-	expect(sa.controls.map((c) => c.act)).toEqual(["stop-now"]);
+	expect(shape(sa)).toEqual([["stop", "Stop", null, ["Stop alpha's loop?", "stop-now Stop now --stop --now danger"]]]);
 
 	b.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, slots: 1 }); // its loop exited
 	const [kept] = tower("--keep", b.dir).sections;

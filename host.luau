@@ -38,10 +38,12 @@
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it.
 --
--- A running loop's card has its controls (towerView's `controls`) under its heading: Pause or Resume, Stop
--- and Stop now, each running `roundhouse <flags>` in the repo; `p`, `s` and `S` do the same for the
--- selected row's loop. Stop and Stop now first show what they'll do (confirm with ↵ or the button, cancel
--- with Esc or Cancel). A loop stopped from here stays shown, as stopped, until it runs again (`--keep`).
+-- A running loop's card has its controls (towerView's `controls`) under its heading: Pause or Resume, and
+-- Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
+-- first in a confirm strip in the dock, above the key legend, so it stays in sight while the page scrolls: Let
+-- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
+-- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it. A loop
+-- stopped from here stays shown, as stopped, until it runs again (`--keep`).
 -- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
 -- that above an answer field, edited the same way. cx.agents is window-only, so Send publishes the answer
 -- as main.ask and opens roundhouse://answer (see ask); window.luau delivers it and answers with an `answered`
@@ -737,13 +739,21 @@ local function section(state: any, dir: string): any
 	return nil
 end
 
--- Runs a control (towerView's controls entry) of the loop in dir; one at a time per loop.
-local function control(state: any, cx: BlockCx, dir: string, act: string)
-	local s = section(state, dir)
-	local c = nil
-	for _, x in (if s then s.controls else {}) do
-		c = if x.act == act then x else c
+-- The control (towerView's controls entry, or one of Stop's choices) of the loop in dir that runs act.
+local function choice(s: any, act: string): any
+	for _, c in (if s then s.controls else {}) do
+		for _, x in (if c.confirm then c.confirm.choices else { c }) do
+			if x.act == act and x.args then
+				return x
+			end
+		end
 	end
+	return nil
+end
+
+-- Runs a control of the loop in dir; one at a time per loop.
+local function control(state: any, cx: BlockCx, dir: string, act: string)
+	local c = choice(section(state, dir), act)
 	if not c or state.running[dir] then
 		return
 	end
@@ -764,13 +774,13 @@ local function control(state: any, cx: BlockCx, dir: string, act: string)
 	end)
 end
 
--- A click or key on a control: Stop and Stop now ask first.
+-- A click on a control: Stop opens its confirm strip with its first choice on ↵; the others run.
 local function press(state: any, cx: BlockCx, dir: string, act: string)
 	local s = section(state, dir)
 	for _, c in (if s then s.controls else {}) do
 		if c.act == act then
 			if c.confirm then
-				state.confirm = { dir = dir, act = act }
+				state.confirm = { dir = dir, act = c.confirm.choices[1].act }
 				cx:render()
 			else
 				control(state, cx, dir, act)
@@ -786,27 +796,31 @@ local function controlNodes(state: any, s: any): any
 			key = c.act,
 			size = "sm",
 			variant = if c.confirm then "danger" else "default",
-			busy = state.running[s.dir] == c.act,
+			busy = if c.confirm then state.running[s.dir] == "stop" or state.running[s.dir] == "stop-now" else state.running[s.dir] == c.act,
 			actions = { click = `ctl={c.act} {s.dir}` },
 		}))
 	end
 	return tern.ui.row(buttons)
 end
 
-local function confirmNodes(state: any, s: any): any?
+-- The open confirm strip, for the dock: Stop's question, what each choice does, Cancel and the choices.
+local function confirmStrip(state: any): any?
 	local want = state.confirm
-	if not want or want.dir ~= s.dir then
-		return nil
-	end
-	for _, c in s.controls do
-		if c.act == want.act and c.confirm then
-			return tern.ui.col({
-				tern.ui.text(tern.ui.span(c.confirm.text, "warning")),
-				tern.ui.row({
-					tern.ui.button(c.confirm.yes, { key = "yes", variant = "danger", keys = { "↵" }, actions = { click = "confirm=" .. s.dir } }),
-					tern.ui.button("Cancel", { key = "no", keys = { "Esc" }, actions = { click = "cancel=" .. s.dir } }),
-				}),
-			})
+	local s = want and section(state, want.dir)
+	for _, c in (if s then s.controls else {}) do
+		if c.confirm and choice(s, want.act) then
+			local lines, buttons = {}, { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel=" .. s.dir } }) }
+			for _, x in c.confirm.choices do
+				table.insert(lines, tern.ui.text({ tern.ui.span(x.label .. "  ", "strong"), tern.ui.span(x.what, "muted") }))
+				table.insert(buttons, tern.ui.button(x.label, {
+					key = x.act,
+					variant = if x.danger then "danger" else "default",
+					keys = if x.act == want.act then { "enter" } else nil,
+					actions = { click = `confirm={x.act} {s.dir}` },
+				}))
+			end
+			table.insert(lines, 1, tern.ui.node("row", { key = "end", gap = "sm" }, buttons))
+			return tern.ui.card(c.confirm.head, lines, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end" })
 		end
 	end
 	return nil
@@ -960,10 +974,6 @@ tern.block.define("loops", {
 			if #s.controls > 0 then
 				table.insert(body, controlNodes(state, s))
 			end
-			local confirming = confirmNodes(state, s)
-			if confirming then
-				table.insert(body, confirming)
-			end
 			if state.ctlFailed[s.dir] then
 				table.insert(body, tern.ui.text(tern.ui.span(state.ctlFailed[s.dir], "error")))
 			end
@@ -1055,7 +1065,9 @@ tern.block.define("loops", {
 		end
 		state.focused = want
 		-- a region's root isn't drawn, only its children: the row inside it lays the bar out
-		return { main = main, dock = tern.ui.col({ tern.ui.row(bar) }) }
+		-- the confirm strip, while one is open, sits above the key legend
+		local strip = confirmStrip(state)
+		return { main = main, dock = tern.ui.col(if strip then { strip, tern.ui.row(bar) } else { tern.ui.row(bar) }) }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
 		if ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then
@@ -1079,8 +1091,11 @@ tern.block.define("loops", {
 			if act and dir then
 				press(state, cx, dir, act)
 			end
-		elseif ev.ev == "action" and ev.act == "confirm" and state.confirm and state.confirm.dir == ev.value then
-			control(state, cx, state.confirm.dir, state.confirm.act)
+		elseif ev.ev == "action" and ev.act == "confirm" and type(ev.value) == "string" then
+			local act, dir = string.match(ev.value, "^(%S+) (.+)$")
+			if act and dir and state.confirm and state.confirm.dir == dir then
+				control(state, cx, dir, act)
+			end
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "cancel" then
 			state.confirm = nil
@@ -1137,7 +1152,7 @@ tern.block.define("loops", {
 		end
 	end,
 	key = function(state: any, key: Key, cx: BlockCx): boolean?
-		-- While Stop or Stop now asks, ↵ confirms and Esc cancels; other keys leave it asking.
+		-- While Stop's strip asks, ↵ runs its ↵ choice and Esc cancels; other keys leave it asking.
 		if state.confirm then
 			if key.name == "enter" then
 				control(state, cx, state.confirm.dir, state.confirm.act)
@@ -1203,8 +1218,16 @@ tern.block.define("loops", {
 			if not s then
 				return false
 			end
-			local act = if key.text == "s" then "stop" elseif key.text == "S" then "stop-now" else (if s.controls[1].act == "resume" then "resume" else "pause")
-			press(state, cx, s.dir, act)
+			if key.text == "p" then
+				press(state, cx, s.dir, if s.controls[1].act == "resume" then "resume" else "pause")
+				return true
+			end
+			-- s and ⇧S open Stop's strip with Let them finish or Stop now on ↵, when Stop offers it
+			local act = if key.text == "s" then "stop" else "stop-now"
+			if not choice(s, act) then
+				return false
+			end
+			state.confirm = { dir = s.dir, act = act }
 			return true
 		end
 		return false
