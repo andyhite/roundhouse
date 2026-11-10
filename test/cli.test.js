@@ -330,13 +330,13 @@ describe("roundhouse run (no terminal)", () => {
 		let v = tower(false);
 		expect(row(v)[0]).toBe("running");
 		expect(row(v)[4]).toMatch(/^\d+s ago · ▶ generator g1 Issue one$/);
-		expect([v.head.updated, v.head.stale, v.sections[0].error]).toEqual(["updated just now", false, ""]);
+		expect([v.head.updated, v.head.stale, v.sections[0].errors]).toEqual(["updated just now", false, []]);
 		expect(v.status[0].segments[0].text).toBe("alpha 1/8 busy"); // headless: 8 slots
 		expect(v.status[0].dirs).toContain(worktree);
 
 		v = tower(true);
 		const [alpha] = v.sections;
-		expect(alpha.error).toContain("main is unreadable");
+		expect(alpha.errors.flat().map((s) => s.t ?? s).join("")).toContain("main is unreadable");
 		expect(row(v)[0]).toBe("running (stale)");
 		expect(alpha.rows.find((r) => r.id.startsWith("run ")).cells[0].dot).toBe("muted");
 		expect(row(v)[4]).toMatch(/ago · ▶ generator g1 Issue one$/);
@@ -350,13 +350,13 @@ describe("roundhouse run (no terminal)", () => {
 		v = tower(false, "tower failed");
 		expect(v.head).toMatchObject({ error: "tower failed", stale: true, updated: "stale · alpha updated 4m ago" });
 		expect(row(v)[0]).toBe("running (stale)");
-		expect(v.sections[0].error).toContain("tower failed");
+		expect(v.sections[0].errors.flat().map((s) => s.t ?? s).join("")).toContain("tower failed");
 		expect(v.status[0].dirs).toContain(worktree);
 		expect(v.status[0].segments[1]).toEqual({ text: "stale · updated 4m ago", tone: "warning" });
 
 		v = tower(false);
 		expect(row(v)[0]).toBe("running");
-		expect([v.head.updated, v.head.stale, v.sections[0].error, v.sections[0].meta[0]]).toEqual(["updated just now", false, "", "1/8 busy"]);
+		expect([v.head.updated, v.head.stale, v.sections[0].errors, v.sections[0].meta[0]]).toEqual(["updated just now", false, [], "1/8 busy"]);
 		expect(v.status[0].segments[1].tone).not.toBe("warning");
 		fx.release("g1");
 		expect((await cli(fx, ["--stop"])).code).toBe(0);

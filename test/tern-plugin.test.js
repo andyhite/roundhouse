@@ -278,12 +278,12 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	alpha.put("runs", "not a directory");
 	await until("alpha stale", () => shown().includes("running (stale)") && /stale · alpha updated \d+s ago/.test(shown()), 5_000);
 	expect(shown()).toContain("Parse the config");
-	expect(shown().match(/ENOTDIR/g)).toHaveLength(2); // alpha's and delta's
+	expect(shown().match(/not a directory/g)).toHaveLength(2); // alpha's and delta's
 	ctl("shot", "stale");
 	rmSync(alpha.state("runs"));
 	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
 	await until("alpha fresh again", () => !shown().includes("(stale)") && !shown().includes("stale · alpha"), 5_000);
-	expect(shown().match(/ENOTDIR/g)).toHaveLength(1);
+	expect(shown().match(/not a directory/g)).toHaveLength(1);
 	ctl("shot", "fresh-again");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
 }, 120_000);
