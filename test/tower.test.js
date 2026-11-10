@@ -329,12 +329,12 @@ test("carly: the context names running loops and what needs you in at most 400 c
 	]);
 
 	// more than 400 characters of waiting items: cut at an item, an ellipsis saying more follow
-	const ids = Array.from({ length: 12 }, (_, i) => `waiting-on-a-rather-long-issue-name-${i}`);
+	const ids = Array.from({ length: 5 }, (_, i) => `waiting-on-a-rather-long-issue-name-${i}`.padEnd(90, "x"));
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(ids.map((id) => [id, issue(id)])) }));
 	const c = tower(a.dir, b.dir).carly;
-	expect(c.loops[1].needsYou).toHaveLength(12);
+	expect(c.loops[1].needsYou).toHaveLength(5);
 	expect(c.context.length).toBeLessThanOrEqual(400);
-	expect(c.context).toStartWith("1 loop running; 13 need you: alpha ar3, beta waiting-on-a-rather-long-issue-name-");
+	expect(c.context).toStartWith("1 loop running; 6 need you: alpha ar3, beta waiting-on-a-rather-long-issue-name-");
 	expect(c.context).toEndWith(", …");
 	// nothing listed: no loops, none need you
 	expect(tower().carly).toEqual({ context: "0 loops running; 0 need you", loops: [] });
