@@ -15,7 +15,8 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop
        roundhouse --pause       the running loop starts no new sessions or hand-offs; running ones finish and are finalized
        roundhouse --resume      a paused loop admits work again
-       roundhouse --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped (--json: as one object, for the block's Start)
+       roundhouse --slots N     the running loop runs N slots from now on, without a restart: more start work now; fewer let running sessions finish, and nothing new starts until it is under N
+       roundhouse --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 8; --json: as one object, for the block)
        roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        roundhouse next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        roundhouse status [--json]   read-only: saved sessions, main check and recent outcomes
@@ -32,7 +33,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
 export const paneless = `roundhouse no longer runs a loop in a terminal pane. Loops are started from the Roundhouse block in Tern: open it from the palette (Roundhouse), Add project, then Start. With no block, run one headless: roundhouse run --session <name> [--slots N].`;
 export function parseArgs(argv) {
-	const out = { slots: 8, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
+	const out = { slots: 8, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
 	const headless = argv[0] === "run";
 	for (let i = headless ? 1 : 0; i < argv.length; i++) {
 		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
@@ -45,15 +46,18 @@ export function parseArgs(argv) {
 		else if (argv[i] === "--json") out.json = true;
 		else if (argv[i] === "--slots") {
 			const v = argv[++i];
-			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return { error: usage };
+			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return { error: `--slots takes a whole number, 1 or more${v === undefined ? "" : `, not ${JSON.stringify(v)}`}.\n${usage}` };
 			out.slots = Number(v);
+			out.slotsGiven = true;
 		} else if (["--model", "--generator-model", "--evaluator-model", "--judge-model"].includes(argv[i])) {
 			const flag = argv[i], v = argv[++i];
 			if (!v?.trim() || v.startsWith("-")) return { error: usage };
 			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
 		} else return { error: usage };
 	}
-	if ((out.now && !out.stop) || out.stop + out.pause + out.resume > 1 || (out.json && !out.dryRun)) return { error: usage };
+	// bare `--slots N` (no run, no --dry-run) is a control like --pause: one control at a time
+	const setSlots = !headless && out.slotsGiven && !out.dryRun;
+	if ((out.now && !out.stop) || out.stop + out.pause + out.resume + setSlots > 1 || (out.json && !out.dryRun)) return { error: usage };
 	if (headless && !out.help && (!out.session || out.stop || out.pause || out.resume || out.dryRun)) return { error: usage };
 	return out;
 }
@@ -1147,7 +1151,8 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   Main (running loops whose main fails, named in sub). null while no project is listed.
 // - sections: one per repo, its row in the Projects view's table as `row` ({id: "project <dir>", cells}: Project,
 //   State (running, paused, draining, stopped, not set up, starting, unknown, error, with a dot; a stale or partly
-//   read one muted and saying so), Busy (busy/slots while it runs), Main (its state word, ok, failing, checking or
+//   read one muted and saying so), Busy (busy/slots while it runs; with more sessions than slots, after `--slots N`
+//   lowered them, "6/4" and a muted "shrinking"), Main (its state word, ok, failing, checking or
 //   not verified, in its tone), Needs you (sessions needing you plus issues waiting on you)), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
@@ -1163,7 +1168,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   ({act, label, variant, control?}): Start (primary) for a listed, set-up project whose loop is stopped and not
 //   wanted, else Set up (primary) while a listed one isn't set up; then its loop controls (control: true; Stop
 //   danger); then Cancel start for a wanted one whose loop isn't up, and Add for a repo the block doesn't list.
-//   `facts` are its card's kv ([label, spans]): Slots, sessions running without a loop, Main (its whole state),
+//   `facts` are its card's kv ([label, spans]): Slots ("n/m busy", "shrinking" as Busy says), sessions running without a loop, Main (its whole state),
 //   Check (the check slots' holders and waits), Unpushed, Lock (with one configured), Infra failures, Done this run
 //   (while it runs) and Run budget (status budget.run), each only when its status says so. A stopped,
 //   unwanted loop's failed start (status startError) is among its `errors`: one Tern span list per error (see
@@ -1171,7 +1176,10 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
 //   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
 //   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
-//   while it drains, only Stop, offering only Stop now. An unknown cost cell reads "?".
+//   while it drains, only Stop, offering only Stop now. `live`, for a running loop that isn't draining: { slots, paused,
+//   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
+//   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
+//   positive count. An unknown cost cell reads "?".
 // - views: the block's tabs, [{id, label, count}]: Sessions (session rows), Needs you (needs rows), Projects
 //   (sections), Recent (dock rows), Feed (feed entries).
 // - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
@@ -1322,10 +1330,13 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: [name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""] });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [] };
+			return { dir, name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [], live: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
+		// more sessions than slots: `roundhouse --slots N` lowered the count and the excess drains as they end
+		const shrinking = Boolean(s.running) && Number.isFinite(s.slots) && active.length > s.slots;
+		const busyText = `${active.length}/${s.slots ?? "?"}`, shrinkNote = { t: "  shrinking", s: "muted" };
 		loopOf(active.length, active.filter(needs).map((r) => ({ kind: "session", issue: r.id, title: r.title ?? r.id, role: r.role, pane: r.tab ? Number(r.tab) : null,
 			why: r.alert ? (r.alert === "approval" ? "wants approval" : "looks stuck") : "waiting for input", question: asked[r.tab] || null })));
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
@@ -1369,7 +1380,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const run = s.budget?.run;
 		// the selected project's card: a kv of its loop's facts
 		const facts = [
-			["Slots", [s.running ? { t: `${active.length}/${s.slots ?? "?"} busy`, s: "mono" } : { t: s.running === null ? "loop unknown" : "loop not running", s: "muted" }]],
+			["Slots", s.running ? [{ t: `${busyText} busy`, s: "mono" }, ...(shrinking ? [shrinkNote] : [])] : [{ t: s.running === null ? "loop unknown" : "loop not running", s: "muted" }]],
 			// sessions a stopped loop left running: a loop adopts them when it starts
 			...(s.running === false && active.length ? [["Without a loop", [{ t: `${active.length} running`, s: "warning" }]]] : []),
 			["Main", [main]],
@@ -1422,7 +1433,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}`, s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
 			] })),
 			// a loop's free slots fold into one row, so ↑/↓ steps over them once
-			...(s.idle?.slots ? [{ id: `idle ${dir}`, disabled: `${s.idle.slots === 1 ? "A free slot" : `${s.idle.slots} free slots`}${s.idle.reason ? `: ${s.idle.reason}` : ""}`, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(s.idle.reason ?? "free"), "", "", ""] }] : []),
+			...(s.idle?.slots > 0 ? [{ id: `idle ${dir}`, disabled: `${s.idle.slots === 1 ? "A free slot" : `${s.idle.slots} free slots`}${s.idle.reason ? `: ${s.idle.reason}` : ""}`, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(s.idle.reason ?? "free"), "", "", ""] }] : []),
 			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, disabled: `${w.id} waits for ${w.with}: ${w.why}`, cells: [{ dot: "muted", text: "waiting" }, "", "", w.id, full(`waits for ${w.with}: ${w.why}`), "", "", ""] })),
 			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""] })),
 			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
@@ -1431,8 +1442,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			] })),
 		];
 		const ctl = s.running ? controls(name, s, active) : [];
-		return { dir, name, listed, setup, row: projectRow(s.running ? `${active.length}/${s.slots ?? "?"}` : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
-			buttons: buttonsOf(ctl), facts, rows, errors, controls: ctl };
+		// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
+		const live = s.running && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
+		return { dir, name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
+			buttons: buttonsOf(ctl), facts, rows, errors, controls: ctl, live };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);

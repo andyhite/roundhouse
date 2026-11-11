@@ -1,5 +1,5 @@
 // roundhouse --dry-run [--slots N] [--json]: what the loop would launch now and why every other open issue
-// is skipped. It runs the loop's own admission (makeFill over roundhouse next, never --claim) against the
+// is skipped, with N slots (default: the running loop's own count, from its lock's owner.json; with no loop, 8). It runs the loop's own admission (makeFill over roundhouse next, never --claim) against the
 // saved state, with launches kept in memory. Read-only: no claims, no kata writes, nothing created or
 // changed in .git/roundhouse, no lock, no model calls, no Tern. Pending replies (replied/) are applied to
 // the counters in memory only, as a loop applies them before admitting; a running loop that --pause paused
@@ -40,6 +40,7 @@ try {
 	const pauseRun = (() => { try { return readJson(join(dir, "paused"), null)?.run; } catch { return undefined; } })();
 	const live = ownerAlive(owner);
 	const paused = live && owner.run != null && pauseRun === owner.run;
+	const slots = !args.slotsGiven && live && Number.isSafeInteger(owner.slots) && owner.slots >= 1 ? owner.slots : args.slots;
 	const loaded = loadRecords(join(dir, "runs"));
 	if (loaded.unreadable.length) throw new Error(`Unreadable run records (the loop would refuse to start):\n  ${loaded.unreadable.join("\n  ")}`);
 	const freed = (r) => !live && (r.state === "claimed" || (r.state === "launching" && !r.launch?.typing)); // never reached the shell
@@ -62,7 +63,7 @@ try {
 
 	const launches = [];
 	await makeFill({
-		slots: () => args.slots,
+		slots: () => slots,
 		occupied: () => active.length + launches.length,
 		busy: () => [...records.map((r) => r.id), ...launches.map((l) => l.id)],
 		draining: () => paused,
@@ -78,19 +79,19 @@ try {
 
 	const ready = new Set(list(await kata("ready", "--limit", "0")).map((i) => i.short_id));
 	const title = new Map(open.map((i) => [i.short_id, i.title]));
-	const ctx = { open, ready, gate: checks.gate(), limit, slots: args.slots, inUse: active.length, paused };
+	const ctx = { open, ready, gate: checks.gate(), limit, slots, inUse: active.length, paused };
 	const picked = new Set(launches.map((l) => l.id));
 	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, title: i.title ?? "", why: skipReason(i, ctx) }));
 	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)"
 		+ (config.route ? "; each launch's model tier (routing asks the route's judge at launch)" : "");
 	if (args.json) {
 		console.log(JSON.stringify({
-			slots: args.slots, inUse: active.map((r) => ({ role: r.role, id: r.id })), main: { broken: checks.state.broken?.sha ?? null }, paused,
+			slots, inUse: active.map((r) => ({ role: r.role, id: r.id })), main: { broken: checks.state.broken?.sha ?? null }, paused,
 			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "" })), skipped, notChecked,
 		}));
 	} else {
 		const main = checks.state.broken ? `main fails the check at ${checks.state.broken.sha.slice(0, 8)}` : "main not failing";
-		console.log(`Dry run: ${args.slots} slot${args.slots === 1 ? "" : "s"}, ${active.length} in use${active.length ? ` (${active.map((r) => `${r.role} ${r.id}`).join(", ")})` : ""}; ${main}. Nothing was claimed or changed.`);
+		console.log(`Dry run: ${slots} slot${slots === 1 ? "" : "s"}, ${active.length} in use${active.length ? ` (${active.map((r) => `${r.role} ${r.id}`).join(", ")})` : ""}; ${main}. Nothing was claimed or changed.`);
 		if (paused) console.log("The running loop is paused (roundhouse --resume resumes it): it launches nothing.");
 		console.log(launches.length ? "Would launch:" : "Would launch nothing.");
 		for (const l of launches) console.log(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);

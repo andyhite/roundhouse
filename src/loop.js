@@ -20,7 +20,9 @@
 // drain: no new sessions or hand-offs, a running main check is stopped (it runs again next loop), running
 // sessions finish and are finalized, then it exits. `--stop --now` (SIGUSR1), or a second Ctrl-C, detaches:
 // it exits now and leaves the sessions running for the next loop. `--pause` stops admission (no sessions,
-// hand-offs or repair launch; running ones finish and are finalized) until `--resume`. When its own files
+// hand-offs or repair launch; running ones finish and are finalized) until `--resume`. `--slots N` changes the
+// slot count of the running loop: more slots admit work at once; fewer stop or detach nothing, running sessions
+// finish and nothing new starts (hand-offs included) until it is under N. When its own files
 // change it restarts onto them at a safe moment (see self-restart below); bin/roundhouse runs it and starts
 // it again. Each start first probes every distinct omp model selector it will use (with a route, every tier's
 // too) and, with route.judge set, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
@@ -97,7 +99,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const args = parseArgs(argv);
 	if (args.error) { stderr(args.error); quit(2); }
 	if (args.help) { stdout(usage); quit(0); }
-	const slots = args.slots;
+	let slots = args.slots; // --slots, until `roundhouse --slots N` names this run (slotsFile)
+	const control = args.slotsGiven && !args.session && !args.dryRun; // bare `roundhouse --slots N`: a control, like --pause
 	const tool = resolve(import.meta.dir, "..");
 	// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
 	const ms = (n) => n * (Number(env.ROUNDHOUSE_TIME_SCALE) || 1);
@@ -163,7 +166,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	function fail(text) {
 		if (args.session) feed([text], "error");
 		stderr(text);
-		if (!(args.stop || args.pause || args.resume)) saveStartError(text);
+		if (!(args.stop || args.pause || args.resume || control)) saveStartError(text);
 		quit(1);
 	}
 	function saveStartError(text) { try { atomicWrite(startErrorFile, JSON.stringify({ at: time.now(), error: text })); } catch {} }
@@ -201,8 +204,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
 	// bin/roundhouse keeps across self-restarts) to pauseFile: a loop is paused only while it names its
 	// own run, so a self-restart stays paused and a later loop starts unpaused. The loop rereads it.
-	const pauseFile = join(statusDir, "paused");
-	if (args.stop || args.pause || args.resume) {
+	// --slots N writes { run, slots } to slotsFile the same way: a self-restart keeps the count, a later loop doesn't.
+	const pauseFile = join(statusDir, "paused"), slotsFile = join(statusDir, "slots");
+	if (args.stop || args.pause || args.resume || control) {
 		const owner = readJson(join(lockDir, "owner.json"), null);
 		if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No loop is running.");
 		if (args.stop) {
@@ -211,8 +215,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		} else if (args.resume) {
 			rmSync(pauseFile, { force: true });
 			stdout(`Resumed loop ${owner.pid}.`);
-		} else if (owner.run == null) fail(`Loop ${owner.pid} predates --pause; it understands it once it restarts onto new code.`);
-		else {
+		} else if (owner.run == null) fail(`Loop ${owner.pid} predates --${args.pause ? "pause" : "slots"}; it understands it once it restarts onto new code.`);
+		else if (control) {
+			atomicWrite(slotsFile, JSON.stringify({ run: owner.run, slots }));
+			stdout(`Asked loop ${owner.pid} to run ${slots} slot${slots === 1 ? "" : "s"}${owner.slots ? ` (was ${owner.slots})` : ""}: more start work now; with fewer, running sessions finish and nothing new starts until it is under ${slots}.`);
+		} else {
 			atomicWrite(pauseFile, JSON.stringify({ run: owner.run }));
 			stdout(`Paused loop ${owner.pid}: no new sessions or hand-offs; running ones finish and are finalized. roundhouse --resume resumes it.`);
 		}
@@ -249,6 +256,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	let gateway = null; // route.judge's `omp auth-gateway stdio` child: routing's judgments and intake's
 	const wtDir = resolve(root, config.worktrees);
 	const runStart = Number(env.ROUNDHOUSE_RUN_START) || time.now(); // bin/roundhouse keeps it across self-restarts
+	// The count `roundhouse --slots N` asked this run for (a self-restart is the same run), else null.
+	const slotsAsked = () => { try { const v = readJson(slotsFile, null); return v?.run === runStart && Number.isSafeInteger(v.slots) && v.slots >= 1 ? v.slots : null; } catch { return null; } };
+	slots = slotsAsked() ?? slots;
 	const usd = (n) => `$${n.toFixed(2)}`;
 	// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
 	// apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
@@ -273,6 +283,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const stopped = (how) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: time.now(), how })); } catch {} };
 	const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
 	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
+	if (slotsAsked() === null) rmSync(slotsFile, { force: true }); // and so did its slot count
 	{
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel])) : {};
 		const warn = (line) => say(yellow(line));
@@ -329,6 +340,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
 			if (!draining && !checkPause()) await intake().catch((e) => say(red(`${clock()}  intake: ${e.message}`)));
 			admitting++;
+			checkSlots();
 			clashes.clear(); // this fill says again what still waits
 			try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
 		} finally { round("admit done"); }
@@ -1111,7 +1123,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// block): rewritten when it changes, and gone with the lock when the loop exits.
 	let savedBoard = "";
 	function saveBoard() {
-		const free = slots - running.size;
+		const free = Math.max(0, slots - running.size); // over the count after `--slots N` lowered it: none free
 		const text = JSON.stringify({
 			draining,
 			paused,
@@ -1240,6 +1252,21 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (!paused && !initializing) void tick();
 		return paused;
 	}
+	// `roundhouse --slots N` takes effect here: on every admission check and once a second. More slots fill at once;
+	// fewer stop nothing: fill admits only while occupied() < slots, so the excess drains as sessions end. The lock's
+	// owner.json says the new count (status --json, and a self-restart's lock, which reads slotsFile too).
+	function checkSlots() {
+		const want = slotsAsked();
+		if (want === null || want === slots) return;
+		const was = slots;
+		slots = want;
+		say(`${clock()}  slots ${was} → ${slots} (${running.size} running, draining ${Math.max(0, running.size - slots)} to fit)`);
+		try {
+			const owner = readJson(join(lockDir, "owner.json"), null);
+			if (owner?.token === lockToken) atomicWrite(join(lockDir, "owner.json"), JSON.stringify({ ...owner, slots }));
+		} catch (e) { say(red(`${clock()}  saving the slot count in the lock: ${e.message}`)); }
+		if (slots > was && !initializing) void tick();
+	}
 
 	// ── self-restart ────────────────────────────────────────────────────────────────────────────
 	// A merge fast-forwards the checkout this loop runs from. When its own files change, it stops
@@ -1308,7 +1335,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 
 	repeat(tick, 60_000);
 	const every = (name, fn, period) => repeat(async () => { round(name); try { await fn(); } finally { round(`${name} done`); } }, period);
-	every("pause", checkPause, ms(1000));
+	every("pause", () => { checkPause(); checkSlots(); }, ms(1000));
 	every("window", checkWindow, ms(2000));
 	every("restart", restartIfChanged, ms(5_000)); // hashing a few dozen small files is cheap; a restart lands well within a tick
 	repeat(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);

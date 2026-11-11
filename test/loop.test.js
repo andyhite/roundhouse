@@ -1771,6 +1771,117 @@ describe("dry run", () => {
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
+
+	// 1p2x: a running loop's preview. g2..g5 wait for g1 (the clash check's model doesn't answer), so the loop at 2 slots
+	// runs one session; the preview, which can't run clash detection, would launch one more.
+	const quiet = (fx) => waitFor(fx, "the loop to settle", () => fx.inflight === 0);
+	// The preview changes nothing: .git/roundhouse and kata byte for byte, kata only read, no model called.
+	const previewOf = async (fx) => {
+		await quiet(fx);
+		const before = { state: stateOf(fx), kata: readFileSync(fx.f("kata.json"), "utf8"), models: fx.lines("judge.models").length + fx.lines("probe.log").length };
+		const from = fx.lines("kata.log").length;
+		const r = await dryRun(fx, ["--json"]);
+		expect(r).toMatchObject({ code: 0, err: "" });
+		expect({ state: stateOf(fx), kata: readFileSync(fx.f("kata.json"), "utf8"), models: fx.lines("judge.models").length + fx.lines("probe.log").length }).toEqual(before);
+		expect(fx.lines("kata.log").slice(from).filter((l) => !/^(ready|list)\b/.test(l))).toEqual([]);
+		return JSON.parse(r.out);
+	};
+	test("a running loop's preview uses its current slots, follows Pause, Resume and --slots, and writes nothing", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => { for (const id of ["g2", "g3", "g4", "g5"]) s.issues[id] = issue(id); });
+		writeFileSync(fx.f("linger-g1"), ""); // runs until released, however far the clock moves
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		await until(fx, "g1 running and the rest waiting for it", (s) => s.active.length === 1 && s.waits?.length && s.idle?.slots === 1);
+		const others = (p) => p.skipped.filter((s) => /^g[2-5]$/.test(s.id));
+		let p = await previewOf(fx);
+		expect(p).toMatchObject({ slots: 2, paused: false, inUse: [{ role: "generator", id: "g1" }], launch: [{ role: "generator", id: "g2", title: "Issue g2" }] });
+		expect(others(p)).toEqual(["g3", "g4", "g5"].map((id) => ({ id, title: `Issue ${id}`, why: "no free slot (2 slots, 1 in use)" })));
+		expect(p.notChecked).toContain("clash detection needs the judge model");
+
+		const ctl = async (...args) => expect((await cli(fx, args)).code).toBe(0);
+		await ctl("--pause");
+		await until(fx, "paused", (s) => s.paused);
+		p = await previewOf(fx);
+		expect(p).toMatchObject({ paused: true, launch: [] });
+		expect(others(p).map((s) => s.why)).toEqual(Array(4).fill("the running loop is paused (roundhouse --resume resumes it)"));
+		await ctl("--resume");
+		await until(fx, "resumed", (s) => s.paused === false);
+		expect((await previewOf(fx)).launch.map((l) => l.id)).toEqual(["g2"]);
+		await ctl("--slots", "3");
+		await until(fx, "3 slots", (s) => s.slots === 3 && s.idle?.slots === 2);
+		p = await previewOf(fx);
+		expect(p).toMatchObject({ slots: 3, launch: [{ id: "g2" }, { id: "g3" }] });
+		expect(others(p).map((s) => s.why)).toEqual(["no free slot (3 slots, 1 in use)", "no free slot (3 slots, 1 in use)"]);
+		expect(fx.count("tern.log", /^tern run /)).toBe(1); // still only g1: the others wait for it
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+});
+
+// ── y2vh: `roundhouse --slots N` changes a running loop's slot count ─────────────────────────
+describe("--slots on a running loop", () => {
+	// generators that run side by side: the clash check's model answers no overlap
+	const seed = (fx, ids) => {
+		setKata(fx, (s) => { for (const id of ids) s.issues[id] = { ...s.issues.g1, short_id: id, title: `Issue ${id}`, created_at: `2026-01-0${id.slice(1)}T00:00:00Z` }; });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	};
+	const runs = (fx) => fx.count("tern.log", /^tern run /);
+
+	test("more slots launch more sessions at once, well within the 60 s tick", async () => {
+		const fx = fixture();
+		seed(fx, ["g2", "g3", "g4"]);
+		for (const id of ["g1", "g2", "g3"]) writeFileSync(fx.f(`linger-${id}`), ""); // each runs until released
+		const loop = startLoop(fx, ["--slots", "1"]);
+		await until(fx, "g1 running at 1 slot", (s) => s.active.length === 1 && s.slots === 1);
+		expect(runs(fx)).toBe(1);
+		const r = await cli(fx, ["--slots", "3"]);
+		expect(r).toMatchObject({ code: 0 });
+		expect(r.out).toContain(`Asked loop ${process.pid} to run 3 slots (was 1)`);
+		const asked = fx.clock.now();
+		await waitFor(fx, "two more sessions", () => runs(fx) === 3);
+		expect(fx.clock.now() - asked).toBeLessThan(5_000); // the loop's clock: a second's reread, not the minute's tick
+		const s = await until(fx, "status at 3 slots", (s) => s.slots === 3 && s.active.length === 3);
+		expect(s.idle).toBeNull();
+		expect(loop.out).toContain("slots 1 → 3 (1 running, draining 0 to fit)");
+		loop.stop();
+		for (const id of ["g1", "g2", "g3"]) fx.release(id);
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("fewer slots stop and detach nothing: running sessions finish and, hand-offs included, nothing launches until it is under the count, then at most that many run", async () => {
+		const fx = fixture();
+		seed(fx, ["g2", "g3", "g4"]);
+		for (const id of ["g1", "g2", "g3"]) writeFileSync(fx.f(`linger-${id}`), ""); // each runs until released
+		const loop = startLoop(fx, ["--slots", "3"]);
+		await waitFor(fx, "3 sessions launched", () => runs(fx) === 3);
+		await until(fx, "3 sessions running", (s) => s.active.length === 3);
+		expect((await cli(fx, ["--slots", "1"])).code).toBe(0);
+		const s = await until(fx, "1 slot", (s) => s.slots === 1);
+		expect(s.active.map((r) => r.id).sort()).toEqual(["g1", "g2", "g3"]); // none stopped or detached
+		expect(s.idle).toBeNull(); // never a negative count of free slots
+		expect(loop.out).toContain("slots 3 → 1 (3 running, draining 2 to fit)");
+		expect(fx.lines("tern.log").filter((l) => /^tern (close|kill)/.test(l))).toEqual([]);
+		// g1 and g2 end: their evaluator hand-offs and g4 stay out while 2, then 1, still run
+		for (const [n, id] of [[1, "g1"], [2, "g2"]]) {
+			const m = fx.mark();
+			fx.release(id);
+			await waitFor(fx, `${id} finalized`, () => fx.jsonl().length === n);
+			await fx.rounds("admit", 1, m);
+			expect(runs(fx)).toBe(3);
+		}
+		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] }); // g1's hand-off, waiting
+		fx.release("g3");
+		await waitFor(fx, "one new session once none is over the count", () => runs(fx) === 4);
+		for (let i = 0; i < 3; i++) {
+			await fx.rounds("pause", 3);
+			expect((await status(fx)).active.length).toBeLessThanOrEqual(1);
+		}
+		loop.stop();
+		fx.release("g1"); fx.release("g4");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
 });
 
 // ── finalization retries: one pending retry per run, nothing after it finished ──────────────

@@ -766,6 +766,32 @@ test("a running loop's card names its slots, lock holder (or free), infra failur
 	expect(facts(tower(x.dir).sections[0])).toBe("Slots: 0/1 busy · Main: main not verified · Lock: free · Infra failures: 0 · Done this run: 0");
 });
 
+// y2vh, 1p2x: after `roundhouse --slots N` lowered a loop's count, it runs more sessions than slots until they end.
+test("a loop over its slot count shows it honestly, shrinking, with no negative idle row; a running, undrained loop's card has its live preview", () => {
+	const r = root(), x = repo(r, "x"), now = Date.now();
+	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
+	const board = (over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
+	board({ idle: { slots: -2, reason: null } }); // a board an older loop wrote while over its count
+	for (let n = 1; n <= 6; n++) x.put(`runs/r${n}.json`, { runId: `r${n}`, id: `x${n}`, role: "generator", title: `T${n}`, state: "running", start: now });
+	let [s] = tower(x.dir).sections;
+	expect(facts(s)).toStartWith("Slots: 6/4 busy  shrinking · ");
+	expect(s.facts[0][1]).toEqual([{ t: "6/4 busy", s: "mono" }, { t: "  shrinking", s: "muted" }]);
+	expect(s.row.cells[2]).toEqual([{ t: "6/4" }, { t: "  shrinking", s: "muted" }]);
+	expect(texts(s).filter((t) => /idle/.test(t))).toEqual([]);
+	expect(s.live).toEqual({ slots: 4, paused: false, key: "4 false r1 r2 r3 r4 r5 r6" });
+
+	// at or under its count: no note; paused: the key says so; draining or stopped: no preview
+	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
+	board({ paused: true });
+	[s] = tower(x.dir).sections;
+	expect([facts(s).split(" · ")[0], s.row.cells[2]]).toEqual(["Slots: 6/6 busy", "6/6"]);
+	expect(s.live).toMatchObject({ slots: 6, paused: true, key: "6 true r1 r2 r3 r4 r5 r6" });
+	board({ draining: true });
+	expect(tower(x.dir).sections[0].live).toBeNull();
+	x.put("loop.lock/owner.json", { pid: 99_999, protocol: 2, slots: 6 }); // never alive: stopped
+	expect(tower(x.dir).sections[0].live).toBeNull();
+});
+
 // Between a self-restart's loops the lock names a dead loop but its live wrapper (bin/roundhouse): still running.
 test("a loop restarting onto new code shows as running between its loops", () => {
 	const r = root(), x = repo(r, "x");

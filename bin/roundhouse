@@ -19,7 +19,7 @@ else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-ru
 else {
 	const { paneless, parseArgs } = await import(join(tool, "src/core.js"));
 	const a = parseArgs(process.argv.slice(2)); // a usage error or --help is src/loop.js's to print
-	if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume) { console.error(paneless); process.exit(2); }
+	if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven) { console.error(paneless); process.exit(2); }
 	const RESTART = 75, STARTUP_MS = 10_000; // keep RESTART in step with src/loop.js
 	let child = null, stopped = false;
 	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group).

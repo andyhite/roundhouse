@@ -265,8 +265,8 @@ describe("roundhouse run (no terminal)", () => {
 	}, 60_000);
 });
 
-// ── control from another terminal: --stop [--now], --pause, --resume ────────────────────────
-describe("--stop, --pause and --resume", () => {
+// ── control from another terminal: --stop [--now], --pause, --resume, --slots N ─────────────
+describe("--stop, --pause, --resume and --slots", () => {
 	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l));
 	const pauseFile = (fx) => join(fx.repo, ".git/roundhouse/paused");
 
@@ -278,6 +278,17 @@ describe("--stop, --pause and --resume", () => {
 			expect(r.err).toContain("No loop is running");
 		}
 		expect((await cli(fx, ["--now"])).code).toBe(2);
+		// --slots N: a whole number, 1 or more, for a running loop
+		const two = await cli(fx, ["--slots", "2"]);
+		expect(two).toMatchObject({ code: 1, out: "" });
+		expect(two.err.trim()).toBe("No loop is running.");
+		for (const v of ["0", "x"]) {
+			const r = await cli(fx, ["--slots", v]);
+			expect(r.code).toBe(2);
+			expect(r.err).toContain(`--slots takes a whole number, 1 or more, not "${v}".`);
+		}
+		expect((await cli(fx, ["--slots", "2", "--pause"])).code).toBe(2);
+		expect(existsSync(join(fx.repo, ".git/roundhouse/slots"))).toBe(false);
 	}, 30_000);
 
 	test("a paused loop finalizes its running generator but launches neither its evaluator nor another ready issue until --resume", async () => {
@@ -337,6 +348,34 @@ describe("--stop, --pause and --resume", () => {
 		expect(existsSync(pauseFile(fx))).toBe(false);
 		next.stop();
 		fx.release();
+		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
+	}, 90_000);
+
+	test("a slot count --slots set survives a self-restart; a loop started later uses its own --slots and drops the old count", async () => {
+		const fx = fixture({}, { ownTool: true });
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch
+		const slotsFile = join(fx.repo, ".git/roundhouse/slots");
+		const loop = startLoop(fx, ["--slots", "1"]);
+		await until(fx, "the loop at 1 slot", (s) => s.running && s.slots === 1);
+		const pid = fx.loopPid();
+		const r = await cli(fx, ["--slots", "3"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain(`Asked loop ${pid} to run 3 slots (was 1)`);
+		await until(fx, "3 slots", (s) => s.slots === 3);
+		const f = join(fx.tool, "src/loop.js");
+		writeFileSync(f, `${readFileSync(f, "utf8")}\n`);
+		await waitFor(fx, "the loop to restart", () => loop.out.includes("↻ restarting") && fx.loopPid() && fx.loopPid() !== pid);
+		const s = await until(fx, "the restarted loop", (s) => s.running && s.pid !== pid);
+		expect(s.slots).toBe(3); // bin/roundhouse restarted it with --slots 1; the run's count wins
+		expect(loop.out).toContain("loop  3 slots");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(existsSync(slotsFile)).toBe(true); // what a later loop must not obey
+
+		const next = startLoop(fx, ["--slots", "2"]);
+		expect((await until(fx, "the next loop", (s) => s.running && s.slots !== null)).slots).toBe(2);
+		expect(existsSync(slotsFile)).toBe(false);
+		next.stop();
 		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
 	}, 90_000);
 
@@ -781,9 +820,9 @@ describe("startup recovery", () => {
 
 
 // ── bare roundhouse: loops are the Tern plugin's to start ───────────────────────────────────
-test("bare roundhouse and roundhouse --slots N start no loop: they point at the Roundhouse block and the headless command, and exit 2", async () => {
+test("bare roundhouse and its pane-era flags start no loop: they point at the Roundhouse block and the headless command, and exit 2", async () => {
 	const fx = fixture();
-	for (const args of [[], ["--slots", "2"], ["--model", "a/b"]]) {
+	for (const args of [[], ["--model", "a/b"]]) { // bare --slots N is a control of the running loop now (y2vh)
 		const r = await cli(fx, args);
 		expect(r.code).toBe(2);
 		expect(r.out).toBe("");

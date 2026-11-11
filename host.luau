@@ -58,6 +58,11 @@
 -- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
 -- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it. A loop
 -- stopped from here stays shown, as stopped, until it runs again (`--keep`).
+-- A running loop that isn't draining (towerView's `live`) has, in its card, a Slots stepper: each step runs
+-- `roundhouse --slots N` in the repo, and the project's kv entry follows the count the loop runs, so a restart
+-- keeps it. Under it, read-only, what the loop would launch now and why the rest is skipped: `roundhouse
+-- --dry-run --json` at the loop's own slots, rerun whenever live.key changes (a slot change, Pause or Resume,
+-- a session starting or ending). It claims nothing and calls no model, so it can't run clash detection, and says so.
 -- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
 -- that above an answer field in its card, edited the same way. cx.agents is window-only, so Send publishes the answer
 -- as main.ask and opens roundhouse://answer (see ask); window.luau delivers it and answers with an `answered`
@@ -432,6 +437,7 @@ local polling = false -- a poll's process is running
 local hurry = false -- poll again as soon as the running one ends
 local pending: any = nil -- the timer of the next poll
 local poll: () -> ()
+local refreshLive: (any, BlockCx) -> () -- each running loop's preview (below)
 
 local function arm(started: number)
 	local busy = next(blocks) ~= nil or #wanted() > 0
@@ -463,6 +469,7 @@ local function publish(at: number)
 		if panes[cx.pane] then
 			state.data, state.error = latest.data, latest.error
 			restored(state)
+			refreshLive(state, cx)
 			if latest.error == nil then
 				-- this poll started after those replies went out: it says whether they're still waiting
 				for key, sent in state.hidden do
@@ -540,6 +547,19 @@ function poll()
 				if kept[s.dir] ~= nil and running == kept[s.dir] then
 					kept[s.dir] = if running then nil else true
 				end
+			end
+			-- a running loop's entry keeps the count it runs, however it changed (the card's Slots, roundhouse
+			-- --slots N): the supervisor restarts it with that, and Start offers it
+			local list, changed = entries(), false
+			for _, s in data.sections do
+				for _, p in (if s.live then list else {}) do
+					if type(p) == "table" and p.path == s.dir and p.slots ~= s.live.slots then
+						p.slots, changed = s.live.slots, true
+					end
+				end
+			end
+			if changed then
+				tern.kv.set(PROJECTS, list)
 			end
 			writeTower(data)
 			finish()
@@ -801,7 +821,7 @@ local function dialogOverlay(d: any): any
 	return tern.ui.node("overlay", { key = "ask", head = head, icon = icon, anchor = "top", size = "md", modal = true, foot = "layer.ask.foot" }, body)
 end
 
--- The last slot count Start used for a project, else 8.
+-- The project's last slot count (Start's, or the one its running loop ran last: see poll), else 8.
 local function slotsOf(dir: string): number
 	for _, p in tern.kv.get(PROJECTS) or {} do
 		if p.path == dir and type(p.slots) == "number" then
@@ -811,18 +831,14 @@ local function slotsOf(dir: string): number
 	return 8
 end
 
--- What the loop would launch with the panel's slots: `roundhouse --dry-run --json` in the project. Only the
--- answer to the latest count is kept.
-local function preview(state: any, cx: BlockCx, dir: string)
-	local st = state.starts[dir]
-	if not st or not state.data then
-		return
-	end
+-- Runs `roundhouse --dry-run --json` (then args) in dir for st, a Start panel's or a running loop's preview
+-- ({ seq, busy, plan, error }). Only the answer to st's latest run is kept, and only while current() says st shows.
+local function dryRun(cx: BlockCx, st: any, dir: string, args: { string }, current: () -> boolean)
 	st.seq += 1
 	local seq = st.seq
 	st.busy = true
-	roundhouse({ "--dry-run", "--json", "--slots", tostring(st.slots) }, dir, 30000, function(r)
-		if state.starts[dir] ~= st or st.seq ~= seq then
+	roundhouse({ "--dry-run", "--json", table.unpack(args) }, dir, 30000, function(r)
+		if not current() or st.seq ~= seq then
 			return
 		end
 		local ok, data = pcall(tern.json.decode, r.stdout)
@@ -832,6 +848,66 @@ local function preview(state: any, cx: BlockCx, dir: string)
 		else
 			st.plan = nil
 			st.error = if ok and type(data) == "table" and data.error then data.error else trim(if r.stderr ~= "" then r.stderr else `roundhouse --dry-run exited {r.status}`)
+		end
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+end
+
+-- What the loop would launch with the Start panel's slots.
+local function preview(state: any, cx: BlockCx, dir: string)
+	local st = state.starts[dir]
+	if not st or not state.data then
+		return
+	end
+	dryRun(cx, st, dir, { "--slots", tostring(st.slots) }, function()
+		return state.starts[dir] == st
+	end)
+end
+
+-- Each running loop's preview (towerView's live): its dry run at the loop's own slots (the dry run reads them from
+-- its lock), rerun whenever live.key changes: a slot change, Pause or Resume, a session starting or ending. It
+-- only replaces state.lives[dir]: the selection, drafts and the rest of the screen stay as they are.
+function refreshLive(state: any, cx: BlockCx)
+	local seen = {}
+	for _, s in (if state.data then state.data.sections else {}) do
+		if s.live then
+			local dir, lv = s.dir, state.lives[s.dir] or { seq = 0 }
+			seen[dir], state.lives[dir] = true, lv
+			if state.liveSlots[dir] == s.live.slots and not state.running[dir] then
+				state.liveSlots[dir] = nil -- the loop runs the count its stepper asked for
+			end
+			if lv.key ~= s.live.key then
+				lv.key = s.live.key
+				dryRun(cx, lv, dir, {}, function()
+					return state.lives[dir] == lv
+				end)
+			end
+		end
+	end
+	for dir in state.lives do
+		if not seen[dir] then
+			state.lives[dir] = nil
+		end
+	end
+end
+
+-- The running loop's Slots stepper: `roundhouse --slots N` in dir, one control at a time per loop; a step made
+-- while one runs is sent when it ends. The count shows the asked one until the loop runs it (refreshLive).
+local function setSlots(state: any, cx: BlockCx, dir: string)
+	local n = state.liveSlots[dir]
+	if not n or state.running[dir] then
+		return
+	end
+	state.running[dir], state.ctlFailed[dir] = "slots", nil
+	roundhouse({ "--slots", tostring(n) }, dir, 15000, function(r)
+		state.running[dir] = nil
+		if r.status ~= 0 then
+			state.liveSlots[dir] = nil
+			state.ctlFailed[dir] = trim(if r.stderr ~= "" then r.stderr else `roundhouse --slots {n} exited {r.status}`)
+		elseif state.liveSlots[dir] and state.liveSlots[dir] ~= n then
+			setSlots(state, cx, dir)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -861,18 +937,9 @@ local function start(state: any, cx: BlockCx, dir: string)
 	cx:render()
 end
 
--- The Start panel: the slot count, what the loop would launch with it and why the rest is skipped.
--- The count's stepper sends inc/dec from the input keyed "slots <dir>" (see event).
-local function startPanel(st: any, dir: string, primary: boolean): { any }
-	local nodes = {
-		tern.ui.row({
-			tern.ui.node("field", { label = "Slots" }, {
-				tern.ui.node("input", { key = "slots " .. dir, text = tostring(st.slots), stepper = true, unit = "slots", aria = "Slots" }),
-			}),
-			tern.ui.button("Start loop", { key = "start-loop", size = "sm", variant = if primary then "primary" else "default", actions = { click = "start-loop=" .. dir } }),
-			tern.ui.button("Cancel", { key = "start-cancel", size = "sm", variant = "quiet", actions = { click = "start-cancel=" .. dir } }),
-		}),
-	}
+-- A preview's lines: what it would launch, why the rest is skipped, and what a dry run can't tell.
+local function planNodes(st: any): { any }
+	local nodes = {}
 	if st.error then
 		table.insert(nodes, tern.ui.text({ tern.ui.span("Can't tell what it would launch: ", "error"), tern.ui.span(st.error, "error") }))
 	elseif not st.plan then
@@ -882,6 +949,9 @@ local function startPanel(st: any, dir: string, primary: boolean): { any }
 		local launch = {}
 		for _, l in p.launch do
 			table.insert(launch, { label = { tern.ui.span(l.role .. " ", "muted"), tern.ui.span(l.id, "code"), tern.ui.span("  " .. l.title) } })
+		end
+		if p.paused then
+			table.insert(nodes, tern.ui.text(tern.ui.span("The loop is paused: it launches nothing until it's resumed.", "warning")))
 		end
 		local inUse = if #p.inUse > 0 then `, {#p.inUse} in use` else ""
 		table.insert(nodes, tern.ui.text(tern.ui.span(if #launch > 0 then `With {p.slots} slots{inUse} it would launch now:` else `With {p.slots} slots{inUse} it would launch nothing now.`)))
@@ -896,10 +966,42 @@ local function startPanel(st: any, dir: string, primary: boolean): { any }
 			table.insert(nodes, tern.ui.text(tern.ui.span("Skipped:")))
 			table.insert(nodes, tern.ui.list(skipped))
 		end
-		table.insert(nodes, tern.ui.text(tern.ui.span(`Not checked: {p.notChecked}.`, "muted")))
+		table.insert(nodes, tern.ui.text(tern.ui.span(`Not checked: {p.notChecked}. An issue listed to launch may still be held back.`, "muted")))
 	end
 	if st.busy and st.plan then
 		table.insert(nodes, tern.ui.text(tern.ui.span("Updating…", "muted")))
+	end
+	return nodes
+end
+
+-- The Start panel: the slot count, what the loop would launch with it and why the rest is skipped.
+-- The count's stepper sends inc/dec from the input keyed "slots <dir>" (see event).
+local function startPanel(st: any, dir: string, primary: boolean): { any }
+	local nodes = {
+		tern.ui.row({
+			tern.ui.node("field", { label = "Slots" }, {
+				tern.ui.node("input", { key = "slots " .. dir, text = tostring(st.slots), stepper = true, unit = "slots", aria = "Slots" }),
+			}),
+			tern.ui.button("Start loop", { key = "start-loop", size = "sm", variant = if primary then "primary" else "default", actions = { click = "start-loop=" .. dir } }),
+			tern.ui.button("Cancel", { key = "start-cancel", size = "sm", variant = "quiet", actions = { click = "start-cancel=" .. dir } }),
+		}),
+	}
+	for _, n in planNodes(st) do
+		table.insert(nodes, n)
+	end
+	return nodes
+end
+
+-- A running loop's card: its Slots stepper (the input keyed "live-slots <dir>"; inc/dec run roundhouse --slots N)
+-- and its preview, read-only.
+local function livePanel(state: any, s: any): { any }
+	local nodes = {
+		tern.ui.node("field", { label = "Slots" }, {
+			tern.ui.node("input", { key = "live-slots " .. s.dir, text = tostring(state.liveSlots[s.dir] or s.live.slots), stepper = true, unit = "slots", aria = "Slots" }),
+		}),
+	}
+	for _, n in planNodes(state.lives[s.dir] or {}) do
+		table.insert(nodes, n)
 	end
 	return nodes
 end
@@ -1438,6 +1540,9 @@ local function projectsView(state: any): any
 		for _, line in s.errors do
 			table.insert(body, tern.ui.text(line))
 		end
+		if s.live then
+			table.insert(body, tern.ui.col(livePanel(state, s)))
+		end
 		local st = state.starts[s.dir]
 		if st and s.buttons[1] and s.buttons[1].act == "start" then
 			table.insert(body, tern.ui.col(startPanel(st, s.dir, other == "start=" .. s.dir)))
@@ -1470,7 +1575,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
-		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, lives = {}, liveSlots = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the Feed filter (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -1674,6 +1779,19 @@ tern.block.define("loops", {
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "start" and type(ev.value) == "string" then
 			openStart(state, cx, ev.value)
+		elseif ev.ev == "action" and (ev.act == "inc" or ev.act == "dec") and type(ev.id) == "string" and string.match(ev.id, "%.live%-slots .+$") then
+			-- a running loop's Slots stepper (livePanel)
+			local dir = string.match(ev.id, "%.live%-slots (.+)$") :: string
+			local s = section(state, dir)
+			if s and s.live then
+				local at = state.liveSlots[dir] or s.live.slots
+				local n = math.max(1, at + (if ev.act == "inc" then 1 else -1))
+				if n ~= at then
+					state.liveSlots[dir] = n
+					setSlots(state, cx, dir)
+					cx:render()
+				end
+			end
 		elseif ev.ev == "action" and (ev.act == "inc" or ev.act == "dec") and type(ev.id) == "string" then
 			local dir = string.match(ev.id, "%.slots (.+)$")
 			local st = dir and state.starts[dir]
