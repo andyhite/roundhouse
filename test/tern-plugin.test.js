@@ -556,11 +556,13 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	board(zeta, {});
 	const ended = (ago) => new Date(now - ago * 60_000).toISOString();
 	const logged = (rec) => JSON.stringify({ role: "generator", start: ended(90), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: null, ...rec }) + "\n";
+	const z0wt = join(env.HOME, "worktrees/z0-run"); // under HOME, so its card shows it with ~
+	mkdirSync(z0wt, { recursive: true });
 	zeta.put("log.jsonl", [
-		logged({ runId: "f0", id: "z8", title: "Older", end: ended(40), labels: ["needs-work"], handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }), // before models were logged: no model cell
+		logged({ runId: "f0", id: "z8", title: "Older", end: ended(40), labels: ["needs-work"], handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }), // before models (and worktrees) were logged: no model cell, worktree not recorded
 		// z0's first attempt: its handoff names its evidence, the criteria it claims and its cost
 		logged({ runId: "fz", id: "z0", title: "Merged", start: ended(120), end: ended(100), labels: ["needs-review"], handoff: { reported: { commit: "f".repeat(40), acceptance: ["z0a", "z0b"], evidence: [".evidence/z0/report.txt"], blocker: null }, acceptance: { changed: [], closed: 0, total: 3 } }, omp: { session: "sess-fz", cost: 0.5 } }),
-		logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: ended(20), status: "closed", landed: true, handoff: { commit: "0123456789abcdef".repeat(2) + "01234567", acceptance: { changed: [{ id: "z0a", from: "open", to: "closed" }, { id: "z0b", from: "open", to: "closed" }], closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 }, model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 }),
+		logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: ended(20), status: "closed", landed: true, wt: z0wt, handoff: { commit: "0123456789abcdef".repeat(2) + "01234567", acceptance: { changed: [{ id: "z0a", from: "open", to: "closed" }, { id: "z0b", from: "open", to: "closed" }], closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 }, model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 }),
 	].join(""));
 	const z0 = "0123456789abcdef".repeat(2) + "01234567", pubAt = "2026-01-01T00:00:00Z";
 	zeta.put(`published/${z0}.json`, { sha: z0, branch: "roundhouse/z0", at: pubAt, remote: "origin", push: "pushed" });
@@ -701,6 +703,19 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	for (const t of ["report.txt", ".evidence/z0/"]) expect(recentCard).toContain(t); // a path span: its name and its folder
 	const order = (a, b) => recentCard.indexOf(a) < recentCard.indexOf(b);
 	expect(order("1. generator", "2. evaluator") && order("Copy resume", "Attempts")).toBe(true);
+	// its Worktree: the path it ran in (a path span: folder, then name), marked removed once the directory is gone
+	for (const t of ["Worktree", "~/worktrees/", "z0-run"]) expect(recentCard).toContain(t);
+	expect(recentCard).not.toContain("removed");
+	const cardTexts = (card) => { const out = []; if (card) has(card, (n) => { if (n.text) out.push(n.text.trim()); return false; }); return out; };
+	rmSync(z0wt, { recursive: true });
+	await until("z0's worktree marked removed", () => { const t = cardTexts(cardWith("Outcome")); return t.includes("z0-run") && t.includes("removed"); }, 5_000);
+	shot("recent-worktree-removed");
+	// a record logged before the loop logged worktrees says so, never "unknown"
+	click(at("z8"));
+	await until("z8's card: worktree not recorded", () => cardTexts(cardWith("Outcome")).includes("not recorded"), 5_000);
+	shot("recent-worktree-not-recorded");
+	click(at("z0"));
+	await until("z0's card again", () => cardTexts(cardWith("Outcome")).includes("Merged"), 5_000);
 	shot("issue-history");
 	expect(recentCard).not.toContain("Show tab");
 	shot("bar-recent-session");

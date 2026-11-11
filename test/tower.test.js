@@ -515,7 +515,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const { history: _finished, ...df1Card } = df1;
 	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, facts: [
 		["Outcome", [{ t: "closed", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
-		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }]], ["Cost", [{ t: "$1.25", s: "mono" }]], ["Worktree", [{ t: "unknown", s: "muted" }]],
+		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }]], ["Cost", [{ t: "$1.25", s: "mono" }]], ["Worktree", [{ t: "not recorded", s: "muted" }]],
 		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }]], ["Issue limit", [{ t: "no issue limit configured", s: "muted" }]],
 	] });
 	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1", "run r2", "run r3"]); // sessions and the dock, never feed rows

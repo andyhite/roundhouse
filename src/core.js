@@ -952,7 +952,7 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("log", () => {
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -1211,7 +1211,9 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   question and from: an issue waiting on you's question (null: none asked) and who asked how long ago,
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
 //   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree; "unknown"
-//   where not recorded; then Issue spend and Issue limit: the two halves of the issue's budget summary in its repo,
+//   where not recorded, but a finished session's worktree is its path with ~, "· removed" after it once the
+//   directory is gone, or "not recorded" for a log record from before the loop logged it; then Issue spend and
+//   Issue limit: the two halves of the issue's budget summary in its repo,
 //   status budget.issues spentText and limitText, when it has one),
 //   agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise),
 //   history: the issue's history in its own project (issueHistory: [{ title, facts }] for Handoff, Attempts,
@@ -1262,7 +1264,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id];
 		return { head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
 			facts[0], ["Project", [{ t: repo.name }]], ...facts.slice(1),
-			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.wt ? [{ t: r.wt, s: "path" }] : unknown],
+			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.end ? endedWorktree(r.wt) : r.wt ? [{ t: r.wt, s: "path" }] : unknown],
 			...(b ? [["Issue spend", [{ t: b.spentText }]], ["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }]]] : []),
 		], agent, history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
@@ -1568,6 +1570,13 @@ function controls(name, s, active) {
 const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
 // An unknown cost shows as "?", never blank or $0.00.
 const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "?");
+// A finished session's worktree (its log record's wt): the path with ~, marked once cleanup or the user removed it.
+function endedWorktree(wt) {
+	if (!wt) return [{ t: "not recorded", s: "muted" }];
+	const home = process.env.HOME || homedir();
+	const shown = wt === home || wt.startsWith(`${home}/`) ? `~${wt.slice(home.length)}` : wt;
+	return existsSync(wt) ? [{ t: shown, s: "path" }] : [{ t: shown, s: "path" }, { t: " · removed", s: "muted" }];
+}
 const BUDGET_TONE = { "no limit": "muted", ok: "muted", "running past": "warning", reached: "warning", over: "error" };
 // The model a session runs with: its selector without the provider prefix, then its tier when routed; null
 // ran on omp's default; absent: a session not launched yet, or logged before roundhouse logged models.

@@ -194,7 +194,8 @@ describe("worker model", () => {
 		loop.stop();
 		fx.release("g2");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(fx.jsonl().filter((r) => r.id === "g1").slice(0, 2)).toMatchObject([{ role: "generator", model: "gen/A" }, { role: "evaluator", model: "eval/B" }]);
+		const wt = join(realpathSync(fx.repo), ".worktrees/g1"); // the worktree each session ran in, for Recent's card
+		expect(fx.jsonl().filter((r) => r.id === "g1").slice(0, 2)).toMatchObject([{ role: "generator", model: "gen/A", wt }, { role: "evaluator", model: "eval/B", wt }]);
 		const history = (await cli(fx, ["history"])).out;
 		expect(history).toMatch(/evaluator g1 .*model eval\/B/);
 		expect(history).toMatch(/generator g1 .*model gen\/A/);
