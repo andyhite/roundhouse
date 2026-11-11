@@ -1494,12 +1494,16 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 		verify(chi, [], { ROUNDHOUSE_SESSION: session });
 		await until("c1's wait", () => readdirSync(slots).some((f) => f.startsWith("wait-")));
 		setProjects(chi.dir);
-		ctl("resize", "3200", "900");
+		ctl("resize", "6000", "900"); // room for the heading and every column beside the card
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n");
+		await showView("Sessions");
 		await until("the wait naming both holders", () => shown().includes("waits for the check, 1st in line · 0 min · 2 of 2 slots held: psi t7 (0 min), check by hand (0 min)")
-			&& block().includes("check: psi t7 0 min, check by hand 0 min · 1 waiting, longest 0 min") && shown().includes("psi t7 · runs the check · 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+			&& shown().includes("psi t7 · runs the check · 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
 		shot("verification-machine-scope");
+		await showView("Projects");
+		await until("the heading naming both holders", () => block().includes("check: psi t7 0 min, check by hand 0 min · 1 waiting, longest 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		shot("verification-machine-scope-heading");
 	} finally {
 		writeFileSync(go, "");
 		for (const p of procs) p.kill("SIGTERM");
