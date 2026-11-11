@@ -436,14 +436,14 @@ test("every table's cells keep their column's width whatever their text, the gro
 		: c.badge ? [...c.badge.text].length + 2 : width(c.text) + (c.dot ? 3 : 0));
 	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name");
 	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: v.feed.pages.all[0], projects: v.sections.map((s) => s.row) });
-	const grow = { sessions: 5, needs: 3, recent: 3, feed: 4 };
+	const grow = { sessions: [5], needs: [2, 3], recent: [3], feed: [3, 4] }; // Needs you's and Feed's Issue grow too (roundhouse#rgz5)
 	for (const [name, rows] of Object.entries(tables(short))) {
 		const all = [...rows, ...tables(long)[name]];
 		expect(all.length).toBeGreaterThan(1);
 		all[0].cells.forEach((_, i) => {
 			if (name === "projects" && i === 0) return; // the project's name: it changes only as projects are added or removed
 			const widths = new Set(all.map((r) => width(r.cells[i])));
-			if (i === grow[name]) expect(Math.min(...widths)).toBeGreaterThanOrEqual(40); // Tern counts a grow column's to about 24
+			if (grow[name]?.includes(i)) expect(Math.min(...widths)).toBeGreaterThanOrEqual(40); // Tern counts a grow column's to about 24
 			else expect([name, i, widths.size]).toEqual([name, i, 1]);
 		});
 	}
