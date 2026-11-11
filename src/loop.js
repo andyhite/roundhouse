@@ -230,7 +230,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		quit(0);
 	}
 
-	const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
+	const config = (() => { try { return loadConfig(root, env); } catch (e) { return fail(e.message); } })();
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
 	// The small model: the startup probe, and every judge call unless route.judge answers them. omp runs in a temp dir,
 	// so the project's agent context isn't loaded into each call. The errors read as core.js's ompPrint and ompProbe say them.
@@ -294,7 +294,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const [failed, judgeWhy] = await Promise.all([probeModels({ generator: models.generator, evaluator: models.evaluator, judge: s1 ? null : models.judge, ...tiers }, { exec: probe }), judged]);
 		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`Routing judge ${config.route.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")
-			+ "\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json, then start again.");
+			+ "\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.");
 		judge = makeJudge(models.judge, warn, async (prompt, timeoutMs, model) => {
 			const r = await omp(model, prompt, timeoutMs);
 			if (r.code) throw new Error(firstLine(r.err) ?? `omp exited ${r.signal ?? r.code}`);

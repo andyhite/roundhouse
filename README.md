@@ -129,23 +129,33 @@ If your keymap preset already binds ⌃⌥⇧R or ⌃⌥⇧N, Tern leaves the pl
 
 ## `.roundhouse.json`
 
-Every key except `check` is optional. The loop reads this file when it starts, so restart the loop to apply changes.
+Every key except `check` is optional. The loop reads this file, over the [user config](#user-config), when it starts, so restart the loop to apply changes. The User config column marks the keys the user config also takes.
 
-| Key | Default | Meaning |
-|---|---|---|
-| `check` | required | Command run with `sh -c` at the checkout root; exit 0 means pass. Verify uses the version committed at HEAD; the loop and merge use the version committed on the `main` commit being checked, never your working copy. |
-| `worktrees` | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
-| `shared` | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. A missing path is left for whoever creates it; until then its links dangle. The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link. |
-| `caches` | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders. |
-| `busy` | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
-| `lock` | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
-| `push` | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
-| `model` | `null` | omp model selector. A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` sets them per role. See [Models](#models). |
-| `budget` | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. An issue that reaches `issue` gets `needs-human`. A loop whose sessions reach `run` drains. |
-| `limits` | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | `noProgress`: how many sessions in a row may leave an issue unchanged. `rounds`: how many evaluations in a row may send it back. An issue that reaches either limit gets `needs-human`. `infra`: how many crashed sessions or Tern failures in a row drain the loop. |
-| `notify` | `null` | Command run with `sh -c` for every notification, alongside the macOS one. The message is passed as `$1`, so quote it: `"curl -d \"$1\" ntfy.sh/my-loop"`. |
-| `route` | `null` | Pick each session's model from its issue with a hosted SystemOne judge: `{ "judge": "typesafe/jev-1.14.0", "tiers": { "light": "…", "standard": "…", "heavy": "…" }, "roles": "auto" }`. `judge` is any omp selector for a judge model, sent through omp's gateway (`omp auth-gateway stdio`, omp 18.18.8 or newer): `typesafe/jev-1.14.0`, `openrouter/typesafe/jev-1.14`, `@judge`, or a comma list to fall back through; `tiers` needs all three, each an omp selector (`:effort` allowed). `roles` (default `"auto"`) is a string for both roles or `{ "generator": …, "evaluator": … }` (a missing role is `"auto"`), each `"auto"` (the judge picks) or `"light"`, `"standard"` or `"heavy"`, which pins the role to that tier's selector: no judgment and no raise for send-backs. When `judge` is set it also answers the clash and question checks, in place of `pi/smol`. With both roles pinned, `judge` may be left out: no judge is asked for tiers, and those checks stay on `pi/smol`. A set `judge` also answers [intake](#how-a-loop-works)'s questions, so the loop starts the gateway and checks the judge at startup even with both roles pinned. `null` routes nothing. See [Models](#models). |
-| `intake` | `{ "defaultPriority": 2 }` | `defaultPriority` (an integer from 0 to 4, 0 highest): the priority intake gives an issue that has none when `route.judge` isn't set. Other keys, or a value outside 0–4, stop the loop at startup naming them. |
+| Key | User config | Default | Meaning |
+|---|---|---|---|
+| `check` | | required | Command run with `sh -c` at the checkout root; exit 0 means pass. Verify uses the version committed at HEAD; the loop and merge use the version committed on the `main` commit being checked, never your working copy. |
+| `worktrees` | | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
+| `shared` | | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. A missing path is left for whoever creates it; until then its links dangle. The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link. |
+| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders. |
+| `busy` | | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
+| `lock` | | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
+| `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
+| `model` | ✓ | `null` | omp model selector. A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` sets them per role. See [Models](#models). |
+| `budget` | ✓ | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. An issue that reaches `issue` gets `needs-human`. A loop whose sessions reach `run` drains. |
+| `limits` | ✓ | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | `noProgress`: how many sessions in a row may leave an issue unchanged. `rounds`: how many evaluations in a row may send it back. An issue that reaches either limit gets `needs-human`. `infra`: how many crashed sessions or Tern failures in a row drain the loop. |
+| `notify` | ✓ | `null` | Command run with `sh -c` for every notification, alongside the macOS one. The message is passed as `$1`, so quote it: `"curl -d \"$1\" ntfy.sh/my-loop"`. |
+| `route` | ✓ | `null` | Pick each session's model from its issue with a hosted SystemOne judge: `{ "judge": "typesafe/jev-1.14.0", "tiers": { "light": "…", "standard": "…", "heavy": "…" }, "roles": "auto" }`. `judge` is any omp selector for a judge model, sent through omp's gateway (`omp auth-gateway stdio`, omp 18.18.8 or newer): `typesafe/jev-1.14.0`, `openrouter/typesafe/jev-1.14`, `@judge`, or a comma list to fall back through; `tiers` needs all three, each an omp selector (`:effort` allowed). `roles` (default `"auto"`) is a string for both roles or `{ "generator": …, "evaluator": … }` (a missing role is `"auto"`), each `"auto"` (the judge picks) or `"light"`, `"standard"` or `"heavy"`, which pins the role to that tier's selector: no judgment and no raise for send-backs. When `judge` is set it also answers the clash and question checks, in place of `pi/smol`. With both roles pinned, `judge` may be left out: no judge is asked for tiers, and those checks stay on `pi/smol`. A set `judge` also answers [intake](#how-a-loop-works)'s questions, so the loop starts the gateway and checks the judge at startup even with both roles pinned. `null` routes nothing. See [Models](#models). |
+| `intake` | | `{ "defaultPriority": 2 }` | `defaultPriority` (an integer from 0 to 4, 0 highest): the priority intake gives an issue that has none when `route.judge` isn't set. Other keys, or a value outside 0–4, stop the loop at startup naming them. |
+
+### User config
+
+Settings that belong to you rather than the repo go in `$XDG_CONFIG_HOME/roundhouse/config.json`, or `~/.config/roundhouse/config.json` when `XDG_CONFIG_HOME` isn't set. Every project inherits it; without the file nothing changes.
+
+- It takes `model`, `route`, `budget`, `limits`, `notify` and `push`. Any other key, such as `check`, `worktrees`, `shared`, `caches`, `busy`, `lock` or `intake`, which describe one repo, stops the loop at startup, naming the key and the file.
+- A project's `.roundhouse.json` wins key by key. `limits`, `budget` and `model` (when both are objects) merge one level, the project's entries winning. `route` merges `tiers` and `roles` (when both are objects) entry by entry; the project's `judge` replaces the user's.
+- A project's `null` turns a user setting off, back to the default above: `"route": null` routes nothing in that project.
+- The loop validates the merged result; each error names the file the bad value came from (`<project file> merged over <user file>` for a merged object).
+- `roundhouse status --json` shows the effective config as `config.effective` and where each top-level key came from as `config.sources`: `user`, `project` (a key both files set, merged or not) or `default`. `roundhouse init` writes only project keys.
 
 ## Models
 

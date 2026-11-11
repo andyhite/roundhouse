@@ -210,6 +210,63 @@ describe("worker model", () => {
 	}, 30_000);
 });
 
+// ── the user config: ~/.config/roundhouse/config.json (or $XDG_CONFIG_HOME's) under every project's ────────
+describe("user config", () => {
+	const userConfig = (fx, config, dir = join(fx.env.HOME, ".config")) => {
+		mkdirSync(join(dir, "roundhouse"), { recursive: true });
+		writeFileSync(join(dir, "roundhouse/config.json"), JSON.stringify(config));
+		return join(dir, "roundhouse/config.json");
+	};
+	const launchedModel = async (fx, loop) => {
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
+		const argv = fx.lines("omp-g1.argv");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		return argv[argv.indexOf("--model") + 1];
+	};
+
+	test("a project without model or notify runs with the user's, and status --json says where each key came from", async () => {
+		const fx = fixture();
+		userConfig(fx, { model: "user/model", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("user/model");
+		await waitFor(fx, "the user's notify hook", () => fx.lines("hook.log").includes("The loop stopped."));
+		const { config } = await status(fx);
+		expect(config.effective).toMatchObject({ check: "exit 0", model: "user/model", push: true });
+		expect(config.sources).toMatchObject({ check: "project", model: "user", notify: "user", push: "default", route: "default" });
+	}, 60_000);
+
+	test("a project's own model wins, and XDG_CONFIG_HOME is where the user config lives when set", async () => {
+		const fx = fixture({ model: "proj/model" });
+		userConfig(fx, { model: "user/model" });
+		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("proj/model");
+		const xdg = join(fx.dir, "xdg");
+		userConfig(fx, { model: "xdg/model" }, xdg);
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+		fx.env.XDG_CONFIG_HOME = xdg;
+		rmSync(fx.f("omp-g1.argv"));
+		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("xdg/model");
+	}, 60_000);
+
+	test("a project-only key in it stops the loop at startup, naming the key and the file", async () => {
+		const fx = fixture();
+		const file = userConfig(fx, { check: "make test" });
+		const loop = startLoop(fx, ["--slots", "1"]);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain(`${file}: check is project-only`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
+	test("a bad merged value stops the loop at startup, naming the file it came from", async () => {
+		const fx = fixture();
+		const file = userConfig(fx, { notify: " " });
+		const loop = startLoop(fx, ["--slots", "1"]);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain(`${file}: notify must be a command or null`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+});
+
 // ── routing: a SystemOne judge, through omp's gateway, picks each session's model ──────────
 describe("routing", () => {
 	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };

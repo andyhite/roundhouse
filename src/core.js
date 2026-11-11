@@ -2,7 +2,7 @@
 // that touches kata, git, tern or the project's lock arrives through injected functions.
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 export const WORKING = ["generating", "evaluating"];
@@ -149,31 +149,63 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // notify: a command run with sh -c for every loop notification, the message as $1; null means none.
 // route: null (no routing), or { judge, tiers, roles } that picks each session's model, see makeRouter and routeRoles.
 // intake: { defaultPriority } (0-4, default 2): the priority intake gives an issue that has none when no judge is set.
+// The user config (userConfigFile) holds the person's settings, USER_KEYS only, for every project; the project file
+// wins per top-level key, except limits, budget and model (both objects) merge one level and route merges tiers and
+// roles key by key. A project null switches a user setting back to the built-in default. Validation runs on the
+// merged result, each message naming the file(s) its key came from.
 export const CONFIG = ".roundhouse.json";
-export function loadConfig(root) {
-	const raw = readJson(join(root, CONFIG), null);
+export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"];
+const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, budget: null, notify: null, route: null });
+export const userConfigFile = (env = process.env) =>
+	join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(env.HOME || homedir(), ".config"), "roundhouse/config.json");
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function overlay(key, u, p) {
+	if (!isObject(u) || !isObject(p)) return p;
+	if (key === "route") return { ...u, ...p, ...(isObject(u.tiers) && isObject(p.tiers) && { tiers: { ...u.tiers, ...p.tiers } }), ...(isObject(u.roles) && isObject(p.roles) && { roles: { ...u.roles, ...p.roles } }) };
+	return ["limits", "budget", "model"].includes(key) ? { ...u, ...p } : p;
+}
+export const loadConfig = (root, env) => readConfig(root, env).config;
+// The effective config and where each top-level key came from: user, project or default (a key both files set is project).
+export function readConfig(root, env = process.env) {
+	const projectFile = join(root, CONFIG), userFile = userConfigFile(env);
+	const raw = readJson(projectFile, null);
 	if (!raw) throw new Error(`${CONFIG} is missing in ${root}: run roundhouse init`);
-	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, ...raw };
+	let user;
+	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
+	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
+	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
+	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || k === "check" || k === "intake" ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
+	const c = { ...DEFAULTS, ...user }, from = {};
+	for (const k of [...Object.keys(DEFAULTS), "check", "model", "limits", "intake"]) from[k] = "default";
+	for (const k of Object.keys(user)) from[k] = "user";
+	for (const [k, v] of Object.entries(raw)) {
+		c[k] = k in user ? (v === null ? DEFAULTS[k] ?? (k === "limits" ? {} : null) : overlay(k, user[k], v)) : v;
+		from[k] = k in user && v !== null && isObject(user[k]) && isObject(v) && c[k] !== v ? "both" : "project";
+	}
 	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
 	const bad = [
-		(typeof c.check !== "string" || !c.check.trim()) && "check must be a command",
-		(typeof c.worktrees !== "string" || !c.worktrees) && "worktrees must be a path",
-		!strings(c.shared) && "shared must be a list of relative paths",
-		!strings(c.caches) && "caches must be a list of relative paths",
-		c.busy !== null && typeof c.busy !== "string" && "busy must be a pgrep pattern or null",
-		c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null",
-		!validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors",
-		typeof c.push !== "boolean" && "push must be true or false",
-		!validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD",
-		!validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer",
-		c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null",
-		routeProblem(c.route),
-		intakeProblem(c.intake),
-	].filter(Boolean);
-	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
+		["check", (typeof c.check !== "string" || !c.check.trim()) && "check must be a command"],
+		["worktrees", (typeof c.worktrees !== "string" || !c.worktrees) && "worktrees must be a path"],
+		["shared", !strings(c.shared) && "shared must be a list of relative paths"],
+		["caches", !strings(c.caches) && "caches must be a list of relative paths"],
+		["busy", c.busy !== null && typeof c.busy !== "string" && "busy must be a pgrep pattern or null"],
+		["lock", c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null"],
+		["model", !validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors"],
+		["push", typeof c.push !== "boolean" && "push must be true or false"],
+		["budget", !validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD"],
+		["limits", !validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer"],
+		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],
+		["route", routeProblem(c.route)],
+		["intake", intakeProblem(c.intake)],
+	].filter(([, why]) => why);
+	if (bad.length) {
+		const files = { user: userFile, both: `${projectFile} merged over ${userFile}` }, byFile = new Map();
+		for (const [k, why] of bad) { const f = files[from[k]] ?? projectFile; byFile.set(f, [...(byFile.get(f) ?? []), why]); }
+		throw new Error([...byFile].map(([f, whys]) => `${f}: ${whys.join("; ")}`).join("; "));
+	}
 	c.limits = { ...LIMITS, ...c.limits };
 	c.intake = { defaultPriority: 2, ...c.intake };
-	return c;
+	return { config: c, sources: Object.fromEntries(Object.entries(from).map(([k, s]) => [k, s === "both" ? "project" : s])) };
 }
 
 const selector = (v) => v == null || (typeof v === "string" && Boolean(v.trim()));

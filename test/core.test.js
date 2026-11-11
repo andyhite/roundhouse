@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, checkJudges, claimState, clashReason, finalize, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, releaseLock, resolveModels, retry, routableRoles, routeRoles, skipReason, snapshot, supervision } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, checkJudges, claimState, clashReason, finalize, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, releaseLock, resolveModels, retry, routableRoles, routeRoles, skipReason, snapshot, supervision } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -631,6 +631,9 @@ describe("finalize", () => {
 
 describe("loadConfig", () => {
 	const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config)); return dir; };
+	// No user config unless a test writes one: the developer's own ~/.config/roundhouse never leaks in.
+	process.env.XDG_CONFIG_HOME = tmp();
+	const withUser = (user) => { const home = tmp(); mkdirSync(join(home, ".config/roundhouse"), { recursive: true }); writeFileSync(join(home, ".config/roundhouse/config.json"), JSON.stringify(user)); return { HOME: home }; };
 	test("a missing config points at init", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
@@ -703,6 +706,45 @@ describe("loadConfig", () => {
 			"route.judge must be": [{ tiers, roles: { evaluator: "heavy" } }, { tiers, roles: "auto" }, { judge: " ", tiers, roles: "light" }],
 		};
 		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", route }))).toThrow(why);
+	});
+	describe("user config", () => {
+		const tiers = { light: "u/l", standard: "u/s", heavy: "u/h" };
+		test("its keys apply where the project doesn't set them; the project's own win; XDG_CONFIG_HOME is honoured", () => {
+			const env = withUser({ model: "user/m", notify: "say hi", push: false });
+			expect(loadConfig(at({ check: "x" }), env)).toMatchObject({ model: "user/m", notify: "say hi", push: false });
+			expect(loadConfig(at({ check: "x", model: "proj/m", push: true }), env)).toMatchObject({ model: "proj/m", notify: "say hi", push: true });
+			const xdg = tmp();
+			mkdirSync(join(xdg, "roundhouse"));
+			writeFileSync(join(xdg, "roundhouse/config.json"), JSON.stringify({ model: "xdg/m" }));
+			expect(loadConfig(at({ check: "x" }), { ...env, XDG_CONFIG_HOME: xdg }).model).toBe("xdg/m");
+			expect(loadConfig(at({ check: "x" }), { HOME: tmp() })).toEqual(loadConfig(at({ check: "x" }))); // no file: as before
+		});
+		test("limits, budget and model merge one level, route merges tiers and roles, and a project null turns a user setting off", () => {
+			const env = withUser({ limits: { rounds: 5 }, budget: { run: 9 }, model: { default: "u/d", judge: "u/j" }, route: { judge: "u/judge", tiers, roles: { evaluator: "heavy" } }, notify: "say hi", push: false });
+			const c = loadConfig(at({ check: "x", limits: { infra: 2 }, budget: { issue: 1 }, model: { generator: "p/g" }, route: { judge: "p/judge", tiers: { light: "p/l" }, roles: { generator: "light" } } }), env);
+			expect(c.limits).toEqual({ noProgress: 3, rounds: 5, infra: 2 });
+			expect(c.budget).toEqual({ run: 9, issue: 1 });
+			expect(c.model).toEqual({ default: "u/d", judge: "u/j", generator: "p/g" });
+			expect(c.route).toEqual({ judge: "p/judge", tiers: { ...tiers, light: "p/l" }, roles: { evaluator: "heavy", generator: "light" } });
+			const off = loadConfig(at({ check: "x", route: null, limits: null, budget: null, model: null, notify: null, push: null }), env);
+			expect(off).toMatchObject({ route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: null, model: null, notify: null, push: true });
+		});
+		test("project-only and unknown keys in it are refused, naming the key and the file", () => {
+			const env = withUser({ check: "make", lock: "scripts/lock", colour: "red" });
+			expect(() => loadConfig(at({ check: "x" }), env)).toThrow(`${join(env.HOME, ".config/roundhouse/config.json")}: check is project-only; lock is project-only; colour is not a setting`);
+			const bad = withUser([]);
+			expect(() => loadConfig(at({ check: "x" }), bad)).toThrow("config.json must be a JSON object");
+		});
+		test("a bad merged value names the file it came from", () => {
+			const env = withUser({ notify: " ", limits: { rounds: 0 } }), user = join(env.HOME, ".config/roundhouse/config.json");
+			const root = at({ check: "x", push: "yes", limits: { infra: 2 } });
+			expect(() => loadConfig(root, env)).toThrow(`${join(root, ".roundhouse.json")}: push must be true or false; ${join(root, ".roundhouse.json")} merged over ${user}: limits must be an object with only noProgress, rounds and infra, each a positive integer; ${user}: notify must be a command or null`);
+		});
+		test("readConfig says where each top-level key came from", () => {
+			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
+			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
+			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", budget: "default", notify: "user", route: "default", check: "project", model: "user", limits: "project", intake: "default" });
+		});
 	});
 });
 

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { clearSteps, inLine, landedOf, loadRecords, ompUsage, ownerAlive, readJson, readReported, stepLines, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { clearSteps, inLine, landedOf, loadRecords, ompUsage, ownerAlive, readConfig, readJson, readReported, stepLines, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -122,6 +122,8 @@ async function status() {
 		unreadable, recent: withPublish(recent.records, pubs),
 		// publications on main whose push failed or never finished, oldest first, until a push carries them
 		unpushed: unpushedOf(pubs),
+		// the effective config (the user config under .roundhouse.json) and each top-level key's source, or why it can't be read
+		config: (() => { try { const { config, sources } = readConfig(dirname(common.out)); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })(),
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
 	const now = Date.now(), holder = state.verify.holder;
