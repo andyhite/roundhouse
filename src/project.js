@@ -17,6 +17,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { runCommand } from "./command.js";
+import { homePath } from "./core.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
 const [sub, ...args] = process.argv.slice(3);
@@ -87,10 +88,10 @@ if (sub === "candidates") {
 		found.push(remotes.flatMap(({ name, id }) => (checkouts.get(id) ?? []).map((path) => ({ path, project: name }))));
 	}
 	for (const { path, project } of found.flat().sort((a, b) => basename(a.path).localeCompare(basename(b.path)) || a.path.localeCompare(b.path)))
-		offer(path, { group: "kata projects", detail: `${project} · ${path}` });
+		offer(path, { group: "kata projects", detail: `${project} · ${homePath(path)}` });
 	for (const dir of running) {
 		const c = await checkout(dir);
-		if (c) offer(real(c.main), { group: "Loops running", detail: real(c.main) });
+		if (c) offer(real(c.main), { group: "Loops running", detail: homePath(real(c.main)) });
 	}
 	out({ items, error });
 } else if (sub === "resolve") {

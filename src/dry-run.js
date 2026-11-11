@@ -10,9 +10,9 @@
 // gone, with the claim released when it is still theirs.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
 // main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked },
-// or { error } with exit 1.
+// or { error } with exit 1 (paths under HOME in it with ~: the block shows it).
 import { join, resolve } from "node:path";
-import { claimState, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, readJson, skipReason, usage, WORKING } from "./core.js";
+import { claimState, homeText, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, readJson, skipReason, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 
 const args = parseArgs(process.argv.slice(2));
@@ -100,7 +100,7 @@ try {
 		console.log(`Not checked: ${notChecked}.`);
 	}
 } catch (e) {
-	if (args.json) console.log(JSON.stringify({ error: e.message }));
+	if (args.json) console.log(JSON.stringify({ error: homeText(e.message) }));
 	else console.error(e.message);
 	process.exitCode = 1;
 }

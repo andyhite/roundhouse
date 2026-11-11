@@ -1073,29 +1073,31 @@ const DOCK = 100, DOCK_PAGE = 20, FEED_PAGE = 50, ALERTS = 20, CHECK_WARNING = 1
 const paged = (rows, size) => Array.from({ length: Math.max(1, Math.ceil(rows.length / size)) }, (_, i) => rows.slice(i * size, (i + 1) * size));
 // One issue's history for the selected row's card, from its log records in its own repo (status --json's
 // issues[id], oldest first) and live, the attempt a session runs now ({ start (ms), role, omp, outcome: spans }),
-// else null; now as towerView's. [{ title, facts: [[label, spans]] }]:
+// else null; now as towerView's. [{ title, facts: [[label, spans]] } or { title, rows: [[cell]] }]:
 // - Handoff: the latest work.handoff an attempt reported (commit, blocker, criteria it claims).
-// - Attempts: each attempt (role; started, ran for, outcome, cost), then Total: the known costs' sum, naming
-//   attempts whose cost isn't known.
+// - Attempts: rows (no facts) for a table under #, role, started, ran, outcome, cost: each attempt, then Total
+//   (in role) and the known costs' sum naming attempts whose cost isn't known. A running attempt's ran is "—".
 // - Acceptance: each criterion the log names (handoffs' claims and state changes), its result from its last
 //   change: closed passed, reopened failed; never closed: open once an evaluator ran since it was named, else
 //   not evaluated. Criteria the latest count holds but the log never names are unknown.
-// - Evidence: the latest handoff's evidence entries.
+// - Evidence: the latest handoff's evidence entries, a path under HOME with ~ (homePath).
 // Anything the log doesn't hold reads "unknown", never 0 or blank.
 function issueHistory(records, live, now) {
 	const unknown = [{ t: "unknown", s: "muted" }];
 	const money = (n) => `$${n.toFixed(2)}`;
-	const sep = { t: " · ", s: "muted" };
 	const attempts = [...records.map((r) => { const o = outcomeOf(r); return { role: r.role, start: Date.parse(r.start), end: Date.parse(r.end), cost: r.omp?.cost, outcome: [{ t: o, s: OUTCOME_TONE[o] ?? "muted" }] }; }),
 		...(live ? [{ role: live.role, start: live.start ?? NaN, cost: live.omp?.cost, outcome: live.outcome, live: true }] : [])];
 	const known = attempts.filter((a) => typeof a.cost === "number");
 	const unknownCost = attempts.length - known.length;
-	const spent = known.length ? [{ t: money(known.reduce((s, a) => s + a.cost, 0)), s: "mono" }, ...(unknownCost ? [{ t: ` + ${unknownCost} attempt${unknownCost === 1 ? "" : "s"} unknown`, s: "muted" }] : [])] : unknown;
-	const attemptFacts = attempts.map((a, i) => [`${i + 1}. ${a.role ?? "?"}`, [
-		Number.isFinite(a.start) ? { t: `${mins(Math.max(0, now - a.start))} ago`, s: "mono" } : { t: "start unknown", s: "muted" }, sep,
-		...(a.live ? [] : [Number.isFinite(a.start) && Number.isFinite(a.end) ? { t: `ran ${mins(Math.max(0, a.end - a.start))}`, s: "mono" } : { t: "end unknown", s: "muted" }, sep]),
-		...a.outcome, sep, typeof a.cost === "number" ? { t: money(a.cost), s: "mono" } : { t: "cost unknown", s: "muted" },
-	]]);
+	const spent = known.length ? [{ t: money(known.reduce((s, a) => s + a.cost, 0)), s: "mono" }, ...(unknownCost ? [{ t: ` + ${unknownCost} unknown`, s: "muted" }] : [])] : unknown;
+	const attemptRows = attempts.map((a, i) => [
+		[{ t: String(i + 1), s: "mono" }],
+		[{ t: a.role ?? "unknown", ...(a.role ? {} : { s: "muted" }) }],
+		Number.isFinite(a.start) ? [{ t: `${mins(Math.max(0, now - a.start))} ago`, s: "mono" }] : unknown,
+		a.live ? [{ t: "—", s: "muted" }] : Number.isFinite(a.start) && Number.isFinite(a.end) ? [{ t: mins(Math.max(0, a.end - a.start)), s: "mono" }] : unknown,
+		a.outcome,
+		typeof a.cost === "number" ? [{ t: money(a.cost), s: "mono" }] : unknown,
+	]);
 	// a logged claim is used only as parseHandoff reads it valid
 	const claims = records.map((r) => parseHandoff(r.handoff?.reported));
 	const last = claims.findLastIndex(Boolean), reported = claims[last] ?? null, handed = records[last];
@@ -1121,9 +1123,9 @@ function issueHistory(records, live, now) {
 	const evidence = reported?.evidence ?? [];
 	return [
 		{ title: "Handoff", facts: handoff },
-		{ title: "Attempts", facts: [...attemptFacts, ["Total", spent]] },
+		{ title: "Attempts", rows: [...attemptRows, ["", [{ t: "Total" }], "", "", "", spent]] },
 		{ title: "Acceptance", facts: criteria.length || missing > 0 ? [...criteria, ...(missing > 0 ? [[`${missing} more`, unknown]] : [])] : [["Criteria", count === 0 ? [{ t: "none", s: "muted" }] : unknown]] },
-		{ title: "Evidence links", facts: evidence.length ? evidence.map((e, i) => [`${i + 1}.`, [{ t: e, s: /^[\w./~-]+$/.test(e) && e.includes("/") ? "path" : "mono" }]]) : [["Links", unknown]] },
+		{ title: "Evidence links", facts: evidence.length ? evidence.map((e, i) => [`${i + 1}.`, [{ t: homePath(e), s: /^[\w./~-]+$/.test(e) && e.includes("/") ? "path" : "mono" }]]) : [["Links", unknown]] },
 	];
 }
 // One error line of a project at dir: its message in the error style, then the path it names (a Node fs error's,
@@ -1132,8 +1134,8 @@ function issueHistory(records, live, now) {
 function problem(prefix, msg, dir, path = null) {
 	const fs = msg?.match(/^[A-Z][A-Z0-9_]+: (.*), [a-z]+ '([^']+)'$/s);
 	if (fs) [msg, path] = fs.slice(1);
-	const at = path && (path === dir || path.startsWith(`${dir}/`) ? relative(dir, path) || "." : path);
-	return [{ t: `${prefix}${msg ?? ""}`, s: "error" }, ...(at ? [" ", { t: at, s: "mono muted" }] : [])];
+	const at = path && (path === dir || path.startsWith(`${dir}/`) ? relative(dir, path) || "." : homePath(path));
+	return [{ t: homeText(`${prefix}${msg ?? ""}`), s: "error" }, ...(at ? [" ", { t: at, s: "mono muted" }] : [])];
 }
 
 // The name the loop gives a session's tab.
@@ -1180,7 +1182,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   danger); then Cancel start for a wanted one whose loop isn't up, and Add for a repo the block doesn't list.
 //   `facts` are its card's kv ([label, spans]): Slots ("n/m busy", "shrinking" as Busy says), sessions running without a loop, Main (its whole state),
 //   Check (the check slots' holders and waits), Unpushed, Lock (with one configured), Infra failures, Done this run
-//   (while it runs) and Run budget (status budget.run), each only when its status says so. A stopped,
+//   (while it runs) and Run budget (status budget.run; its limit part only with a run limit configured), each only when its status says so. `path` is dir as the card shows it (homePath). A stopped,
 //   unwanted loop's failed start (status startError) is among its `errors`: one Tern span list per error (see
 //   problem). A running loop's section has `controls`, its
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
@@ -1216,20 +1218,20 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   open-evidence, copy-omp-resume. An action its key can't run on that row (no tab, no evidence folder, no known
 //   omp session, no running loop, a draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
 // - targets: per selectable row id (unique across rows, needs and dock), what its row actions act on:
-//   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
+//   { name, id, pane (its Tern pane while it runs), evidence (path) and evidenceShown (with ~), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
 //   alert: what the loop's watch says of the session (ALERT_WHY), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null,
 //   question and from: an issue waiting on you's question (null: none asked) and who asked how long ago,
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
-//   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree; "unknown"
+//   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree (with ~); "unknown"
 //   where not recorded, but a finished session's worktree is its path with ~, "· removed" after it once the
-//   directory is gone, or "not recorded" for a log record from before the loop logged it; then Issue spend and
-//   Issue limit: the two halves of the issue's budget summary in its repo,
+//   directory is gone, or "not recorded" for a log record from before the loop logged it; then Issue spend and,
+//   with an issue limit configured, Issue limit: the two halves of the issue's budget summary in its repo,
 //   status budget.issues spentText and limitText, when it has one),
 //   agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise),
-//   history: the issue's history in its own project (issueHistory: [{ title, facts }] for Handoff, Attempts,
-//   Acceptance, Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now) }.
+//   history: the issue's history in its own project (issueHistory: Handoff, Attempts as table rows, Acceptance,
+//   Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now) }.
 // - ids: { [row id]: true } for every row the block can select (rows, needs, dock and projects' rows, not disabled). A selection a
 //   restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
@@ -1268,7 +1270,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// detail: what the selected row's card shows ({ head: spans, meta, facts: [[label, spans]], agent: agent node props | null })
 	const target = (row, repo, r, pane = null, detail = null) => {
 		const evidence = `${repo.dir}/.evidence/${r.id}`;
-		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null,
+		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, evidenceShown: homePath(evidence), hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null,
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, alert: ALERT_WHY[r.alert] ?? null, reason: r.reason ?? null, clear: r.clear ?? null, question: null, detail };
 	};
 	const unknown = [{ t: "unknown", s: "muted" }];
@@ -1276,8 +1278,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id];
 		return { head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
 			facts[0], ["Project", [{ t: repo.name }]], ...facts.slice(1),
-			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.end ? endedWorktree(r.wt) : r.wt ? [{ t: r.wt, s: "path" }] : unknown],
-			...(b ? [["Issue spend", [{ t: b.spentText }]], ["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }]]] : []),
+			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.end ? endedWorktree(r.wt) : r.wt ? [{ t: homePath(r.wt), s: "path" }] : unknown],
+			...(b ? [["Issue spend", [{ t: b.spentText }]], ...(b.limit == null ? [] : [["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }]]])] : []),
 		], agent, history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
 	const sections = repos.map((repo) => {
@@ -1316,7 +1318,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(`question ${i.id} ${i.title} ${question}`)) {
 				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, name, i.id, question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
-				targets[id] = { name, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, hasEvidence: Boolean(repo.evidence?.(i.id)), session: null,
+				targets[id] = { name, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)), session: null,
 					asked: null, alert: null, reason: null, clear: null, question, from, detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : [])], agent: null,
 						history: issueHistory(s?.issues?.[i.id] ?? [], null, now) } };
@@ -1352,7 +1354,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: [name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""] });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [], live: null };
+			return { dir, path: homePath(dir), name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [], live: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -1414,7 +1416,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			...(s.lock ? [["Lock", [{ t: s.lock.holder ?? "free" }]]] : []),
 			["Infra failures", [{ t: String(s.infra ?? 0), s: s.infra ? "error" : "mono" }]],
 			...(s.running ? [["Done this run", [{ t: String(s.done ?? 0), s: "mono" }]]] : []),
-			...(run ? [["Run budget", [{ t: run.text, s: BUDGET_TONE[run.state] }]]] : []),
+			// with no run limit configured, only what was spent: no limit row or text
+			...(run ? [["Run budget", [{ t: run.limit == null ? run.spentText : run.text, s: BUDGET_TONE[run.state] }]]] : []),
 		];
 		const loopSegment = { text: `${name} ${active.length}/${s.slots ?? "?"} busy`, icon: "repeat", command: "plugin.roundhouse.loops" };
 		if (s.running) status.push({ dirs, segments: stale ? [{ ...loopSegment, tone: "muted" }, { text: stale, tone: "warning" }] : [
@@ -1466,7 +1469,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const ctl = s.running ? controls(name, s, active) : [];
 		// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
 		const live = s.running && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
-		return { dir, name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
+		return { dir, path: homePath(dir), name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
 			buttons: buttonsOf(ctl), facts, rows, errors, controls: ctl, live };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
@@ -1585,12 +1588,16 @@ function controls(name, s, active) {
 const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
 // An unknown cost shows as "?", never blank or $0.00.
 const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "?");
+// A path as the block shows it: under HOME, with ~ for HOME. Actions (open, copy) keep the real path.
+export function homePath(p, home = process.env.HOME || homedir()) {
+	return home && (p === home || p?.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p;
+}
+// A message as the block shows it: each path under HOME in it with ~.
+export const homeText = (s, home = process.env.HOME || homedir()) => (home && typeof s === "string" ? s.replaceAll(`${home}/`, "~/") : s);
 // A finished session's worktree (its log record's wt): the path with ~, marked once cleanup or the user removed it.
 function endedWorktree(wt) {
 	if (!wt) return [{ t: "not recorded", s: "muted" }];
-	const home = process.env.HOME || homedir();
-	const shown = wt === home || wt.startsWith(`${home}/`) ? `~${wt.slice(home.length)}` : wt;
-	return existsSync(wt) ? [{ t: shown, s: "path" }] : [{ t: shown, s: "path" }, { t: " · removed", s: "muted" }];
+	return existsSync(wt) ? [{ t: homePath(wt), s: "path" }] : [{ t: homePath(wt), s: "path" }, { t: " · removed", s: "muted" }];
 }
 const BUDGET_TONE = { "no limit": "muted", ok: "muted", "running past": "warning", reached: "warning", over: "error" };
 // The model a session runs with: its selector without the provider prefix (the routing tier is for records, not people); null

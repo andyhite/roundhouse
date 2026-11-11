@@ -502,23 +502,23 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(facts(v.sections[1])).not.toContain("Unpushed");
 	// each row's card: its facts and, for a session, its agent with the age that counts on while it runs
 	const { detail: d1, ...t1 } = v.targets["run r1"];
-	expect(t1).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, alert: null, reason: null, clear: null, question: null });
+	expect(t1).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), evidenceShown: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, alert: null, reason: null, clear: null, question: null });
 	const { agent: { stats, ...agent }, history: _running, ...card } = d1;
 	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", facts: [
 		["State", [{ t: "running", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
 		["Cost", [{ t: "unknown", s: "muted" }]], ["Worktree", [{ t: join(a.dir, ".worktrees/a1"), s: "path" }]],
-		["Issue spend", [{ t: "$0.00 completed, unknown (1 cost unknown) active" }]], ["Issue limit", [{ t: "no issue limit configured", s: "muted" }]],
+		["Issue spend", [{ t: "$0.00 completed, unknown (1 cost unknown) active" }]],
 	] });
 	expect(agent).toEqual({ name: "a1", task: "Running", status: "running", badges: [{ text: "generator", tone: "info" }] });
 	expect(stats.age).toBeGreaterThanOrEqual(3 * 60_000);
 	expect(stats.age).toBeLessThan(4 * 60_000);
 	const { detail: df1, ...tf1 } = v.targets["done f1"];
-	expect(tf1).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, alert: null, reason: null, clear: null, question: null });
+	expect(tf1).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), evidenceShown: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, alert: null, reason: null, clear: null, question: null });
 	const { history: _finished, ...df1Card } = df1;
 	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, facts: [
 		["Outcome", [{ t: "closed", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
 		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }]], ["Cost", [{ t: "$1.25", s: "mono" }]], ["Worktree", [{ t: "not recorded", s: "muted" }]],
-		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }]], ["Issue limit", [{ t: "no issue limit configured", s: "muted" }]],
+		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }]],
 	] });
 	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1", "run r2", "run r3"]); // sessions and the dock, never feed rows
 	expect(v.notices.map((n) => [n.key, n.dir, n.text, n.sub])).toEqual([
@@ -528,8 +528,10 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main, push unknown", ""],
 	]);
 });
-// The selected row's issue history (detail.history), as "label: text" lines per part.
-const history = (t) => Object.fromEntries(t.detail.history.map((h) => [h.title, h.facts.map(([k, v]) => `${k}: ${v.map((s) => s.t).join("")}`)]));
+// The selected row's issue history (detail.history), as "label: text" lines per kv part and "cell | cell" lines per
+// table part (Attempts).
+const spansText = (c) => (typeof c === "string" ? c : c.map((s) => s.t).join(""));
+const history = (t) => Object.fromEntries(t.detail.history.map((h) => [h.title, h.rows ? h.rows.map((row) => row.map(spansText).join(" | ")) : h.facts.map(([k, v]) => `${k}: ${spansText(v)}`)]));
 const log = (x, records) => x.put("log.jsonl", records.map((rec) => JSON.stringify(rec)).join("\n") + "\n");
 
 test("a selected row's detail lists its issue's attempts oldest first with outcomes; the total sums known costs and names unknown ones", () => {
@@ -548,18 +550,18 @@ test("a selected row's detail lists its issue's attempts oldest first with outco
 	const v = tower(a.dir);
 	const h = history(v.targets["done g2"]);
 	expect(h.Attempts).toEqual([
-		"1. generator: 2h10m ago · ran 10m · to review · $2.00",
-		"2. evaluator: 1h40m ago · ran 10m · sent back · $1.50",
-		"3. generator: 1h10m ago · ran 10m · to review · cost unknown",
-		"Total: $3.50 + 1 attempt unknown",
+		"1 | generator | 2h10m ago | 10m | to review | $2.00",
+		"2 | evaluator | 1h40m ago | 10m | sent back | $1.50",
+		"3 | generator | 1h10m ago | 10m | to review | unknown",
+		" | Total |  |  |  | $3.50 + 1 unknown",
 	]);
 	// any of the issue's rows shows the same history
 	expect(history(v.targets["done e1"]).Attempts).toEqual(h.Attempts);
 	// a running session: its logged attempts, then the one it runs now
 	expect(history(v.targets["run r9"]).Attempts).toEqual([
-		"1. generator: 40m ago · ran 10m · to review · $0.75",
-		"2. evaluator: 5m ago · running · cost unknown",
-		"Total: $0.75 + 1 attempt unknown",
+		"1 | generator | 40m ago | 10m | to review | $0.75",
+		"2 | evaluator | 5m ago | — | running | unknown",
+		" | Total |  |  |  | $0.75 + 1 unknown",
 	]);
 });
 
@@ -585,7 +587,7 @@ test("the detail shows each criterion's result, the latest handoff and its evide
 	const none = history(v.targets["done n1"]);
 	expect([none.Handoff, none.Acceptance, none["Evidence links"]]).toEqual([["Handoff: unknown"], ["Criteria: none"], ["Links: unknown"]]);
 	const bare = history(v.targets["done n2"]);
-	expect([bare.Handoff, bare.Acceptance, bare["Evidence links"], bare.Attempts.at(-1)]).toEqual([["Handoff: unknown"], ["Criteria: unknown"], ["Links: unknown"], "Total: unknown"]);
+	expect([bare.Handoff, bare.Acceptance, bare["Evidence links"], bare.Attempts.at(-1)]).toEqual([["Handoff: unknown"], ["Criteria: unknown"], ["Links: unknown"], " | Total |  |  |  | unknown"]);
 });
 
 test("the same issue id in two projects shows only its own project's history", () => {
@@ -596,10 +598,10 @@ test("the same issue id in two projects shows only its own project's history", (
 	log(b, [logged("b-1", "ab12", 30, { handoff: handoff(7), omp: { cost: 0.25 } })]);
 	const v = tower(a.dir, b.dir);
 	const ha = history(v.targets["done a-2"]), hb = history(v.targets["done b-1"]);
-	expect(ha.Attempts).toEqual(["1. generator: 1h40m ago · ran 10m · unfinished · $1.00", "2. evaluator: 1h10m ago · ran 10m · closed · $2.00", "Total: $3.00"]);
+	expect(ha.Attempts).toEqual(["1 | generator | 1h40m ago | 10m | unfinished | $1.00", "2 | evaluator | 1h10m ago | 10m | closed | $2.00", " | Total |  |  |  | $3.00"]);
 	expect(ha.Handoff[0]).toBe("Commit: 11111111 (evaluator)");
 	expect(ha["Evidence links"]).toEqual(["1.: .evidence/ab12/1.png"]);
-	expect(hb.Attempts).toEqual(["1. generator: 40m ago · ran 10m · unfinished · $0.25", "Total: $0.25"]);
+	expect(hb.Attempts).toEqual(["1 | generator | 40m ago | 10m | unfinished | $0.25", " | Total |  |  |  | $0.25"]);
 	expect(hb.Handoff[0]).toBe("Commit: 77777777 (generator)");
 	expect(hb["Evidence links"]).toEqual(["1.: .evidence/ab12/7.png"]);
 });
@@ -614,16 +616,18 @@ test("each running loop's section shows its run budget, and a selected session's
 		x.put("runs/r.json", { runId: `r-${cost}`, id: "x1", role: "evaluator", title: "Shared", state: "running", start: now, tab: "7" });
 	}
 	const v = tower(a.dir, b.dir);
+	// with no run or issue limit configured, only what was spent: no limit row or "no … limit configured" text
 	expect(v.sections.map((s) => Object.fromEntries(s.facts)["Run budget"])).toEqual([
 		[{ t: "$1.00 completed, unknown (1 cost unknown) active of the $10.00 run limit; at most $9.00 left (incomplete: unknown costs not counted)", s: "muted" }],
-		[{ t: "$2.00 completed, unknown (1 cost unknown) active; no run limit configured", s: "muted" }],
+		[{ t: "$2.00 completed, unknown (1 cost unknown) active", s: "muted" }],
 	]);
 	const budget = (row) => Object.fromEntries(v.targets[row].detail.facts.filter(([label]) => label.startsWith("Issue ")));
 	expect(budget("run r-1")).toEqual({
 		"Issue spend": [{ t: "$5.00 completed, unknown (1 cost unknown) active" }],
 		"Issue limit": [{ t: "$5.00 issue limit; limit reached: it isn't launched again and asks you (needs-human); a running session continues and can spend more", s: "warning" }],
 	});
-	expect(budget("run r-2")).toEqual({ "Issue spend": [{ t: "$6.00 completed, unknown (1 cost unknown) active" }], "Issue limit": [{ t: "no issue limit configured", s: "muted" }] });
+	expect(budget("run r-2")).toEqual({ "Issue spend": [{ t: "$6.00 completed, unknown (1 cost unknown) active" }] });
+	expect(JSON.stringify([v.sections[1].facts, v.targets["run r-2"].detail])).not.toMatch(/limit configured/);
 });
 
 test("a running loop's section has Pause or Resume and one Stop, whose confirm offers Let them finish and Stop now; draining offers only Stop now; a stopped loop has none, and --keep shows it", () => {

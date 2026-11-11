@@ -16,7 +16,7 @@
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
 import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { pidAlive } from "../src/core.js";
+import { homePath, pidAlive } from "../src/core.js";
 import { backstop, cleanup, exited, fixture, patient, slack, startLoop, waitFor } from "./loop-fixture.js";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -157,8 +157,33 @@ const showView = async (label) => {
 	if (activeView() !== label) click(tabOf(label));
 	await until(`the ${label} view`, () => activeView() === label, 5_000);
 };
-// Cards in the block that hold a table: none should (a view's table sits beside its card, never in one).
+// Cards in the block that hold a table: none should but for an issue's Attempts (a view's table sits beside its card, never in one).
 const cardsWithTables = () => nodes(MAIN).filter((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => /\bsf-table\b/.test(c.class ?? ""))).length;
+const classed = (n, c) => (n.class ?? "").split(/\s+/).includes(c);
+const within = (root, c) => { const out = []; has(root, (n) => { if (classed(n, c)) out.push(n); return false; }); return out; };
+// Every kv in a card draws two columns: its keys all start at one x, its values all at one x right of them.
+const expectKvColumns = (card) => {
+	const kvs = within(card, "sf-kv");
+	expect(kvs.length).toBeGreaterThan(0);
+	for (const kv of kvs) {
+		const xs = (c) => [...new Set(within(kv, c).map((n) => Math.round(n.rect[0])))];
+		const [keys, values] = [xs("sf-kv-k"), xs("sf-kv-v")];
+		expect({ keys: keys.length, values: values.length, right: values[0] > keys[0] }).toEqual({ keys: 1, values: 1, right: true });
+	}
+	return kvs.length;
+};
+// A card's table (the Attempts table) as its header and rows' cell x positions: every row's equal to the header's.
+const expectTableColumns = (card, cols) => {
+	const tbl = within(card, "sf-tbl").filter((n) => !classed(n, "sf-tbl-probe"))[0];
+	expect(tbl).toBeDefined();
+	const head = within(tbl, "sf-tbl-h").map((n) => n.text?.trim() || within(n, "sf-tbl-t")[0]?.text?.trim() || "");
+	const x = (row, c) => within(row, c).map((n) => Math.round(n.rect[0]));
+	const headX = x(within(tbl, "sf-tbl-row").find((r) => classed(r, "head")), "sf-tbl-h");
+	const rows = within(tbl, "sf-tbl-row").filter((r) => !classed(r, "head"));
+	expect(head).toEqual(cols);
+	for (const r of rows) expect(x(r, "sf-tbl-c")).toEqual(headX);
+	return rows.length;
+};
 // How many cards and tables the focused block shows in the regions matching re (each counted once, by its own class).
 const cardsIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-card")).length;
 const tablesIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-table")).length;
@@ -249,8 +274,9 @@ test("the Roundhouse command opens the block on a skeleton until the first poll 
 
 // Fake loop state in temp repos: each repo's .git/roundhouse/ written as the loop writes it.
 const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-const repo = (name) => {
-	const dir = join(tmp, "repos", name);
+// parent: the folder it's made in (repos/, or HOME to see its paths with ~); an object, as map's index isn't one
+const repo = (name, { parent = join(tmp, "repos") } = {}) => {
+	const dir = join(parent, name);
 	mkdirSync(dir, { recursive: true });
 	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
 	const state = (f) => join(dir, ".git/roundhouse", f);
@@ -276,7 +302,8 @@ const shellIn = async (dir, open = ["plugins", "run", "new_tab"]) => {
 	await until("a new tab's shell", () => ctl("state").focused.prompt);
 	ctl("type", JSON.stringify(`cd ${dir}`));
 	ctl("key", "Enter");
-	await until(`a pane in ${dir}`, () => ctl("state").focused.cwd === dir);
+	// Tern's state names a folder under HOME with ~
+	await until(`a pane in ${dir}`, () => [dir, homePath(dir, env.HOME)].includes(ctl("state").focused.cwd)).catch((e) => { throw new Error(`${e.message}; it reports ${ctl("state").focused.cwd}`); });
 	return ctl("state").focused.id;
 };
 
@@ -379,9 +406,10 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
 		expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([1, 1]);
 	}
-	// alpha's card: its slots, main and run budget, Pause and Stop in its head
+	// alpha's card: its slots, main and run budget, Pause and Stop in its head; its facts in two columns
 	const a = cardText("alpha").replace(/\s+/g, " "); // a kv value wraps over several text nodes
 	for (const t of ["2/3 busy", "main failing · repair fix1", "Pause", "Stop", "Infra failures", "Done this run"]) expect(a).toContain(t);
+	expectKvColumns(cardOf("alpha"));
 	expect(cardsWithTables()).toBe(0);
 	shot("sections");
 
@@ -457,8 +485,10 @@ return table.concat(out, "; ")`));
 	const nums = ["1.", "2.", "3.", "4.", "5."].map((n) => b.indexOf(n, lead));
 	expect(nums.every((n, i) => n > lead && (i === 0 || n > nums[i - 1]))).toBe(true);
 	for (const c of steps) expect(node((n) => n.text === c).class).toMatch(/\bcode\b/);
-	// the card's facts (its issue's budget among them) and its buttons
-	for (const t of ["State", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Issue limit", "no issue limit configured", "Evidence", "Copy resume"]) expect(has(card, (n) => n.text?.trim() === t)).toBe(true);
+	// the card's facts (its issue's budget among them, no limit row: none is configured) and its buttons
+	for (const t of ["State", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Evidence", "Copy resume"]) expect(has(card, (n) => n.text?.trim() === t)).toBe(true);
+	expect(has(card, (n) => /Issue limit|limit configured/.test(n.text ?? ""))).toBe(false);
+	expect(expectKvColumns(card)).toBeGreaterThan(1); // its facts, its clear steps, its history
 	shot("blocked-steps");
 	// ↑/↓ step over the placeholders (alpha's idle slot and wait, put back below r1, and beta's idle slots):
 	// r3 → r1 → r2, then back down to r3 and no further; a click on a placeholder selects nothing
@@ -554,8 +584,9 @@ return table.concat(out, "; ")`));
 	rmSync(alpha.state("runs"));
 	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
 	await until("alpha fresh again", () => !shown().includes("stale · alpha") && !cardText("alpha").includes("not a directory") && rowTexts("alpha")[1] === "draining", 5_000);
-	// a running loop's card carries its run budget: running costs omp hasn't reported stay unknown, never $0
-	expect(cardText("alpha").replace(/\s+/g, " ")).toMatch(/Run budget \$0\.00 completed, .*unknown.* active; no run limit configured/);
+	// a running loop's card carries its run budget: running costs omp hasn't reported stay unknown, never $0; no run limit is configured, so none shows
+	expect(cardText("alpha").replace(/\s+/g, " ")).toMatch(/Run budget \$0\.00 completed, .*unknown.* active/);
+	expect(cardText("alpha")).not.toMatch(/run limit|limit configured/);
 	await showView("Sessions");
 	await until("its rows fresh", () => !shown().includes("(stale)"), 5_000);
 	shot("fresh-again");
@@ -567,8 +598,8 @@ return table.concat(out, "; ")`));
 // beside a shell in zeta: in tern serve, a session made after start-up stops blocks already open from
 // polling.
 test("rows act: selecting a session shows its card beside the table with its facts, a live timer, Show tab, Evidence and Copy resume; ↵, double-click and Show tab show its tab, e opens evidence, o copies omp --resume; Recent lists finished sessions beside their card; merges and needs-human toast once", async () => {
-	const zeta = repo("zeta"), now = Date.now();
-	ctl("resize", "3200", "900"); // room for the tables' columns, the model's too, beside the card
+	const zeta = repo("zeta", { parent: env.HOME }), now = Date.now(); // under HOME: the block shows its paths with ~
+	ctl("resize", "3600", "900"); // room for the tables' columns, the model's too, beside a card wide enough for its Attempts table
 	owner(zeta, 1);
 	board(zeta, {});
 	const ended = (ago) => new Date(now - ago * 60_000).toISOString();
@@ -625,13 +656,17 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	expect(card().rect[0]).toBeGreaterThanOrEqual(table.rect[0] + table.rect[2]);
 	const inCard = [];
 	has(card(), (n) => { if (n.text) inCard.push(n.text.trim()); return false; });
-	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Issue limit", "Show tab", "Evidence", "Copy resume"]) expect(inCard).toContain(t);
+	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Show tab", "Evidence", "Copy resume"]) expect(inCard).toContain(t);
 	// its issue's history, after the buttons: no log yet, so its one attempt is the one running and the rest is unknown
-	for (const t of ["Handoff", "Attempts", "1. generator", "cost unknown", "Total", "Acceptance", "Criteria", "Evidence links", "Links"]) expect(inCard).toContain(t);
-	// a path span: its folder, then its name (the name node may follow later facts in the tree)
-	expect(inCard).toContain(`${join(zeta.dir, ".worktrees")}/`);
-	// its issue's budget: an unreported running cost is unknown, never $0, and no limit is configured
-	for (const t of ["$0.00 completed, unknown (1 cost unknown) active", "no issue limit configured"]) expect(inCard).toContain(t);
+	for (const t of ["Handoff", "Attempts", "generator", "Total", "Acceptance", "Criteria", "Evidence links", "Links"]) expect(inCard).toContain(t);
+	expect(expectTableColumns(card(), ["#", "Role", "Started", "Ran", "Outcome", "Cost"])).toBe(2); // the running attempt, then Total
+	expectKvColumns(card());
+	// a path span: its folder, then its name (the name node may follow later facts in the tree); under HOME, with ~
+	expect(inCard).toContain("~/zeta/.worktrees/");
+	expect(inCard.some((t) => t.includes(env.HOME))).toBe(false);
+	// its issue's budget: an unreported running cost is unknown, never $0; no limit is configured, so none shows
+	expect(inCard).toContain("$0.00 completed, unknown (1 cost unknown) active");
+	expect(inCard.some((t) => /Issue limit|limit configured/.test(t))).toBe(false);
 	const timer = () => { let t = null; has(card(), (n) => Boolean(/\bsf-agent\b/.test(n.class ?? "") && has(n, (c) => /\btime\b/.test(c.class ?? "") && (t = c.text)))); return t; };
 	const seconds = (t) => t.split(/\s+/).reduce((sum, p) => sum + Number(p.slice(0, -1)) * { h: 3600, m: 60, s: 1 }[p.at(-1)], 0);
 	await until("the agent's timer", () => timer(), 5_000);
@@ -666,7 +701,7 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	await until("a running session's keys", () => hints() === `↵ show its tab E evidence O copy omp --resume ${loopKeys}`, 5_000);
 	shot("bar-running-session");
 	ctl("key", "e");
-	await until("e on a row with no evidence to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
+	await until("e on a row with no evidence to say so, its folder with ~", () => toast().includes("z1 has no evidence folder") && toast().includes("~/zeta/.evidence/z1"), 5_000);
 	ctl("key", "o");
 	await until("o on a row with no omp session to say so", () => toast().includes("z1's omp session isn't known"), 5_000);
 	click(at("Evidence"));
@@ -710,7 +745,7 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	expect(mine()).toContain("Title");
 	expect(mine()).toContain("Merged");
 	shot("dock-narrow");
-	ctl("resize", "3200", "900");
+	ctl("resize", "3600", "900");
 	await until("Commit back", () => mine().includes("Commit"), 5_000);
 	click(at("z0"));
 	await until("a Recent row's keys: no ↵", () => hints() === `E evidence O copy omp --resume ${loopKeys}`, 5_000);
@@ -718,11 +753,13 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	const recentCard = [];
 	has(cardWith("Outcome"), (n) => { if (n.text) recentCard.push(n.text.trim()); return false; });
 	for (const t of ["z0", "Merged", "zeta · evaluator", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25", "Evidence", "Copy resume"]) expect(recentCard).toContain(t);
-	// z0's history: both attempts oldest first, their total, its criteria, and the first attempt's handoff and evidence
-	for (const t of ["Attempts", "1. generator", "2. evaluator", "to review", "$0.50", "Total", "$1.75", "Acceptance", "z0a", "z0b", "passed", "1 more", "Handoff", "ffffffff", "Claims", "z0a z0b", "Evidence links"]) expect(recentCard).toContain(t);
+	// z0's history: both attempts oldest first in a table, their total, its criteria, and the first attempt's handoff and evidence
+	for (const t of ["Attempts", "generator", "evaluator", "to review", "$0.50", "Total", "$1.75", "Acceptance", "z0a", "z0b", "passed", "1 more", "Handoff", "ffffffff", "Claims", "z0a z0b", "Evidence links"]) expect(recentCard).toContain(t);
 	for (const t of ["report.txt", ".evidence/z0/"]) expect(recentCard).toContain(t); // a path span: its name and its folder
 	const order = (a, b) => recentCard.indexOf(a) < recentCard.indexOf(b);
-	expect(order("1. generator", "2. evaluator") && order("Copy resume", "Attempts")).toBe(true);
+	expect(order("Copy resume", "Attempts") && order("Attempts", "to review") && order("$0.50", "$1.75")).toBe(true);
+	expect(expectTableColumns(cardWith("Outcome"), ["#", "Role", "Started", "Ran", "Outcome", "Cost"])).toBe(3); // two attempts, then Total
+	expectKvColumns(cardWith("Outcome"));
 	// its Worktree: the path it ran in (a path span: folder, then name), marked removed once the directory is gone
 	for (const t of ["Worktree", "~/worktrees/", "z0-run"]) expect(recentCard).toContain(t);
 	expect(recentCard).not.toContain("removed");
@@ -781,6 +818,9 @@ test("rows act: selecting a session shows its card beside the table with its fac
 		"zeta: ffffffff is on main but its push to origin failed | Retry: git push origin main");
 	await showView("Projects");
 	await until("zeta's card counts it", () => /Unpushed\n1\b/.test(cardText("zeta")), 5_000);
+	expect(cardText("zeta")).toContain("~/"); // its path in the card's head, with ~ (a path span: folder, then name)
+	expect(cardText("zeta")).not.toContain(env.HOME);
+	expectKvColumns(cardOf("zeta"));
 	shot("unpushed");
 	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
 		"zeta: z5 needs you | which product name?");
@@ -975,6 +1015,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		click(row("h1"));
 		await until("h1's reply field", () => draft() === "");
 		for (const t of ["Name the h1 thing", "epsilon · waiting on you", "evaluator · 7m ago"]) expect(shown()).toContain(t);
+		expectKvColumns(cardWith("Asked"));
 		const one = (sel) => ctl("tree", sel).nodes[0];
 		await until("the field focused", () => /\bfocused\b/.test(one(".sf-editor").class), 5_000);
 		expect(shown()).toContain("Reply to h1");

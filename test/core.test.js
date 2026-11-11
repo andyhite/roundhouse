@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, releaseLock, resolveModels, retry, routableRoles, routeRoles, skipReason, snapshot, supervision } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, homePath, homeText, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, releaseLock, resolveModels, retry, routableRoles, routeRoles, skipReason, snapshot, supervision } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -28,6 +28,16 @@ describe("args", () => {
 		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2 });
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		for (const bad of [["run"], ["run", "--session"], ["run", "--session", "--slots"], ["--session", "T"], ["run", "--session", "T", "--stop"], ["run", "--session", "T", "--dry-run"], ["--slots", "1", "run", "--session", "T"]]) expect(parseArgs(bad).error).toBeTruthy();
+	});
+});
+
+describe("paths the block shows", () => {
+	test("only HOME itself and paths under it take ~; a sibling sharing its prefix and other paths stay whole", () => {
+		const home = "/Users/me";
+		expect(["/Users/me", "/Users/me/Code/x", "/Users/meg/x", "/tmp/x", ".evidence/a1", null].map((p) => homePath(p, home)))
+			.toEqual(["~", "~/Code/x", "/Users/meg/x", "/tmp/x", ".evidence/a1", null]);
+		expect(homeText(".roundhouse.json is missing in /Users/me/Code/x: run init; /Users/meg/y stays", home))
+			.toBe(".roundhouse.json is missing in ~/Code/x: run init; /Users/meg/y stays");
 	});
 });
 

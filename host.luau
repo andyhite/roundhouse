@@ -228,6 +228,16 @@ local FEED_COLS = {
 	{ id = "issue", head = "Issue", mono = true, priority = 2 },
 	{ id = "text", head = "Text", grow = 1, priority = 4 },
 } :: { any }
+-- An issue's Attempts table in the selected row's card (towerView's history part with rows): oldest first, its
+-- Total last. A card too narrow for all six hides #, then Ran, then Started, then Role; Outcome and Cost stay.
+local ATTEMPT_COLS = {
+	{ id = "n", head = "#", align = "end", mono = true, priority = 1 },
+	{ id = "role", head = "Role", priority = 4 },
+	{ id = "started", head = "Started", mono = true, priority = 3 },
+	{ id = "ran", head = "Ran", mono = true, priority = 2 },
+	{ id = "outcome", head = "Outcome", grow = 1, priority = 5 },
+	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 5 },
+} :: { any }
 -- Keys of the notices already toasted, shared by every open block so each toasts once.
 local TOASTED = "toasted"
 
@@ -1322,7 +1332,7 @@ local function evidence(state: any, cx: BlockCx): boolean
 	if t.hasEvidence then
 		cx:open(t.evidence)
 	else
-		cx:toast("info", `{t.id} has no evidence folder`, t.evidence)
+		cx:toast("info", `{t.id} has no evidence folder`, t.evidenceShown)
 	end
 	return true
 end
@@ -1423,14 +1433,17 @@ end
 -- The selected row's card beside the Sessions, Needs you and Recent tables (towerView's target detail): its facts,
 -- a session's agent with its live timer, what the loop's watch alerts about it, a blocked run's clear steps, a
 -- waiting agent's answer field, an issue waiting on you's question and reply field, the buttons for ↵, e and o,
--- then its issue's history (detail.history: a rule and a kv per part). With no row of the view selected there is
--- none: the table takes the width.
+-- then its issue's history (detail.history: a rule and a kv per part, a table for Attempts). With no row of the view
+-- selected there is none: the table takes the width. In a block at least WIDE_COLS wide, a card with an Attempts table of
+-- at least one attempt takes SIDE_MAX outright, which its six columns ("evaluator", "1h30m ago", "to review", "$0.50")
+-- need; narrower, the table hides its least useful columns first (ATTEMPT_COLS' priorities).
 local SIDE = { w = "44ch" }
 local SIDE_MAX = { w = "56ch" }
 -- The inspector: a card in a scroll beside the table, as tall as the view (styles.css) and scrolling on its own.
 local function side(card: any): any
 	return tern.ui.node("scroll", { key = "side" }, { card })
 end
+local WIDE_COLS = 160
 local function detailCard(state: any, asking: any): any
 	local t = target(state)
 	local d = t and t.detail
@@ -1467,11 +1480,13 @@ local function detailCard(state: any, asking: any): any
 		table.insert(buttons, tern.ui.button("Copy resume", { key = "resume", size = "sm", keys = { "o" }, actions = { click = "resume" } }))
 	end
 	table.insert(body, tern.ui.node("row", { key = "actions", gap = "sm" }, buttons))
+	local attempts = false
 	for _, h in d.history or {} do
 		table.insert(body, keyed(tern.ui.rule(h.title), "rule " .. h.title))
-		table.insert(body, keyed(tern.ui.kv(h.facts), "history " .. h.title))
+		table.insert(body, keyed(if h.rows then tern.ui.table(ATTEMPT_COLS, h.rows) else tern.ui.kv(h.facts), "history " .. h.title))
+		attempts = attempts or (h.rows ~= nil and #h.rows > 1) -- more than its Total
 	end
-	return side(tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = SIDE, max = SIDE_MAX }))
+	return side(tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = if attempts and state.wide then SIDE_MAX else SIDE, max = SIDE_MAX }))
 end
 
 -- A range pager under a paged table: page of total items, size a page.
@@ -1537,7 +1552,7 @@ end
 
 -- The Projects view: one table of the projects (towerView's sections' rows) beside the selected one's card (none
 -- while none is selected):
--- head its name, meta its path, `end` its buttons (towerView's buttons: the one primary, its loop controls, Add
+-- head its name, meta its path (with ~), `end` its buttons (towerView's buttons: the one primary, its loop controls, Add
 -- or Cancel start), then its facts, errors, Start panel, Set up's notes and Remove. What's waiting on you is the
 -- Needs you view's; the feed is the Feed view's.
 local function projectsView(state: any): any
@@ -1588,7 +1603,7 @@ local function projectsView(state: any): any
 		if s.listed then
 			table.insert(body, tern.ui.button("Remove", { key = "remove", size = "sm", variant = "quiet", actions = { click = "remove=" .. s.dir } }))
 		end
-		card = side(tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.dir, "path") }, ["end"] = "main.projects.side.detail.end", min = SIDE, max = SIDE_MAX }))
+		card = side(tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.path, "path") }, ["end"] = "main.projects.side.detail.end", min = SIDE, max = SIDE_MAX }))
 	end
 	return tern.ui.node("row", { key = "projects", align = "stretch", gap = "lg" }, {
 		tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }),
@@ -1657,7 +1672,7 @@ tern.block.define("loops", {
 		return if state.data then state.data.title else "Roundhouse"
 	end,
 	view = function(state, cx)
-
+		state.wide = cx.cols >= WIDE_COLS
 		local data = state.data
 		local add = tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } })
 		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
