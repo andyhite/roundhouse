@@ -66,7 +66,7 @@ async function doctor(fx, cwd) {
 	const human = await cli(fx, ["doctor"], undefined, cwd), json = await cli(fx, ["doctor", "--json"], undefined, cwd);
 	expect(snapshot(fx.dir, log)).toEqual(before);
 	expect(fx.lines("kata.log").slice(calls).every((l) => l.startsWith("projects show "))).toBe(true);
-	for (const trace of ["check-ran", "lock.log", "tern.log", "probe.log", "judge.models", "osascript.log"]) expect(fx.lines(trace)).toEqual([]);
+	for (const trace of ["check-ran", "lock.log", "tern.log", "probe.log", "judge.models"]) expect(fx.lines(trace)).toEqual([]);
 	expect(human.code).toBe(json.code);
 	const report = JSON.parse(json.out);
 	// the human form lists the same findings: one line each, with its next step under it

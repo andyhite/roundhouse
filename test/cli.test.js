@@ -1,5 +1,5 @@
 // Child-process tests of roundhouse's shutdown glue: the real bin, loop, core, one-shot and
-// next-issue run in a scratch git repo against fake kata, tern, omp and macOS commands.
+// next-issue run in a scratch git repo against fake kata, tern, omp and caffeinate.
 // The fake agent is a finite shell that runs the loop's own typed command, so the real status
 // file is written when it exits. Nothing here touches the live loop, kata, tern or defaults.
 // These are what only a process shows: signals, drains, --stop --now, a change to the tool's own files under
@@ -16,6 +16,8 @@ const bun = process.execPath;
 afterAll(() => cleanup()); // what a timed-out test left behind
 
 const until = async (fx, what, pred) => { const end = Date.now() + patient(20_000); let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
+const feed = (fx) => { const f = join(fx.repo, ".git/roundhouse/feed.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
+const infraAlert = (fx) => feed(fx).some((e) => e.level === "alert" && e.text.includes("repeated infrastructure failures"));
 
 // ── drain: the loop outlives the running agent, then finalizes it and exits ─────────────────
 describe("graceful shutdown", () => {
@@ -130,7 +132,6 @@ describe("graceful shutdown", () => {
 describe("roundhouse run (no terminal)", () => {
 	// Piped stdout and stderr, no stdin and no TERN_PANE: what a supervisor gives it.
 	const headless = (fx, args = []) => { const l = fx.spawn(["run", "--session", "T", ...args]); fx.loops.push(l); return l; };
-	const feed = (fx) => { const f = join(fx.repo, ".git/roundhouse/feed.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
 	const sessionOf = (fx) => (existsSync(fx.f("where")) ? readdirSync(fx.f("where")).map((b) => readFileSync(fx.f(`where/${b}`), "utf8")) : []);
 
 	test("takes the lock, launches the ready issues in Tern session T (made by the first launch) and feeds feed.jsonl, never stdout", async () => {
@@ -213,13 +214,12 @@ describe("roundhouse run (no terminal)", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("an alert goes to the feed, the macOS notification and the notify hook", async () => {
+	test("an alert goes to the feed (the block's toast) and the notify hook", async () => {
 		const fx = fixture({ check: "exit 1", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
 		setKata(fx, (s) => { delete s.issues.g1; });
 		const loop = headless(fx);
 		await waitFor(fx, "the alert in the feed", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("main fails the check")));
 		await waitFor(fx, "the hook", () => fx.lines("hook.log").some((l) => l.startsWith("main fails the check")));
-		expect(fx.lines("osascript.log").some((l) => l.includes("main fails the check"))).toBe(true);
 		expect((await cli(fx, ["--stop"])).code).toBe(0);
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(loop.out).toBe("");
@@ -780,6 +780,6 @@ describe("a session across restarts", () => {
 		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
 		expect(loop.out).toContain("1 infrastructure failures in a row");
-		expect(fx.lines("osascript.log").some((l) => l.includes("repeated infrastructure failures"))).toBe(true);
+		expect(infraAlert(fx)).toBe(true);
 	}, 60_000);
 });

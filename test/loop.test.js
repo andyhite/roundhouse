@@ -5,7 +5,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
 import { tell, towerView } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
@@ -13,6 +13,8 @@ import { exited, fakeClock, fixture, startLoop, waitFor } from "./loop-harness.j
 import { checksFile, claimRecord, cleanup, cli, concurrent as test, gitIn, owned, patient, readRecord, runsDir, setKata, status } from "./loop-fixture.js";
 
 afterAll(() => cleanup());
+// The Tern block's toasts for this loop's repo: `roundhouse tower`'s notices, each of which host.luau toasts once.
+const toasts = async (fx) => JSON.parse((await cli(fx, ["tower", "--project", fx.repo])).out).notices.map((n) => `${n.level} ${n.text}`);
 
 // status --json polled until pred holds, the loop's clock moving between reads as a spawned loop's time would.
 const until = async (fx, what, pred) => { const end = Date.now() + patient(20_000); let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); for (let i = 0; i < 20; i++) await fx.step(); } return s; };
@@ -114,7 +116,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		expect(calls.filter((c) => c.startsWith("tern new"))).toHaveLength(1); // drained: no evaluator after it
 		expect(calls).toContain("tern close 101");
 		expect(unknown).toEqual([]);
-		expect(spawned.filter((c) => !["caffeinate", "osascript"].includes(c.split(" ")[0]))).toEqual(["tern events", "tern wait"]); // one tern events for the whole run, one tern wait for its session
+		expect(spawned.filter((c) => c.split(" ")[0] !== "caffeinate")).toEqual(["tern events", "tern wait"]); // one tern events for the whole run, one tern wait for its session
 		expect(clock.now() - started).toBeGreaterThan(0); // time passed on the fake clock alone
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -1646,8 +1648,8 @@ describe("budget", () => {
 		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review", "needs-human"] });
 	}, 60_000);
 
-	test("when the run's logged cost reaches budget.run the loop drains and notifies; earlier runs don't count", async () => {
-		const fx = fixture({ budget: { run: 1 } });
+	test("when the run's logged cost reaches budget.run the loop drains and raises one alert; earlier runs don't count", async () => {
+		const fx = fixture({ budget: { run: 1 }, notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
 		logged(fx, [{ runId: "old", id: "g0", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 50 } }]);
 		writeFileSync(fx.f("cost-g1"), "1.25");
 		const loop = startLoop(fx);
@@ -1655,7 +1657,8 @@ describe("budget", () => {
 		fx.release(); // g1 goes to review, which an undrained loop would hand to an evaluator
 		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
 		expect(loop.out).toContain("This run's sessions spent $1.25 of its $1.00 budget (budget.run). Draining");
-		expect(fx.lines("osascript.log").some((l) => l.includes("draining: this run spent $1.25 of its $1.00 budget"))).toBe(true);
+		expect(await toasts(fx)).toEqual([`error ${basename(fx.repo)}: The loop is draining: this run spent $1.25 of its $1.00 budget.`]);
+		await waitFor(fx, "the hook", () => fx.lines("hook.log").includes("The loop is draining: this run spent $1.25 of its $1.00 budget."));
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
 	}, 60_000);
@@ -1789,13 +1792,13 @@ describe("limits", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("limits.infra 1: one crashed session drains the loop and notifies", async () => {
+	test("limits.infra 1: one crashed session drains the loop and raises one alert", async () => {
 		const fx = fixture({ limits: { infra: 1 } });
 		writeFileSync(fx.f("exit-g1"), "7");
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
 		expect(loop.out).toContain("1 infrastructure failures in a row");
-		expect(fx.lines("osascript.log").some((l) => l.includes("repeated infrastructure failures"))).toBe(true);
+		expect(await toasts(fx)).toEqual([`error ${basename(fx.repo)}: The loop stopped: repeated infrastructure failures.`]);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 	}, 60_000);
 
@@ -1819,7 +1822,7 @@ describe("limits", () => {
 	}, 60_000);
 });
 
-// ── notify: the optional hook beside the macOS notification ─────────────────────────────────
+// ── notify: the optional hook, the loop's only notification channel besides the block's toasts ─
 describe("notify hook", () => {
 	const title = `say "hi" $(touch "$FAKE_DIR/pwned") \`touch "$FAKE_DIR/pwned2"\`; touch "$FAKE_DIR/pwned3" 'x'`;
 	const waitingOnYou = (fx) => setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = { short_id: "h1", title, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
@@ -1829,13 +1832,13 @@ describe("notify hook", () => {
 		waitingOnYou(fx);
 		const loop = startLoop(fx);
 		await waitFor(fx, "the waiting notification", () => fx.lines("hook.log").length >= 2);
+		expect(await toasts(fx)).toEqual([`info ${basename(fx.repo)}: ${title} needs you`]); // one toast, from the board; the feed line is no alert
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		await waitFor(fx, "the stop notification", () => fx.lines("hook.log").includes("The loop stopped."));
 		const hook = fx.lines("hook.log");
 		expect(hook).toContain(`h1 needs you: ${title}`);
 		expect(hook).toContain("Nothing is ready: waiting on you.");
-		expect(fx.lines("osascript.log").length).toBe(hook.length); // alongside, not instead
 		expect(["pwned", "pwned2", "pwned3"].filter((f) => existsSync(fx.f(f)))).toEqual([]);
 	}, 30_000);
 

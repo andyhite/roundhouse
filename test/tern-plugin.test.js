@@ -1363,11 +1363,10 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 }, 60_000);
 
 // Eta's sessions run a stand-in omp each: three in a tab's shell (typed: serve can't make a tab whose program is omp, as the loop's are) and
-// one in an agent block, which is what reports an exit; a fifth runs in a tab no loop session names. Only a
-// loop session's agent reporting its turn failed toasts, once, as an error naming project, issue and role
-// with the title below; a session's agent that exits or whose tab closes (Tern reports both), a turn that
-// ends (progress cleared: Tern reports no `done` for it) and the outside agent failing toast nothing.
-test("a loop session's agent failing toasts once, naming its project, issue and role; other results and other agents don't", async () => {
+// one in an agent block, which is what reports an exit; a fifth runs in a tab no loop session names. kv
+// `agents` follows each, and the plugin toasts none of them: Tern itself banners an agent that waits for input
+// or fails (and lists it in its Needs you inbox), so a plugin toast would be the same news twice (roundhouse#sgwa).
+test("Tern banners a loop session's agent waiting or failing and the plugin toasts no agent event; kv agents follows each", async () => {
 	const eta = repo("eta");
 	owner(eta, 4);
 	board(eta, {});
@@ -1379,8 +1378,8 @@ test("a loop session's agent failing toasts once, naming its project, issue and 
 	// $bin/<name>: d ends its turn (progress cleared), f ends it failed (progress error), x exits. It says it
 	// works every 0.3 s until the first command: Tern can miss a report sent as the command starts.
 	writeFileSync(join(bin, "omp"), `#!/bin/sh\n(while :; do printf '\\033]9;4;3\\007'; sleep 0.3; done) & t=$!\ntrap 'kill $t 2>/dev/null' EXIT\n` +
-		`while read c < "${bin}/$1"; do kill $t 2>/dev/null && wait $t 2>/dev/null; case $c in\n` +
-		`d) printf '\\033]9;4;0\\007';;\nf) printf '\\033]9;4;2\\007';;\n*) exit 0;;\nesac; done\n`, { mode: 0o755 });
+	`while read c < "${bin}/$1"; do kill $t 2>/dev/null && wait $t 2>/dev/null; case $c in\n` +
+		`d) printf '\\033]9;4;0\\007';;\nf) printf '\\033]9;4;2\\007';;\nw) printf '\\033]9;4;4\\007';;\n*) exit 0;;\nesac; done\n`, { mode: 0o755 });
 	const send = (name, c) => expect(Bun.spawnSync(["sh", "-c", `echo ${c} > "${join(bin, name)}"`]).exitCode).toBe(0);
 	const fifo = (name) => expect(Bun.spawnSync(["mkfifo", join(bin, name)]).exitCode).toBe(0);
 	const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8"));
@@ -1458,12 +1457,30 @@ test("a loop session's agent failing toasts once, naming its project, issue and 
 	await settles("the outside agent's turn over", out, "idle");
 	expect(await shownWithin()).toEqual([]);
 
+	// Tern's own banners (its notification engine, not a plugin toast): their texts, the tab's title then the state
+	const banners = () => {
+		const out = [];
+		const walk = (n, keep) => {
+			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+			else if (n && typeof n === "object") {
+				keep ||= /\btn-bn\b/.test(n.class ?? "");
+				if (keep && n.text) out.push(n.text);
+				walk(n.children, keep);
+			}
+		};
+		walk(ctl("tree").tree, false);
+		return out.join(" | ");
+	};
+	// A loop session's agent waiting for input, then one failing: Tern banners each, the plugin toasts neither.
+	send("d", "w");
+	await settles("d waiting", d, "waiting_input");
+	await until("Tern's banner for d waiting", drawn(() => banners().includes("exec omp d | Waiting for you")), 10_000);
+	ctl("shot", "agent-waiting");
+	expect(await shownWithin()).toEqual([]);
 	send("g", "f");
-	await until("g's failure toast", () => toast() === "eta: e1 (generator) agent failed | Eta builds", 10_000);
-	ctl("wait", "200"); // a frame with the toast, for the shot
+	await settles("g's turn over", g, "idle");
+	await until("Tern's banner for g failing", drawn(() => banners().includes("exec omp g | Failed")), 10_000);
 	ctl("shot", "agent-failed");
-	// serve's clock runs only while something draws: waiting lets app time pass until the toast goes
-	await until("the toast to go", () => { ctl("wait", "500"); return toast() === ""; }, 30_000);
 	expect(await shownWithin()).toEqual([]);
 	for (const name of ["g", "d", "o"]) send(name, "x"); // each omp was exec'd: its exit ends its tab's shell
 }, 180_000);
@@ -2505,7 +2522,7 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 
 // Start runs the real bin/roundhouse headless under the plugin's host half (here serve's), with no tab or
 // pane of its own. $HOME/.local/bin, which the plugin puts on its processes' PATH ahead of Tern's own, holds
-// fake omp (its model probe fails bad/* selectors), osascript and caffeinate; bun is found where mise keeps it
+// fake omp (its model probe fails bad/* selectors) and caffeinate; bun is found where mise keeps it
 // ($HOME/.local/share/mise/installs/bun/<version>/bin) and kata is the fake one in $HOME/.bun/bin. Each
 // project's issues are fake-kata.json in its checkout. The plugin reads these folders as it loads: restart
 // Tern after this.
@@ -2515,7 +2532,7 @@ const loopTools = () => {
 	mkdirSync(bin, { recursive: true });
 	const put = (name, text) => writeFileSync(join(bin, name), text, { mode: 0o755 });
 	put("omp", `#!/bin/sh\nprev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done\ncase $model in bad/*) printf 'Model "%s" not found\\n' "$model" >&2; exit 1;; esac\necho OK\n`);
-	for (const name of ["osascript", "caffeinate"]) put(name, "#!/bin/sh\nexit 0\n");
+	put("caffeinate", "#!/bin/sh\nexit 0\n");
 	mkdirSync(mise, { recursive: true });
 	symlinkSync(process.execPath, join(mise, "bun"));
 };

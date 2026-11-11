@@ -18,7 +18,7 @@
 --   Project filter (towerView's filters), a quiet select of All and each project in a toolbar over the table (the
 --   inspector stays beside it): one choice for all five, Projects has none. ←/→ page Recent and Feed. A bar pinned under the view (the
 --   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
--- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toasts),
+-- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title, tab: its waiting-agent picks and tab titles),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
 -- What to show, in what order, what each row's actions act on and what deserves a toast are decided

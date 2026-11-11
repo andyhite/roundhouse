@@ -1504,7 +1504,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   whose push failed and is still unpushed, an installed update a running loop waits on (once per loop), an issue
 //   waiting on you (named by its title, its id and why below).
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
-// - sessions: { [pane]: { project, issue, role, title, tab } } names each session for the window's toast, and
+// - sessions: { [pane]: { project, issue, role, title, tab } } names each session for the window's waiting-agent picks, and
 //   tab is the name the loop gave its tab (tabName), which the window's tab_title formatter recognizes it by.
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
 //   under any of dirs: loop, main, who needs you, then `updated just now` (muted; `partly read`, warning, for a

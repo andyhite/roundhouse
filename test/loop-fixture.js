@@ -13,10 +13,10 @@ const bun = process.execPath;
 const fixtures = [];
 // The fakes' names, failing, behind each fixture's bin on PATH: a process that outlives cleanup() (which
 // removes that bin) must not fall through to the real kata, which starts a daemon in the dead fixture's
-// repo (roundhouse#z9x8), or the real tern, omp or osascript. Shared and never removed, so no orphan outlives it.
+// repo (roundhouse#z9x8), or the real tern or omp. Shared and never removed, so no orphan outlives it.
 const guard = join(tmpdir(), "roundhouse-test-guard");
 mkdirSync(guard, { recursive: true });
-for (const name of ["kata", "tern", "omp", "osascript", "caffeinate", "ioreg", "pgrep"]) {
+for (const name of ["kata", "tern", "omp", "caffeinate", "ioreg", "pgrep"]) {
 	const tmp = join(guard, `${name}.${process.pid}`); // atomic: other test processes may be running it
 	writeFileSync(tmp, `#!/bin/sh\necho "$0: this test fixture's fake ${name} is gone" >&2\nexit 127\n`);
 	chmodSync(tmp, 0o755);
@@ -209,7 +209,6 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);
 	for (const name of ["caffeinate", "ioreg"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
-	put(join(bin, "osascript"), `#!/bin/sh\necho "$*" >> "$FAKE_DIR/osascript.log"\n`);
 	put(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
 	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", ...config }));
 	// g1 has passed intake (intake.done): the tests that predate intake admit it at once, as before; intake's own tests clear it.

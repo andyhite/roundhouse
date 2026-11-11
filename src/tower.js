@@ -1,5 +1,5 @@
 // roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]: what
-// the Tern plugin shows (the roundhouse.loops block, the status line, the toast for a session waiting on you);
+// the Tern plugin shows (the roundhouse.loops block, the status line, the toasts for its notices);
 // host.luau runs it at once on what Tern reports and on actions, every 2 s for 10 s after, else every 10 s, with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
 // up shows as starting) and, as --agents and --asked, the window's { [pane]: agent state } and { [pane]: what

@@ -6,7 +6,7 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 - `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot, the generator's `verify` tool).
 - `host.luau`, `window.luau`, `styles.css`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
-  toasts and tab title when a session's agent waits for input or fails). Keep its Luau thin; logic with branches belongs in
+  toasts for the loops' notices, tab title when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
   `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower.js`,
   `towerView` in `src/core.js`) returns.
 
@@ -77,7 +77,7 @@ In `serve`, the window half's timers run only while something draws, so a status
 a change made while the pane sits idle is checked after a command in that pane (the test retypes its `cd`).
 `$C plugins run status_bar` shows the status line; its plugin segments are the `.sl-plugins` elements.
 A loop's session tab runs omp as its program (`tern new tab … --keep-open -- env … omp …`); Tern lists it as an agent
-under that tab's pane, so the block's rows, the toast and the needs-you count follow it. `tern serve`'s in-process
+under that tab's pane, so the block's rows, Tern's own banner and the needs-you count follow it. `tern serve`'s in-process
 session can't make such a tab (its `tern` CLI reaches no daemon) and lists only a typed `omp` as an agent, so the plugin
 test types a fake `omp` into a tab's shell to stand in for one. To watch the real thing, start a window on the temp
 daemon instead of `serve` (`tern --control $T/win.sock` with the env above, after `tern plugin link`) and make the tab

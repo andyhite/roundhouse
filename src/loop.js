@@ -12,8 +12,8 @@
 // src/supervise.js); anyone can run that command the same way. Tabs open in Tern session <name>, created
 // by the first launch when missing. What it reports is appended to .git/roundhouse/feed.jsonl (one JSON
 // object per line: time, level, issue, text), which the block shows; stdout stays empty. What it shows
-// now is saved in loop.lock/board.json for `roundhouse status --json` and the block. Notifications and the
-// notify hook go out as they happen. If Tern can't open a tab while no Tern window is open, it launches
+// now is saved in loop.lock/board.json for `roundhouse status --json` and the block. The block toasts alerts (feed level
+// alert) and issues waiting on you; the notify hook gets every notification as it happens. If Tern can't open a tab while no Tern window is open, it launches
 // nothing, counts no infrastructure failure and waits (waitingForWindow in board.json) until a window opens.
 // What it knows of Tern (its tabs, the windows) comes from one `tern events` child, with `tern inspect` read
 // at startup and whenever that child ends (makeTernView in src/core.js).
@@ -59,8 +59,8 @@ import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashRe
 //   env: its environment, which every command it runs gets;
 //   run(cmd, opts): every command it runs and waits for (git, kata, tern, omp, next-issue, roundhouse verify, the
 //     project lock, cache copies), with runCommand's options and result;
-//   spawn(cmd, opts): what it starts and doesn't wait for, or waits for as long as a session runs (notifications, the
-//     notify hook, caffeinate, the gateway, `tern events`, each session's `tern wait`), as Bun.spawn;
+//   spawn(cmd, opts): what it starts and doesn't wait for, or waits for as long as a session runs (the notify hook,
+//     caffeinate, the gateway, `tern events`, each session's `tern wait`), as Bun.spawn;
 //   clock: { now, setTimeout, clearTimeout, setInterval, clearInterval, sleep }; pid: the pid its lock names;
 //   exit(code): called once when it ends, after its cleanup (the script's process exits with that code);
 //   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default.
@@ -145,10 +145,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 	const say = (...lines) => void (lines.length && feed(lines));
 	let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
-	function notify(text, sound) {
-		if (gone()) return;
-		spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
-		if (!config.notify) return;
+	// Notifications go only to the user's notify hook: Tern toasts what the user sees (alerts in the feed, the
+	// board's issues waiting on you).
+	function notify(text) {
+		if (gone() || !config.notify) return;
 		const failed = (why) => {
 			if (hookFailed) return;
 			hookFailed = true;
@@ -164,7 +164,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 	function alert(text) {
 		feed([text], "alert");
-		notify(text, "Glass");
+		notify(text);
 	}
 	// Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
 	// block shows it on a stopped project), until a loop gets through startup or a running one exits.
@@ -868,7 +868,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const spent = loggedSpend(logFile, { since: runStart });
 		if (spent < limit) return;
 		drain(`This run's sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.run)`);
-		notify(`The loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`, "Glass");
+		alert(`The loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`);
 	}
 	async function ended(rec, code) {
 		rec.exit = code;
