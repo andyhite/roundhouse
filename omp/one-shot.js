@@ -5,9 +5,47 @@
 // watch reads instead of the screen: { state: working | idle | waiting_approval | waiting_input, since (when
 // state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
 // only, first 200 chars), since } | null (the longest-running tool of the main agent) }. Times are ISO strings.
+// In a managed session (ROUNDHOUSE_MANAGED=1) it holds the agent to the session prompt's rules (src/core.js decides):
+// a bash command the role must not run (bashRefusal) is blocked before it runs, in subagents too, and the main session
+// can't end while its issue lacks this session's work.handoff (handoffRefusal), up to 3 refusals; a kata it can't read
+// lets it end, as the loop's finalize already handles a missing handoff and a session must never be trapped.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { bashRefusal, handoffRefusal, sessionIssue, snapshot } from "../src/core.js";
+
+function guard(pi) {
+	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
+	pi.on("tool_call", (event, ctx) => {
+		if (event.toolName !== "bash" || typeof event.input?.command !== "string") return;
+		let check = null;
+		try { check = JSON.parse(readFileSync(join(ctx.cwd, ".roundhouse.json"), "utf8")).check; } catch {} // none: no check to refuse
+		const reason = bashRefusal(event.input.command, { role, check, id });
+		if (reason) return { block: true, reason };
+	});
+	if (!id) return;
+	const show = async (cwd) => {
+		const r = await pi.exec("kata", ["show", id, "--json"], { cwd, timeout: 10_000 });
+		if (r.code !== 0) throw new Error(r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	let start, refusals = 0; // start: work.handoff as the session found it (undefined: unread)
+	pi.on("session_start", async (_event, ctx) => {
+		if (ctx.agent?.kind === "sub") return;
+		try { start = snapshot(await show(ctx.cwd)).meta.handoff; } catch {}
+	});
+	pi.on("session_stop", async (_event, ctx) => {
+		if (refusals >= 3) return;
+		let shown;
+		try { shown = await show(ctx.cwd); } catch { return; }
+		const reason = handoffRefusal(id, start, shown);
+		if (!reason) return;
+		refusals++;
+		return { decision: "block", reason };
+	});
+}
 
 export default function oneShot(pi) {
+	if (process.env.ROUNDHOUSE_MANAGED === "1") guard(pi);
 	pi.on("session_start", (_event, ctx) => {
 		const out = process.env.ROUNDHOUSE_OMP;
 		if (out && ctx.agent?.kind !== "sub") writeFileSync(out, JSON.stringify({ id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() }));

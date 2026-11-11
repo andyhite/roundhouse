@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, homePath, homeText, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, releaseLock, resolveModels, retry, routableRoles, routeRoles, skipReason, snapshot, supervision } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionIssue, skipReason, snapshot, supervision } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -796,6 +796,50 @@ describe("handoff", () => {
 		expect(h.blocker).toBe("need a login");
 		expect(h.commit).toBe(sha);
 		expect(h.headBefore).toBe("old");
+	});
+});
+
+describe("session guard", () => {
+	const gen = { role: "generator", check: "bun test/check.js", id: "c4" }, ev = { ...gen, role: "evaluator" };
+	test("each role's forbidden roundhouse commands are refused wherever they sit in the line", () => {
+		for (const c of ["roundhouse merge feat --verified abc", "cd /x && ./bin/roundhouse merge feat", "FOO=1 env roundhouse merge x | tail"]) expect(bashRefusal(c, gen)).toContain("generator never runs `roundhouse merge`");
+		expect(bashRefusal("roundhouse merge feat --verified abc", ev)).toBeNull();
+		expect(bashRefusal("roundhouse verify", ev)).toContain("evaluator never runs `roundhouse verify`");
+		expect(bashRefusal("roundhouse verify", gen)).toBeNull();
+		for (const r of [gen, ev]) expect(bashRefusal("x=$(roundhouse next --claim)", r)).toContain("(c4)");
+		expect(bashRefusal("roundhouse next --only c4", gen)).toBeNull();
+	});
+	test("quoted text naming a command is not that command", () => {
+		for (const c of ['git commit -m "roundhouse merge now refuses"', "kata comment c4 -m 'run roundhouse verify; then bun test/check.js'", "grep -n roundhouse\\ merge README.md", "echo hi # roundhouse merge"]) {
+			expect(bashRefusal(c, gen)).toBeNull();
+			expect(bashRefusal(c, ev)).toBeNull();
+		}
+	});
+	test("the configured check is refused only as typed; with file arguments it runs", () => {
+		for (const c of ["bun test/check.js", "cd x && ROUNDHOUSE_TEST_PARALLEL=1 bun test/check.js 2>&1 | tail -5", "bun 'test/check.js' > out.txt"]) {
+			expect(bashRefusal(c, gen)).toContain("run `roundhouse verify` instead");
+			expect(bashRefusal(c, ev)).toContain("`roundhouse merge <branch> --verified <full-sha>` runs it");
+		}
+		for (const c of ["bun test/check.js test/core.test.js", "bun test/check.js2", "bun test"]) expect(bashRefusal(c, gen)).toBeNull();
+		// a compound check: all of it, in order
+		const both = { ...gen, check: "npm run lint && npm test" };
+		expect(bashRefusal("npm run lint; npm test", both)).not.toBeNull();
+		expect(bashRefusal("npm test", both)).toBeNull();
+		expect(bashRefusal("bun test/check.js", { ...gen, check: null })).toBeNull();
+	});
+	test("a session ends only with a valid work.handoff that changed while it ran", () => {
+		const good = { commit: sha, acceptance: ["e1"], evidence: ["bun test"], blocker: null };
+		const at = (h) => show({ issue: { metadata: h === undefined ? {} : { "work.handoff": h } } });
+		expect(handoffRefusal("c4", null, at(undefined))).toContain("c4 has no work.handoff");
+		expect(handoffRefusal("c4", null, at("all tests pass"))).toContain("isn't valid");
+		expect(handoffRefusal("c4", good, at(good))).toContain("an earlier session wrote");
+		expect(handoffRefusal("c4", null, at(good))).toBeNull();
+		expect(handoffRefusal("c4", { ...good, commit: "f".repeat(40) }, at(good))).toBeNull();
+		expect(handoffRefusal("c4", undefined, at(good))).toBeNull(); // the start couldn't be read: a valid one will do
+	});
+	test("the issue is the session name less its run uuid", () => {
+		expect(sessionIssue("c4rr-62349df6-4e6d-462d-99bf-bedd2fba686d")).toBe("c4rr");
+		expect(sessionIssue("")).toBeNull();
 	});
 });
 

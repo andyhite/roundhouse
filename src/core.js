@@ -785,6 +785,69 @@ export function buildHandoff(before, after) {
 	};
 }
 
+// ── the session guard (omp/one-shot.js) ─────────────────────────────────────────────────────
+// A managed session's ROUNDHOUSE_SESSION is <issue>-<run uuid>.
+export const sessionIssue = (session) => session?.replace(/-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "") || null;
+// The simple commands of a shell line, each its words with quotes removed, redirections and leading NAME=value
+// assignments and wrappers (env, command, exec, nohup, time) dropped. Quoted text never splits or starts a command,
+// so a commit message or comment naming one isn't one.
+// ponytail: text inside sh -c '…', eval, "$(…)" or a heredoc isn't parsed; a guard against forgetting, not evasion.
+export function shellCommands(line) {
+	const cmds = [];
+	let words = [], word = null, q = null, target = false; // target: the next word is a redirection's file or fd
+	const endWord = () => { if (word !== null && !target) words.push(word); else if (word !== null) target = false; word = null; };
+	const endCmd = () => { endWord(); target = false; if (words.length) cmds.push(words); words = []; };
+	for (let i = 0; i < line.length; i++) {
+		const c = line[i];
+		if (q === "'") { if (c === "'") q = null; else word += c; continue; }
+		if (q === '"') { if (c === '"') q = null; else word += c === "\\" && /["\\$`]/.test(line[i + 1]) ? line[++i] : c; continue; }
+		if (c === "\\") { if (line[i + 1] !== "\n") word = (word ?? "") + (line[i + 1] ?? ""); i++; continue; }
+		if (c === "'" || c === '"') { q = c; word ??= ""; continue; }
+		if (c === "#" && word === null) { while (i + 1 < line.length && line[i + 1] !== "\n") i++; continue; }
+		if (c === ">" || c === "<" || (c === "&" && line[i + 1] === ">")) {
+			if (word !== null && /^\d+$/.test(word)) word = null; // 2>…: the fd belongs to the operator
+			endWord();
+			while (/[<>&]/.test(line[i + 1] ?? "")) i++;
+			target = true;
+			continue;
+		}
+		if (/[;&|()\n`]/.test(c)) { endCmd(); continue; }
+		if (/\s/.test(c)) { endWord(); continue; }
+		word = (word ?? "") + c;
+	}
+	endCmd();
+	const wrappers = ["env", "command", "exec", "nohup", "time"];
+	return cmds.map((w) => { let k = 0; while (k < w.length && (/^[A-Za-z_]\w*=/.test(w[k]) || wrappers.includes(w[k]))) k++; return w.slice(k); }).filter((w) => w.length);
+}
+// Why a managed session's bash command must not run, or null. role is KATA_AUTHOR, check the .roundhouse.json
+// check: it is refused only as typed (its own simple commands, in order, word for word, wherever they appear), so
+// the same command with test files appended still runs.
+export function bashRefusal(command, { role, check, id }) {
+	const cmds = shellCommands(command);
+	for (const [bin, sub, ...rest] of cmds) {
+		if (bin !== "roundhouse" && !bin.endsWith("/roundhouse")) continue;
+		if (sub === "next" && rest.includes("--claim")) return `roundhouse: this session already holds its issue${id ? ` (${id})` : ""}; \`roundhouse next --claim\` would claim another one. It did not run. Work only on this session's issue.`;
+		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, record work.handoff, then label the issue needs-review for the evaluator.";
+		if (sub === "verify" && role === "evaluator") return "roundhouse: an evaluator never runs `roundhouse verify` (the full check): `roundhouse merge <branch> --verified <full-sha>` runs it. It did not run. Verify the acceptance criteria by exercising them, running only the tests that cover them.";
+	}
+	const own = typeof check === "string" ? shellCommands(check) : [];
+	const same = (a, b) => a.length === b.length && a.every((w, k) => w === b[k]);
+	if (own.length && cmds.some((_, i) => own.every((w, j) => cmds[i + j] && same(cmds[i + j], w)))) {
+		return role === "evaluator"
+			? `roundhouse: an evaluator never runs the full check (\`${check}\`) itself: \`roundhouse merge <branch> --verified <full-sha>\` runs it. It did not run. To run single test files, append them to the command.`
+			: `roundhouse: the full check (\`${check}\`) runs through \`roundhouse verify\`, which waits its turn behind this repo's other checks. It did not run: run \`roundhouse verify\` instead. To run single test files, append them to the command.`;
+	}
+	return null;
+}
+// Why a managed session may not end yet, or null: work.handoff must read valid as finalize reads it (snapshot,
+// parseHandoff) and differ from start, its value when the session started (undefined: unknown), so it is this session's.
+export function handoffRefusal(id, start, shown) {
+	const now = snapshot(shown).meta.handoff;
+	if (parseHandoff(now) && JSON.stringify(now) !== JSON.stringify(start)) return null;
+	const why = now == null ? "has no work.handoff" : parseHandoff(now) ? "still has the work.handoff an earlier session wrote" : "has a work.handoff that isn't valid ({commit: full sha, acceptance: [ids], evidence: [strings], blocker: string or null})";
+	return `roundhouse: ${id} ${why}. Before ending, record this session's: kata meta set ${id} work.handoff '{"commit":"<full sha>","acceptance":["<id>"],"evidence":["<what ran>"],"blocker":null}' --json-value, then set work.attention and work.attention_msg (Finish in the session prompt).`;
+}
+
 // ── retry ───────────────────────────────────────────────────────────────────────────────────
 // usage/validation/not-found/conflict exits (2-5) won't change by asking again.
 export async function retry(fn, { tries = 3, delay = 1000, sleep = Bun.sleep } = {}) {

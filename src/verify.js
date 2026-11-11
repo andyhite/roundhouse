@@ -46,7 +46,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, CHECKS, checksProblem, inLine, pidAlive, readJson, repoName, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { atomicWrite, CHECKS, checksProblem, inLine, pidAlive, readJson, repoName, sessionIssue, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]";
 const die = (text, code = 1) => { console.error(text); process.exit(code); };
@@ -100,7 +100,7 @@ if (command) {
 	die(`roundhouse verify runs only the configured check, ${own.check ? `\`${own.check}\`` : "`check`"} in .roundhouse.json${fromMain ? " on main" : ""}, and takes no command; nothing ran. Run other commands outside it; another run of the check is another roundhouse verify call.`, 2);
 }
 const session = process.env.ROUNDHOUSE_SESSION || null;
-const issue = session?.replace(/-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "") ?? null; // <issue>-<run uuid>
+const issue = sessionIssue(session);
 label ??= issue ?? basename(cwd);
 
 const dir = join(common, "roundhouse/verify"), keyFile = join(dir, "key"), results = join(dir, "results");
