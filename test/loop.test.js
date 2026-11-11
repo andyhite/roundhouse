@@ -1395,3 +1395,104 @@ test("ticks during repeated finalization failures add no retries; once it succee
 	fx.release(); // a next session the freed slot started
 	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 }, 60_000);
+
+// ── watching sessions: what each session's omp reports (omp/one-shot.js's state file) ───────
+describe("watch", () => {
+	// g1 launched, its agent lingering so the clock can pass many minutes; where its omp reports its state.
+	const launched = async (fx) => {
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		return { loop, file: readRecord(fx, fx.records()[0]).stateFile };
+	};
+	const ago = (fx, min) => new Date(fx.clock.now() - min * 60_000).toISOString();
+	// a report whose activity (and tool, when given) began `min` minutes ago on the loop's clock
+	const report = (fx, file, { state = "working", min = 0, tool = null }) =>
+		writeFileSync(file, JSON.stringify({ state, since: ago(fx, min), activity: ago(fx, min), tool: tool && { ...tool, since: ago(fx, min) } }));
+	// n more of the loop's watches, each of which reads ioreg once
+	const watches = (fx, n = 1) => { const from = fx.lines("ioreg.log").length; return waitFor(fx, `${n} watch(es)`, () => fx.lines("ioreg.log").length >= from + n); };
+	const alerts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert").map((e) => e.text);
+	const guessFree = (fx) => {
+		expect(fx.lines("judge.models")).toEqual([]); // no omp -p judge call
+		expect(fx.count("tern.log", /^tern capture/)).toBe(0);
+	};
+	const finish = async (fx, loop) => {
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	};
+
+	test("a tool waiting for approval alerts once within one watch, clears when it resolves, and alerts again on the next", async () => {
+		const fx = fixture();
+		const { loop, file } = await launched(fx);
+		report(fx, file, { state: "waiting_approval", tool: { name: "bash", command: "rm -rf build" } });
+		await watches(fx);
+		expect(alerts(fx)).toEqual(["g1 (Issue one) is waiting for you to approve rm -rf build in its tab."]);
+		await until(fx, "the approval on the board", (s) => s.active[0]?.alert === "approval");
+		await watches(fx, 2);
+		expect(alerts(fx)).toHaveLength(1);
+		report(fx, file, { state: "working" });
+		await until(fx, "the approval cleared", (s) => s.active[0] && !s.active[0].alert);
+		report(fx, file, { state: "waiting_approval", tool: { name: "edit" } });
+		await watches(fx);
+		expect(alerts(fx)).toEqual(["g1 (Issue one) is waiting for you to approve rm -rf build in its tab.", "g1 (Issue one) is waiting for you to approve edit in its tab."]);
+		guessFree(fx);
+		await finish(fx, loop);
+	}, 60_000);
+
+	test("15 min with no activity and no tool alerts once; new activity clears it and a later stall alerts again", async () => {
+		const fx = fixture();
+		const { loop, file } = await launched(fx);
+		report(fx, file, { min: 10 });
+		await watches(fx, 2);
+		expect(alerts(fx)).toEqual([]);
+		report(fx, file, { min: 16 });
+		await watches(fx);
+		expect(alerts(fx)).toEqual([expect.stringMatching(/^g1 \(Issue one\) has shown no activity for 1[67] min: it looks stuck\.$/)]);
+		await until(fx, "stuck on the board", (s) => s.active[0]?.alert === "stuck");
+		await watches(fx, 2);
+		expect(alerts(fx)).toHaveLength(1);
+		report(fx, file, { min: 0 });
+		await watches(fx);
+		expect(alerts(fx)).toHaveLength(1);
+		report(fx, file, { state: "idle", min: 16 });
+		await watches(fx);
+		expect(alerts(fx)).toHaveLength(2);
+		guessFree(fx);
+		await finish(fx, loop);
+	}, 60_000);
+
+	test("a running tool gets 45 min before the stuck alert, which names it and how long it has run", async () => {
+		const fx = fixture();
+		const { loop, file } = await launched(fx);
+		report(fx, file, { min: 20, tool: { name: "bash", command: "bun test" } });
+		await watches(fx, 2);
+		expect(alerts(fx)).toEqual([]);
+		report(fx, file, { min: 46, tool: { name: "bash", command: "bun test" } });
+		await watches(fx);
+		expect(alerts(fx)).toEqual([expect.stringMatching(/^g1 \(Issue one\) has run bun test for 4[67] min: it looks stuck\.$/)]);
+		await watches(fx, 2);
+		expect(alerts(fx)).toHaveLength(1);
+		guessFree(fx);
+		await finish(fx, loop);
+	}, 60_000);
+
+	test("a session carried over from an older loop, with no state file, gets no approval or stuck alert; the locked screen still alerts", async () => {
+		const fx = fixture();
+		const { loop } = await launched(fx);
+		loop.p.kill("SIGUSR1"); // --stop --now: g1 runs on for the next loop
+		expect(await exited(fx, loop, "the loop to detach")).toBe(0);
+		const [name] = fx.records(), { stateFile, ...older } = readRecord(fx, name); // as a loop before state files saved it
+		writeFileSync(join(runsDir(fx), name), JSON.stringify(older));
+		rmSync(stateFile, { force: true });
+		const next = startLoop(fx);
+		await waitFor(fx, "the next loop to pick g1 up", () => next.out.includes("picked up from the last run"));
+		await watches(fx, 17); // past the 15 min an unchanged screen used to be judged on
+		expect(alerts(fx)).toEqual([]);
+		writeFileSync(fx.f("screen-locked"), "");
+		await watches(fx);
+		expect(alerts(fx)).toEqual(["The screen is locked: sessions that use the screen can't see it. Unlock it."]);
+		guessFree(fx);
+		await finish(fx, next);
+	}, 90_000);
+});

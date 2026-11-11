@@ -415,8 +415,8 @@ export function loadRecords(dir) {
 	const records = [], unreadable = [];
 	let names;
 	try { names = readdirSync(dir); } catch (e) { if (e.code === "ENOENT") return { records, unreadable }; throw e; }
-	// *.omp.json is omp's {id, file} usage sidecar, not a run record.
-	for (const f of names.filter((f) => f.endsWith(".json") && !f.endsWith(".omp.json"))) {
+	// *.omp.json is omp's {id, file} usage sidecar and *.state.json the session's reported state, not run records.
+	for (const f of names.filter((f) => f.endsWith(".json") && !f.endsWith(".omp.json") && !f.endsWith(".state.json"))) {
 		const rec = readJsonSafe(join(dir, f), null);
 		if (rec?.runId && rec.id && rec.state) records.push(rec); else unreadable.push(join(dir, f));
 	}
@@ -732,7 +732,7 @@ export async function finalize(ctx, rec) {
 	});
 	rec.state = "done";
 	ctx.records.remove(rec.runId);
-	for (const f of [rec.statusFile, rec.ompFile]) if (f) rmSync(f, { force: true });
+	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile]) if (f) rmSync(f, { force: true });
 	return rec;
 }
 
@@ -765,6 +765,29 @@ export function ompUsage(statsFile) {
 export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
 // An age to the second under a minute ("4s"), else as mins does.
 const age = (ms) => (ms < 60_000 ? `${Math.floor(Math.max(0, ms) / 1000)}s` : mins(ms));
+
+// ── a session's reported state ──────────────────────────────────────────────────────────────
+// What omp/one-shot.js writes to a run's stateFile ({state, since, activity, tool}); null when it's missing or
+// unreadable (a session an older loop started), which the watch and the block treat as unknown, never a guess.
+export const readReported = (file) => { try { return file ? readJson(file, null) : null; } catch { return null; } };
+const toolLabel = (tool) => tool.command?.split("\n")[0].trim() || tool.name;
+const ranFor = (since, now) => `${Math.floor(Math.max(0, now - Date.parse(since)) / 60_000)} min`;
+// What the loop's watch alerts about a reported state: approval while a tool waits on a person; stuck after 15
+// min with no activity, unless the main agent's tool runs (it reports nothing until it ends; a subagent's events
+// are activity), which gets 45 min. A question (ask) waits on you and the block says so: no alert. why finishes
+// "<id> (<title>) …". null: nothing to alert.
+export function sessionAlert(r, now) {
+	if (r?.state === "waiting_approval") return { kind: "approval", why: `is waiting for you to approve ${r.tool ? toolLabel(r.tool) : "something"} in its tab` };
+	if (!r || r.state === "waiting_input" || !(now - Date.parse(r.activity) >= 15 * 60_000)) return null;
+	if (!r.tool) return { kind: "stuck", why: `has shown no activity for ${ranFor(r.activity, now)}: it looks stuck` };
+	return now - Date.parse(r.tool.since) >= 45 * 60_000 ? { kind: "stuck", why: `has run ${toolLabel(r.tool)} for ${ranFor(r.tool.since, now)}: it looks stuck` } : null;
+}
+// The block's activity for a reported state: "running bun test · 4 min", "waiting for approval", "idle".
+export function reportedText(r, now) {
+	if (r.state === "waiting_approval") return "waiting for approval";
+	if (r.state === "waiting_input") return "waiting for an answer";
+	return r.tool ? `running ${toolLabel(r.tool)} · ${ranFor(r.tool.since, now)}` : r.state;
+}
 
 // ── supervision ─────────────────────────────────────────────────────────────────────────────
 // What the Tern plugin does about a project it keeps running (`roundhouse supervise`, src/supervise.js).
@@ -839,8 +862,9 @@ function problem(prefix, msg, dir, path = null) {
 //   Main (running loops whose main fails, named in sub). null while no project is listed.
 // - sections: one per repo, its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
-//   it "Last recorded event": the feed is sparse, so never a current step) is the newest feed entry naming
-//   its issue since it started, as "<age> ago · <text>", else "no recorded activity" (unknown, never stuck). Sessions that
+//   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
+//   "idle"), else the newest feed entry naming its issue since it started, as "<age> ago · <text>" (the feed is sparse,
+//   so never a current step), else "no recorded activity" (unknown, never stuck). Sessions that
 //   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
 //   idle slots, waits, external checks holding or waiting for the verification lock (status `verify`) and blocked runs.
 //   A session's check shows on its row and the loop's main check on main, with hold/wait durations; holds or waits
@@ -942,7 +966,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
 		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
 		// The newest valid event naming the issue since this run started; a bad date or an older run's is skipped.
+		// A session's own reported state (status.js's reported) is current, so it comes first.
 		const activity = (r) => {
+			if (r.reported) return [{ t: reportedText(r.reported, now) }];
 			let e = null, at = -Infinity;
 			for (const c of entries) {
 				const t = Date.parse(c.time);

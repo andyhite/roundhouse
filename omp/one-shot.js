@@ -1,7 +1,11 @@
 // Loaded by roundhouse (src/loop.js) through `omp -e`. Ends the session once the agent has finished
 // and stayed idle, so the shell records its exit and the loop can finalize it before admitting more work.
 // Writes {id, file} of this omp session to ROUNDHOUSE_OMP, so the loop logs its id and cost.
-import { writeFileSync } from "node:fs";
+// Writes the main session's state to ROUNDHOUSE_STATE (atomically, on every event below), which the loop's
+// watch reads instead of the screen: { state: working | idle | waiting_approval | waiting_input, since (when
+// state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
+// only, first 200 chars), since } | null (the longest-running tool of the main agent) }. Times are ISO strings.
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export default function oneShot(pi) {
 	pi.on("session_start", (_event, ctx) => {
@@ -17,4 +21,35 @@ export default function oneShot(pi) {
 			if (ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
 		}, 10_000);
 	});
+
+	const file = process.env.ROUNDHOUSE_STATE;
+	if (!file) return;
+	const now = () => new Date().toISOString();
+	const tools = new Map(); // the main agent's running tools by call id, oldest first
+	let base = "working", approvals = 0, state = null, since = now();
+	const write = (s) => {
+		writeFileSync(`${file}.tmp`, JSON.stringify(s));
+		renameSync(`${file}.tmp`, file);
+	};
+	const report = () => {
+		const s = approvals ? "waiting_approval" : [...tools.values()].some((t) => t.name === "ask") ? "waiting_input" : base;
+		if (s !== state) { state = s; since = now(); }
+		write({ state, since, activity: now(), tool: tools.values().next().value ?? null });
+	};
+	// A subagent runs its own copy of this extension, so its events only move the main session's activity in
+	// the file (sync read and write: nothing else runs between them); the main agent's set its state.
+	const on = (name, fn = () => {}) => pi.on(name, (event, ctx) => {
+		if (ctx.agent?.kind !== "sub") { fn(event); return report(); }
+		try { write({ ...JSON.parse(readFileSync(file, "utf8")), activity: now() }); } catch {} // no main state yet: nothing to move
+	});
+	on("agent_start", () => { base = "working"; });
+	on("agent_end", () => { base = "idle"; tools.clear(); approvals = 0; });
+	on("message_end");
+	on("tool_execution_start", (e) => {
+		const command = e.toolName === "bash" && typeof e.args?.command === "string" ? e.args.command.slice(0, 200) : undefined;
+		tools.set(e.toolCallId, { name: e.toolName, ...(command !== undefined && { command }), since: now() });
+	});
+	on("tool_execution_end", (e) => { tools.delete(e.toolCallId); });
+	on("tool_approval_requested", () => { approvals++; });
+	on("tool_approval_resolved", () => { approvals = Math.max(0, approvals - 1); });
 }

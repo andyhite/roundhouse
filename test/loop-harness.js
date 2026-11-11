@@ -102,7 +102,8 @@ function ompPrint(argv, dir) {
 
 // The agent a tab's typed command starts (cd <wt> && PATH=… KATA_AUTHOR=… … omp … '/roundhouse-next <role> <id>';
 // echo $? > <status>.tmp && mv …), as the fixture's fake omp: records itself, waits (at most 60 s of the clock) for
-// release-<id>, hands the issue to review and exits 0. cost-<id>: its transcript costs that many USD. exit-<id>: it
+// release-<id>, hands the issue to review and exits 0. linger-<id>: it waits for release-<id> without that bound,
+// a minute of the clock at a time. cost-<id>: its transcript costs that many USD. exit-<id>: it
 // exits with that file's code at once, leaving the issue. vanish-<id>: the shell is killed, so no status is written.
 async function agent(fx, typed) {
 	const [cmdline] = typed.split("; echo $? > ");
@@ -124,7 +125,8 @@ async function agent(fx, typed) {
 	const exit = (code) => { writeFileSync(`${status}.tmp`, `${code}\n`); renameSync(`${status}.tmp`, status); };
 	if (existsSync(join(dir, `exit-${id}`))) return exit(Number(readFileSync(join(dir, `exit-${id}`), "utf8")));
 	if (existsSync(join(dir, `vanish-${id}`))) return;
-	for (let n = 0; !existsSync(join(dir, `release-${id}`)) && existsSync(dir) && n < 600; n++) await fx.clock.sleep(100);
+	const linger = existsSync(join(dir, `linger-${id}`));
+	for (let n = 0; !existsSync(join(dir, `release-${id}`)) && existsSync(dir) && (linger || n < 600); n++) await fx.clock.sleep(linger ? 60_000 : 100);
 	if (!existsSync(join(dir, `release-${id}`))) return exit(99);
 	await kataCall(["label", "add", id, "needs-review"], env);
 	exit(0);
@@ -191,7 +193,9 @@ export function fixture(config, opts) {
 			case "tern": return tern(fx, cmd.slice(1));
 			case "omp": return ompPrint(cmd.slice(1), fx.f("."));
 			case "pgrep": return result(1);
-			case "ioreg": return result();
+			case "ioreg": // each watch reads it once (ioreg.log counts them); screen-locked: the screen is locked
+				appendFileSync(fx.f("ioreg.log"), "ioreg\n");
+				return result(0, existsSync(fx.f("screen-locked")) ? '"CGSSessionScreenIsLocked"=Yes' : "");
 			default: return runCommand(cmd, opts);
 		}
 	})());

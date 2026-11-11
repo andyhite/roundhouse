@@ -42,7 +42,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, routableRoles, routeRoles, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -618,7 +618,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 	// Keeps observing until the exit is recorded: a failed save or tern hiccup schedules another look, never a silent stop.
 	function watchExit(rec) {
-		Object.assign(rec, { screen: "", changed: time.now(), alerted: null });
+		rec.alerted = null;
 		const observe = () => exitCode(rec).then((code) => ended(rec, code)).catch((e) => {
 			say(red(`${rec.id}: ${e.message}`));
 			after(observe, ms(5000));
@@ -775,12 +775,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		// From here a failure is ambiguous: the command may have been typed. Never retried.
 		rec.launch.typing = true;
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
+		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/one-shot.js reports the session's state there
 		if (!rec.tier) rec.model = models[role]; // unrouted or the judgment failed; null: omp's own default
 		records.save(rec);
 		try {
 			// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
 			// first on PATH so the session's `roundhouse next`/`merge` are this loop's, installed or not.
-			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} ROUNDHOUSE_STATE=${quote(rec.stateFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 		} catch (e) {
 			block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 			infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
@@ -1103,9 +1104,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 
 	// ── watching sessions ───────────────────────────────────────────────────────────────────────
-	// Once a minute: a locked screen, a session waiting for you to approve something on screen,
-	// and a session whose screen hasn't changed for 15 minutes (45 if the model sees a long command
-	// running) get an alert. Only letters count as change, so clocks and spinners don't.
+	// Once a minute: a locked screen, and what each session's omp reports (omp/one-shot.js, sessionAlert): a tool
+	// waiting for your approval, or no activity for 15 minutes (45 while a tool runs). A session without a report
+	// (an older loop started it) gets neither: no guess.
 	async function watch() {
 		if (watching) return;
 		watching = true;
@@ -1119,28 +1120,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
 			screenLocked = locked;
 			for (const t of active) {
-				const r = await run(["tern", "capture", t.tab, "--surfaces"]);
-				if (r.code) continue;
-				const screen = r.out.split("\n").slice(-60).join("\n");
-				const letters = screen.replace(/[^A-Za-z]/g, "");
-				const state = { "terminal screen of an AI coding agent": screen.slice(-6000) };
-				if (letters !== t.screen) {
-					Object.assign(t, { screen: letters, changed: time.now() });
-					const a = await judge(state, { approval: "Is the agent waiting right now for a person to approve, allow or confirm something, such as taking control of the screen?" });
-					if (a?.approval >= 0.8) {
-						if (t.alerted !== "approval") alert(`${t.id} (${t.title}) is waiting for you to approve something in its tab.`);
-						t.alerted = "approval";
-					} else t.alerted = null;
-					continue;
-				}
-				const still = (time.now() - t.changed) / 60_000;
-				if (t.alerted || still < 15) continue;
+				const a = sessionAlert(readReported(t.stateFile), time.now());
 				// a check waiting its turn for the verification lock is waiting, not stuck: the block shows who holds it
-				if (verifyState(join(statusDir, "verify")).waiting.some((w) => w.session === t.session)) { t.changed = time.now(); continue; }
-				const a = await judge(state, { busy: "Is a long-running command, such as a build, test run, download or training, still in progress?" });
-				if ((a?.busy ?? 0) >= 0.5 && still < 45) continue;
-				t.alerted = "stuck";
-				alert(`${t.id} (${t.title}) hasn't changed for ${Math.round(still)} min: it looks stuck.`);
+				const kind = a?.kind === "stuck" && verifyState(join(statusDir, "verify")).waiting.some((w) => w.session === t.session) ? null : a?.kind ?? null;
+				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`);
+				t.alerted = kind;
 			}
 		} finally { watching = false; }
 	}

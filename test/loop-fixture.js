@@ -179,7 +179,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		lines: (name) => (existsSync(join(fake, name)) ? readFileSync(join(fake, name), "utf8").split("\n").filter(Boolean) : []),
 		issue: () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1,
 		count: (name, re) => fx.lines(name).filter((l) => re.test(l)).length,
-		records: () => { const d = join(repo, ".git/roundhouse/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json") && !n.endsWith(".omp.json")) : []; },
+		records: () => { const d = join(repo, ".git/roundhouse/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json") && !n.endsWith(".omp.json") && !n.endsWith(".state.json")) : []; },
 		lockDir: join(repo, ".git/roundhouse/loop.lock"),
 		loopPid: () => { try { return JSON.parse(readFileSync(join(repo, ".git/roundhouse/loop.lock/owner.json"), "utf8")).pid; } catch { return null; } },
 		// bin/roundhouse is a wrapper: a hard kill has to reach the loop it runs, which holds the lock.

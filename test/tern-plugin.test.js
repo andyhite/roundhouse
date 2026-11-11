@@ -371,9 +371,15 @@ return table.concat(out, "; ")`));
 	// each active row: its issue's last recorded event since it started, with its age; none is no recorded activity
 	alpha.put("feed.jsonl", JSON.stringify({ time: new Date(Date.now() - 4 * 60_000).toISOString(), level: "info", issue: "a1", text: "14:06  a1: handoff written" }) + "\n");
 	await until("a1's last event", () => shown().includes("a1: handoff written") && shown().includes("no recorded activity"), 5_000);
-	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4m ago ·", "Last recorded event"]));
+	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4m ago ·", "Activity"]));
 	expect(shown()).toContain("not fully read"); // gamma/delta are unavailable, not a fresh block
 	shot("activity");
+	// a session's own reported state (omp/one-shot.js's state file) replaces its feed event: what it does now
+	const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+	alpha.put("runs/r1.state.json", { state: "working", since: ago(9), activity: ago(4), tool: { name: "bash", command: "bun test", since: ago(4) } });
+	running(alpha, { runId: "r1", id: "a1", title: "Parse the config", ompFile: alpha.state("runs/r1.omp.json"), stateFile: alpha.state("runs/r1.state.json") });
+	await until("a1's reported state", () => shown().includes("running bun test · 4 min") && !shown().includes("a1: handoff written"), 5_000);
+	shot("reported-state");
 	// alpha's status read fails: its last rows stay, stale, with the error; the next read that succeeds clears it
 	renameSync(alpha.state("runs"), alpha.state("runs.kept"));
 	alpha.put("runs", "not a directory");

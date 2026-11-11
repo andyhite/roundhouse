@@ -902,12 +902,13 @@ describe("corrupt durable state", () => {
 		writeFileSync(join(r.dir, "bad2.json"), "garbage");
 		expect(r.load().unreadable).toHaveLength(2);
 	});
-	test("loadRecords ignores omp *.omp.json sidecars and a missing directory is empty", () => {
+	test("loadRecords ignores omp *.omp.json and *.state.json sidecars and a missing directory is empty", () => {
 		const dir = join(tmp(), "runs");
 		expect(loadRecords(dir)).toEqual({ records: [], unreadable: [] });
 		const r = makeRecords(dir);
 		r.save({ runId: "r1", id: "a", state: "running" });
 		writeFileSync(join(dir, "r1.omp.json"), JSON.stringify({ id: "s1", file: "/x/s1.jsonl" })); // omp's usage sidecar: {id, file}, no run identity
+		writeFileSync(join(dir, "r1.state.json"), JSON.stringify({ state: "idle", since: "x", activity: "x", tool: null })); // one-shot.js's reported state
 		expect(r.load()).toMatchObject({ records: [{ runId: "r1" }], unreadable: [] });
 	});
 	test("retry never repeats a timed-out command; makeChecks keeps the check a failure was judged by", async () => {

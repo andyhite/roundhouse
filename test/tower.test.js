@@ -613,6 +613,36 @@ test("an active row shows its issue's last recorded event and its age; one with 
 	expect(v.stats[1]).toMatchObject({ label: "Needs you", value: "0" });
 });
 
+// What a session's omp reports (omp/one-shot.js's state file) is current, so it shows instead of the feed's last
+// event; a run without a readable report (an older loop's, or a torn file) falls back to the feed.
+test("an active row shows its session's reported state; one without a readable report shows its feed event", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
+	const at = (ago) => new Date(now - ago * 60_000).toISOString();
+	const run = (n, title, reported) => {
+		const stateFile = join(a.dir, `.git/roundhouse/runs/r${n}.state.json`);
+		a.put(`runs/r${n}.json`, { runId: `r${n}`, id: `a${n}`, role: "generator", title, state: "running", start: now - (20 - n) * 60_000, stateFile });
+		if (reported !== undefined) a.put(`runs/r${n}.state.json`, reported);
+	};
+	run(1, "Tool", { state: "working", since: at(9), activity: at(4), tool: { name: "bash", command: "bun test\nmore", since: at(4) } });
+	run(2, "Approval", { state: "waiting_approval", since: at(1), activity: at(1), tool: { name: "bash", command: "rm x", since: at(1) } });
+	run(3, "Idle", { state: "idle", since: at(0), activity: at(0), tool: null });
+	run(4, "Asking", { state: "waiting_input", since: at(2), activity: at(2), tool: { name: "ask", since: at(2) } });
+	run(5, "Unreported");
+	run(6, "Torn", "{ not json");
+	a.put("feed.jsonl", JSON.stringify({ time: at(3), level: "info", issue: "a5", text: "14:06  a5: handoff written" }) + "\n");
+	expect(texts(tower(a.dir).sections[0])).toEqual([
+		"running generator a1 Tool running bun test · 4 min 19m",
+		"running generator a2 Approval waiting for approval 18m",
+		"running generator a3 Idle idle 17m",
+		"running generator a4 Asking waiting for an answer 16m",
+		"running generator a5 Unreported 3m ago · a5: handoff written 15m",
+		"running generator a6 Torn no recorded activity 14m",
+	]);
+});
+
 test("an outage before any successful read is unavailable, not fresh or stuck", () => {
 	const r = root(), a = repo(r, "alpha");
 	const p = Bun.spawnSync([process.execPath, tool, "tower", "--outage", "refresh failed", "--project", a.dir], {

@@ -117,7 +117,7 @@ local COLS = {
 	{ id = "model", head = "Model", mono = true, priority = 1 },
 	{ id = "issue", head = "Issue", mono = true, priority = 4 },
 	{ id = "title", head = "Title", grow = 1, priority = 1 },
-	{ id = "activity", head = "Last recorded event", grow = 1, priority = 1 },
+	{ id = "activity", head = "Activity", grow = 1, priority = 1 },
 	{ id = "time", head = "Time", align = "end", mono = true, priority = 2 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
 } :: { any }

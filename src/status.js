@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { clearSteps, inLine, landedOf, loadRecords, ompUsage, ownerAlive, readJson, stepLines, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { clearSteps, inLine, landedOf, loadRecords, ompUsage, ownerAlive, readJson, readReported, stepLines, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -94,7 +94,7 @@ async function status() {
 	};
 	const ownerFile = join(dir, "loop.lock/owner.json"), owner = stateJson(ownerFile);
 	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner); // its wrapper holds it while it restarts onto new code
-	const sessions = records.sort((a, b) => a.start - b.start).map((r) => ({ ...r, omp: r.ompFile ? ompUsage(r.ompFile) : null }));
+	const sessions = records.sort((a, b) => a.start - b.start).map((r) => ({ ...r, omp: r.ompFile ? ompUsage(r.ompFile) : null, reported: readReported(r.stateFile) }));
 	const ref = await runCommand(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
 	if (ref.code && ref.code !== 1) throw new Error(ref.err || "Cannot read main.");
 	const checks = stateJson(join(dir, "checks.json"), {}) ?? {};
