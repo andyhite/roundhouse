@@ -100,7 +100,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	if (args.error) { stderr(args.error); quit(2); }
 	if (args.help) { stdout(usage); quit(0); }
 	let slots = args.slots; // --slots, until `roundhouse --slots N` names this run (slotsFile)
-	const control = args.slotsGiven && !args.session && !args.dryRun; // bare `roundhouse --slots N`: a control, like --pause
+	// bare `roundhouse --slots N`: a control, like --pause. bin/roundhouse names no wrapper for it; a pane-era loop's own old
+	// wrapper restarting it with its pane arguments (--slots N, no run) does, and gets the pane-era exit below.
+	const control = args.slotsGiven && !args.session && !args.dryRun && !env.ROUNDHOUSE_WRAPPER;
 	const tool = resolve(import.meta.dir, "..");
 	// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
 	const ms = (n) => n * (Number(env.ROUNDHOUSE_TIME_SCALE) || 1);

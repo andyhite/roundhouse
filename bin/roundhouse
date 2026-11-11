@@ -25,8 +25,10 @@ else {
 	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group).
 	for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => { stopped = true; child?.kill(s); });
 	process.on("SIGINT", () => {});
-	// budget.run counts the whole run, restarts included; the loop's lock names this wrapper, which holds it between restarts
-	const env = { ...process.env, ROUNDHOUSE_RUN_START: String(Date.now()), ROUNDHOUSE_WRAPPER: String(process.pid) };
+	// budget.run counts the whole run, restarts included; the loop's lock names this wrapper, which holds it between restarts.
+	// Bare `--slots N` is a control, not a loop: no wrapper is named, which is how src/loop.js tells it from a pane-era loop's
+	// own old wrapper restarting it with its pane arguments (--slots N among them).
+	const env = { ...process.env, ROUNDHOUSE_RUN_START: String(Date.now()), ROUNDHOUSE_WRAPPER: a.slotsGiven && !a.session ? "" : String(process.pid) };
 	for (let restarted = false; ; restarted = true) {
 		const start = Date.now();
 		child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { env, stdio: ["inherit", "inherit", "inherit"] });

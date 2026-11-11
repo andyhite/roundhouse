@@ -2070,33 +2070,33 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	await until("the panel closed", () => !/With \d+ slots/.test(cardText("xi")), 5_000);
 }, 120_000);
 
-// 1p2x: omicron's loop (a shell standing in for it) runs o1 at 2 slots with o2..o5 ready and h1 waiting on you. The
+// 1p2x: slotted's loop (a shell standing in for it) runs o1 at 2 slots with o2..o5 ready and h1 waiting on you. The
 // test plays the loop's part where the block's commands ask it to act: it takes the slot count --slots writes, and the
 // pause --pause writes, into its lock and board.
 test("a running loop's card has a Slots stepper and a read-only preview at the loop's own slots, refreshed after a slot change, Pause and Resume; a refresh keeps the selection and a half-typed reply", async () => {
 	loopTools();
-	const om = (id, more = {}) => ({ short_id: id, title: `Omicron ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: { "intake.done": "done" }, comments: [], ...more });
-	const omicron = project("omicron", {}, {
+	const om = (id, more = {}) => ({ short_id: id, title: `Slotted ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: { "intake.done": "done" }, comments: [], ...more });
+	const slotted = project("slotted", {}, {
 		o1: om("o1", { owner: "generator", labels: ["generating"], metadata: { "intake.done": "done", "work.run": "r1" } }),
 		o2: om("o2"), o3: om("o3"), o4: om("o4"), o5: om("o5"),
 		h1: om("h1", { labels: ["needs-human"], comments: [{ author: "evaluator", body: "Which name?", created_at: new Date().toISOString() }] }),
 	});
-	const fakeLoop = Bun.spawn(["sh", "-c", `while [ -d "$0" ]; do sleep 0.1; done`, omicron.dir]); // ends with its repo
-	const lock = (slots) => omicron.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots, run: 1 });
-	const kataLog = join(omicron.dir, "fake-kata.log"), writes = () => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => /^(claim|assign|unassign|label|meta|comment|edit|close|create)\b/.test(l)) : []);
+	const fakeLoop = Bun.spawn(["sh", "-c", `while [ -d "$0" ]; do sleep 0.1; done`, slotted.dir]); // ends with its repo
+	const lock = (slots) => slotted.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots, run: 1 });
+	const kataLog = join(slotted.dir, "fake-kata.log"), writes = () => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => /^(claim|assign|unassign|label|meta|comment|edit|close|create)\b/.test(l)) : []);
 	const kvFile = join(tmp, "config/plugin-data/roundhouse/kv.json");
 	const listedBefore = (() => { try { return JSON.parse(readFileSync(kvFile, "utf8")).projects ?? []; } catch { return []; } })();
 	try {
 		lock(2);
-		board(omicron, { paused: false });
-		running(omicron, { runId: "r1", id: "o1", title: "Omicron o1" });
+		board(slotted, { paused: false });
+		running(slotted, { runId: "r1", id: "o1", title: "Slotted o1" });
 		await restartTern();
-		setProjects(omicron.dir);
+		setProjects(slotted.dir);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		await showView("Projects");
 		const preview = (n, inUse = 1) => `With ${n} slots, ${inUse} in use it would launch`;
-		await until("omicron's preview at 2 slots", () => cardText("omicron").includes(`${preview(2)} now:`) && !/Updating…|Working out/.test(cardText("omicron")), 30_000);
-		let t = cardText("omicron");
+		await until("slotted's preview at 2 slots", () => cardText("slotted").includes(`${preview(2)} now:`) && !/Updating…|Working out/.test(cardText("slotted")), 30_000).catch((e) => { throw new Error(`${e.message}; slotted's card:\n${cardText("slotted")}\n--- shown:\n${shown()}`); });
+		let t = cardText("slotted");
 		expect(t.split("no free slot (2 slots, 1 in use)").length - 1).toBe(3); // o3, o4, o5
 		expect(t.indexOf("o2")).toBeLessThan(t.indexOf("Skipped:"));
 		expect(t).toContain("Not checked: whether a generator would wait for a running one (clash detection needs the judge model). An issue listed to launch may still be held back.");
@@ -2104,32 +2104,32 @@ test("a running loop's card has a Slots stepper and a read-only preview at the l
 		shot("live-preview");
 
 		// the Slots stepper runs roundhouse --slots 3; once the loop runs 3, the preview follows and the entry keeps it
-		const field = `.sf-input[data-id$="live-slots ${omicron.dir}"]`;
+		const field = `.sf-input[data-id$="live-slots ${slotted.dir}"]`;
 		expect(Number(ctl("tree", field).nodes[0]?.text?.match(/\d+/)?.[0])).toBe(2);
 		click(ctl("tree", `${field} .sf-in-stepb[data-act="inc"]`).nodes[0]);
-		await until("roundhouse --slots 3", () => { try { return JSON.parse(readFileSync(omicron.state("slots"), "utf8")).slots === 3; } catch { return false; } }, 10_000);
+		await until("roundhouse --slots 3", () => { try { return JSON.parse(readFileSync(slotted.state("slots"), "utf8")).slots === 3; } catch { return false; } }, 10_000);
 		lock(3);
-		await until("the preview at 3 slots", () => cardText("omicron").includes(`${preview(3)} now:`) && !/Updating…/.test(cardText("omicron")), 15_000);
-		expect(cardText("omicron").split("no free slot (3 slots, 1 in use)").length - 1).toBe(2); // o2 and o3 launch
-		await until("the entry keeps 3 slots", () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).projects.find((p) => p.path === omicron.dir)?.slots === 3, 5_000);
+		await until("the preview at 3 slots", () => cardText("slotted").includes(`${preview(3)} now:`) && !/Updating…/.test(cardText("slotted")), 15_000);
+		expect(cardText("slotted").split("no free slot (3 slots, 1 in use)").length - 1).toBe(2); // o2 and o3 launch
+		await until("the entry keeps 3 slots", () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).projects.find((p) => p.path === slotted.dir)?.slots === 3, 5_000);
 		shot("live-slots-3");
 
 		// Pause: nothing would launch; Resume: the launches are back
-		press("Pause", "omicron");
-		await until("roundhouse --pause", () => existsSync(omicron.state("paused")), 10_000);
-		board(omicron, { paused: true });
-		await until("the paused preview", () => cardText("omicron").includes("The loop is paused: it launches nothing until it's resumed.") && cardText("omicron").includes(`${preview(3)} nothing now.`), 15_000);
+		press("Pause", "slotted");
+		await until("roundhouse --pause", () => existsSync(slotted.state("paused")), 10_000);
+		board(slotted, { paused: true });
+		await until("the paused preview", () => cardText("slotted").includes("The loop is paused: it launches nothing until it's resumed.") && cardText("slotted").includes(`${preview(3)} nothing now.`), 15_000);
 		shot("live-paused");
-		press("Resume", "omicron");
-		await until("roundhouse --resume", () => !existsSync(omicron.state("paused")), 10_000);
-		board(omicron, { paused: false });
-		await until("the resumed preview", () => cardText("omicron").includes(`${preview(3)} now:`) && !cardText("omicron").includes("The loop is paused"), 15_000);
+		press("Resume", "slotted");
+		await until("roundhouse --resume", () => !existsSync(slotted.state("paused")), 10_000);
+		board(slotted, { paused: false });
+		await until("the resumed preview", () => cardText("slotted").includes(`${preview(3)} now:`) && !cardText("slotted").includes("The loop is paused"), 15_000);
 
-		// a refresh while omicron's row is selected keeps it selected
-		const selected = () => focusedNodes().some((n) => n.role === "row" && n["aria-selected"] === "true" && has(n.children, (c) => c.role === "cell" && has(c, (x) => x.text === "omicron")));
-		await until("omicron's row selected", () => selected() || pickProject("omicron"), 5_000);
+		// a refresh while slotted's row is selected keeps it selected
+		const selected = () => focusedNodes().some((n) => n.role === "row" && n["aria-selected"] === "true" && has(n.children, (c) => c.role === "cell" && has(c, (x) => x.text === "slotted")));
+		await until("slotted's row selected", () => selected() || pickProject("slotted"), 5_000);
 		lock(2);
-		await until("the preview back at 2 slots", () => headed("omicron") && textsIn(headed("omicron")).join("\n").includes(`${preview(2)} now:`), 15_000);
+		await until("the preview back at 2 slots", () => headed("slotted") && textsIn(headed("slotted")).join("\n").includes(`${preview(2)} now:`), 15_000);
 		expect(selected()).toBe(true);
 
 		// a refresh while a reply is half typed in Needs you keeps the selected row and the draft
@@ -2142,17 +2142,17 @@ test("a running loop's card has a Slots stepper and a read-only preview at the l
 		lock(4);
 		await polls(3); // the preview reruns behind this view
 		expect(draft()).toBe("Half a rep");
-		expect(shown()).toContain("Omicron h1"); // h1 still selected: its card shows
+		expect(shown()).toContain("Slotted h1"); // h1 still selected: its card shows
 		shot("live-refresh-keeps-reply");
 		await showView("Projects");
-		await until("omicron's preview at 4 slots", () => cardText("omicron").includes(`${preview(4)} now:`), 5_000);
+		await until("slotted's preview at 4 slots", () => cardText("slotted").includes(`${preview(4)} now:`), 5_000);
 		await showView("Needs you");
 		await until("h1's draft kept", () => draft() === "Half a rep", 5_000);
 		expect(writes()).toEqual([]); // no preview claimed, labelled or wrote anything in kata
-		expect(existsSync(omicron.state("runs/r1.json")) && readdirSync(omicron.state("runs"))).toEqual(["r1.json"]);
+		expect(existsSync(slotted.state("runs/r1.json")) && readdirSync(slotted.state("runs"))).toEqual(["r1.json"]);
 	} finally {
 		fakeLoop.kill();
-		setKv({ projects: listedBefore }); // the tests after list their own projects beside the earlier ones, not omicron
+		setKv({ projects: listedBefore }); // the tests after list their own projects beside the earlier ones, not slotted
 	}
 }, 180_000);
 
