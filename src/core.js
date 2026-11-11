@@ -638,7 +638,9 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("counted", () => {
-		if (rec.interrupted) return; // Tern's restart ended it: neither an infrastructure failure nor a session's work
+		// Tern's restart ended it, or a relaunched run's tab was closed (the human ended it, as an older loop's
+		// clear steps said): neither an infrastructure failure nor a session's work.
+		if (rec.interrupted || (code !== 0 && rec.relaunched)) return;
 		if (code !== 0) return void ctx.counters.infraFail(rec.runId);
 		ctx.counters.session(rec.runId, { role: rec.role, id: rec.id, progressed: !rec.pre || sigOf(rec.pre) !== sigOf(after), sentBack: after.labels.includes("needs-work") && after.status !== "closed" });
 	});

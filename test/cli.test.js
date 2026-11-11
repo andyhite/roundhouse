@@ -886,4 +886,56 @@ describe("a relaunched tab", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to drain")).toBe(1);
 	}, 60_000);
+
+	// Main's loop stops a relaunched agent itself; a run an older loop blocked for its relaunch could also have its
+	// tab closed by the human, as that loop's clear steps said, before this loop's first look at it.
+	test("closing the tabs of 3 relaunched runs at the default infra limit finalizes each as a closed tab and the loop keeps running", async () => {
+		const fx = fixture(); // limits.infra defaults to 3
+		const ids = ["g1", "g2", "g3"];
+		setKata(fx, (s) => { for (const id of ids.slice(1)) s.issues[id] = { ...s.issues.g1, short_id: id, title: `Issue ${id}` }; });
+		for (const id of ids) writeFileSync(fx.f(`vanish-${id}`), "");
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // the three may run side by side
+		const old = startLoop(fx, ["--slots", "3"]);
+		await waitFor(fx, "the fake agents to start", () => ids.every((id) => existsSync(fx.f(`omp-${id}.started`))));
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
+		expect(await exited(fx, old, "the first loop to detach", 10_000)).toBe(0);
+		const tabs = readdirSync(fx.f("tabs")).sort();
+		expect(tabs).toEqual(["101", "102", "103"]);
+		for (const name of fx.records()) { // as an older loop left them: blocked for the relaunch
+			const rec = readRecord(fx, name);
+			delete rec.shell;
+			Object.assign(rec, { state: "blocked", reason: `Tern relaunched its tab ${rec.tab} without the loop's command`, relaunched: { runs: "omp --restore /sessions/x.jsonl", handoff: null } });
+			writeFileSync(join(runsDir(fx), name), JSON.stringify(rec));
+		}
+		setKata(fx, (s) => { for (const id of ids) s.issues[id].labels.push("needs-human"); }); // so the freed issues aren't launched again
+		for (const b of tabs) writeFileSync(fx.f(`closed-${b}`), ""); // the human quit each agent and closed its tab
+		const loop = startLoop(fx, ["--slots", "3"]);
+		// finalize logs before it removes the record and releases the claim: wait for all of it
+		const released = () => { const is = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues; return ids.every((id) => is[id].owner == null); };
+		await waitFor(fx, "all three to be finalized", () => fx.jsonl().length === 3 && fx.records().length === 0 && released());
+		expect(fx.jsonl().map((r) => [r.id, r.exit, Boolean(r.interrupted)]).sort()).toEqual(ids.map((id) => [id, -1, false])); // tab closed, not interrupted
+		expect(fx.records()).toEqual([]);
+		const issues = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+		for (const id of ids) expect(issues[id].owner).toBeNull();
+		const counters = join(fx.repo, ".git/roundhouse/counters.json");
+		expect(existsSync(counters) ? JSON.parse(readFileSync(counters, "utf8")).infra : 0).toBe(0);
+		const s = await status(fx);
+		expect(s).toMatchObject({ running: true, draining: false, infra: 0 });
+		expect(loop.out).not.toContain("infrastructure failures in a row");
+		expect(fx.lines("osascript.log").some((l) => l.includes("repeated infrastructure failures"))).toBe(false);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 90_000);
+
+	test("a closed tab of a run that was never relaunched still counts as an infrastructure failure", async () => {
+		const fx = fixture({ limits: { infra: 1 } }); // one counted failure drains it
+		writeFileSync(fx.f("vanish-g1"), ""); // no status file ever comes
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		writeFileSync(fx.f("closed-101"), "");
+		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
+		expect(loop.out).toContain("1 infrastructure failures in a row");
+		expect(fx.lines("osascript.log").some((l) => l.includes("repeated infrastructure failures"))).toBe(true);
+	}, 60_000);
 });
