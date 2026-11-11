@@ -110,7 +110,7 @@ async function status() {
 		try { return readJson(file, fallback); } catch { unreadable.push(file); return fallback; }
 	};
 	const ownerFile = join(dir, "loop.lock/owner.json"), owner = stateJson(ownerFile);
-	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner); // its wrapper holds it while it restarts onto new code
+	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner);
 	const sessions = records.sort((a, b) => a.start - b.start).map((r) => ({ ...r, omp: runUsage(r), reported: readReported(r.stateFile) }));
 	const ref = await runCommand(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
 	if (ref.code && ref.code !== 1) throw new Error(ref.err || "Cannot read main.");
@@ -129,6 +129,8 @@ async function status() {
 	try { const c = readJson(join(dirname(common.out), ".roundhouse.json"), {})?.checks; if (!checksProblem(c)) checkConfig = { ...CHECKS, ...c }; } catch {}
 	const state = {
 		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),
+		// the hash of the code the running loop started with (toolHash): roundhouse tower compares it with its own install's
+		hash: live(owner?.hash),
 		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), waits: live(board?.waits), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope

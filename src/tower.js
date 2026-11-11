@@ -13,13 +13,15 @@
 // set for every process Tern runs; nothing is kept without it) with the dirs its status line covers, so a repo
 // whose next read fails (git, status, or a partial read) shows that one, stale (towerView's `last`). --outage WHY
 // (the host passes it, alone or with --project, when this command itself failed) runs nothing: it draws the kept
-// snapshot, every repo stale with WHY as the error. Prints towerView's JSON (src/core.js).
+// snapshot, every repo stale with WHY as the error. A running loop whose code (status hash, toolHash at its start)
+// isn't this install's gets `update`: an installed update waits for Stop and Start. Prints towerView's JSON (src/core.js).
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "./command.js";
-import { readFeed, towerView } from "./core.js";
+import { readFeed, toolHash, towerView } from "./core.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
+const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
 const file = process.env.TERN_PLUGIN_DATA ? join(process.env.TERN_PLUGIN_DATA, "tower.json") : null;
 const kept = (() => { try { return file ? JSON.parse(readFileSync(file, "utf8")).repos ?? {} : {}; } catch { return {}; } })(); // { [dir]: entry }
 const save = (repos) => { if (!file) return; try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify({ repos })); renameSync(`${file}.tmp`, file); } catch {} };
@@ -101,7 +103,8 @@ const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]
 	const resolved = [dir, ...wt.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))];
 	const dirs = s.running ? [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])] : [];
 	if (!partial) next[dir] = { at: Date.now(), common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
-	return { ...base, dirs, status: s, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
+	const update = Boolean(s.running && s.hash && installed && s.hash !== installed);
+	return { ...base, dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
 }));
 async function waiting(cwd) {
 	const r = await runCommand([process.execPath, bin, "waiting"], { cwd, timeout: deadline(5_000) });

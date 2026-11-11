@@ -1,7 +1,7 @@
 // What the loop decides, run in-process: src/loop.js's startLoop with the fake commands and fake clock of
 // test/loop-harness.js. These are the tests that moved here from test/cli.test.js (each keeps every assertion
-// it had there); what only a process shows (signals, drains, --stop --now, self-restart, supervise, a loop
-// killed mid-claim, lock takeover, relaunched tabs across restarts) stays there.
+// it had there); what only a process shows (signals, drains, --stop --now, a change to the tool's own files under a
+// running loop, supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts) stays there.
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

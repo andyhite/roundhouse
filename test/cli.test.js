@@ -2,14 +2,14 @@
 // next-issue run in a scratch git repo against fake kata, tern, omp and macOS commands.
 // The fake agent is a finite shell that runs the loop's own typed command, so the real status
 // file is written when it exits. Nothing here touches the live loop, kata, tern or defaults.
-// These are what only a process shows: signals, drains, --stop --now, self-restart, supervise, a loop
-// killed mid-claim, lock takeover, relaunched tabs across restarts. What the loop decides is tested
-// in-process in test/loop.test.js.
+// These are what only a process shows: signals, drains, --stop --now, a change to the tool's own files under
+// a running loop, supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts. What the
+// loop decides is tested in-process in test/loop.test.js.
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { lockOwner, ownerAlive, pidAlive, stepLines } from "../src/core.js";
-import { checksFile, claimRecord, cleanup, cli, concurrent as test, exited, fixture, gitIn, owned, patient, readRecord, runsDir, setKata, startLoop, status, waitFor, within } from "./loop-fixture.js";
+import { pidAlive, stepLines } from "../src/core.js";
+import { checksFile, claimRecord, cleanup, cli, concurrent as test, exited, fixture, gitIn, owned, patient, readRecord, runsDir, setKata, startLoop, status, waitFor } from "./loop-fixture.js";
 
 const bun = process.execPath;
 
@@ -321,23 +321,14 @@ describe("--stop, --pause, --resume and --slots", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("a pause survives a self-restart and a loop started after the paused one stops starts unpaused", async () => {
-		const fx = fixture({}, { ownTool: true });
+	test("a loop started after the paused one stops starts unpaused", async () => {
+		const fx = fixture();
 		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing ready yet
 		const loop = startLoop(fx);
 		await until(fx, "the loop to run", (s) => s.running && s.paused === false);
 		expect((await cli(fx, ["--pause"])).code).toBe(0);
 		await until(fx, "paused", (s) => s.paused);
 		setKata(fx, (s) => { s.issues.g1.labels = []; }); // ready: a loop that isn't paused launches it
-		const pid = fx.loopPid();
-		const f = join(fx.tool, "src/loop.js"), m = fx.mark();
-		writeFileSync(f, `${readFileSync(f, "utf8")}\n`);
-		await waitFor(fx, "the loop to restart", () => loop.out.includes("↻ restarting") && fx.loopPid() && fx.loopPid() !== pid);
-		await waitFor(fx, "the restarted loop to say it's paused", () => loop.out.split("⏸ Paused").length === 3);
-		const s = await until(fx, "the restarted loop's board", (s) => s.running && s.pid !== pid && s.paused !== null);
-		expect(s).toMatchObject({ paused: true });
-		await fx.rounds("admit", 1, m); // the restarted loop's first admission, paused
-		expect(runs(fx)).toHaveLength(0);
 		loop.stop();
 		expect(await exited(fx, loop, "the paused loop to exit")).toBe(0);
 		expect(existsSync(pauseFile(fx))).toBe(true); // what a later loop must not obey
@@ -351,8 +342,8 @@ describe("--stop, --pause, --resume and --slots", () => {
 		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
 	}, 90_000);
 
-	test("a slot count --slots set survives a self-restart; a loop started later uses its own --slots and drops the old count", async () => {
-		const fx = fixture({}, { ownTool: true });
+	test("a loop started later uses its own --slots and drops the count --slots set for the one before", async () => {
+		const fx = fixture();
 		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch
 		const slotsFile = join(fx.repo, ".git/roundhouse/slots");
 		const loop = startLoop(fx, ["--slots", "1"]);
@@ -362,12 +353,6 @@ describe("--stop, --pause, --resume and --slots", () => {
 		expect(r.code).toBe(0);
 		expect(r.out).toContain(`Asked loop ${pid} to run 3 slots (was 1)`);
 		await until(fx, "3 slots", (s) => s.slots === 3);
-		const f = join(fx.tool, "src/loop.js");
-		writeFileSync(f, `${readFileSync(f, "utf8")}\n`);
-		await waitFor(fx, "the loop to restart", () => loop.out.includes("↻ restarting") && fx.loopPid() && fx.loopPid() !== pid);
-		const s = await until(fx, "the restarted loop", (s) => s.running && s.pid !== pid);
-		expect(s.slots).toBe(3); // bin/roundhouse restarted it with --slots 1; the run's count wins
-		expect(loop.out).toContain("loop  3 slots");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(existsSync(slotsFile)).toBe(true); // what a later loop must not obey
@@ -550,160 +535,43 @@ describe("restart", () => {
 	}, 90_000);
 });
 
-// ── self-restart: bin/roundhouse restarts the loop when its own source changes ──────────────
-describe("self-restart", () => {
-	const change = (fx, code = "") => { const f = join(fx.tool, "src/loop.js"); writeFileSync(f, `${readFileSync(f, "utf8")}\n${code}\n`); };
-	const noticed = (fx, loop) => waitFor(fx, "the change to be noticed", () => loop.out.includes("own files changed"));
-	const restarted = (fx, loop, pid) => waitFor(fx, "the loop to restart", () => loop.out.includes("↻ restarting") && fx.loopPid() && fx.loopPid() !== pid);
-	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l));
-	const issue = (id) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} });
-
-	test("a source change restarts onto the new code; running sessions, --slots and --model carry over", async () => {
-		const fx = fixture({ model: "proj/model" }, { ownTool: true });
-		const loop = startLoop(fx, ["--slots", "1", "--model", "cli/model"]);
+// ── updates: a loop runs the code it started with until it is stopped ─────────────────────
+describe("updates", () => {
+	test("a change to the tool's own files neither stops nor restarts the loop; the tower says an update waits until Stop and Start runs it", async () => {
+		const fx = fixture({}, { ownTool: true });
+		// the Update fact roundhouse tower (run from the changed tool, as the plugin's install runs it) gives the project's card
+		const update = () => {
+			const p = Bun.spawnSync([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
+			expect(p.exitCode).toBe(0);
+			return JSON.parse(p.stdout.toString()).sections[0].facts.find(([k]) => k === "Update")?.[1][0].t ?? null;
+		};
+		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const pid = fx.loopPid();
-		setKata(fx, (s) => { s.issues.g2 = issue("g2"); });
-		// the lock never looks free between the two loops: its wrapper holds it, so no other loop could start
-		const seen = [lockOwner(fx.lockDir)], m = fx.mark();
-		const watch = setInterval(() => seen.push(lockOwner(fx.lockDir)), 1);
-		try {
-			change(fx, `console.log("new code running");`);
-			await restarted(fx, loop, pid);
-			seen.push(lockOwner(fx.lockDir));
-		} finally { clearInterval(watch); }
-		expect(seen.filter((o) => !ownerAlive(o))).toEqual([]);
-		expect(new Set(seen.map((o) => o.wrapper))).toEqual(new Set([loop.p.pid]));
-		expect(new Set(seen.map((o) => o.pid)).size).toBe(2);
-		expect([...new Set(seen.map((o) => o.run))]).toEqual([expect.any(Number)]); // one run across the restart: status's budget boundary
-		await waitFor(fx, "the new loop to pick the session up", () => loop.out.includes("picked up from the last run") && loop.out.includes("new code running"));
-		expect(loop.p.exitCode).toBeNull();
-		expect(loop.out).not.toContain("is blocked");
-		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
-		await fx.rounds("admit", 1, m); // the new loop's first admission
-		expect(runs(fx)).toHaveLength(1); // --slots 1 kept: g2 waits for g1's slot
-		fx.release();
-		await waitFor(fx, "the next session", () => runs(fx).length >= 2); // more may follow at once: g1's evaluator needs no release
-		expect(runs(fx)[1]).toContain(" --model cli/model ");
+		expect(update()).toBeNull();
+
+		const f = join(fx.tool, "src/loop.js");
+		writeFileSync(f, `${readFileSync(f, "utf8")}\nconsole.log("new code running");\n`);
+		for (const d of ["bin", "libexec", "omp", "prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
+		expect(update()).toBe("installed; Stop, then Start, runs it");
+		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue g2", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
+		fx.release(); // g1's generator ends: this loop finalizes it and admits g2 (and g1's evaluator)
+		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().some((r) => r.id === "g1" && r.role === "generator"));
+		await waitFor(fx, "g2 to launch", () => existsSync(fx.f("omp-g2.started")));
+		expect([fx.loopPid(), loop.p.exitCode]).toEqual([pid, null]);
+		expect(loop.out).not.toContain("new code running");
+		expect(update()).toBe("installed; Stop, then Start, runs it");
 		loop.stop();
 		fx.release("g2");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(fx.jsonl().filter((r) => r.id === "g1" && r.role === "generator")).toHaveLength(1);
-	}, 90_000);
-
-	test("no restart while a claim is in flight", async () => {
-		const fx = fixture({}, { ownTool: true });
-		writeFileSync(fx.f("hold-claim"), "");
-		const loop = startLoop(fx);
-		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
-		const pid = fx.loopPid();
-		change(fx);
-		await noticed(fx, loop);
-		await fx.rounds("restart", 2); // restart checks that found the claim in flight
-		expect(fx.loopPid()).toBe(pid);
-		rmSync(fx.f("hold-claim"));
-		await restarted(fx, loop, pid);
-		await waitFor(fx, "the session to be picked up", () => loop.out.includes("picked up from the last run"));
-		expect(runs(fx)).toHaveLength(1);
-		expect(loop.out).not.toContain("is blocked");
-		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
-	}, 60_000);
-
-	test("no restart while a session is finalizing", async () => {
-		const fx = fixture({}, { ownTool: true });
-		const loop = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		const pid = fx.loopPid();
-		writeFileSync(fx.f("hold-show-g1"), ""); // finalizing reads the issue: it stays stuck until released
-		fx.release();
-		await waitFor(fx, "finalizing to start", () => fx.records().some((n) => readRecord(fx, n).state === "finalizing"));
-		change(fx);
-		await noticed(fx, loop);
-		await fx.rounds("restart", 2);
-		expect(fx.loopPid()).toBe(pid);
-		rmSync(fx.f("hold-show-g1"));
-		await restarted(fx, loop, pid);
-		expect(fx.jsonl().filter((r) => r.id === "g1" && r.role === "generator")).toHaveLength(1);
-		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
-	}, 60_000);
-
-	// What a loop a pane started before the cutover meets: its old bin/roundhouse restarts src/loop.js with the
-	// pane's arguments (no run --session). It must leave everything as it is, so Start picks the sessions up.
-	test("a loop restarted with pane arguments exits 0 saying to Start it from the block; the next loop picks its session up once", async () => {
-		const fx = fixture();
-		const first = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		expect(await cli(fx, ["--stop", "--now"])).toMatchObject({ code: 0 }); // on failure, shows what --stop said
-		expect(await exited(fx, first, "the first loop to detach")).toBe(0);
-		const before = fx.records().map((n) => readRecord(fx, n));
-		const old = Bun.spawn([bun, join(fx.tool, "src/loop.js"), "--slots", "1"], { cwd: fx.repo, env: { ...fx.env, TERN_PANE: "1", ROUNDHOUSE_WRAPPER: String(process.pid) }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-		expect(await within(old.exited, 15_000, "the pane loop's restart")).toBe(0);
-		const err = await new Response(old.stderr).text();
-		expect(err).toContain("This loop ran in a Tern pane");
-		expect(err).toContain("Roundhouse block (Add project) and Start it");
-		expect(await new Response(old.stdout).text()).toBe("");
-		expect((await status(fx)).startError.error).toContain("This loop ran in a Tern pane"); // the block shows it on the stopped project
-		expect(fx.records().map((n) => readRecord(fx, n))).toEqual(before);
-		expect(existsSync(fx.lockDir)).toBe(false);
-		expect(pidAlive(Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
 
 		const next = startLoop(fx);
-		await waitFor(fx, "the next loop to pick the session up", () => next.out.includes("picked up from the last run"));
-		expect((await status(fx)).startError).toBeNull();
-		next.stop(); // drain first: g1's needs-review would launch an evaluator before a slow test saw g1 logged.
-		await waitFor(fx, "the next loop to drain", () => next.out.includes("Draining")); // stop() only sends SIGTERM
-		fx.release();
-		expect(await exited(fx, next, "the next loop to finalize g1 and exit")).toBe(0);
-		expect(fx.count("tern.log", /^tern new /)).toBe(1); // never launched twice
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
-	}, 60_000);
-
-	test("a running main check finishes and is recorded before the restart", async () => {
-		const fx = fixture({ check: `touch "$FAKE_DIR/check-started"; while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done` }, { ownTool: true });
-		writeFileSync(fx.f("hold-check"), "");
-		const sha = await gitIn(fx, "rev-parse", "main");
-		const loop = startLoop(fx);
-		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check-started")));
-		const pid = fx.loopPid();
-		change(fx);
-		await noticed(fx, loop);
-		await fx.rounds("restart", 2);
-		expect(fx.loopPid()).toBe(pid);
-		expect(checksFile(fx)?.results?.[sha]).toBeUndefined();
-		rmSync(fx.f("hold-check"));
-		await restarted(fx, loop, pid);
-		expect(checksFile(fx).results[sha].status).toBe("ok");
-		expect(loop.out.indexOf("main passes the check")).toBeLessThan(loop.out.indexOf("↻ restarting"));
-	}, 60_000);
-
-	test("a restarted loop that fails at startup isn't restarted again; sessions are left alone", async () => {
-		const fx = fixture({}, { ownTool: true });
-		const loop = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		const [rec] = fx.records();
-		change(fx, "this is not javascript (");
-		expect(await exited(fx, loop, "the wrapper to give up", 30_000)).not.toBe(0);
-		expect(loop.err).toContain("failed at startup");
-		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
-		expect(readRecord(fx, rec)).toMatchObject({ id: "g1", state: "running" });
-		expect(fx.issue()).toMatchObject({ owner: "generator", labels: ["generating"] });
-		expect(() => process.kill(Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]), 0)).not.toThrow(); // the agent still runs
-	}, 60_000);
-
-	test("a draining loop exits as before even though its source changed", async () => {
-		const fx = fixture({}, { ownTool: true });
-		const loop = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		loop.stop();
-		await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
-		change(fx);
-		await fx.rounds("restart", 2);
-		expect(loop.p.exitCode).toBeNull();
-		fx.release();
-		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(loop.out).not.toContain("own files changed");
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
-	}, 60_000);
+		await until(fx, "the next loop", (s) => s.running);
+		expect(next.out).toContain("new code running");
+		expect(update()).toBeNull();
+		next.stop();
+		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
+	}, 90_000);
 });
 
 test("a run's id is the claim's work.run token", async () => {

@@ -2716,9 +2716,9 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		const owner = ownerOf(nu);
 		expect(owner).toMatchObject({ slots: 2, session: "nu-work" }); // headless, its sessions in nu-work
 		expect(Bun.spawnSync(["lsof", "-a", "-p", String(owner.pid), "-d", "cwd", "-Fn"]).stdout.toString()).toContain(`n${nu.dir}\n`);
-		// the wrapper's parent is the Tern that runs the plugin, not a shell in a pane
-		const parent = Bun.spawnSync(["ps", "-o", "ppid=", "-p", String(owner.wrapper)]).stdout.toString().trim();
-		expect(Bun.spawnSync(["ps", "-o", "comm=", "-p", parent]).stdout.toString()).toMatch(/tern\s*$/);
+		// bin/roundhouse (the loop's parent) runs under the Tern that runs the plugin, not a shell in a pane
+		const ppid = (pid) => Bun.spawnSync(["ps", "-o", "ppid=", "-p", String(pid)]).stdout.toString().trim();
+		expect(Bun.spawnSync(["ps", "-o", "comm=", "-p", ppid(ppid(owner.pid))]).stdout.toString()).toMatch(/tern\s*$/);
 		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual(before); // no tab or pane of its own
 		await until("nu running at 0/2 busy", () => cardText("nu").includes("0/2 busy"), 10_000);
 		shot("started");

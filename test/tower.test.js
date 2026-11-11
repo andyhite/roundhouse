@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { towerView } from "../src/core.js";
+import { toolHash, towerView } from "../src/core.js";
 
 const tool = join(import.meta.dir, "../bin/roundhouse");
 const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-bin-")));
@@ -930,14 +930,19 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	expect(tower(x.dir).sections[0].live).toBeNull();
 });
 
-// Between a self-restart's loops the lock names a dead loop but its live wrapper (bin/roundhouse): still running.
-test("a loop restarting onto new code shows as running between its loops", () => {
+// b3aa: a loop runs the code it started with (owner.json hash); the tower tells it from the code it runs from itself.
+test("a running loop on other code than the tower's install shows an Update fact and one notice; on the same code, or stopped, none", () => {
 	const r = root(), x = repo(r, "x");
-	const dead = 99_999; // above macOS's pid_max: never alive
-	x.put("loop.lock/owner.json", { pid: dead, wrapper: process.pid, protocol: 2, slots: 3 });
-	expect(projectRow(tower("--project", x.dir).sections[0])).toStartWith("x running 0/3");
-	x.put("loop.lock/owner.json", { pid: dead, wrapper: dead, protocol: 2, slots: 3 });
-	expect(projectRow(tower("--project", x.dir).sections[0])).toStartWith("x not set up"); // stopped: x has no .roundhouse.json
+	const installed = toolHash(join(import.meta.dir, ".."));
+	const update = (v) => [v.sections[0].facts.find(([k]) => k === "Update")?.[1].map((s) => s.t).join("") ?? null, v.notices.filter((n) => n.key.startsWith("update ")).map((n) => `${n.text} · ${n.sub}`)];
+	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, hash: "older" });
+	expect(update(tower(x.dir))).toEqual(["installed; Stop, then Start, runs it", ["x: an update is installed · Stop, then Start, runs it"]]);
+	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, hash: installed });
+	expect(update(tower(x.dir))).toEqual([null, []]);
+	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 }); // a loop from before owner.json named its code
+	expect(update(tower(x.dir))).toEqual([null, []]);
+	x.put("loop.lock/owner.json", { pid: 99_999, protocol: 2, slots: 3, hash: "older" }); // never alive: stopped
+	expect(update(tower(x.dir))).toEqual([null, []]);
 });
 
 // A headless loop's feed.jsonl: its latest entries newest first (a torn line skipped), each issue by the title its

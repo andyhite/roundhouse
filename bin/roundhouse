@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
 // roundhouse: loop, setup, queue, publication, replies, read-only status/history and doctor. Usage: roundhouse --help
-// `roundhouse run --session <name>` runs the loop (the Tern plugin's Start does) as a child; it exits RESTART
-// when its own files changed and is started again with the same arguments. A restarted loop that fails at
-// startup is not retried. Bare `roundhouse` starts nothing: loops are started from the Roundhouse block.
+// `roundhouse run --session <name>` runs the loop (the Tern plugin's Start does) as a child, once: it runs the
+// code it started with until it is stopped. Bare `roundhouse` starts nothing: loops are started from the Roundhouse block.
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -15,27 +14,14 @@ if (script) {
 }
 if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower" || cmd === "project" || cmd === "supervise" || cmd === "verify" || cmd === "doctor") await import(join(tool, { init: "src/init.js", tower: "src/tower.js", project: "src/project.js", supervise: "src/supervise.js", verify: "src/verify.js", doctor: "src/doctor.js" }[cmd] ?? "src/status.js"));
 else if (cmd === "waiting" || cmd === "reply") await import(join(tool, "src/reply.js"));
-else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-run.js")); // read-only: no Tern, lock or restart wrapper
+else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-run.js")); // read-only: no Tern or lock
 else {
 	const { paneless, parseArgs } = await import(join(tool, "src/core.js"));
 	const a = parseArgs(process.argv.slice(2)); // a usage error or --help is src/loop.js's to print
 	if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven) { console.error(paneless); process.exit(2); }
-	const RESTART = 75, STARTUP_MS = 10_000; // keep RESTART in step with src/loop.js
-	let child = null, stopped = false;
+	const child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] });
 	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group).
-	for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => { stopped = true; child?.kill(s); });
+	for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => child.kill(s));
 	process.on("SIGINT", () => {});
-	// budget.run counts the whole run, restarts included; the loop's lock names this wrapper, which holds it between restarts.
-	// Bare `--slots N` is a control, not a loop: no wrapper is named, which is how src/loop.js tells it from a pane-era loop's
-	// own old wrapper restarting it with its pane arguments (--slots N among them).
-	const env = { ...process.env, ROUNDHOUSE_RUN_START: String(Date.now()), ROUNDHOUSE_WRAPPER: a.slotsGiven && !a.session ? "" : String(process.pid) };
-	for (let restarted = false; ; restarted = true) {
-		const start = Date.now();
-		child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { env, stdio: ["inherit", "inherit", "inherit"] });
-		const code = await child.exited;
-		if (code === RESTART && !stopped) continue;
-		if (code === RESTART) { console.error("Stopped while restarting: running sessions are left for the next loop."); process.exit(0); }
-		if (restarted && code && Date.now() - start < STARTUP_MS) console.error(`The restarted loop failed at startup (exit ${code}), so it isn't restarted again. Running sessions are untouched: fix the error above, then start the loop again.`);
-		process.exit(code ?? 1);
-	}
+	process.exit((await child.exited) ?? 1);
 }

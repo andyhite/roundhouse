@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, skipReason, snapshot, supervision, tell } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, skipReason, snapshot, supervision, tell } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -233,18 +233,6 @@ describe("files and lock", () => {
 		mkdirSync(`${dir}.takeover`);
 		expect(acquireLock(dir, { pid: 2, alive: () => false }).ok).toBe(false);
 		expect(lockOwner(dir).pid).toBe(1);
-	});
-	test("a loop restarting onto new code keeps its lock for its own wrapper's next loop: no other loop takes it in the gap", () => {
-		const dir = join(tmp(), "loop.lock"), gone = (p) => p !== 10; // the old loop (pid 10) exited; its wrapper (7) lives
-		expect(acquireLock(dir, { pid: 10, alive: () => true, info: { wrapper: 7 } }).ok).toBe(true);
-		expect(ownerAlive(lockOwner(dir), gone)).toBe(true);
-		expect(acquireLock(dir, { pid: 20, alive: gone, info: { wrapper: 8 } })).toMatchObject({ ok: false, pid: 10 });
-		expect(acquireLock(dir, { pid: 20, alive: gone })).toMatchObject({ ok: false, pid: 10 });
-		expect(acquireLock(dir, { pid: 11, alive: gone, info: { wrapper: 7 } }).ok).toBe(true);
-		expect(lockOwner(dir)).toMatchObject({ pid: 11, wrapper: 7 });
-		// both gone (a SIGKILL took the wrapper too): stale, anyone takes it
-		expect(ownerAlive(lockOwner(dir), () => false)).toBe(false);
-		expect(acquireLock(dir, { pid: 30, alive: (p) => p === 30, info: { wrapper: 9 } }).ok).toBe(true);
 	});
 });
 

@@ -24,9 +24,9 @@
 // it exits now and leaves the sessions running for the next loop. `--pause` stops admission (no sessions,
 // hand-offs or repair launch; running ones finish and are finalized) until `--resume`. `--slots N` changes the
 // slot count of the running loop: more slots admit work at once; fewer stop or detach nothing, running sessions
-// finish and nothing new starts (hand-offs included) until it is under N. When its own files
-// change it restarts onto them at a safe moment (see self-restart below); bin/roundhouse runs it and starts
-// it again. Each start first probes every distinct omp model selector it will use (with a route, every tier's
+// finish and nothing new starts (hand-offs included) until it is under N. It runs the code it started with
+// until it is stopped: the hash of its own files at start goes into its lock's owner.json, where `roundhouse tower`
+// tells an installed update from it (Stop, then Start, runs it). Each start first probes every distinct omp model selector it will use (with a route, every tier's
 // too) and, with route.judge set, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
 // if one fails. With a route, each launch of a role no flag pins asks the judge, through that gateway, how hard the
 // issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
@@ -43,7 +43,7 @@
 // handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in core.js); budget.run drains
-// the loop once the sessions this run logged spent it (a self-restart is the same run).
+// the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
@@ -104,9 +104,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	if (args.error) { stderr(args.error); quit(2); }
 	if (args.help) { stdout(usage); quit(0); }
 	let slots = args.slots; // --slots, until `roundhouse --slots N` names this run (slotsFile)
-	// bare `roundhouse --slots N`: a control, like --pause. bin/roundhouse names no wrapper for it; a pane-era loop's own old
-	// wrapper restarting it with its pane arguments (--slots N, no run) does, and gets the pane-era exit below.
-	const control = args.slotsGiven && !args.session && !args.dryRun && !env.ROUNDHOUSE_WRAPPER;
+	// bare `roundhouse --slots N`: a control, like --pause
+	const control = args.slotsGiven && !args.session && !args.dryRun;
 	const tool = resolve(import.meta.dir, "..");
 	// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
 	const ms = (n) => n * (Number(env.ROUNDHOUSE_TIME_SCALE) || 1);
@@ -114,7 +113,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// loop's rounds (an admission pass, a status read, the periodic checks) appends "<name>" to that file as it
 	// starts and "<name> done" as it ends (fx.rounds in test/loop-fixture.js).
 	const round = (name) => { if (env.ROUNDHOUSE_ROUNDS && !gone()) try { appendFileSync(env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
-	const startHash = toolHash(tool); // before anything awaits: a change from here on restarts onto it
+	const startHash = toolHash(tool); // before anything awaits: the code this loop runs, for the tower's update notice
 	// Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
 	// lock, records and feed under ./roundhouse, where no reader (status, --stop, the block) looks.
 	const gitDir = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
@@ -206,10 +205,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const startErrorFile = join(statusDir, "start-error.json");
 	let initializing = true; // startup (recovery) not done: signals wait, exit leaves start-error.json
 
-	// Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
-	// bin/roundhouse keeps across self-restarts) to pauseFile: a loop is paused only while it names its
-	// own run, so a self-restart stays paused and a later loop starts unpaused. The loop rereads it.
-	// --slots N writes { run, slots } to slotsFile the same way: a self-restart keeps the count, a later loop doesn't.
+	// Controls from another terminal. --pause writes the running loop's run id (owner.json run) to pauseFile: a loop
+	// is paused only while it names its own run, so a later loop starts unpaused. The loop rereads it.
+	// --slots N writes { run, slots } to slotsFile the same way: a later loop doesn't take the count.
 	const pauseFile = join(statusDir, "paused"), slotsFile = join(statusDir, "slots");
 	if (args.stop || args.pause || args.resume || control) {
 		const owner = readJson(join(lockDir, "owner.json"), null);
@@ -220,7 +218,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		} else if (args.resume) {
 			rmSync(pauseFile, { force: true });
 			stdout(`Resumed loop ${owner.pid}.`);
-		} else if (owner.run == null) fail(`Loop ${owner.pid} predates --${args.pause ? "pause" : "slots"}; it understands it once it restarts onto new code.`);
+		} else if (owner.run == null) fail(`Loop ${owner.pid} predates --${args.pause ? "pause" : "slots"}; Stop and Start it to use it.`);
 		else if (control) {
 			atomicWrite(slotsFile, JSON.stringify({ run: owner.run, slots }));
 			stdout(`Asked loop ${owner.pid} to run ${slots} slot${slots === 1 ? "" : "s"}${owner.slots ? ` (was ${owner.slots})` : ""}: more start work now; with fewer, running sessions finish and nothing new starts until it is under ${slots}.`);
@@ -230,17 +228,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		}
 		quit(0);
 	}
-	// Only a loop a pane started before loops moved into the Roundhouse block gets here with no --session:
-	// its own, older bin/roundhouse restarts it onto this code with the pane's arguments (today's bin/roundhouse
-	// refuses them). It exits 0, since that wrapper reports any other code as a failed start, before touching
-	// anything: its sessions keep running, its records and claims stay, and Start in the block runs the loop
-	// headless in the Tern session that holds their tabs (src/supervise.js), whose startup recovery picks them up.
-	if (!args.session) {
-		const text = `This loop ran in a Tern pane, and roundhouse no longer runs loops there, so it stopped when it restarted onto new code. Its running sessions keep running: add ${root} in the Roundhouse block (Add project) and Start it, and the loop picks them up.`;
-		stderr(`${text}\n${paneless}`);
-		saveStartError(text);
-		quit(0);
-	}
+	if (!args.session) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here
 
 	const config = (() => { try { return loadConfig(root, env); } catch (e) { return fail(e.message); } })();
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
@@ -261,10 +249,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	let judge = null; // askModel's calls (clashes, agents' questions): route.judge through the gateway if it is set, else omp -p
 	let gateway = null; // route.judge's `omp auth-gateway stdio` child: routing's judgments and intake's
 	const wtDir = resolve(root, config.worktrees);
-	const runStart = Number(env.ROUNDHOUSE_RUN_START) || time.now(); // bin/roundhouse keeps it across self-restarts
-	// The count `roundhouse --slots N` asked this run for (a self-restart is the same run), else null.
+	const runStart = time.now();
+	// The count `roundhouse --slots N` asked this run for, else null.
 	const slotsAsked = () => { try { const v = readJson(slotsFile, null); return v?.run === runStart && Number.isSafeInteger(v.slots) && v.slots >= 1 ? v.slots : null; } catch { return null; } };
-	slots = slotsAsked() ?? slots;
 	const usd = (n) => `$${n.toFixed(2)}`;
 	// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
 	// apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
@@ -272,15 +259,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// roundhouse --stop --now; acted on once startup is done (detachIfAsked).
 	let detachAsked = false;
 	handle.handlers.SIGUSR1 = () => { detachAsked = true; if (!initializing) detachIfAsked(); };
-	let lockToken = null, restarting = false;
+	let lockToken = null;
 	{
-		const wrapper = Number(env.ROUNDHOUSE_WRAPPER) || undefined; // bin/roundhouse, which holds the lock while it restarts this loop
-		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, wrapper } }); // roundhouse status --json reads slots and session; --pause names run
+		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, hash: startHash } }); // roundhouse status --json reads slots, session and hash; --pause names run
 		if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 		lockToken = got.token;
 	}
 	handle.cleanups.push(() => {
-		if (!restarting) releaseLock(lockDir, lockToken); // restarting: the wrapper's next loop takes it over (acquireLock)
+		releaseLock(lockDir, lockToken);
 		if (!initializing) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
 	});
 	// Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
@@ -335,7 +321,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const finalizing = new Set();
 	const retries = new Set(); // runIds with the one pending finalization retry: other callers leave it to that timer
 	const finished = [];
-	let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false, restartPending = false;
+	let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false;
 	let admitting = 0; // no exit until startup is done and no claim is in flight
 	// Drain handlers go in before anything awaits, so a signal never meets the default action.
 	for (const signal of ["SIGTERM", "SIGHUP"]) handle.handlers[signal] = () => drain(signal);
@@ -344,7 +330,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	async function admit() { // every fill, counted until its claim is launched or released
 		round("admit");
 		try {
-			if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
+			if (initializing) return; // recovery is still registering the earlier loop's records: don't start anything beside it
 			if (!draining && !checkPause()) await intake().catch((e) => say(red(`${clock()}  intake: ${e.message}`)));
 			admitting++;
 			checkSlots();
@@ -513,7 +499,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 	async function checkMainRound() {
 		if (checking) return void stopIfMainMoved().catch((e) => say(red(`${clock()}  checking whether main moved: ${e.message}`)));
-		if (seeding || draining || restartPending) return; // a draining or restarting loop exits; the next one checks main
+		if (seeding || draining) return; // a draining loop exits; the next one checks main
 		checking = true;
 		stopCheck = new AbortController();
 		movedTo = null;
@@ -1330,7 +1316,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 	// `roundhouse --slots N` takes effect here: on every admission check and once a second. More slots fill at once;
 	// fewer stop nothing: fill admits only while occupied() < slots, so the excess drains as sessions end. The lock's
-	// owner.json says the new count (status --json, and a self-restart's lock, which reads slotsFile too).
+	// owner.json says the new count (status --json).
 	function checkSlots() {
 		const want = slotsAsked();
 		if (want === null || want === slots) return;
@@ -1342,26 +1328,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			if (owner?.token === lockToken) atomicWrite(join(lockDir, "owner.json"), JSON.stringify({ ...owner, slots }));
 		} catch (e) { say(red(`${clock()}  saving the slot count in the lock: ${e.message}`)); }
 		if (slots > was && !initializing) void tick();
-	}
-
-	// ── self-restart ────────────────────────────────────────────────────────────────────────────
-	// A merge fast-forwards the checkout this loop runs from. When its own files change, it stops
-	// admitting and, once nothing is half done (claim, finalization, main check), exits RESTART
-	// leaving its lock to bin/roundhouse, which starts it again with the same arguments: that loop takes the
-	// lock over (acquireLock), so no other loop starts in between, and startup recovery picks the running
-	// sessions up. A draining loop exits as it would anyway.
-	const RESTART = 75; // keep in step with bin/roundhouse
-	function restartIfChanged() {
-		if (draining) return;
-		if (!restartPending) {
-			try { if (toolHash(tool) === startHash) return; } catch { return; } // mid-checkout (a file vanished): look again next time
-			restartPending = true;
-			say(blue(`${clock()}  ↻ roundhouse's own files changed: restarting onto them once nothing is half done`));
-		}
-		if (initializing || admitting || checking || finalizing.size || [...running.values()].some((r) => r.state === "claiming")) return;
-		say(blue(`${clock()}  ↻ restarting: ${running.size} running session${running.size === 1 ? "" : "s"} carr${running.size === 1 ? "ies" : "y"} over`));
-		restarting = true;
-		exit(RESTART);
 	}
 
 	spawn(["caffeinate", "-dims", "-w", String(pid)]); // the evaluator needs an awake, unlocked screen
@@ -1413,9 +1379,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const every = (name, fn, period) => repeat(async () => { round(name); try { await fn(); } finally { round(`${name} done`); } }, period);
 	every("pause", () => { checkPause(); checkSlots(); }, ms(1000));
 	every("window", checkWindow, ms(2000));
-	every("restart", restartIfChanged, ms(5_000)); // hashing a few dozen small files is cheap; a restart lands well within a tick
 	repeat(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
-	checkPause(); // a self-restarted loop says it is still paused
 	initializing = false;
 	rmSync(startErrorFile, { force: true });
 	// What the handle offers besides signals: a drain, the pause --pause and --resume write, a tick, and a look inside.

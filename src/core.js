@@ -294,7 +294,7 @@ function tally(rs) {
 // What the budget has counted and what is still running, from the same log loggedSpend reads plus the
 // saved run records (each with omp: its runUsage, computed here when the record has none). completed: logged sessions; active: records not in the
 // log yet (finalize logs a session before it drops its record, so it moves across exactly once). run: the
-// running loop's run start (owner.json run, kept across self-restarts), else null for no run summary.
+// running loop's run start (owner.json run), else null for no run summary.
 // ids: the issues to summarize. Limits are a launch gate and a drain, not a cap: running sessions keep spending.
 export function budgetSummary(logFile, budget, { run = null, records = [], ids = [] } = {}) {
 	const logged = logRecords(logFile), done = new Set(logged.map((r) => r.runId));
@@ -709,22 +709,19 @@ export function excludeFromGit(common, paths) {
 
 // ── singleton lock ──────────────────────────────────────────────────────────────────────────
 // mkdir is the atomic claim; owner.json carries pid, protocol, a random token and the caller's info
-// (the loop's slots and Tern session, and `wrapper`: the bin/roundhouse that runs it), and only the token's
+// (the loop's slots, Tern session, run start and the hash of the code it runs), and only the token's
 // holder releases. A lock whose owner is dead is replaced under a second mkdir mutex that is
 // tokenized the same way. Anything unclear (no owner file yet, a mutex left behind) refuses: it never
 // waits out a timeout and steals, because a creator can always be slow. Remove it by hand if it's stale.
-// A loop restarting onto new code leaves its lock for its wrapper's next loop: while that wrapper lives the
-// lock is held (ownerAlive), and only a loop of the same wrapper takes it over, so no other loop starts in the gap.
 // ponytail: liveness is a pid check; a recycled pid keeps a dead loop's lock until removed by hand.
 export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Date.now, info = {} } = {}) {
 	const token = randomBytes(8).toString("hex");
-	const held = (o) => alive(o.pid) || (o.wrapper > 0 && o.wrapper !== info.wrapper && alive(o.wrapper));
 	const write = () => { atomicWrite(join(dir, "owner.json"), JSON.stringify({ ...info, pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
 	const make = () => { mkdirSync(dir); return write(); };
 	try { return make(); } catch (e) { if (e.code !== "EEXIST") throw e; }
 	const owner = readJsonSafe(join(dir, "owner.json"), null);
 	if (!owner?.pid) return { ok: false, pid: null, why: "its owner isn't written yet or is unreadable" };
-	if (held(owner)) return { ok: false, pid: owner.pid };
+	if (alive(owner.pid)) return { ok: false, pid: owner.pid };
 	const mutex = `${dir}.takeover`;
 	try { mkdirSync(mutex); } catch (e) {
 		if (e.code === "EEXIST") return { ok: false, pid: owner.pid, why: "another loop is taking over a dead lock" };
@@ -733,7 +730,7 @@ export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Da
 	try {
 		atomicWrite(join(mutex, "token"), token);
 		const again = readJsonSafe(join(dir, "owner.json"), null);
-		if (again?.token !== owner.token || held(again)) return { ok: false, pid: again?.pid ?? null };
+		if (again?.token !== owner.token || alive(again?.pid)) return { ok: false, pid: again?.pid ?? null };
 		// replaced in place, never removed: a reader (status, supervise) never sees the lock free in between
 		rmSync(join(dir, "board.json"), { force: true }); // the dead loop's
 		return write();
@@ -745,14 +742,15 @@ export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Da
 	}
 }
 export function lockOwner(dir) { return readJsonSafe(join(dir, "owner.json"), null); }
-// Whether owner.json's loop runs: its pid, or its wrapper while that restarts it onto new code.
-export const ownerAlive = (o, alive = pidAlive) => o?.protocol === 2 && [o.pid, o.wrapper].some((p) => Number.isSafeInteger(p) && p > 0 && alive(p));
+// Whether owner.json's loop runs.
+export const ownerAlive = (o, alive = pidAlive) => o?.protocol === 2 && Number.isSafeInteger(o.pid) && o.pid > 0 && alive(o.pid);
 export function releaseLock(dir, token) {
 	if (token && lockOwner(dir)?.token === token) rmSync(dir, { recursive: true, force: true });
 }
 
 // ── own source ──────────────────────────────────────────────────────────────────────────────
-// One digest of the loop's own files (names and contents), so a change under a running loop shows.
+// One digest of the tool's own files (names and contents): a loop records the one it started with (owner.json
+// hash), and `roundhouse tower` tells an installed update from it.
 const TOOL_DIRS = ["bin", "src", "libexec", "omp", "prompts"];
 export function toolHash(dir) {
 	const h = new Bun.CryptoHasher("sha1");
@@ -1429,7 +1427,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   ({act, label, variant, control?}): Start (primary) for a listed, set-up project whose loop is stopped and not
 //   wanted, else Set up (primary) while a listed one isn't set up; then its loop controls (control: true; Stop
 //   danger); then Cancel start for a wanted one whose loop isn't up, and Add for a repo the block doesn't list.
-//   `facts` are its card's kv ([label, spans]): Slots ("n/m busy", "shrinking" as Busy says), sessions running without a loop, Main (its whole state),
+//   `facts` are its card's kv ([label, spans]): Update (the repo's `update`, from tower.js: an installed update waits for Stop and Start), Slots ("n/m busy", "shrinking" as Busy says), sessions running without a loop, Main (its whole state),
 //   Check (the check slots' holders and waits), Unpushed, Lock (with one configured), Infra failures, Done this run
 //   (while it runs) and Run budget (status budget.run; its limit part only with a run limit configured), each only when its status says so. `path` is dir as the card shows it (homePath). A stopped,
 //   unwanted loop's failed start (status startError) is among its `errors`: one Tern span list per error (see
@@ -1496,7 +1494,8 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error; its sub the issue's title
 //   when the text doesn't already say it), a session whose work reached main (with its push outcome), a publication
-//   whose push failed and is still unpushed, an issue waiting on you (named by its title, its id and why below).
+//   whose push failed and is still unpushed, an installed update a running loop waits on (once per loop), an issue
+//   waiting on you (named by its title, its id and why below).
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 // - sessions: { [pane]: { project, issue, role, title, tab } } names each session for the window's toast, and
 //   tab is the name the loop gave its tab (tabName), which the window's tab_title formatter recognizes it by.
@@ -1536,7 +1535,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		], agent, history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
 	const sections = repos.map((repo) => {
-		const { dir, name, dirs = [dir], status: fresh, last = null, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [] } = repo;
+		const { dir, name, dirs = [dir], status: fresh, last = null, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [], update = false } = repo;
 		const s = fresh ?? last?.status ?? null;
 		const partialRepo = Boolean(fresh && (error || fresh.unreadable?.length));
 		if (partialRepo) partial.push(name); else if (!s && error) unavailable.push(name);
@@ -1660,6 +1659,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const run = s.budget?.run;
 		// the selected project's card: a kv of its loop's facts
 		const facts = [
+			// tower.js's update: the loop runs older code than this install; it runs the new code only from its next Start
+			...(update ? [["Update", [{ t: "installed; Stop, then Start, runs it", s: "warning" }]]] : []),
 			["Slots", s.running ? [{ t: `${busyText} busy`, s: "mono" }, ...(shrinking ? [shrinkNote] : [])] : [{ t: s.running === null ? "loop unknown" : "loop not running", s: "muted" }]],
 			// sessions a stopped loop left running: a loop adopts them when it starts
 			...(s.running === false && active.length ? [["Without a loop", [{ t: `${active.length} running`, s: "warning" }]]] : []),
@@ -1708,6 +1709,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		for (const p of s.unpushed ?? []) if (p.push === "failed") {
 			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${p.retry}` });
 		}
+		if (update) notices.push({ key: `update ${dir} ${s.pid}`, dir, level: "info", text: `${name}: an update is installed`, sub: "Stop, then Start, runs it" });
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
 		// Idle slots are a placeholder nothing acts on: disabled (Tern sends nothing for it), the reason its tooltip. Issues held
 		// back by clash detection aren't slots and get no rows: when a hold is why slots are empty, the idle row's reason names it

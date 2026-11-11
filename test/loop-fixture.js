@@ -243,7 +243,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		kill9(loop) { try { process.kill(fx.loopPid(), "SIGKILL"); } catch {} loop.p.kill("SIGKILL"); },
 		jsonl: () => { const f = join(repo, ".git/roundhouse/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
 		// What shows something didn't happen, without a fixed sleep: n of the loop's rounds of `name` (src/loop.js
-		// round(): admit, status, pause, window, restart, main) that started after `from` (a fx.mark()) have finished.
+		// round(): admit, status, pause, window, main) that started after `from` (a fx.mark()) have finished.
 		mark: () => fx.lines("rounds.log").length,
 		rounds: (name, n = 1, from = fx.mark()) => waitFor(fx, `${n} ${name} round(s) of the loop`, () => {
 			let started = 0, done = 0;

@@ -80,7 +80,7 @@ test("status reports the run's and each issue's budget: completed apart from act
 	expect(text).toContain("  run: $2.50+ (1 cost unknown) completed, $0.40+ (1 cost unknown) active of the $10.00 run limit; at most $7.10 left (incomplete: unknown costs not counted)");
 	expect(text).toContain("  g1: $3.50 completed, $0.40 active of the $3.00 issue limit; limit over by $0.50: it isn't launched again and asks you (needs-human); a running session continues and can spend more");
 	expect(text).toContain("  g3: $0.00 completed, unknown (1 cost unknown) active of the $3.00 issue limit; at most $3.00 left");
-	// a self-restart keeps owner.json's run, so the same totals; no loop: no run, limits still shown
+	// no loop: no run, limits still shown
 	f.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, token: "gone", run });
 	const stopped = JSON.parse(f.cli("status", "--json").out).budget;
 	expect(stopped.run).toBe(null);

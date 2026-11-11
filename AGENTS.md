@@ -36,8 +36,8 @@ What the loop decides (admission, budget, limits, waiting and replies, main chec
 dry run) is tested in-process in `test/loop.test.js`: `test/loop-harness.js` runs `startLoop` on a
 `test/loop-fixture.js` fixture with its fake commands answered in-process and a fake clock, which `waitFor` and
 `exited` move only while the loop waits on no command. A new decision test goes there; `test/cli.test.js` keeps
-what only a process shows (signals, drains, `--stop --now`, self-restart, supervise, a loop killed mid-claim, lock
-takeover, relaunched tabs across restarts).
+what only a process shows (signals, drains, `--stop --now`, a change to the tool's own files under a running loop,
+supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts).
 
 ### The Tern plugin
 
