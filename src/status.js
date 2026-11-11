@@ -27,7 +27,9 @@ try {
 	if (interval !== null && !watch) throw new Error(usage);
 } catch (e) { console.error(e.message); process.exit(2); }
 
-function history(dir, count) {
+// The last count records of the log, newest first; with ids, also issues: { [id]: that issue's records, oldest
+// first, slimmed to what the block's issue history reads }. A torn line is unreadable only within the last count.
+function history(dir, count, ids = null) {
 	const file = join(dir, "log.jsonl"), records = [], unreadable = [];
 	let text;
 	try { text = readFileSync(file, "utf8"); } catch (e) {
@@ -44,7 +46,17 @@ function history(dir, count) {
 			records.push(record);
 		} catch { unreadable.push(`${file}:${i + 1}`); }
 	}
-	return { records, unreadable };
+	if (!ids) return { records, unreadable };
+	const want = new Set([...ids, ...records.map((r) => r.id)]), issues = {};
+	for (const line of lines) {
+		let r;
+		try { r = JSON.parse(line); } catch { continue; }
+		if (!want.has(r?.id)) continue;
+		const h = r.handoff;
+		(issues[r.id] ??= []).push({ runId: r.runId, role: r.role, start: r.start, end: r.end, exit: r.exit, interrupted: r.interrupted, status: r.status, labels: r.labels, omp: r.omp ? { cost: r.omp.cost } : null,
+			handoff: h ? { reported: h.reported ?? null, acceptance: h.acceptance ?? null } : null });
+	}
+	return { records, unreadable, issues };
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
 // model: null ran on omp's default; absent: recorded before roundhouse logged models. tier: a routed session's
@@ -100,7 +112,7 @@ async function status() {
 	const checks = stateJson(join(dir, "checks.json"), {}) ?? {};
 	const result = checks.results?.[ref.out];
 	const main = { sha: ref.out || null, status: result?.status ?? "unknown", checkedAt: result?.at ?? null, repair: checks.repair ?? null };
-	const recent = history(dir, 5);
+	const recent = history(dir, 5, records.map((r) => r.id));
 	unreadable.push(...recent.unreadable);
 	const pubs = await publications(dir, unreadable);
 	// What the running loop saved (owner.json, board.json); null unless it's running, never a stopped loop's leftovers.
@@ -124,6 +136,8 @@ async function status() {
 		// a blocked run carries the steps that clear it, as the loop's feed gives them
 		pending: sessions.filter((r) => ["blocked", "recovery"].includes(r.state)).map((r) => (r.state === "blocked" ? { ...r, clear: clearSteps(r, join(dir, "runs", `${r.runId}.json`)) } : r)),
 		unreadable, recent: withPublish(recent.records, pubs),
+		// every log record of the issues above (active, pending, recent), oldest first: the block's issue history
+		issues: recent.issues,
 		// publications on main whose push failed or never finished, oldest first, until a push carries them
 		unpushed: unpushedOf(pubs),
 		// the effective config (the user config under .roundhouse.json) and each top-level key's source, or why it can't be read

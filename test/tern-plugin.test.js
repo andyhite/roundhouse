@@ -481,7 +481,9 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	const logged = (rec) => JSON.stringify({ role: "generator", start: ended(90), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: null, ...rec }) + "\n";
 	zeta.put("log.jsonl", [
 		logged({ runId: "f0", id: "z8", title: "Older", end: ended(40), labels: ["needs-work"], handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }), // before models were logged: no model cell
-		logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: ended(20), status: "closed", landed: true, handoff: { commit: "0123456789abcdef".repeat(2) + "01234567", acceptance: { closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 }, model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 }),
+		// z0's first attempt: its handoff names its evidence, the criteria it claims and its cost
+		logged({ runId: "fz", id: "z0", title: "Merged", start: ended(120), end: ended(100), labels: ["needs-review"], handoff: { reported: { commit: "f".repeat(40), acceptance: ["z0a", "z0b"], evidence: [".evidence/z0/report.txt"], blocker: null }, acceptance: { changed: [], closed: 0, total: 3 } }, omp: { session: "sess-fz", cost: 0.5 } }),
+		logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: ended(20), status: "closed", landed: true, handoff: { commit: "0123456789abcdef".repeat(2) + "01234567", acceptance: { changed: [{ id: "z0a", from: "open", to: "closed" }, { id: "z0b", from: "open", to: "closed" }], closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 }, model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 }),
 	].join(""));
 	const z0 = "0123456789abcdef".repeat(2) + "01234567", pubAt = "2026-01-01T00:00:00Z";
 	zeta.put(`published/${z0}.json`, { sha: z0, branch: "roundhouse/z0", at: pubAt, remote: "origin", push: "pushed" });
@@ -527,6 +529,8 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	const inCard = [];
 	has(card(), (n) => { if (n.text) inCard.push(n.text.trim()); return false; });
 	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Show tab", "Evidence", "Copy resume"]) expect(inCard).toContain(t);
+	// its issue's history, after the buttons: no log yet, so its one attempt is the one running and the rest is unknown
+	for (const t of ["Handoff", "Attempts", "1. generator", "cost unknown", "Total", "Acceptance", "Criteria", "Evidence links", "Links"]) expect(inCard).toContain(t);
 	expect(inCard.join("")).toContain(join(zeta.dir, ".worktrees/z1")); // a path span: its folder, then its name
 	const timer = () => { let t = null; has(card(), (n) => Boolean(/\bsf-agent\b/.test(n.class ?? "") && has(n, (c) => /\btime\b/.test(c.class ?? "") && (t = c.text)))); return t; };
 	const seconds = (t) => t.split(/\s+/).reduce((sum, p) => sum + Number(p.slice(0, -1)) * { h: 3600, m: 60, s: 1 }[p.at(-1)], 0);
@@ -612,6 +616,12 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	const recentCard = [];
 	has(cardWith("Outcome"), (n) => { if (n.text) recentCard.push(n.text.trim()); return false; });
 	for (const t of ["z0", "Merged", "zeta · evaluator", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25", "Evidence", "Copy resume"]) expect(recentCard).toContain(t);
+	// z0's history: both attempts oldest first, their total, its criteria, and the first attempt's handoff and evidence
+	for (const t of ["Attempts", "1. generator", "2. evaluator", "to review", "$0.50", "Total", "$1.75", "Acceptance", "z0a", "z0b", "passed", "1 more", "Handoff", "ffffffff", "Claims", "z0a z0b", "Evidence links"]) expect(recentCard).toContain(t);
+	for (const t of ["report.txt", ".evidence/z0/"]) expect(recentCard).toContain(t); // a path span: its name and its folder
+	const order = (a, b) => recentCard.indexOf(a) < recentCard.indexOf(b);
+	expect(order("1. generator", "2. evaluator") && order("Copy resume", "Attempts")).toBe(true);
+	shot("issue-history");
 	expect(recentCard).not.toContain("Show tab");
 	shot("bar-recent-session");
 	ctl("key", "o");

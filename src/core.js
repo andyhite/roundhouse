@@ -1009,6 +1009,61 @@ export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWi
 const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], pending: ["push unknown", "warning"], unknown: ["push unknown", "warning"] };
 const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
 const DOCK = 8, FEED = 20, CHECK_WARNING = 15 * 60_000;
+// One issue's history for the selected row's card, from its log records in its own repo (status --json's
+// issues[id], oldest first) and live, the attempt a session runs now ({ start (ms), role, omp, outcome: spans }),
+// else null; now as towerView's. [{ title, facts: [[label, spans]] }]:
+// - Handoff: the latest work.handoff an attempt reported (commit, blocker, criteria it claims).
+// - Attempts: each attempt (role; started, ran for, outcome, cost), then Total: the known costs' sum, naming
+//   attempts whose cost isn't known.
+// - Acceptance: each criterion the log names (handoffs' claims and state changes), its result from its last
+//   change: closed passed, reopened failed; never closed: open once an evaluator ran since it was named, else
+//   not evaluated. Criteria the latest count holds but the log never names are unknown.
+// - Evidence: the latest handoff's evidence entries.
+// Anything the log doesn't hold reads "unknown", never 0 or blank.
+function issueHistory(records, live, now) {
+	const unknown = [{ t: "unknown", s: "muted" }];
+	const money = (n) => `$${n.toFixed(2)}`;
+	const sep = { t: " · ", s: "muted" };
+	const attempts = [...records.map((r) => { const o = outcomeOf(r); return { role: r.role, start: Date.parse(r.start), end: Date.parse(r.end), cost: r.omp?.cost, outcome: [{ t: o, s: OUTCOME_TONE[o] ?? "muted" }] }; }),
+		...(live ? [{ role: live.role, start: live.start ?? NaN, cost: live.omp?.cost, outcome: live.outcome, live: true }] : [])];
+	const known = attempts.filter((a) => typeof a.cost === "number");
+	const unknownCost = attempts.length - known.length;
+	const spent = known.length ? [{ t: money(known.reduce((s, a) => s + a.cost, 0)), s: "mono" }, ...(unknownCost ? [{ t: ` + ${unknownCost} attempt${unknownCost === 1 ? "" : "s"} unknown`, s: "muted" }] : [])] : unknown;
+	const attemptFacts = attempts.map((a, i) => [`${i + 1}. ${a.role ?? "?"}`, [
+		Number.isFinite(a.start) ? { t: `${mins(Math.max(0, now - a.start))} ago`, s: "mono" } : { t: "start unknown", s: "muted" }, sep,
+		...(a.live ? [] : [Number.isFinite(a.start) && Number.isFinite(a.end) ? { t: `ran ${mins(Math.max(0, a.end - a.start))}`, s: "mono" } : { t: "end unknown", s: "muted" }, sep]),
+		...a.outcome, sep, typeof a.cost === "number" ? { t: money(a.cost), s: "mono" } : { t: "cost unknown", s: "muted" },
+	]]);
+	// a logged claim is used only as parseHandoff reads it valid
+	const claims = records.map((r) => parseHandoff(r.handoff?.reported));
+	const last = claims.findLastIndex(Boolean), reported = claims[last] ?? null, handed = records[last];
+	const handoff = reported ? [
+		["Commit", [{ t: reported.commit.slice(0, 8), s: "mono" }, { t: ` (${handed.role})`, s: "muted" }]],
+		["Blocker", reported.blocker ? [{ t: reported.blocker, s: "error" }] : [{ t: "none", s: "muted" }]],
+		["Claims", reported.acceptance.length ? [{ t: reported.acceptance.join(" "), s: "code" }] : [{ t: "no criteria", s: "muted" }]],
+	] : [["Handoff", unknown]];
+	// criterion id -> { result, at: index of the attempt that named it last }
+	const results = new Map();
+	records.forEach((r, i) => {
+		for (const id of claims[i]?.acceptance ?? []) if (!results.has(id)) results.set(id, { result: null, at: i });
+		for (const c of r.handoff?.acceptance?.changed ?? []) results.set(c.id, { result: c.to === "closed" ? "passed" : c.from === "closed" ? "failed" : null, at: i });
+	});
+	const evaluatedAfter = (i) => records.some((r, j) => j >= i && r.role === "evaluator");
+	const TONE = { passed: "success", failed: "error", open: "warning", "not evaluated": "muted" };
+	const criteria = [...results].map(([id, { result, at }]) => {
+		const res = result ?? (evaluatedAfter(at) ? "open" : "not evaluated");
+		return [id, [{ t: res, s: TONE[res] }]];
+	});
+	const count = records.findLast((r) => r.handoff?.acceptance)?.handoff.acceptance.total;
+	const missing = typeof count === "number" ? count - criteria.length : 0;
+	const evidence = reported?.evidence ?? [];
+	return [
+		{ title: "Handoff", facts: handoff },
+		{ title: "Attempts", facts: [...attemptFacts, ["Total", spent]] },
+		{ title: "Acceptance", facts: criteria.length || missing > 0 ? [...criteria, ...(missing > 0 ? [[`${missing} more`, unknown]] : [])] : [["Criteria", count === 0 ? [{ t: "none", s: "muted" }] : unknown]] },
+		{ title: "Evidence links", facts: evidence.length ? evidence.map((e, i) => [`${i + 1}.`, [{ t: e, s: /^[\w./~-]+$/.test(e) && e.includes("/") ? "path" : "mono" }]]) : [["Links", unknown]] },
+	];
+}
 // One error line of a project at dir: its message in the error style, then the path it names (a Node fs error's,
 // whose code and syscall are dropped, or `path`), relative to dir when inside it. The path is mono and muted:
 // Tern's `path` style colors a file name over `muted`, and the path is to sit behind the message.
@@ -1075,7 +1130,9 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null,
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
 //   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree; "unknown"
-//   where not recorded), agent (an `agent` node's props, stats { cost, age }, for a session; null for a finished one) } }.
+//   where not recorded), agent (an `agent` node's props, stats { cost, age }, for a session; null for a finished one),
+//   history: the issue's history in its own project (issueHistory: [{ title, facts }] for Handoff, Attempts,
+//   Acceptance, Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now) }.
 // - ids: { [row id]: true } for every row the block can select: the sections' rows (not disabled), their waiting rows and the
 //   dock's. A selection a restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
@@ -1115,7 +1172,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const detailOf = (repo, r, facts, agent = null) => ({ head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
 		facts[0], ["Project", [{ t: repo.name }]], ...facts.slice(1),
 		["Cost", cost(r.omp) ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.wt ? [{ t: r.wt, s: "path" }] : unknown],
-	], agent });
+	], agent, history: issueHistory((repo.status ?? repo.last?.status)?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) });
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: fresh, last = null, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [] } = repo;
 		const s = fresh ?? last?.status ?? null;

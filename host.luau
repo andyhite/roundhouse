@@ -1235,8 +1235,9 @@ local function keyed(node: any, key: string): any
 end
 
 -- The selected row's card beside the Sessions and Recent tables (towerView's target detail): its facts, a
--- session's agent with its live timer, a blocked run's clear steps, a waiting agent's answer field, then the
--- buttons for ↵, e and o. With no row of the view selected it stays, so the layout doesn't jump.
+-- session's agent with its live timer, a blocked run's clear steps, a waiting agent's answer field, the
+-- buttons for ↵, e and o, then its issue's history (detail.history: a rule and a kv per part). With no row of
+-- the view selected it stays, so the layout doesn't jump.
 local SIDE = { w = "44ch" }
 local SIDE_MAX = { w = "56ch" }
 local function detailCard(state: any, asking: any): any
@@ -1264,6 +1265,10 @@ local function detailCard(state: any, asking: any): any
 	table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", size = "sm", keys = { "e" }, actions = { click = "evidence" } }))
 	table.insert(buttons, tern.ui.button("Copy resume", { key = "resume", size = "sm", keys = { "o" }, actions = { click = "resume" } }))
 	table.insert(body, tern.ui.node("row", { key = "actions", gap = "sm" }, buttons))
+	for _, h in d.history or {} do
+		table.insert(body, keyed(tern.ui.rule(h.title), "rule " .. h.title))
+		table.insert(body, keyed(tern.ui.kv(h.facts), "history " .. h.title))
+	end
 	return tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = SIDE, max = SIDE_MAX })
 end
 
