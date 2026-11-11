@@ -2225,6 +2225,10 @@ test("columns stay put while the data changes: each table keeps its columns at o
 	};
 	const shows = (tag) => shown().split("\n").some((t) => t.trim().startsWith(`${tag} `));
 	const VIEWS = ["Sessions", "Needs you", "Recent", "Feed"];
+	// Needs you's and Feed's Issue grow beside Reason or Text (roundhouse#rgz5): Tern splits the spare width between the
+	// two by their text, a pixel or two either way from poll to poll; which columns show and every other width stay put
+	const SHARED = { "Needs you": ["Issue", "Reason"], Feed: ["Issue", "Text"] };
+	const unsplit = (view, cols) => cols.map(([h, w]) => [h, SHARED[view]?.includes(h) ? "grow" : w]);
 	// each view's columns once a poll has read what wrote tag (Sessions' Title, which hides last, shows it; in the other
 	// views the column holding it may be hidden)
 	const read = async (tag) => {
@@ -2234,7 +2238,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 		const out = {};
 		for (const view of VIEWS) {
 			await showView(view);
-			out[view] = await settled(`${view}'s columns`, columns);
+			out[view] = unsplit(view, await settled(`${view}'s columns`, columns));
 		}
 		return out;
 	};
