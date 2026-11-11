@@ -10,10 +10,11 @@
 // In a managed session (ROUNDHOUSE_MANAGED=1) it holds the agent to the session prompt's rules (src/core.js decides):
 // a bash command the role must not run (bashRefusal) is blocked before it runs, in subagents too, and the main session
 // can't end while its issue lacks this session's work.handoff (handoffRefusal), up to 3 refusals; a kata it can't read
-// lets it end, as the loop's finalize already handles a missing handoff and a session must never be trapped.
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+// lets it end, as the loop's finalize already handles a missing handoff and a session must never be trapped. The
+// same guard registers the `handoff` tool, how a managed session records its outcome (handoffPlan decides what's written).
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bashRefusal, handoffRefusal, sessionIssue, snapshot } from "../src/core.js";
+import { bashRefusal, handoffPlan, handoffRefusal, sessionIssue, snapshot } from "../src/core.js";
 
 function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
@@ -30,6 +31,44 @@ function guard(pi) {
 		if (r.code !== 0) throw new Error(r.stderr);
 		return JSON.parse(r.stdout);
 	};
+	// The way a managed session finishes: typed parameters, checked against git and kata, then every kata write the
+	// prompt's Finish used to ask for by hand. A refusal throws before anything is written.
+	const z = pi.zod;
+	pi.registerTool({
+		name: "handoff",
+		label: "Handoff",
+		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse). Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, or an acceptance id is not a child of the issue.`,
+		parameters: z.object({
+			commit: z.string().describe("The commit handed off (a sha); it must be the head of work.branch"),
+			acceptance: z.array(z.string()).describe("Ids of the acceptance children this session covered"),
+			evidence: z.array(z.string()).describe("What actually ran or was captured: a command, or a path under .evidence/ (which must exist)"),
+			blocker: z.string().nullable().describe("What stops the work, or null"),
+			message: z.string().describe("work.attention_msg: the handoff in one line"),
+			attention: z.enum(["ok", "stuck", "needs-human"]).optional().describe("work.attention; default ok, or stuck when blocker is set"),
+			verdict: z.enum(["pass", "fail"]).optional().describe("Evaluator only: whether every acceptance criterion passed"),
+		}),
+		async execute(_callId, input, _signal, _update, ctx) {
+			if (ctx.agent?.kind === "sub") throw new Error("handoff is for the main session, not a subagent");
+			const git = async (...args) => {
+				const r = await pi.exec("git", args, { cwd: ctx.cwd, timeout: 10_000 });
+				return r.code === 0 ? r.stdout.trim() : null;
+			};
+			const shown = await show(ctx.cwd);
+			const branch = snapshot(shown).branch;
+			const plan = handoffPlan(role, id, input, {
+				shown,
+				commit: await git("rev-parse", "--verify", "--quiet", `${input.commit}^{commit}`),
+				head: branch ? await git("rev-parse", "--verify", "--quiet", `${branch}^{commit}`) : null,
+				exists: (p) => existsSync(join(ctx.cwd, p)),
+			});
+			if (plan.error) throw new Error(plan.error);
+			for (const [i, args] of plan.writes.entries()) {
+				const r = await pi.exec("kata", args, { cwd: ctx.cwd, timeout: 10_000 });
+				if (r.code !== 0) throw new Error(`kata ${args.slice(0, 2).join(" ")} failed after ${i} of ${plan.writes.length} writes: ${r.stderr.trim()}. Fix that and call handoff again.`);
+			}
+			return { content: [{ type: "text", text: `Recorded the handoff on ${id}: ${plan.writes.map((w) => w.slice(0, 2).concat(w[3]).join(" ")).join(", ")}.` }], details: { writes: plan.writes } };
+		},
+	});
 	let start, refusals = 0; // start: work.handoff as the session found it (undefined: unread)
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return;

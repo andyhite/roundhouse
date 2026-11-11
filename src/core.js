@@ -846,7 +846,34 @@ export function handoffRefusal(id, start, shown) {
 	const now = snapshot(shown).meta.handoff;
 	if (parseHandoff(now) && JSON.stringify(now) !== JSON.stringify(start)) return null;
 	const why = now == null ? "has no work.handoff" : parseHandoff(now) ? "still has the work.handoff an earlier session wrote" : "has a work.handoff that isn't valid ({commit: full sha, acceptance: [ids], evidence: [strings], blocker: string or null})";
-	return `roundhouse: ${id} ${why}. Before ending, record this session's: kata meta set ${id} work.handoff '{"commit":"<full sha>","acceptance":["<id>"],"evidence":["<what ran>"],"blocker":null}' --json-value, then set work.attention and work.attention_msg (Finish in the session prompt).`;
+	return `roundhouse: ${id} ${why}. Before ending, call the handoff tool: it records work.handoff, work.attention and the labels in one checked call.`;
+}
+// The handoff tool (omp/one-shot.js): what to write for a session's outcome, or the reasons it can't be written yet.
+// input is the tool's parameters; commit is input.commit resolved to a full sha (null: no such commit) and head is the
+// tip of work.branch (null: no such branch); exists says whether a path under the worktree does. Nothing is written
+// unless every check passes. writes are `kata` argument lists, run in order: the handoff first, the label flip last.
+export function handoffPlan(role, id, input, { shown, commit, head, exists }) {
+	const snap = snapshot(shown), bad = [];
+	const { acceptance, evidence, blocker = null, message, verdict } = input;
+	if (role === "evaluator" && verdict !== "pass" && verdict !== "fail") bad.push("an evaluator's verdict must be pass or fail");
+	if (!commit) bad.push(`commit ${input.commit} is not a commit in this repository`);
+	else if (!head) bad.push(`work.branch ${snap.branch ? `(${snap.branch}) names no branch` : "is not set"}`);
+	else if (commit !== head) bad.push(`commit ${commit} is not the head of work.branch ${snap.branch} (${head})`);
+	const bare = (s) => s.replace(/^.*#/, "");
+	for (const a of acceptance) if (!Object.keys(snap.children).some((c) => bare(c) === bare(a))) bad.push(`acceptance ${a} is not a child of ${id}`);
+	for (const e of evidence) if (/^\.evidence\/\S+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
+	if (bad.length) return { error: `handoff refused, nothing was written:\n- ${bad.join("\n- ")}` };
+	const attention = input.attention ?? (blocker ? "stuck" : "ok");
+	const writes = [
+		["meta", "set", id, "work.handoff", JSON.stringify({ commit, acceptance, evidence, blocker }), "--json-value"],
+		["meta", "set", id, "work.attention", attention],
+		["meta", "set", id, "work.attention_msg", message],
+	];
+	// the generator hands over for review; a failing evaluator sends it back; a pass leaves the labels (it closes the issue)
+	const [off, on] = role === "generator" ? ["needs-work", "needs-review"] : verdict === "fail" ? ["needs-review", "needs-work"] : [];
+	if (off && snap.labels.includes(off)) writes.push(["label", "rm", id, off]);
+	if (on && !snap.labels.includes(on)) writes.push(["label", "add", id, on]);
+	return { writes };
 }
 
 // ── retry ───────────────────────────────────────────────────────────────────────────────────
