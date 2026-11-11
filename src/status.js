@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, ownerAlive, readConfig, readJson, readReported, repoName, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, ownerAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -60,8 +60,14 @@ function history(dir, count, ids = null) {
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
 // model: null ran on omp's default; absent: recorded before roundhouse logged models. The routing tier stays in
-// the run record, log.jsonl and --json, not in what a person reads here.
-const model = (r) => (r.model === undefined ? "" : `  model ${r.model ?? "omp default"}`);
+// the run record, log.jsonl and --json, not in what a person reads here. fallback: the model omp switched to when
+// the provider failed (a running session's from its reported state).
+const model = (r) => {
+	const to = r.fallback ?? r.reported?.fallback?.to;
+	return r.model === undefined && !to ? "" : `  model ${r.model ?? "omp default"}${to ? ` → ${to}` : ""}`;
+};
+// A running session omp is retrying: its provider is failing, not the agent.
+const retrying = (r) => (r.reported?.state === "retrying" ? `  retrying ${retryLabel(r.reported.retry)} since ${r.reported.since}` : "");
 const retryOf = (p) => p.retry ?? `git push ${p.remote} main`;
 const pushText = (p) => !p ? "" : `  on main, ${{
 	pushed: `pushed to ${p.remote}`, disabled: "push disabled",
@@ -158,7 +164,7 @@ async function status() {
 		`Verification: ${v.holders.length ? v.holders.map((h) => `${verifyHolder(h, here)} runs the check · ${verifyTime(h, now)}`).join("; ") : "free"}${v.waiting.map((w) => `; ${verifyHolder(w, here)} waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`).join("")}`,
 		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,
-		...sessions.flatMap((r) => [`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`,
+		...sessions.flatMap((r) => [`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${retrying(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`,
 			...(r.state === "blocked" ? stepLines(clearSteps(r, join(dir, "runs", `${r.runId}.json`))).map((l) => `      ${l}`) : [])]),
 		...unreadable.map((file) => `  Unreadable state: ${file}`),
 		"Recent sessions:",

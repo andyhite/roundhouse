@@ -1053,7 +1053,9 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("log", () => {
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		// fallback: the model omp switched to on a provider failure, so what ran isn't only `model`
+		const fallback = rec.fallback ?? readReported(rec.stateFile)?.fallback?.to;
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -1107,25 +1109,32 @@ export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `$
 const age = (ms) => (ms < 60_000 ? `${Math.floor(Math.max(0, ms) / 1000)}s` : mins(ms));
 
 // ── a session's reported state ──────────────────────────────────────────────────────────────
-// What omp/one-shot.js writes to a run's stateFile ({state, since, activity, tool}); null when it's missing or
-// unreadable (a session an older loop started), which the watch and the block treat as unknown, never a guess.
+// What omp/one-shot.js writes to a run's stateFile ({state, since, activity, tool, retry?, fallback?}); null when it's
+// missing or unreadable (a session an older loop started), which the watch and the block treat as unknown, never a guess.
 export const readReported = (file) => { try { return file ? readJson(file, null) : null; } catch { return null; } };
 const toolLabel = (tool) => tool.command?.split("\n")[0].trim() || tool.name;
 const ranFor = (since, now) => `${Math.floor(Math.max(0, now - Date.parse(since)) / 60_000)} min`;
+// The model a retrying session's failing requests go to and why they fail: "stub/m1 (429 rate limited)".
+export const retryLabel = (retry) => `${retry?.model ?? "its model"}${retry?.error ? ` (${retry.error.split("\n")[0].slice(0, 120)})` : ""}`;
 // What the loop's watch alerts about a reported state: approval while a tool waits on a person; stuck after 15
 // min with no activity, unless the main agent's tool runs (it reports nothing until it ends; a subagent's events
-// are activity), which gets 45 min. A question (ask) waits on you and the block says so: no alert. why finishes
-// "<id> (<title>) …". null: nothing to alert.
+// are activity), which gets 45 min. A question (ask) waits on you and the block says so: no alert. A session omp
+// is retrying (its provider rate-limits it or is down) is never stuck: after 15 min of retrying it's a provider
+// alert naming the model and error, since nothing done in its tab helps. why finishes "<id> (<title>) …". null:
+// nothing to alert.
 export function sessionAlert(r, now) {
 	if (r?.state === "waiting_approval") return { kind: "approval", why: `is waiting for you to approve ${r.tool ? toolLabel(r.tool) : "something"} in its tab` };
+	if (r?.state === "retrying") return now - Date.parse(r.since) >= 15 * 60_000 ? { kind: "provider", why: `has been retrying ${retryLabel(r.retry)} for ${ranFor(r.since, now)}: its model provider is failing, not the agent` } : null;
 	if (!r || r.state === "waiting_input" || !(now - Date.parse(r.activity) >= 15 * 60_000)) return null;
 	if (!r.tool) return { kind: "stuck", why: `has shown no activity for ${ranFor(r.activity, now)}: it looks stuck` };
 	return now - Date.parse(r.tool.since) >= 45 * 60_000 ? { kind: "stuck", why: `has run ${toolLabel(r.tool)} for ${ranFor(r.tool.since, now)}: it looks stuck` } : null;
 }
-// The block's activity for a reported state: "running bun test · 4 min", "waiting for approval", "idle".
+// The block's activity for a reported state: "running bun test · 4 min", "waiting for approval", "idle",
+// "retrying stub/m1 (429 rate limited) · 3 min".
 export function reportedText(r, now) {
 	if (r.state === "waiting_approval") return "waiting for approval";
 	if (r.state === "waiting_input") return "waiting for an answer";
+	if (r.state === "retrying") return `retrying ${retryLabel(r.retry)} · ${ranFor(r.since, now)}`;
 	return r.tool ? `running ${toolLabel(r.tool)} · ${ranFor(r.tool.since, now)}` : r.state;
 }
 
@@ -1271,7 +1280,8 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   not verified, in its tone), Needs you (sessions needing you plus issues waiting on you)), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
-//   "idle"), else the newest feed entry naming its issue since it started, as "<age> ago · <text>" (the feed is sparse,
+//   "retrying anthropic/claude-x (429 …) · 3 min", "idle"; its state cell "retrying" until the watch's provider alert),
+//   else the newest feed entry naming its issue since it started, as "<age> ago · <text>" (the feed is sparse,
 //   so never a current step), else "no recorded activity" (unknown, never stuck). Sessions that
 //   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
 //   idle slots, waits, external checks holding or waiting for a verification slot (status `verify`, another repo's too in machine scope) and blocked runs.
@@ -1305,7 +1315,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 // - needs: the Needs you view's one table, every condition waiting on you across projects, under kind (a dot:
 //   question and agent asks pending, alert warning, blocked error, unknown muted), project, issue, reason, age:
 //   issues waiting on you (row id "<dir>#<issue>", reason its question), agents waiting for input and sessions the
-//   loop's watch alerts about (approval, stuck; their session row's id), blocked runs (theirs), then one disabled
+//   loop's watch alerts about (approval, stuck, provider; their session row's id), blocked runs (theirs), then one disabled
 //   unknown row per project that can't be read (no fresh status: none of its stale rows show; a partial read or
 //   failed waiting list: beside what was read). Each condition is listed once (one issue in two clones of its
 //   kata project too) and only while its source says it holds.
@@ -1468,10 +1478,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const shrinking = Boolean(s.running) && Number.isFinite(s.slots) && active.length > s.slots;
 		const busyText = `${active.length}/${s.slots ?? "?"}`, shrinkNote = { t: "  shrinking", s: "muted" };
 		loopOf(active.length, active.filter(needs).map((r) => ({ kind: "session", issue: r.id, title: r.title ?? r.id, role: r.role, pane: r.tab ? Number(r.tab) : null,
-			why: r.alert ? (r.alert === "approval" ? "wants approval" : "looks stuck") : "waiting for input", question: asked[r.tab] || null })));
+			why: r.alert ? ALERT_STATE[r.alert]?.text ?? r.alert : "waiting for input", question: asked[r.tab] || null })));
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
 		blocked += s.pending.length;
-		// a session's alert from the loop's watch (approval, stuck), its agent's question, a blocked run: while they hold
+		// a session's alert from the loop's watch (approval, stuck, provider), its agent's question, a blocked run: while they hold
 		if (!unreadAll) {
 			for (const r of active) if (needs(r)) {
 				const at = Date.parse(r.reported?.activity ?? "");
@@ -1535,7 +1545,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// muted for idle (nothing to do), warning for what wants you (approval, input), error for a failure to act on;
 		// a stale or partly read row's state is what it was: its dot muted, never drawn as live
 		const state = (r) => {
-			const st = r.alert ? (r.alert === "approval" ? { dot: "warning", text: "wants approval" } : { dot: "error", text: "looks stuck" })
+			const st = r.alert ? ALERT_STATE[r.alert] ?? { dot: "error", text: r.alert }
+				: r.reported?.state === "retrying" ? { dot: "warning", text: "retrying" } // its provider fails; omp retries on its own
 				: sessionWait(r) ? { dot: tone(sessionWait(r)), text: "waiting for verification" }
 				: sessionHold(r) ? { dot: tone(sessionHold(r)), text: "checking" }
 				: { working: { dot: "success", text: "working" }, waiting_input: { dot: "warning", text: "needs you" }, idle: { dot: "muted", text: "idle" } }[agents[r.tab]]
@@ -1713,7 +1724,13 @@ function endedWorktree(wt) {
 const BUDGET_TONE = { "no limit": "muted", ok: "muted", "running past": "warning", reached: "warning", over: "error" };
 // The model a session runs with: its selector without the provider prefix (the routing tier is for records, not people); null
 // ran on omp's default; absent: a session not launched yet, or logged before roundhouse logged models.
-const modelCell = (r) => (r.model === undefined ? "" : r.model === null ? "omp default" : r.model.slice(r.model.indexOf("/") + 1));
+// A session omp switched to a fallback model on a failure shows both: "m1 → m2" (fallback: the run record's or
+// log.jsonl's; reported.fallback: what a running session's state file says).
+const shortModel = (m) => m.slice(m.indexOf("/") + 1);
+const modelCell = (r) => {
+	const base = r.model === undefined ? "" : r.model === null ? "omp default" : shortModel(r.model), to = r.fallback ?? r.reported?.fallback?.to;
+	return to ? `${base || "omp default"} → ${shortModel(to)}` : base;
+};
 // A cell a narrow column may cut: hovering it shows the whole text.
 const full = (t) => (t ? { text: t, title: t } : "");
 // A feed level's tone (its badge, and the text of the levels in FEED_TINT).
@@ -1729,15 +1746,18 @@ const projectTag = (name) => {
 };
 // The Needs you view's kinds, [text, dot tone]; and what a session's alert (the loop's watch, board alerts) says.
 const NEED = { question: ["question", "pending"], asks: ["agent asks", "pending"], alert: ["alert", "warning"], blocked: ["blocked", "error"], unknown: ["unknown", "muted"] };
-const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "looks stuck: no activity from its agent for a while" };
+const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "looks stuck: no activity from its agent for a while", provider: "its model provider keeps failing: omp has retried it for a while" };
+// A session's state cell while the loop's watch alerts about it.
+const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────
 // The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), gate() -> null | {only} | {block},
 //   nextIssue({exclude, only}) -> "role id" | "" (read-only: nothing is claimed),
 //   reserve(role, id) -> record | null (saves a "claiming" record with its token, then claims; null: someone else got it),
 //   unreserve(rec) (releases the claim, then drops the record; keeps a blocked record if the release fails),
-//   clash(role, id), onClash(id, clash), allowed(role, id), launch(rec) -> true | false | "keep" }
-// false: nothing started. "keep": a blocked record holds the claim. Drain is rechecked after each
+//   clash(role, id), onClash(id, clash), allowed(role, id), launch(rec) -> true | false | "keep" | "held" }
+// false: nothing started. "keep": a blocked record holds the claim. "held": nothing started and the claim goes back,
+// but only this issue waits (its model's provider is failing): the pass goes on. Drain is rechecked after each
 // await; a claim not launched is always released through unreserve.
 export function parseNext(out) {
 	if (!out) return null;
@@ -1769,8 +1789,9 @@ export function makeFill(d) {
 				if (d.draining()) return;
 				outcome = await d.launch(rec);
 				if (outcome === false) return;
+				if (outcome === "held") later.add(id);
 			} finally {
-				if (outcome === false) await d.unreserve(rec);
+				if (outcome === false || outcome === "held") await d.unreserve(rec);
 			}
 		}
 	}

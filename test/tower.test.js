@@ -386,6 +386,23 @@ test("a stale project shows only its unknown row in Needs you, not what it last 
 	expect(v.needs.map((row) => row.cells[0].text)).toEqual(["question", "alert", "blocked"]);
 });
 
+test("a session omp is retrying shows retrying with its provider's error, then provider failing once the watch alerts; a fallback shows in its model", () => {
+	const now = Date.now(), at = (min) => new Date(now - min * 60_000).toISOString();
+	const reported = { state: "retrying", since: at(3), activity: at(0), tool: null, retry: { attempt: 2, maxAttempts: 10, error: "429 Rate limit exceeded", model: "anthropic/claude-x" } };
+	const s = { running: true, slots: 2, main: { status: "ok" }, pending: [], active: [
+		{ runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 60_000, model: "anthropic/claude-x", reported, alert: null },
+		{ runId: "r2", id: "a2", role: "generator", title: "Second", state: "running", start: now, model: "anthropic/claude-x", reported: { ...reported, since: at(16), fallback: { from: "anthropic/claude-x", to: "openai/gpt-y" } }, alert: "provider" },
+	] };
+	const v = towerView([{ dir: "/x/alpha", name: "alpha", listed: true, status: s, last: null, error: null, waiting: [] }], now);
+	const [alpha] = v.sections;
+	expect(texts(alpha)).toEqual([
+		"provider failing generator claude-x → gpt-y a2 Second retrying anthropic/claude-x (429 Rate limit exceeded) · 16 min 0m ?",
+		"retrying generator claude-x a1 First retrying anthropic/claude-x (429 Rate limit exceeded) · 3 min 1m ?",
+	]);
+	expect(alpha.rows.map((r) => r.cells[0].dot)).toEqual(["error", "warning"]); // failing: an alert; retrying: omp handles it, no alert yet
+	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual(["alert alpha a2 its model provider keeps failing: omp has retried it for a while 0m"]);
+});
+
 test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", () => {
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha"), b = repo(r, "beta");

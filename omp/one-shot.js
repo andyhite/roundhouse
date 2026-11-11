@@ -1,14 +1,18 @@
 // Loaded by roundhouse (src/loop.js) through `omp -e`. Ends the session once the agent has finished
 // and stayed idle, so the shell records its exit and the loop can finalize it before admitting more work.
+// A session omp is retrying (between auto_retry_start and auto_retry_end) isn't finished: omp ends the agent
+// run on each failed attempt and starts another after its backoff, which can outlast the idle pause.
 // Writes {id, file} of this omp session to ROUNDHOUSE_OMP, so the loop logs its id and cost.
 // With ROUNDHOUSE_SUBAGENT_MODEL set (route.subagents: the loop resolved that tier's selector), every subagent this
 // session spawns runs on it, whatever omp's roles would pick; unset, subagents are left alone.
 // Writes the main session's state to ROUNDHOUSE_STATE (atomically, on every event below), which the loop's
-// watch reads instead of the screen: { state: working | idle | waiting_approval | waiting_input, since (when
-// state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
+// watch reads instead of the screen: { state: working | idle | retrying | waiting_approval | waiting_input, since
+// (when state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
 // only, first 200 chars), since } | null (the longest-running tool of the main agent), cost (USD, running
 // total of every assistant message of the main agent and its subagents: what core.js's ompUsage sums from the
-// transcripts, kept here so status needn't re-read them) }. Times are ISO strings.
+// transcripts, kept here so status needn't re-read them), retry (while retrying: { attempt, maxAttempts, error (the
+// last failure), model (provider/id omp retries on) }, until the provider answers), fallback (once omp switched
+// models on a failure: { from, to }, kept for the rest of the session) }. Times are ISO strings.
 // In a managed session (ROUNDHOUSE_MANAGED=1) it holds the agent to the session prompt's rules (src/core.js decides):
 // a bash command the role must not run (bashRefusal) is blocked before it runs, in subagents too, and the main session
 // can't end while its issue lacks this session's work.handoff (handoffRefusal), up to 3 refusals; a kata it can't read
@@ -127,39 +131,44 @@ export default function oneShot(pi) {
 	});
 	const subagentModel = process.env.ROUNDHOUSE_SUBAGENT_MODEL;
 	if (subagentModel) pi.on("before_subagent_spawn", () => ({ model: subagentModel, note: "roundhouse route.subagents" }));
-	let timer;
-	pi.on("agent_end", (_event, ctx) => {
-		// The pause lets a mechanical "Continue" nudge start its run before the check. A later
-		// agent_end restarts the pause, so only one check is ever pending.
+	let timer, retrying = false;
+	// The pause lets a mechanical "Continue" nudge start its run before the check. A later
+	// agent_end (or the end of a retry) restarts the pause, so only one check is ever pending.
+	const pause = (ctx) => {
 		clearTimeout(timer);
 		timer = setTimeout(() => {
-			if (ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
+			if (!retrying && ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
 		}, 10_000);
-	});
+	};
+	pi.on("agent_end", (_event, ctx) => pause(ctx));
+	pi.on("auto_retry_start", (_event, ctx) => { if (ctx.agent?.kind !== "sub") retrying = true; });
+	pi.on("auto_retry_end", (_event, ctx) => { if (ctx.agent?.kind !== "sub") { retrying = false; pause(ctx); } });
 
 	const file = process.env.ROUNDHOUSE_STATE;
 	if (!file) return;
 	const now = () => new Date().toISOString();
 	const tools = new Map(); // the main agent's running tools by call id, oldest first
-	let base = "working", approvals = 0, state = null, since = now();
+	let base = "working", approvals = 0, state = null, since = now(), retry = null, fallback = null;
 	const write = (s) => {
 		writeFileSync(`${file}.tmp`, JSON.stringify(s));
 		renameSync(`${file}.tmp`, file);
 	};
+	// retrying until omp's auto_retry_end: the failing request is the main agent's whatever it was doing
 	const report = (paid = 0) => {
-		const s = approvals ? "waiting_approval" : [...tools.values()].some((t) => t.name === "ask") ? "waiting_input" : base;
+		const s = approvals ? "waiting_approval" : [...tools.values()].some((t) => t.name === "ask") ? "waiting_input" : retry ? "retrying" : base;
 		if (s !== state) { state = s; since = now(); }
 		let cost = 0; // subagents add to it in the file between the main agent's events
 		try { cost = JSON.parse(readFileSync(file, "utf8")).cost ?? 0; } catch {}
-		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid });
+		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid, ...(retry && { retry }), ...(fallback && { fallback }) });
 	};
 	// A subagent runs its own copy of this extension, so its events only move the main session's activity and
 	// cost in the file (sync read and write: nothing else runs between them); the main agent's set its state.
 	const on = (name, fn = () => {}) => pi.on(name, (event, ctx) => {
 		const paid = name === "message_end" && event.message?.role === "assistant" ? event.message.usage?.cost?.total ?? 0 : 0;
-		if (ctx.agent?.kind !== "sub") { fn(event); return report(paid); }
+		if (ctx.agent?.kind !== "sub") { fn(event, ctx); return report(paid); }
 		try { const s = JSON.parse(readFileSync(file, "utf8")); write({ ...s, activity: now(), cost: (s.cost ?? 0) + paid }); } catch {} // no main state yet: nothing to move
 	});
+	const current = (ctx) => { const m = ctx.models?.current?.(); return m ? `${m.provider}/${m.id}` : null; };
 	on("agent_start", () => { base = "working"; });
 	on("agent_end", () => { base = "idle"; tools.clear(); approvals = 0; });
 	on("message_end");
@@ -170,4 +179,11 @@ export default function oneShot(pi) {
 	on("tool_execution_end", (e) => { tools.delete(e.toolCallId); });
 	on("tool_approval_requested", () => { approvals++; });
 	on("tool_approval_resolved", () => { approvals = Math.max(0, approvals - 1); });
+	on("auto_retry_start", (e, ctx) => { retry = { attempt: e.attempt, maxAttempts: e.maxAttempts, error: e.errorMessage ?? null, model: current(ctx) }; });
+	on("auto_retry_end", () => { retry = null; });
+	// the provider answered: working again, though omp ends the retry only once the reply has arrived
+	on("after_provider_response", (e) => { if (e.status < 400) retry = null; });
+	on("retry_fallback_applied", (e) => { fallback = { from: e.from, to: e.to }; if (retry) retry = { ...retry, model: e.to }; });
+	on("retry_fallback_succeeded");
+	on("credential_disabled");
 }

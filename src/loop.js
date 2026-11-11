@@ -46,7 +46,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, tabName, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, retryLabel, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, tabName, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -346,6 +346,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			admitting++;
 			checkSlots();
 			clashes.clear(); // this fill says again what still waits
+			releaseHolds();
 			try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
 		} finally { round("admit done"); }
 	}
@@ -782,6 +783,20 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			branch = shown.issue.metadata?.["work.branch"];
 			rec.wt = await worktree(id);
 			rec.pre = snapshot(shown, (await run(["git", "rev-parse", "--verify", "--quiet", branch ? `refs/heads/${branch}` : "HEAD"], { cwd: rec.wt })).out || null);
+		} catch (e) {
+			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
+			return clean(e.message);
+		}
+		// The model it runs is known before its tab opens, so a launch onto a failing provider opens nothing.
+		if (pinned.includes(role)) { rec.tier = routeFor[role]; rec.model = config.route.tiers[rec.tier]; } // no judgment, no send-back raise
+		else if (router && routed.includes(role)) {
+			const routing = await router(await routeState(role, shown, branch, rec.wt), counters.state.rounds[id] ?? 0);
+			if (routing) { rec.model = routing.model; rec.tier = routing.tier; rec.tierP = routing.tierP; }
+		}
+		if (!rec.tier) rec.model = models[role]; // unrouted or the judgment failed; null: omp's own default
+		const by = retryingOn(rec.model);
+		if (by) { hold(rec, by); return "held"; }
+		try {
 			before = new Set((await sessionBlocks()).map((b) => String(b.id)));
 			const tab = await openTab(rec.wt);
 			rec.tab = String(tab);
@@ -796,11 +811,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 			return clean(e.message);
 		}
-		if (pinned.includes(role)) { rec.tier = routeFor[role]; rec.model = config.route.tiers[rec.tier]; } // no judgment, no send-back raise
-		else if (router && routed.includes(role)) {
-			const routing = await router(await routeState(role, shown, branch, rec.wt), counters.state.rounds[id] ?? 0);
-			if (routing) { rec.model = routing.model; rec.tier = routing.tier; rec.tierP = routing.tierP; }
-		}
 		if (draining) return clean("the loop is draining");
 		if (checkPause()) return clean("the loop is paused");
 		// omp's ask.timeout bounds the session's question to you (prompts/roundhouse-next.md, Rule 2); the prompt reads
@@ -813,7 +823,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		rec.launch.typing = true;
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
 		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/one-shot.js reports the session's state there
-		if (!rec.tier) rec.model = models[role]; // unrouted or the judgment failed; null: omp's own default
 		records.save(rec);
 		try {
 			// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
@@ -997,10 +1006,35 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 		return false;
 	}
+	// A running session omp reports retrying (omp/one-shot.js: its provider rate-limits it or is down) holds every
+	// launch that would run the same selector (null: omp's default), since it would only fail the same way: holds maps
+	// selector -> { by: the retrying session's issue, ids: issues held }, kept out of next-issue while the hold lasts.
+	// The feed says so once when it starts and once when that selector has no retrying session left (releaseHolds,
+	// from each admission and the watch).
+	const holds = new Map();
+	const selector = (model) => model ?? "omp's default model";
+	const retryingOn = (model) => [...running.values()].find((t) => t.state === "running" && (t.model ?? null) === (model ?? null) && readReported(t.stateFile)?.state === "retrying") ?? null;
+	function hold(rec, by) {
+		const key = rec.model ?? null;
+		if (!holds.has(key)) {
+			holds.set(key, { by: by.id, ids: new Set() });
+			say(yellow(`${clock()}  ⏸ launches on ${selector(key)} wait: ${by.id} is retrying ${retryLabel(readReported(by.stateFile)?.retry)}, so its provider is failing. They resume once it works again.`));
+		}
+		holds.get(key).ids.add(rec.id);
+	}
+	function releaseHolds() {
+		let released = false;
+		for (const [key, h] of holds) if (!retryingOn(key)) {
+			holds.delete(key);
+			released = true;
+			say(green(`${clock()}  ▶ ${h.by} works again (or ended): launches on ${selector(key)} resume${h.ids.size ? ` (${[...h.ids].join(", ")})` : ""}`));
+		}
+		return released;
+	}
 	const fill = makeFill({
 		slots: () => slots,
 		occupied,
-		busy: ids,
+		busy: () => [...ids(), ...[...holds.values()].flatMap((h) => [...h.ids])],
 		draining: () => draining || checkPause() || windowWait, // paused, or waiting for a Tern window, admits nothing either
 		gate: () => checks.gate(),
 		nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
@@ -1200,12 +1234,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 
 	// ── watching sessions ───────────────────────────────────────────────────────────────────────
 	// Once a minute: a locked screen, and what each session's omp reports (omp/one-shot.js, sessionAlert): a tool
-	// waiting for your approval, or no activity for 15 minutes (45 while a tool runs). A session without a report
-	// (an older loop started it) gets neither: no guess.
+	// waiting for your approval, no activity for 15 minutes (45 while a tool runs), or 15 minutes of retrying a failing
+	// provider. A session without a report (an older loop started it) gets none: no guess. A model omp fell back to is
+	// kept on the run (fallback, logged with it), and launches held for a provider that works again resume.
 	async function watch() {
 		if (watching) return;
 		watching = true;
 		try {
+			if (releaseHolds()) void tick();
 			if (config.lock) holderNow = (await run([config.lock, "holder"])).out;
 			const active = [...running.values()].filter((t) => t.state === "running");
 			// Idle, nothing uses the screen: forget the last lock reading so the first watch after
@@ -1215,7 +1251,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
 			screenLocked = locked;
 			for (const t of active) {
-				const a = sessionAlert(readReported(t.stateFile), time.now());
+				const reported = readReported(t.stateFile), a = sessionAlert(reported, time.now());
+				if (reported?.fallback?.to && reported.fallback.to !== t.fallback) { t.fallback = reported.fallback.to; records.save(t); }
 				// a check waiting its turn for a verification slot is waiting, not stuck: the block shows who holds them
 				const kind = a?.kind === "stuck" && verifyState(verifyDir(common, config.checks, env)).waiting.some((w) => w.session === t.session) ? null : a?.kind ?? null;
 				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`);

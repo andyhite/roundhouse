@@ -2064,6 +2064,81 @@ describe("watch", () => {
 		guessFree(fx);
 		await finish(fx, next);
 	}, 90_000);
+
+	// what omp/one-shot.js reports while omp retries a failing provider: retrying since `min` minutes ago, the last
+	// event `activity` minutes ago
+	const retrying = (fx, file, { min, activity = min }) => writeFileSync(file, JSON.stringify({ state: "retrying", since: ago(fx, min), activity: ago(fx, activity), tool: null,
+		retry: { attempt: 3, maxAttempts: 10, error: "429 Rate limit exceeded: too many requests", model: "anthropic/claude-x" } }));
+	const feedTexts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
+	// g2, added once g1 runs (not a copy of g1, which is claimed by then): an evaluator, so no clash check keeps it out
+	const addReview = (fx) => setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: ["needs-review"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done" } }; });
+
+	test("a session retrying a failing provider is never stuck: no alert before the stuck time, then one naming the provider; status shows it", async () => {
+		const fx = fixture();
+		const { loop, file } = await launched(fx);
+		retrying(fx, file, { min: 10, activity: 16 }); // 16 min without an event would be stuck if it were working
+		await watches(fx, 2);
+		expect(alerts(fx)).toEqual([]);
+		const s = await until(fx, "retrying in status", (s) => s.active[0]?.reported?.state === "retrying");
+		expect(s.active[0].alert).toBeNull();
+		expect((await cli(fx, ["status"])).out).toMatch(/running {2}generator g1 {2}Issue one {2}model omp default {2}retrying anthropic\/claude-x \(429 Rate limit exceeded: too many requests\) since \S+/);
+		retrying(fx, file, { min: 16 });
+		await watches(fx);
+		expect(alerts(fx)).toEqual([expect.stringMatching(/^g1 \(Issue one\) has been retrying anthropic\/claude-x \(429 Rate limit exceeded: too many requests\) for 1[67] min: its model provider is failing, not the agent\.$/)]);
+		await until(fx, "the provider alert on the board", (s) => s.active[0]?.alert === "provider");
+		await watches(fx, 2);
+		expect(alerts(fx)).toHaveLength(1);
+		expect(alerts(fx).join("\n")).not.toContain("looks stuck");
+		guessFree(fx);
+		await finish(fx, loop);
+	}, 60_000);
+
+	test("while a session reports retrying, no session on its selector launches and the feed says why once; launches resume when it reports working", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		const file = readRecord(fx, fx.records()[0]).stateFile;
+		retrying(fx, file, { min: 1 });
+		addReview(fx); // both run omp's default (no selector)
+		const held = (fx) => feedTexts(fx).filter((t) => t.includes("launches on omp's default model wait"));
+		await waitFor(fx, "the hold in the feed", () => held(fx).length > 0);
+		expect(held(fx)).toEqual([expect.stringMatching(/⏸ launches on omp's default model wait: g1 is retrying anthropic\/claude-x \(429 Rate limit exceeded: too many requests\), so its provider is failing\. They resume once it works again\.$/)]);
+		await fx.rounds("admit", 3);
+		await watches(fx, 2);
+		expect(existsSync(fx.f("omp-g2.argv"))).toBe(false);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1); // no tab opened for g2, only g1's
+		expect(fx.issue().owner).toBe("generator"); // g1's claim; g2's went back
+		expect(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.g2.owner).toBeNull();
+		expect(held(fx)).toHaveLength(1);
+		report(fx, file, { state: "working" });
+		await waitFor(fx, "g2 to launch", () => existsSync(fx.f("omp-g2.argv")));
+		expect(feedTexts(fx).filter((t) => t.includes("launches on omp's default model resume"))).toEqual([expect.stringMatching(/▶ g1 works again \(or ended\): launches on omp's default model resume \(g2\)$/)]);
+		expect(held(fx)).toHaveLength(1);
+		loop.stop();
+		fx.release("g1"); fx.release("g2");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("launches on another selector aren't held; a model omp fell back to is logged with the run and shown", async () => {
+		const fx = fixture({ model: { generator: "gen/A", evaluator: "eval/B" } });
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		const file = readRecord(fx, fx.records()[0]).stateFile;
+		writeFileSync(file, JSON.stringify({ state: "retrying", since: ago(fx, 1), activity: ago(fx, 0), tool: null, retry: { attempt: 1, maxAttempts: 10, error: "503 overloaded", model: "gen/A2" }, fallback: { from: "gen/A", to: "gen/A2" } }));
+		addReview(fx);
+		await waitFor(fx, "g2 to launch on eval/B", () => existsSync(fx.f("omp-g2.argv")));
+		expect(feedTexts(fx).some((t) => t.includes("launches on"))).toBe(false);
+		await watches(fx);
+		expect((await cli(fx, ["status"])).out).toMatch(/generator g1 {2}Issue one {2}model gen\/A → gen\/A2 {2}retrying gen\/A2 \(503 overloaded\)/);
+		loop.stop();
+		fx.release("g1"); fx.release("g2");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.jsonl().find((r) => r.id === "g1")).toMatchObject({ model: "gen/A", fallback: "gen/A2" });
+		expect(fx.jsonl().find((r) => r.id === "g2")).not.toHaveProperty("fallback");
+		expect((await cli(fx, ["history"])).out).toMatch(/generator g1 .*model gen\/A → gen\/A2/);
+	}, 60_000);
 });
 
 // ── asking you: a session's question goes to omp's ask first, needs-human only when nobody answers in time ──
