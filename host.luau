@@ -60,11 +60,12 @@
 -- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
 -- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it. A loop
 -- stopped from here stays shown, as stopped, until it runs again (`--keep`).
--- A running loop that isn't draining (towerView's `live`) has, in its card, a Slots stepper: each step runs
--- `roundhouse --slots N` in the repo, and the project's kv entry follows the count the loop runs, so a restart
+-- A running loop that isn't draining (towerView's `live`) has, in its card, a Slots stepper that only changes the
+-- field; Apply runs `roundhouse --slots N` in the repo once (enabled while the field differs from the count the loop
+-- runs), Revert or Esc puts it back, and the project's kv entry follows the count the loop runs, so a restart
 -- keeps it. Under it, read-only, what the loop would launch now and why the rest is skipped: `roundhouse
 -- --dry-run --json` at the loop's own slots, rerun whenever live.key changes (a slot change, Pause or Resume,
--- a session starting or ending). It claims nothing and calls no model, so it can't run clash detection, and says so.
+-- a session starting or ending). It claims nothing and calls no model, so it can't run clash detection.
 -- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
 -- that above an answer field in its card, edited the same way. cx.agents is window-only, so Send publishes the answer
 -- as main.ask and opens roundhouse://answer (see ask); window.luau delivers it and answers with an `answered`
@@ -905,8 +906,8 @@ function refreshLive(state: any, cx: BlockCx)
 	end
 end
 
--- The running loop's Slots stepper: `roundhouse --slots N` in dir, one control at a time per loop; a step made
--- while one runs is sent when it ends. The count shows the asked one until the loop runs it (refreshLive).
+-- The running loop's Slots Apply: `roundhouse --slots N` in dir with the field's count, one control at a time per
+-- loop. The field keeps the count until the loop runs it (refreshLive), so a failure leaves it to retry.
 local function setSlots(state: any, cx: BlockCx, dir: string)
 	local n = state.liveSlots[dir]
 	if not n or state.running[dir] then
@@ -916,10 +917,7 @@ local function setSlots(state: any, cx: BlockCx, dir: string)
 	roundhouse({ "--slots", tostring(n) }, dir, 15000, function(r)
 		state.running[dir] = nil
 		if r.status ~= 0 then
-			state.liveSlots[dir] = nil
 			state.ctlFailed[dir] = trim(if r.stderr ~= "" then r.stderr else `roundhouse --slots {n} exited {r.status}`)
-		elseif state.liveSlots[dir] and state.liveSlots[dir] ~= n then
-			setSlots(state, cx, dir)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -978,7 +976,6 @@ local function planNodes(st: any): { any }
 			table.insert(nodes, tern.ui.text(tern.ui.span("Skipped:")))
 			table.insert(nodes, tern.ui.list(skipped))
 		end
-		table.insert(nodes, tern.ui.text(tern.ui.span(`Not checked: {p.notChecked}. An issue listed to launch may still be held back.`, "muted")))
 	end
 	if st.busy and st.plan then
 		table.insert(nodes, tern.ui.text(tern.ui.span("Updating…", "muted")))
@@ -1004,18 +1001,40 @@ local function startPanel(st: any, dir: string, primary: boolean): { any }
 	return nodes
 end
 
--- A running loop's card: its Slots stepper (the input keyed "live-slots <dir>"; inc/dec run roundhouse --slots N)
--- and its preview, read-only.
+-- A running loop's card: its Slots stepper (the input keyed "live-slots <dir>") only changes the field; Apply
+-- (`roundhouse --slots N`, once) is enabled while it differs from the count the loop runs, and Revert (Esc) puts
+-- it back. Under them, read-only, its preview.
 local function livePanel(state: any, s: any): { any }
-	local nodes = {
+	local dir, running = s.dir, s.live.slots
+	local at = state.liveSlots[dir] or running
+	local row = {
 		tern.ui.node("field", { label = "Slots" }, {
-			tern.ui.node("input", { key = "live-slots " .. s.dir, text = tostring(state.liveSlots[s.dir] or s.live.slots), stepper = true, unit = "slots", aria = "Slots" }),
+			tern.ui.node("input", { key = "live-slots " .. dir, text = tostring(at), stepper = true, unit = "slots", aria = "Slots" }),
+		}),
+		tern.ui.button("Apply", {
+			key = "live-apply", size = "sm", busy = state.running[dir] == "slots",
+			disabled = if at == running then `The loop already runs {running} slots` elseif state.running[dir] then "A change is running" else nil,
+			actions = { click = "live-apply=" .. dir },
 		}),
 	}
-	for _, n in planNodes(state.lives[s.dir] or {}) do
+	if at ~= running then
+		table.insert(row, tern.ui.button("Revert", { key = "live-revert", size = "sm", variant = "quiet", keys = { "Esc" }, actions = { click = "live-revert=" .. dir } }))
+	end
+	local nodes = { tern.ui.row(row) }
+	for _, n in planNodes(state.lives[dir] or {}) do
 		table.insert(nodes, n)
 	end
 	return nodes
+end
+
+-- The selected project's section when its loop runs (the Projects view's card shows its Slots field), else nil.
+local function pickedLive(state: any): any
+	for _, x in (if state.data then state.data.sections else {}) do
+		if x.row.id == state.sel then
+			return if x.live then x else nil
+		end
+	end
+	return nil
 end
 
 -- The target of the selected session row while its answer field shows: its agent waits for input, or
@@ -1867,8 +1886,7 @@ tern.block.define("loops", {
 				local at = state.liveSlots[dir] or s.live.slots
 				local n = math.max(1, at + (if ev.act == "inc" then 1 else -1))
 				if n ~= at then
-					state.liveSlots[dir] = n
-					setSlots(state, cx, dir)
+					state.liveSlots[dir] = if n == s.live.slots then nil else n
 					cx:render()
 				end
 			end
@@ -1885,6 +1903,12 @@ tern.block.define("loops", {
 			start(state, cx, ev.value)
 		elseif ev.ev == "action" and ev.act == "start-cancel" and type(ev.value) == "string" then
 			state.starts[ev.value] = nil
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "live-apply" and type(ev.value) == "string" then
+			setSlots(state, cx, ev.value)
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "live-revert" and type(ev.value) == "string" then
+			state.liveSlots[ev.value] = nil
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "unwant" and type(ev.value) == "string" then
 			-- Cancel start: a loop that's starting or waiting to restart isn't started again
@@ -1911,6 +1935,14 @@ tern.block.define("loops", {
 				return true
 			elseif key.name == "escape" then
 				state.confirm = nil
+				return true
+			end
+		end
+		-- Esc puts the selected running loop's Slots field back to the count the loop runs
+		if key.name == "escape" and state.view == "projects" and state.sel then
+			local s = pickedLive(state)
+			if s and state.liveSlots[s.dir] then
+				state.liveSlots[s.dir] = nil
 				return true
 			end
 		end

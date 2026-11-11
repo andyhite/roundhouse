@@ -2367,7 +2367,8 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	press("Start", "xi");
 	await until("xi's preview at the default 8 slots", () => cardText("xi").includes("With 8 slots it would launch now:"), 15_000);
 	let t = cardText("xi");
-	for (const s of ["x1", "Xi x1", "x2", "x3", "Skipped:", "x4", "needs-human: waiting on you", "x5", "Not checked: whether a generator would wait"]) expect(t).toContain(s);
+	for (const s of ["x1", "Xi x1", "x2", "x3", "Skipped:", "x4", "needs-human: waiting on you", "x5"]) expect(t).toContain(s);
+	expect(t).not.toContain("Not checked");
 	expect(primaries()).toEqual([expect.stringContaining("Start loop")]);
 	shot("start-preview-8");
 	await startPanel("xi", 2);
@@ -2392,7 +2393,7 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 // 1p2x: slotted's loop (a shell standing in for it) runs o1 at 2 slots with o2..o5 ready and h1 waiting on you. The
 // test plays the loop's part where the block's commands ask it to act: it takes the slot count --slots writes, and the
 // pause --pause writes, into its lock and board.
-test("a running loop's card has a Slots stepper and a read-only preview at the loop's own slots, refreshed after a slot change, Pause and Resume; a refresh keeps the selection and a half-typed reply", async () => {
+test("a running loop's card has a Slots field that Apply sends once, and a read-only preview at the loop's own slots, refreshed after a slot change, Pause and Resume; a refresh keeps the selection and a half-typed reply", async () => {
 	loopTools();
 	const om = (id, more = {}) => ({ short_id: id, title: `Slotted ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: { "intake.done": "done" }, comments: [], ...more });
 	const slotted = project("slotted", {}, {
@@ -2418,20 +2419,55 @@ test("a running loop's card has a Slots stepper and a read-only preview at the l
 		let t = cardText("slotted");
 		expect(t.split("no free slot (2 slots, 1 in use)").length - 1).toBe(3); // o3, o4, o5
 		expect(t.indexOf("o2")).toBeLessThan(t.indexOf("Skipped:"));
-		expect(t).toContain("Not checked: whether a generator would wait for a running one (clash detection needs the judge model). An issue listed to launch may still be held back.");
+		expect(t).not.toContain("Not checked");
 		expect(t).toContain("owned by generator (generating)"); // o1, the running one
 		shot("live-preview");
 
-		// the Slots stepper runs roundhouse --slots 3; once the loop runs 3, the preview follows and the entry keeps it
+		// the Slots stepper only changes the field: stepping 2 → 5 sends no --slots. Apply sends one `roundhouse --slots 5`, and
+		// is disabled while the field matches the loop's count. Revert and Esc put the field back. Once the loop runs 5, the
+		// preview follows and the entry keeps it.
 		const field = `.sf-input[data-id$="live-slots ${slotted.dir}"]`;
-		expect(Number(ctl("tree", field).nodes[0]?.text?.match(/\d+/)?.[0])).toBe(2);
-		click(ctl("tree", `${field} .sf-in-stepb[data-act="inc"]`).nodes[0]);
-		await until("roundhouse --slots 3", () => { try { return JSON.parse(readFileSync(slotted.state("slots"), "utf8")).slots === 3; } catch { return false; } }, 10_000);
+		const slotsOf = () => Number(ctl("tree", field).nodes[0]?.text?.match(/\d+/)?.[0]);
+		const stepLive = (act) => click(ctl("tree", `${field} .sf-in-stepb[data-act="${act}"]`).nodes[0]);
+		const applyDisabled = () => { let b = null; has(cardOf("slotted"), (n) => n.tag === "button" && has(n, isButton("Apply")) && (b = n)); return /\bdisabled\b/.test(b?.class ?? ""); };
+		const sent = () => existsSync(slotted.state("slots"));
+		expect(slotsOf()).toBe(2);
+		expect(applyDisabled()).toBe(true);
+		expect(button("Revert", "slotted")).toBe(null);
+		stepLive("inc");
+		await until("the field at 3", () => slotsOf() === 3, 5_000);
+		expect(applyDisabled()).toBe(false);
+		expect(button("Revert", "slotted")).not.toBe(null);
+		stepLive("dec");
+		await until("the field back at 2", () => slotsOf() === 2 && applyDisabled() && button("Revert", "slotted") === null, 5_000);
+		stepLive("inc"); stepLive("inc"); stepLive("inc");
+		await until("the field at 5", () => slotsOf() === 5, 5_000);
+		shot("live-slots-draft-5");
+		await polls(2);
+		expect(sent()).toBe(false);
+		expect(cardText("slotted")).toContain(`${preview(2)} now:`); // the preview is still the loop's own
+		click(button("Revert", "slotted"));
+		await until("Revert", () => slotsOf() === 2 && applyDisabled(), 5_000);
+		stepLive("inc");
+		await until("the field at 3 again", () => slotsOf() === 3, 5_000);
+		ctl("key", "Escape");
+		await until("Esc", () => slotsOf() === 2 && applyDisabled(), 5_000);
+		stepLive("inc"); stepLive("inc"); stepLive("inc");
+		await until("the field at 5 again", () => slotsOf() === 5, 5_000);
+		press("Apply", "slotted");
+		await until("roundhouse --slots 5", () => { try { return JSON.parse(readFileSync(slotted.state("slots"), "utf8")).slots === 5; } catch { return false; } }, 10_000);
+		unlinkSync(slotted.state("slots"));
+		await polls(2);
+		expect(sent()).toBe(false); // one send
+		lock(5);
+		await until("the preview at 5 slots", () => cardText("slotted").includes(`${preview(5)} now:`) && !/Updating…/.test(cardText("slotted")), 15_000);
+		expect(slotsOf()).toBe(5);
+		expect(applyDisabled()).toBe(true);
+		await until("the entry keeps 5 slots", () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).projects.find((p) => p.path === slotted.dir)?.slots === 5, 5_000);
+		shot("live-slots-5");
 		lock(3);
-		await until("the preview at 3 slots", () => cardText("slotted").includes(`${preview(3)} now:`) && !/Updating…/.test(cardText("slotted")), 15_000);
-		expect(cardText("slotted").split("no free slot (3 slots, 1 in use)").length - 1).toBe(2); // o2 and o3 launch
-		await until("the entry keeps 3 slots", () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).projects.find((p) => p.path === slotted.dir)?.slots === 3, 5_000);
-		shot("live-slots-3");
+		await until("the preview at 3 slots", () => cardText("slotted").includes(`${preview(3)} now:`) && slotsOf() === 3, 15_000);
+		expect(cardText("slotted").split("no free slot (3 slots, 1 in use)").length - 1).toBe(2); // o4 and o5 wait
 
 		// Pause: nothing would launch; Resume: the launches are back
 		press("Pause", "slotted");
