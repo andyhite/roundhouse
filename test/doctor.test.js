@@ -1,0 +1,170 @@
+// roundhouse doctor against fixture repos: a healthy setup, every kind of broken prerequisite at once, and
+// a byte-for-byte snapshot of the temp tree (repo, .git, HOME, fake command state) around each run.
+import { expect } from "bun:test";
+import { createHash } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { clearSteps, makeChecks, stepLines } from "../src/core.js";
+import { cli, concurrent, fixture } from "./loop-fixture.js";
+
+// A healthy project: committed config with models, a check and a lock that each leave a trace if run,
+// kata bound, init's links, a local-path remote, a running loop with one run, main checked.
+function healthy() {
+	const fx = fixture({ check: `touch "$FAKE_DIR/check-ran"`, lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } });
+	const git = (...a) => Bun.spawnSync(["git", ...a], { cwd: fx.repo, env: fx.env }).stdout.toString().trim();
+	writeFileSync(join(fx.repo, "lock.sh"), `#!/bin/sh\necho "$@" >> "$FAKE_DIR/lock.log"\n`);
+	chmodSync(join(fx.repo, "lock.sh"), 0o755);
+	writeFileSync(join(fx.repo, ".kata.toml"), `[project]\nname = "proj"\n`);
+	git("add", "-A"); git("commit", "-q", "-m", "lock and kata");
+	git("remote", "add", "origin", join(fx.dir, "nowhere.git")); // never contacted
+	const sha = git("rev-parse", "main");
+	// the working copy's check differs from main's committed one
+	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } }));
+	mkdirSync(join(fx.repo, ".omp/extensions"), { recursive: true });
+	symlinkSync(join(fx.tool, "omp/kata.js"), join(fx.repo, ".omp/extensions/kata.js"));
+	mkdirSync(join(fx.env.HOME, ".omp/agent/prompts"), { recursive: true });
+	symlinkSync(join(fx.tool, "prompts/roundhouse-next.md"), join(fx.env.HOME, ".omp/agent/prompts/roundhouse-next.md"));
+	const state = join(fx.repo, ".git/roundhouse");
+	mkdirSync(join(state, "loop.lock"), { recursive: true });
+	mkdirSync(join(state, "runs"), { recursive: true });
+	// a live pid of its own: fixture cleanup SIGKILLs owner.json's pid
+	const loop = Bun.spawn(["sleep", "60"]);
+	fx.procs.push(loop);
+	writeFileSync(join(state, "loop.lock/owner.json"), JSON.stringify({ pid: loop.pid, protocol: 2, token: "t", slots: 2, session: "pane" }));
+	writeFileSync(join(state, "runs/r1.json"), JSON.stringify({ runId: "r1", id: "g1", role: "generator", state: "running", model: "g/model", start: 1 }));
+	makeChecks(join(state, "checks.json")).record(sha, "ok"); // the loop's own vocabulary
+	// Only fakes and git/jq on PATH, so a removed fake can't be found further down the user's PATH.
+	const sys = join(fx.dir, "sys");
+	mkdirSync(sys);
+	for (const name of ["git", "jq"]) symlinkSync(Bun.which(name), join(sys, name));
+	fx.env.PATH = `${join(fx.dir, "bin")}:${sys}`;
+	fx.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"; // bun's own cache under HOME isn't doctor's write, but would hide one
+	return { fx, sha, state };
+}
+
+// Every file's content, mode and link target; directories by existence (the fake kata's own lock dir comes and goes).
+function snapshot(root, skip) {
+	const out = {};
+	const walk = (dir) => {
+		for (const name of readdirSync(dir)) {
+			const p = join(dir, name);
+			if (p === skip) continue;
+			const st = lstatSync(p);
+			if (st.isSymbolicLink()) out[p] = `link ${readlinkSync(p)}`;
+			else if (st.isDirectory()) { out[p] = "dir"; walk(p); }
+			else out[p] = `${st.mode} ${createHash("sha1").update(readFileSync(p)).digest("hex")}`;
+		}
+	};
+	walk(root);
+	return out;
+}
+
+// Runs doctor (human, then --json) and proves it changed nothing and called nothing but `kata projects show`.
+async function doctor(fx, cwd) {
+	const log = fx.f("kata.log"), before = snapshot(fx.dir, log), calls = fx.lines("kata.log").length;
+	const human = await cli(fx, ["doctor"], undefined, cwd), json = await cli(fx, ["doctor", "--json"], undefined, cwd);
+	expect(snapshot(fx.dir, log)).toEqual(before);
+	expect(fx.lines("kata.log").slice(calls).every((l) => l.startsWith("projects show "))).toBe(true);
+	for (const trace of ["check-ran", "lock.log", "tern.log", "probe.log", "judge.models", "osascript.log"]) expect(fx.lines(trace)).toEqual([]);
+	expect(human.code).toBe(json.code);
+	const report = JSON.parse(json.out);
+	// the human form lists the same findings: one line each, with its next step under it
+	for (const f of report.findings) expect(human.out).toContain(`${f.area}: ${f.text}`);
+	return { code: json.code, report, human: human.out, find: (area, re) => report.findings.filter((f) => f.area === area && re.test(f.text)) };
+}
+
+concurrent("doctor reports a healthy project's setup and runtime policy in both forms, read-only", async () => {
+	const { fx, sha } = healthy();
+	const { code, report, human, find } = await doctor(fx);
+	expect(code).toBe(0);
+	expect(report).toMatchObject({ ok: true, failed: 0 });
+	expect(human).toStartWith("Nothing to fix.");
+	expect(find("tools", /^kata at /)[0]).toMatchObject({ status: "ok", data: { path: join(fx.dir, "bin/kata") } });
+	expect(find("kata", /proj/)[0]).toMatchObject({ status: "ok", data: { project: "proj", uid: "uid-proj" } });
+	expect(find("links", /kata\.js/)[0]).toMatchObject({ status: "ok", data: { thisTool: true } });
+	expect(find("links", /roundhouse-next\.md/)[0]).toMatchObject({ status: "ok", data: { thisTool: true } });
+	expect(report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data)).toEqual([
+		{ role: "generator", selector: "g/model", source: ".roundhouse.json model.generator" },
+		{ role: "evaluator", selector: null, source: "omp default" },
+		{ role: "judge", selector: "j/model", source: ".roundhouse.json model.judge" },
+	]);
+	expect(find("models", /isn't known here/)[0].status).toBe("ok"); // the evaluator's omp default is named, not guessed
+	expect(find("config", /committed check/)[0].data.committedCheck).toBe(`touch "$FAKE_DIR/check-ran"`);
+	expect(find("config", /differs/)[0].data).toEqual({ checkout: fx.repo, workingCheck: "exit 1", committedCheck: `touch "$FAKE_DIR/check-ran"` });
+	expect(find("publish", /^main pushes to origin/)[0].status).toBe("ok");
+	expect(find("publish", /push access isn't tested/)[0].status).toBe("unknown");
+	expect(find("lock", /holder isn't asked/)[0].status).toBe("ok");
+	expect(find("loop", /^running/)[0].data).toMatchObject({ running: true, session: "pane" });
+	expect(find("runs", /g1/)[0]).toMatchObject({ status: "ok", data: { model: "g/model", state: "running" } });
+	expect(find("main check", /passes/)[0].data.sha).toBe(sha);
+	expect(find("tool", /installed copy isn't checked/)[0].status).toBe("unknown");
+});
+
+concurrent("doctor isolates each broken prerequisite with its own next step, read-only", async () => {
+	const { fx, sha, state } = healthy();
+	rmSync(join(fx.dir, "bin/tern"));
+	rmSync(join(fx.repo, ".omp/extensions/kata.js"));
+	symlinkSync(join(fx.dir, "moved/kata.js"), join(fx.repo, ".omp/extensions/kata.js"));
+	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: 5 }));
+	writeFileSync(join(state, "runs/bad.json"), "{");
+	const blocked = { runId: "r2", id: "g2", role: "generator", state: "blocked", session: "g2-r2", tab: 9, statusFile: "/tmp/s", token: "tok", wt: "/tmp/wt", reason: "claim intent left by a crashed loop" };
+	writeFileSync(join(state, "runs/r2.json"), JSON.stringify(blocked));
+	writeFileSync(join(state, "counters.json"), "not json");
+	rmSync(join(state, "loop.lock"), { recursive: true });
+	writeFileSync(join(state, "start-error.json"), JSON.stringify({ at: 1, error: "Model x failed its startup probe" }));
+	makeChecks(join(state, "checks.json")).record(sha, "unknown"); // an interrupted check
+
+	const { code, report, human, find } = await doctor(fx);
+	expect(code).toBe(1);
+	const fails = report.findings.filter((f) => f.status === "fail");
+	expect(report).toMatchObject({ ok: false, failed: fails.length });
+	expect(fails.every((f) => f.next)).toBe(true);
+	expect(report.findings.slice(0, fails.length)).toEqual(fails); // failures lead
+	expect(human).toStartWith(`${fails.length} problems to fix:\n✗ `);
+	expect(find("tools", /^tern isn't on PATH/)[0]).toMatchObject({ status: "fail", next: "Install tern, or put it on PATH." });
+	expect(find("links", /kata\.js points to .*moved\/kata\.js, which doesn't exist/)[0].next).toContain("roundhouse init");
+	expect(find("config", /check must be a command/)[0].status).toBe("fail");
+	expect(find("runs", /bad\.json/)[0]).toMatchObject({ status: "fail", next: "Left untouched: check it, then fix or delete it and start again." });
+	// the blocked run's steps are the loop's own (clearSteps), not new ones
+	expect(find("runs", /g2 \(run r2\) is blocked/)[0].next).toBe(stepLines(clearSteps(blocked, join(state, "runs/r2.json"))).join("\n"));
+	expect(find("state", /counters\.json is unreadable/)[0].status).toBe("fail");
+	expect(find("loop", /last start failed: Model x/)[0].status).toBe("fail");
+	// unrelated findings survive: kata, publish and the rest still report
+	expect(find("models", /can't be resolved/)[0].status).toBe("unknown");
+	expect(find("kata", /bound to kata project proj/)[0].status).toBe("ok");
+	expect(find("publish", /^main pushes to origin/)[0].status).toBe("ok");
+	expect(find("config", /main's committed check/)[0].status).toBe("ok");
+	expect(find("runs", /g1/)[0].status).toBe("ok");
+	expect(find("main check", /inconclusive/)[0]).toMatchObject({ status: "unknown", data: { sha, status: "unknown" } });
+});
+
+concurrent("doctor reports an unparseable config once and still shows a worktree's own check; a plain prompt file in HOME isn't git rm'd", async () => {
+	const { fx, sha } = healthy();
+	const wt = join(fx.dir, "wt");
+	Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "side", wt, "main"], { cwd: fx.repo, env: fx.env });
+	writeFileSync(join(wt, ".roundhouse.json"), JSON.stringify({ check: "other" }));
+	writeFileSync(join(fx.repo, ".roundhouse.json"), `{"check":`);
+	const prompt = join(fx.env.HOME, ".omp/agent/prompts/roundhouse-next.md");
+	rmSync(prompt);
+	writeFileSync(prompt, "my own prompt");
+
+	const { code, find } = await doctor(fx, wt);
+	expect(code).toBe(1);
+	const config = find("config", /./);
+	expect(config.filter((f) => f.status !== "ok")).toEqual([expect.objectContaining({ status: "fail", text: expect.stringContaining(join(fx.repo, ".roundhouse.json")) })]);
+	expect(find("config", /differs/)[0].data).toEqual({ checkout: wt, workingCheck: "other", committedCheck: `touch "$FAKE_DIR/check-ran"` });
+	const plain = find("links", /roundhouse-next\.md is a file/)[0];
+	expect(plain.status).toBe("fail");
+	expect(plain.next).not.toContain("git rm");
+	expect(find("main check", /passes/)[0].data.sha).toBe(sha);
+});
+
+concurrent("doctor --help documents it; a bad flag exits 2", async () => {
+	const fx = fixture();
+	const help = await cli(fx, ["doctor", "--help"]);
+	expect(help.code).toBe(0);
+	expect(help.out).toContain("usage: roundhouse doctor [--json]");
+	const bad = await cli(fx, ["doctor", "--fix"]);
+	expect(bad.code).toBe(2);
+	expect(bad.err).toContain("usage: roundhouse doctor");
+});

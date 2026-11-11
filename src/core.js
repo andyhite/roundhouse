@@ -20,6 +20,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
        roundhouse status [--json]   read-only: saved sessions, main check and recent outcomes
        roundhouse history [--limit N] [--json]   read-only: finished sessions from the log
+       roundhouse doctor [--json]   read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)
       roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON)
       roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
       roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)

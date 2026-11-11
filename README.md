@@ -184,6 +184,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 |---|---|
 | `roundhouse status [--json \| --watch]` | Read-only report: active and pending sessions, main's check, publications whose push failed or never finished (with the retry command), recent outcomes with their push outcome and costs, plus what a running loop shows now. |
 | `roundhouse history [--limit N] [--json]` | Finished sessions, newest first, with their handoffs, push outcomes (`publish`), models and costs. |
+| `roundhouse doctor [--json]` | Read-only report on whether this repo is ready for the loop and what needs you, failures first, each with one manual next step: tools on PATH, `.roundhouse.json` validity, main's committed check against your working copy, each role's model selector and where it comes from, the kata binding, the prompt and kata links (or the project's prompt override), main's push remote, the lock file, the loop, run records (a blocked run with the steps that clear it) and corrupt state. What it can't know is reported as unknown: omp's default model, credentials and push access, the Tern plugin's installed copy. It changes nothing and never runs the check, the lock, omp, tern or the network; its only outside call is `kata projects show`. Exits 1 when something needs fixing. |
 | `roundhouse waiting` | JSON list of the issues waiting on you, each with its latest question. |
 | `roundhouse reply <id> [-m <text>]` | Reply to a `needs-human` issue (reads stdin without `-m`) and put it back in the queue. |
 | `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
@@ -215,7 +216,7 @@ The loop's state lives in `.git/roundhouse/`:
 
 Sessions run with `ROUNDHOUSE_SESSION=<issue>-<run>` set.
 
-If a loop stops partway through claiming an issue, it blocks that run instead of guessing what happened. To clear it, follow the steps the block shows when you select the run (`roundhouse status` prints them too).
+If a loop stops partway through claiming an issue, it blocks that run instead of guessing what happened. To clear it, follow the steps the block shows when you select the run (`roundhouse status` and `roundhouse doctor` print them too).
 
 ## Development
 

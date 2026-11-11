@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// roundhouse: loop, setup, queue, publication, replies and read-only status/history. Usage: roundhouse --help
+// roundhouse: loop, setup, queue, publication, replies, read-only status/history and doctor. Usage: roundhouse --help
 // `roundhouse run --session <name>` runs the loop (the Tern plugin's Start does) as a child; it exits RESTART
 // when its own files changed and is started again with the same arguments. A restarted loop that fails at
 // startup is not retried. Bare `roundhouse` starts nothing: loops are started from the Roundhouse block.
@@ -13,7 +13,7 @@ if (script) {
 	const p = Bun.spawn([join(tool, script), ...process.argv.slice(3)], { stdio: ["inherit", "inherit", "inherit"] });
 	process.exit(await p.exited);
 }
-if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower" || cmd === "project" || cmd === "supervise" || cmd === "verify") await import(join(tool, { init: "src/init.js", tower: "src/tower.js", project: "src/project.js", supervise: "src/supervise.js", verify: "src/verify.js" }[cmd] ?? "src/status.js"));
+if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower" || cmd === "project" || cmd === "supervise" || cmd === "verify" || cmd === "doctor") await import(join(tool, { init: "src/init.js", tower: "src/tower.js", project: "src/project.js", supervise: "src/supervise.js", verify: "src/verify.js", doctor: "src/doctor.js" }[cmd] ?? "src/status.js"));
 else if (cmd === "waiting" || cmd === "reply") await import(join(tool, "src/reply.js"));
 else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-run.js")); // read-only: no Tern, lock or restart wrapper
 else {

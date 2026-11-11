@@ -197,10 +197,10 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		release: (id = "g1") => writeFileSync(join(fake, `release-${id}`), ""),
 		// detached: its own process group, which cleanup() kills whole, so a loop the wrapper started is gone
 		// even if it was killed before writing loop.lock/owner.json (kill9 finds the loop only through that).
-		spawn(args, stdin = "ignore", extraEnv = {}) {
+		spawn(args, stdin = "ignore", extraEnv = {}, cwd = repo) {
 			// --no-orphans: a loop whose test run was killed exits (and kills its children) rather than run on, and
 			// once its fixture is removed find the real kata, tern and omp on PATH
-			const p = Bun.spawn([bun, "--no-orphans", join(tool, "bin/roundhouse"), ...args], { cwd: repo, env: { ...env, ...extraEnv }, stdin, stdout: "pipe", stderr: "pipe", detached: true });
+			const p = Bun.spawn([bun, "--no-orphans", join(tool, "bin/roundhouse"), ...args], { cwd, env: { ...env, ...extraEnv }, stdin, stdout: "pipe", stderr: "pipe", detached: true });
 			const run = { p, out: "", err: "", send: (text) => { p.stdin.write(text); p.stdin.flush(); } };
 			const pump = async (stream, key) => { const dec = new TextDecoder(); for await (const c of stream) run[key] += dec.decode(c, { stream: true }); };
 			run.pumped = Promise.all([pump(p.stdout, "out"), pump(p.stderr, "err")]);
@@ -233,8 +233,8 @@ export async function within(promise, ms, what) {
 	try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
 }
 // A finite command to completion: its exit code and raw output (trim where the text is compared). Live loops use fx.spawn and exited().
-export async function cli(fx, args, ms = 15_000) {
-	const r = fx.spawn(args);
+export async function cli(fx, args, ms = 15_000, cwd) {
+	const r = fx.spawn(args, "ignore", {}, cwd);
 	const code = await within(r.p.exited, ms, args.join(" "));
 	await r.pumped;
 	return { code, out: r.out, err: r.err };

@@ -1,0 +1,213 @@
+// roundhouse doctor [--json]: a read-only report on whether this repo is ready for the loop and where a
+// stalled one needs you. Each finding is { area, status, text, next, data }: status ok, fail (something
+// to fix; next is one manual step) or unknown (couldn't be told from here). The human form prints the
+// same findings as --json, failures first; exit 1 when any fails, 2 on a usage error.
+// Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
+// runs the project's check or lock, omp or tern, and never fetches, pushes or tests credentials. Its only
+// outside call is the read-only `kata projects show`. Recovery steps are printed, never run.
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { runCommand } from "./command.js";
+import { CONFIG, KATA_EXT, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, ownerAlive, readJson, resolveModels, stepLines } from "./core.js";
+
+const usage = `usage: roundhouse doctor [--json]
+  Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
+  publish remote, loop and run records. Exits 1 when a finding needs fixing. Changes nothing.`;
+const args = process.argv.slice(3);
+if (args.includes("--help") || args.includes("-h")) { console.log(usage); process.exit(0); }
+if (args.some((a) => a !== "--json")) { console.error(usage); process.exit(2); }
+const json = args.includes("--json");
+
+const tool = resolve(import.meta.dir, "..");
+const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+const git = (cwd, ...a) => runCommand(["git", ...a], { cwd, env, timeout: 10_000 });
+const findings = [];
+const add = (area, status, text, next = null, data = null) => findings.push({ area, status, text, next, data });
+// One check's crash is its own unknown finding, never the end of the report.
+async function check(area, fn) { try { await fn(); } catch (e) { add(area, "unknown", `couldn't check: ${e.message}`); } }
+
+let here = null, root = null, common = null, config = null;
+
+await check("tools", () => {
+	add("tools", "ok", `bun ${Bun.version} at ${process.execPath}`, null, { name: "bun", path: process.execPath, version: Bun.version });
+	// Only bun reports a version here: running tern or omp could start a daemon or a session.
+	for (const name of ["git", "jq", "kata", "tern", "omp"]) {
+		const path = Bun.which(name);
+		if (path) add("tools", "ok", `${name} at ${path}`, null, { name, path, version: null });
+		else add("tools", "fail", `${name} isn't on PATH: the loop needs it.`, `Install ${name}, or put it on PATH.`, { name, path: null, version: null });
+	}
+});
+
+await check("repo", async () => {
+	const r = await git(process.cwd(), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");
+	if (r.code) return add("repo", "fail", `not inside a git repository (${r.err || r.code}).`, "cd into the project's checkout and run roundhouse doctor again.");
+	[here, common] = r.out.split("\n");
+	root = dirname(common);
+	const branch = (await git(here, "symbolic-ref", "--short", "-q", "HEAD")).out || null;
+	const dirty = (await git(here, "status", "--porcelain")).out.split("\n").filter(Boolean).length;
+	const data = { checkout: here, main: root, worktree: here !== root, branch, dirty };
+	add("repo", "ok", `${here === root ? "main checkout" : `worktree of ${root}`}, ${branch ? `on ${branch}` : "detached HEAD"}${dirty ? `, ${dirty} uncommitted change${dirty === 1 ? "" : "s"}` : ", clean"}`, null, data);
+	const main = await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main");
+	if (main.code) add("repo", "fail", "there's no main branch: the loop publishes to main.", "Create main (git branch main <commit>) with .roundhouse.json committed on it.");
+	else add("repo", "ok", `main at ${main.out.slice(0, 12)}`, null, { main: main.out });
+});
+
+if (root) {
+	await check("config", async () => {
+		// The loop reads the main checkout's working copy; it judges main by the check committed on main.
+		try { config = loadConfig(root); } catch (e) {
+			add("config", "fail", `${join(root, CONFIG)}: ${e.message}`, existsSync(join(root, CONFIG)) ? `Fix ${join(root, CONFIG)} (the README's .roundhouse.json table lists every key), then start the loop again.` : `Run roundhouse init --check '<command>' in ${root}.`);
+		}
+		if (config) add("config", "ok", `${join(root, CONFIG)} is valid (what the loop reads at startup)`, null, { file: join(root, CONFIG), check: config.check, push: config.push, worktrees: config.worktrees, lock: config.lock });
+		const shown = await git(root, "show", `refs/heads/main:${CONFIG}`);
+		let committed = null;
+		try { committed = JSON.parse(shown.out)?.check; } catch {}
+		if (shown.code || typeof committed !== "string" || !committed.trim())
+			return add("config", "fail", shown.code ? `${CONFIG} isn't committed on main: main's check can never pass.` : `${CONFIG} on main has no valid check command: main's check can never pass.`, `Commit a valid ${CONFIG} on a branch and merge it to main.`);
+		add("config", "ok", `main's committed check: ${committed}`, null, { committedCheck: committed });
+		for (const dir of new Set([root, here])) {
+			let wc;
+			try { wc = readJson(join(dir, CONFIG), null)?.check; } catch { continue; } // the main checkout's broken file is reported above; a worktree's own isn't what anything runs
+			if (typeof wc === "string" && wc !== committed)
+				add("config", "ok", `the working copy in ${dir} says check ${JSON.stringify(wc)}, which differs from main's; the loop and roundhouse merge use main's committed ${JSON.stringify(committed)}.`, null, { checkout: dir, workingCheck: wc, committedCheck: committed });
+		}
+	});
+
+	await check("models", () => {
+		if (!config) return add("models", "unknown", `the role models can't be resolved until ${CONFIG} is valid.`);
+		const c = typeof config.model === "string" ? { default: config.model } : config.model ?? {};
+		const models = resolveModels({}, config.model);
+		const source = (role) => role === "judge" ? (c.judge ? "model.judge" : null)
+			: c[role] ? `model.${role}` : c.default ? (typeof config.model === "string" ? "model" : "model.default") : null;
+		for (const [role, selector] of Object.entries(models)) {
+			const from = source(role);
+			// null: omp picks; which model that is (and whether its credentials work) isn't known here.
+			const fallback = role === "judge" ? "roundhouse's default" : "omp default";
+			add("models", "ok", `${role}: ${selector ?? "omp's default, which model that is isn't known here"}${from ? ` (${from} in ${CONFIG})` : selector ? ` (${fallback})` : ""}`, null, { role, selector, source: from ? `${CONFIG} ${from}` : fallback });
+		}
+		add("models", "unknown", "selectors are as configured; --model flags to roundhouse run override them, and the loop probes each one when it starts. Provider credentials aren't tested here.");
+	});
+
+	await check("kata", async () => {
+		const file = join(root, ".kata.toml");
+		if (!existsSync(file)) return add("kata", "fail", `${file} is missing: the repo isn't bound to a kata project.`, `Run roundhouse init in ${root}.`);
+		let name;
+		try { name = Bun.TOML.parse(readFileSync(file, "utf8")).project?.name; } catch (e) { return add("kata", "fail", `${file} is unreadable: ${e.message}`, `Fix ${file}: it needs [project] name = "<kata project>".`); }
+		if (!name) return add("kata", "fail", `${file} names no [project] name.`, `Add [project] name = "<kata project>" to ${file}.`);
+		if (!Bun.which("kata")) return add("kata", "unknown", `bound to ${name} in .kata.toml; kata isn't on PATH to confirm it exists.`, null, { project: name });
+		const r = await runCommand(["kata", "projects", "show", name, "--json"], { cwd: root, timeout: 10_000 });
+		let info = null;
+		try { info = JSON.parse(r.out).project; } catch {}
+		if (r.code) add("kata", "fail", `kata projects show ${name} failed: ${r.err || r.out || r.code}`, `Check the name in ${file} against kata projects list.`, { project: name });
+		else if (!info?.uid) add("kata", "unknown", `bound to ${name}; kata projects show gave no project back.`, null, { project: name });
+		else add("kata", "ok", `bound to kata project ${name}`, null, { project: name, uid: info.uid });
+	});
+
+	// A link init makes: ok when it resolves, fail when missing, dangling or a plain file.
+	const link = (area, dest, want, fix, aside) => {
+		let st = null;
+		try { st = lstatSync(dest); } catch {}
+		if (!st) return add(area, "fail", `${dest} is missing.`, fix, { path: dest, target: null });
+		if (!st.isSymbolicLink()) return add(area, "fail", `${dest} is a file, not roundhouse's link: it doesn't follow tool updates.`, `${aside}, then ${fix[0].toLowerCase()}${fix.slice(1)}`, { path: dest, target: null });
+		const target = readlinkSync(dest);
+		if (!existsSync(dest)) return add(area, "fail", `${dest} points to ${target}, which doesn't exist.`, fix, { path: dest, target });
+		const ours = realpathSync(dest) === realpathSync(want);
+		add(area, "ok", `${dest} → ${target}${ours ? "" : ` (not this tool's ${want})`}`, null, { path: dest, target, thisTool: ours });
+	};
+	await check("links", () => {
+		const relink = `Run roundhouse init in ${root}: it relinks a link that points nowhere and never overwrites a file.`;
+		link("links", join(root, KATA_EXT), join(tool, "omp/kata.js"), relink, "git rm it (or move it aside)");
+		const own = join(root, ".omp/commands/roundhouse-next.md");
+		if (existsSync(own)) add("links", "ok", `${own} overrides the session prompt for this project`, null, { path: own, override: true });
+		else link("links", join(homedir(), ".omp/agent/prompts/roundhouse-next.md"), join(tool, "prompts/roundhouse-next.md"), relink, "Move it aside");
+	});
+
+	await check("publish", async () => {
+		if (config && !config.push) return add("publish", "ok", `push is false in ${CONFIG}: roundhouse merge publishes to main without pushing.`, null, { push: false });
+		const remote = (await git(root, "config", "branch.main.remote")).out || "origin";
+		const url = await git(root, "remote", "get-url", "--push", remote);
+		if (url.code) return add("publish", "fail", `main pushes to ${remote}, which isn't a configured remote: every publish would record a failed push.`, `Add it (git remote add ${remote} <url>), or set "push": false in ${CONFIG}.`, { remote, url: null });
+		add("publish", "ok", `main pushes to ${remote} (${url.out.replace(/:\/\/[^/@\s]*@/, "://")})`, null, { remote, url: url.out.replace(/:\/\/[^/@\s]*@/, "://") });
+		add("publish", "unknown", "push access isn't tested: a configured remote doesn't prove credentials or permission to push.");
+	});
+
+	await check("lock", () => {
+		if (!config?.lock) return;
+		const path = resolve(root, config.lock);
+		let st = null;
+		try { st = statSync(path); } catch {}
+		if (!st) add("lock", "fail", `${CONFIG} names lock ${config.lock}, which doesn't exist.`, `Create ${path} (an executable taking acquire, release, recover or holder), or remove lock from ${CONFIG}.`);
+		else if (!(st.mode & 0o111)) add("lock", "fail", `lock ${path} isn't executable.`, `chmod +x ${path}`);
+		else add("lock", "ok", `lock ${path} exists; its holder isn't asked (that runs project code).`, null, { path });
+	});
+
+	const dir = join(common, "roundhouse");
+	await check("loop", () => {
+		const ownerFile = join(dir, "loop.lock/owner.json");
+		let owner;
+		try { owner = readJson(ownerFile, null); } catch (e) { return add("loop", "unknown", `${ownerFile} is unreadable (${e.message}): can't tell whether a loop runs.`, null, { running: null }); }
+		const running = ownerAlive(owner);
+		if (running) return add("loop", "ok", `running (pid ${owner.pid}${owner.slots ? `, ${owner.slots} slots` : ""}${owner.session ? `, Tern session ${owner.session}` : ""})`, null, { running, pid: owner.pid, session: owner.session ?? null });
+		add("loop", "ok", "stopped", null, { running: false });
+		let err = null;
+		try { err = readJson(join(dir, "start-error.json"), null); } catch {}
+		if (err?.error) add("loop", "fail", `its last start failed: ${err.error}`, "Fix that, then Start the loop in the Roundhouse block.", { startError: err });
+	});
+
+	await check("state", () => {
+		// Corrupt durable state stops the loop at startup; its own wording says what to do.
+		for (const [file, make] of [["counters.json", makeCounters], ["checks.json", makeChecks]]) {
+			try { make(join(dir, file)); } catch (e) { add("state", "fail", `${join(dir, file)} is unreadable (${e.message}): the loop refuses to start.`, "Left untouched: fix or delete it, then start again.", { file: join(dir, file) }); }
+		}
+	});
+
+	await check("main check", async () => {
+		const sha = (await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main")).out;
+		if (!sha) return;
+		let checks = {};
+		try { checks = readJson(join(dir, "checks.json"), {}) ?? {}; } catch { return; } // reported under state
+		const status = checks.results?.[sha]?.status ?? null; // the loop records ok | fail | unknown (core.js makeChecks)
+		if (status === "fail") add("main check", "fail", `main ${sha.slice(0, 12)} fails its check${checks.repair ? `: the loop admits only repair issue ${checks.repair.issue} until it passes` : ""}.`, checks.repair ? `kata show ${checks.repair.issue}` : "Fix main's check on a branch and merge it.", { sha, status, repair: checks.repair ?? null });
+		else if (status === "ok") add("main check", "ok", `main ${sha.slice(0, 12)} passes its check`, null, { sha, status });
+		else if (status === "unknown") add("main check", "unknown", `main ${sha.slice(0, 12)}'s last check was inconclusive (interrupted or couldn't run); a running loop checks it again.`, null, { sha, status });
+		else add("main check", "unknown", `main ${sha.slice(0, 12)} hasn't been checked by a loop yet (the doctor never runs it).`, null, { sha, status });
+	});
+
+	await check("runs", () => {
+		const runs = join(dir, "runs");
+		const { records, unreadable } = loadRecords(runs);
+		for (const file of unreadable) add("runs", "fail", `unreadable run record ${file}: the loop refuses to start (it can't tell which issue or process is live).`, "Left untouched: check it, then fix or delete it and start again.", { file });
+		for (const r of records) {
+			const data = { runId: r.runId, id: r.id, role: r.role, state: r.state, model: r.model ?? null };
+			if (r.state === "blocked") add("runs", "fail", `${r.role} ${r.id} (run ${r.runId}) is blocked${r.reason ? `: ${r.reason}` : ""}`, stepLines(clearSteps(r, join(runs, `${r.runId}.json`))).join("\n"), data);
+			else if (r.state === "recovery") add("runs", "unknown", `${r.role} ${r.id} (run ${r.runId}) waits on lock recovery (${r.lockPending}); a running loop retries it.`, null, data);
+			else add("runs", "ok", `${r.state} ${r.role} ${r.id}${r.model === undefined ? "" : `, model ${r.model ?? "omp's default"} (recorded at launch)`}`, null, data);
+		}
+		if (!records.length && !unreadable.length) add("runs", "ok", "no saved runs");
+	});
+}
+
+await check("tool", async () => {
+	let version = null;
+	try { version = Bun.TOML.parse(readFileSync(join(tool, "plugin.toml"), "utf8")).version ?? null; } catch {}
+	const sha = (await git(tool, "rev-parse", "--verify", "--quiet", "HEAD")).out || null;
+	add("tool", "ok", `roundhouse ${version ?? "version unknown"} at ${tool}${sha ? ` (git ${sha.slice(0, 12)})` : ""}`, null, { path: tool, version, sha });
+	const onPath = Bun.which("roundhouse");
+	let real = null;
+	try { real = onPath && realpathSync(onPath); } catch {}
+	if (!onPath) add("tool", "unknown", "roundhouse isn't on PATH in this shell; the loop's sessions get its bin/ anyway.", null, { onPath: null });
+	else add("tool", "ok", `roundhouse on PATH: ${onPath}${real === join(tool, "bin/roundhouse") ? "" : ` → ${real ?? "nowhere"} (a different copy from this one)`}`, null, { onPath, real });
+	add("tool", "unknown", "the Tern plugin's installed copy isn't checked: asking tern could start its daemon. tern plugin list shows it.");
+});
+
+const rank = { fail: 0, unknown: 1, ok: 2 };
+findings.sort((a, b) => rank[a.status] - rank[b.status]); // stable: areas keep their order within a status
+const failed = findings.filter((f) => f.status === "fail").length;
+if (json) console.log(JSON.stringify({ ok: !failed, failed, findings }, null, 2));
+else {
+	const mark = { fail: "✗", unknown: "?", ok: "✓" };
+	console.log([failed ? `${failed} problem${failed === 1 ? "" : "s"} to fix:` : "Nothing to fix.",
+		...findings.flatMap((f) => [`${mark[f.status]} ${f.area}: ${f.text}`, ...(f.next ? f.next.split("\n").map((l, i) => `    ${i ? "" : "next: "}${l}`) : [])])].join("\n"));
+}
+process.exitCode = failed ? 1 : 0;

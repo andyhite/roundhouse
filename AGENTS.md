@@ -2,7 +2,7 @@
 
 Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install.
 
-- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, tower) and `libexec/` (next, merge).
+- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower) and `libexec/` (next, merge).
 - `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
 - `host.luau`, `window.luau`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
@@ -21,7 +21,7 @@ is what `roundhouse merge` reruns.
 
 This repo is built by the loop it contains. NEVER run the real loop, `roundhouse next --claim` or
 `init` against this repo's kata project to try a change: that claims real issues and touches the
-running loop's state in `.git/roundhouse/` (`status` and `history` are read-only and fine).
+running loop's state in `.git/roundhouse/` (`status`, `history` and `doctor` are read-only and fine).
 Only `roundhouse merge <branch> --verified <sha>` (the evaluator's publish step) runs for real.
 
 Exercise changes the way `test/cli.test.js` does: a temp git repo, a temp `HOME`, and fake `kata`,

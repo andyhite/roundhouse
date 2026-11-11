@@ -77,6 +77,7 @@ export async function kataCall(argv, env) {
 				save(s);
 				break;
 			case "meta": i.metadata[a[3]] = a[4]; save(s); break;
+			case "projects": print({ project: { name: a[2], uid: `uid-${a[2]}`, metadata: {} } }); break;
 		}
 		return { code: 0, out, err };
 	} finally { rmSync(lock, { recursive: true, force: true }); }
