@@ -853,4 +853,37 @@ describe("a relaunched tab", () => {
 		const loop = startLoop(fx);
 		await stoppedAndRelaunched(fx, loop, first);
 	}, 90_000);
+
+	// finalizeRun blocks a run whose command timed out and may have taken effect. That block is the human's,
+	// even on a record an older loop marked relaunched: a restart neither finalizes it again nor closes its tab.
+	test("a relaunched run blocked while finalizing stays blocked across a restart with the human-only steps", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("vanish-g1"), "");
+		const old = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
+		expect(await exited(fx, old, "the first loop to detach", 10_000)).toBe(0);
+		// as finalizeRun's catch left it, after the run ended and a kata command timed out
+		const [name] = fx.records();
+		const rec = readRecord(fx, name);
+		const reason = "a command timed out and may have taken effect, so finalizing stopped instead of repeating it: kata label add: timed out";
+		Object.assign(rec, { state: "blocked", exit: 0, reason, failures: 1, relaunched: { runs: "omp --restore /sessions/g1.jsonl", handoff: null } });
+		writeFileSync(join(runsDir(fx), name), JSON.stringify(rec));
+		relaunch(fx);
+		const calls = fx.lines("kata.log").length;
+
+		const loop = startLoop(fx);
+		await waitFor(fx, "the next loop to start", () => loop.out.includes("loop "));
+		await Bun.sleep(4000); // past the first look at the tab (every 1.5 s under the fixture's time scale)
+		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "blocked", exit: 0, reason }]);
+		expect(fx.jsonl()).toEqual([]);
+		expect(existsSync(fx.f("closed-101"))).toBe(false);
+		expect(loop.out).not.toContain("finalizing g1");
+		expect(fx.lines("kata.log").slice(calls).filter((l) => !/^(show|ready|list|whoami)\b/.test(l))).toEqual([]);
+		const clear = stepLines((await status(fx)).pending.find((p) => p.id === "g1").clear).join("\n");
+		expect(clear).toContain("1) Stop the loop now");
+		expect(clear).toContain(`Confirm nothing for run ${rec.runId}`);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to drain")).toBe(1);
+	}, 60_000);
 });

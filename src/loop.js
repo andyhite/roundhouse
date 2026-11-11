@@ -1216,7 +1216,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		for (const rec of saved) {
 			if (rec.state === "blocked" || rec.state === "recovery") {
 				pending.set(rec.runId, rec);
-				if (rec.relaunched) watchExit(rec); // an older loop blocked it for its relaunched tab: stopped and relaunched now
+				// An older loop blocked it for its relaunched tab: stopped and relaunched now. Once it ended (exit set),
+				// a block came from finalizing and waits for the human: finalizing again could repeat what took effect.
+				if (rec.relaunched && rec.exit == null) watchExit(rec);
 				continue;
 			}
 			// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.
