@@ -26,7 +26,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		for (const d of [common, fake, join(fake, "tabs")]) mkdirSync(d, { recursive: true });
 		writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
 		writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: {} } } }));
-		const env = { FAKE_DIR: fake, PATH: "/nonexistent" };
+		const env = { FAKE_DIR: fake, PATH: "/nonexistent", HOME: dir }; // HOME: the person's user config must not route this loop
 		const sha = "a".repeat(40), calls = [], unknown = [];
 		let tab = null, typed = null;
 		const ok = (out = "", code = 0) => ({ code, out, err: "", signal: null, timedOut: false });
@@ -297,7 +297,7 @@ describe("routing", () => {
 	// g1 waits for a generator, g2 for an evaluator: only generators clash, so both launch at once.
 	const twoIssues = (fx) => setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", labels: ["needs-review"], created_at: "2026-01-02T00:00:00Z" }; });
 
-	test("each launch runs the tier the judge picks, every judgment a line to one omp gateway; status, history and log.jsonl show the tier", async () => {
+	test("each launch runs the tier the judge picks, every judgment a line to one omp gateway; log.jsonl records the tier; status and history text leave it out", async () => {
 		const fx = fixture({ model: "cfg/fallback", route: { judge: "typesafe/jev-1.14.0", tiers } });
 		twoIssues(fx);
 		setKata(fx, (s) => { s.issues.g2.metadata = { "intake.done": "done", "work.branch": "g2-branch" }; });
@@ -326,15 +326,18 @@ describe("routing", () => {
 			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
 			expect(fx.lines("probe.log").sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std"]); // route.judge answers the judge's questions: no pi/smol
 			const st = (await cli(fx, ["status"])).out;
-			expect(st).toMatch(/generator g1 .*model p\/light  tier light 1\.00/);
-			expect(st).toMatch(/evaluator g2 .*model p\/heavy  tier heavy 0\.99/);
+			expect(st).toMatch(/generator g1 .*model p\/light(?!  tier)/);
+			expect(st).toMatch(/evaluator g2 .*model p\/heavy(?!  tier)/);
+			expect(st).not.toContain("tier"); // the tier is for --json and log.jsonl, not the text
+			expect(JSON.parse((await cli(fx, ["status", "--json"])).out).active.map((r) => [r.id, r.tier, r.tierP]).sort()).toEqual([["g1", "light", 1], ["g2", "heavy", 0.99]]);
 			loop.stop();
 			fx.release("g1"); fx.release("g2");
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 			expect(fx.jsonl().map((r) => [r.id, r.model, r.tier, r.tierP]).sort()).toEqual([["g1", "p/light", "light", 1], ["g2", "p/heavy", "heavy", 0.99]]);
 			const history = (await cli(fx, ["history"])).out;
-			expect(history).toMatch(/generator g1 .*model p\/light  tier light 1\.00/);
-			expect(history).toMatch(/evaluator g2 .*model p\/heavy  tier heavy 0\.99/);
+			expect(history).toMatch(/generator g1 .*model p\/light/);
+			expect(history).toMatch(/evaluator g2 .*model p\/heavy/);
+			expect(history).not.toContain("tier");
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
@@ -553,7 +556,7 @@ describe("routing", () => {
 			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
 			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/heavy"]);
 			expect(seen.filter((r) => r.state.title !== "Rename a variable").map((r) => r.state.role)).toEqual(["generator"]);
-			expect((await cli(fx, ["status"])).out).toMatch(/evaluator g2 .*model p\/heavy  tier heavy  omp/); // pinned: no probability
+			expect((await cli(fx, ["status"])).out).toMatch(/evaluator g2 .*model p\/heavy  omp/); // pinned: no tier in the text
 			loop.stop();
 			fx.release("g1"); fx.release("g2");
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);

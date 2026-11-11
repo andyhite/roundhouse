@@ -490,14 +490,14 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		"5m ago alpha a3 Title a3 generator omp default needs-human   ?",
 		"10m ago beta b1 Title b1 generator  sent back 1/2  ?",
 		"20m ago beta b2 Title b2 generator  blocked 0/1  ?",
-		"30m ago alpha a2 Title a2 evaluator claude-sonnet-5-5:low · light closed 3/3 abcdef01 push failed $1.25",
+		"30m ago alpha a2 Title a2 evaluator claude-sonnet-5-5:low closed 3/3 abcdef01 push failed $1.25",
 		"40m ago beta b3 b3 generator  closed  cccccccc push unknown ?",
 		"50m ago alpha a4 Title a4 generator  failed   ?",
 	]);
 	expect(v.dock[3].cells[8].dot).toBe("error");
-	// a running session's model cell: selector without its provider, its tier when routed; omp's default; a pinned one
+	// a running session's model cell: selector without its provider, no tier even when routed; omp's default; a pinned one
 	const modelOf = (s, id) => s.rows.find((row) => row.cells[3] === id).cells[2];
-	expect([modelOf(v.sections[0], "a1"), modelOf(v.sections[1], "b9"), modelOf(v.sections[1], "b8")]).toEqual(["claude-opus-5-5:high · heavy", "omp default", "model"]);
+	expect([modelOf(v.sections[0], "a1"), modelOf(v.sections[1], "b9"), modelOf(v.sections[1], "b8")]).toEqual(["claude-opus-5-5:high", "omp default", "model"]);
 	expect(facts(v.sections[0])).toContain("Unpushed: 1");
 	expect(facts(v.sections[1])).not.toContain("Unpushed");
 	// each row's card: its facts and, for a session, its agent with the age that counts on while it runs

@@ -1583,9 +1583,9 @@ function endedWorktree(wt) {
 	return existsSync(wt) ? [{ t: shown, s: "path" }] : [{ t: shown, s: "path" }, { t: " · removed", s: "muted" }];
 }
 const BUDGET_TONE = { "no limit": "muted", ok: "muted", "running past": "warning", reached: "warning", over: "error" };
-// The model a session runs with: its selector without the provider prefix, then its tier when routed; null
+// The model a session runs with: its selector without the provider prefix (the routing tier is for records, not people); null
 // ran on omp's default; absent: a session not launched yet, or logged before roundhouse logged models.
-const modelCell = (r) => (r.model === undefined ? "" : r.model === null ? "omp default" : `${r.model.slice(r.model.indexOf("/") + 1)}${r.tier ? ` · ${r.tier}` : ""}`);
+const modelCell = (r) => (r.model === undefined ? "" : r.model === null ? "omp default" : r.model.slice(r.model.indexOf("/") + 1));
 // A cell a narrow column may cut: hovering it shows the whole text.
 const full = (t) => (t ? { text: t, title: t } : "");
 // A feed level's tone (its badge, and the text of the levels in FEED_TINT).

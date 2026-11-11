@@ -59,9 +59,9 @@ function history(dir, count, ids = null) {
 	return { records, unreadable, issues };
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
-// model: null ran on omp's default; absent: recorded before roundhouse logged models. tier: a routed session's
-// tier and the judge's probability for its answer.
-const model = (r) => (r.model === undefined ? "" : `  model ${r.model ?? "omp default"}`) + (r.tier ? `  tier ${r.tier}${typeof r.tierP === "number" ? ` ${r.tierP.toFixed(2)}` : ""}` : "");
+// model: null ran on omp's default; absent: recorded before roundhouse logged models. The routing tier stays in
+// the run record, log.jsonl and --json, not in what a person reads here.
+const model = (r) => (r.model === undefined ? "" : `  model ${r.model ?? "omp default"}`);
 const retryOf = (p) => p.retry ?? `git push ${p.remote} main`;
 const pushText = (p) => !p ? "" : `  on main, ${{
 	pushed: `pushed to ${p.remote}`, disabled: "push disabled",

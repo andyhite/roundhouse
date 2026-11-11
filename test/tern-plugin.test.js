@@ -597,7 +597,8 @@ test("rows act: selecting a session shows its card beside the table with its fac
 
 	const block = () => texts(MAIN), shown = () => block().join("\n");
 	await until("zeta's session", () => activeView() === "Sessions" && shown().includes("Zeta at work"), 10_000);
-	for (const t of ["Model", "claude-sonnet-5-5:low · light"]) expect(shown()).toContain(t); // the Sessions table's model column
+	for (const t of ["Model", "claude-sonnet-5-5:low"]) expect(shown()).toContain(t); // the Sessions table's model column
+	expect(shown()).not.toContain("· light"); // the routing tier stays out of it
 	// the bar: only the keys that act on the selection; zeta's loop runs, so its keys show.
 	// Keycaps draw their key in capitals: s as S, and S as ⇧S.
 	const hints = () => bar().join(" ").replace(/\s+/g, " ").trim();
@@ -675,7 +676,8 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	await showView("Recent");
 	await until("the finished sessions", () => block().includes("z0") && !shown().includes("Zeta at work"), 5_000);
 	const s = shown();
-	for (const t of ["20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "Model", "claude-opus-5-5:high · heavy", "Title", "Merged", "Older"]) expect(s).toContain(t);
+	for (const t of ["20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "Model", "claude-opus-5-5:high", "Title", "Merged", "Older"]) expect(s).toContain(t);
+	expect(s).not.toContain("· heavy");
 	expect(shown()).not.toContain("No session selected");
 	expect(block().filter((t) => t.includes("omp default") || t.includes("anthropic/"))).toEqual([]); // z8 predates models: an empty cell
 	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
