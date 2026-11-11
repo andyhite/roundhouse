@@ -870,6 +870,7 @@ describe("a relaunched tab", () => {
 		rmSync(fx.f("vanish-g1"));
 		rmSync(fx.f("omp-g1.env"));
 		relaunch(fx);
+		writeFileSync(fx.f("restart-tern"), ""); // the restart that relaunched it ends the loop's tern events: it reads tern inspect again
 		await stoppedAndRelaunched(fx, loop, first);
 	}, 60_000);
 

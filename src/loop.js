@@ -15,6 +15,8 @@
 // now is saved in loop.lock/board.json for `roundhouse status --json` and the block. Notifications and the
 // notify hook go out as they happen. If Tern can't open a tab while no Tern window is open, it launches
 // nothing, counts no infrastructure failure and waits (waitingForWindow in board.json) until a window opens.
+// What it knows of Tern (its tabs, the windows) comes from one `tern events` child, with `tern inspect` read
+// at startup and whenever that child ends (makeTernView in src/core.js).
 // Controls come from the block or another terminal: `roundhouse waiting` and `reply` answer issues waiting
 // on you (reply wakes this loop with SIGUSR2); SIGTERM, SIGHUP, Ctrl-C (SIGINT) or `roundhouse --stop`
 // drain: no new sessions or hand-offs, a running main check is stopped (it runs again next loop), running
@@ -47,7 +49,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -57,7 +59,8 @@ import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashRe
 //   env: its environment, which every command it runs gets;
 //   run(cmd, opts): every command it runs and waits for (git, kata, tern, omp, next-issue, roundhouse verify, the
 //     project lock, cache copies), with runCommand's options and result;
-//   spawn(cmd, opts): what it starts and doesn't wait for (notifications, the notify hook, caffeinate), as Bun.spawn;
+//   spawn(cmd, opts): what it starts and doesn't wait for (notifications, the notify hook, caffeinate, the gateway,
+//     `tern events`), as Bun.spawn;
 //   clock: { now, setTimeout, clearTimeout, setInterval, clearInterval, sleep }; pid: the pid its lock names;
 //   exit(code): called once when it ends, after its cleanup (the script's process exits with that code);
 //   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default.
@@ -577,35 +580,37 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// The session named by --session.
 	const ternSession = args.session;
 	const inSession = (s) => s.name === ternSession;
+	// What the loop knows of Tern (makeTernView): read with tern inspect once as the loop starts and whenever its
+	// `tern events` child ends, kept current by that child's lines in between. Made just before recovery.
+	let tern = null;
+	const wakers = new Map(); // tab → what wakes its exitCode wait when an event or a fresh read touched it
 	// A shell tab in the session, its block id. The first launch makes the session (as tern-kata's worker
-	// does); a new session that loses a race to another maker becomes a new tab after all.
+	// does); a new session that loses a race to another maker becomes a new tab after all, and a tab that
+	// tern refuses in a session the view still lists (gone since) makes the session again.
 	async function openTab(cwd) {
 		const make = async (what) => String(JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--json"])).block);
-		const exists = async () => JSON.parse(await must(["tern", "inspect", "--json"])).sessions.some(inSession);
-		if (await exists()) return make("tab");
-		try { return await make("session"); } catch (e) { if (await exists()) return make("tab"); throw e; }
-	}
-	// Tern windows open now (tern inspect's clients of kind window), or null when tern couldn't say.
-	async function windows() {
-		try { return JSON.parse(await must(["tern", "inspect", "--json"])).clients.filter((c) => c.kind === "window").length; } catch { return null; }
-	}
-	// The tab's block as tern inspect lists it, undefined once it's gone; throws when tern couldn't say.
-	async function tabBlock(tab) {
-		const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
-		return sessions.flatMap((s) => s.tabs.flatMap((t) => t.blocks)).find((b) => String(b.id) === tab);
+		const exists = async () => JSON.parse(await must(["tern", "inspect", "--json"])).sessions.some(inSession); // only once tern refused
+		let tab = null;
+		if (tern.hasSession(ternSession)) try { tab = await make("tab"); } catch (e) { if (await exists()) throw e; }
+		if (tab === null) try { tab = await make("session"); } catch (e) { if (!(await exists())) throw e; tab = await make("tab"); }
+		tern.add(tab, ternSession);
+		return tab;
 	}
 	// true / false, or null when tern couldn't say: that never means the tab is gone.
-	async function tabAlive(tab) {
-		try { const block = await tabBlock(tab); return Boolean(block && block.exited == null); } catch { return null; }
+	function tabAlive(tab) {
+		const block = tern.block(tab);
+		return block === null ? null : Boolean(block && block.exited == null);
 	}
-	// What a block runs. The loop's tab is a shell it types into, and stays one while the agent runs inside it.
+	// What a block runs, as tern inspect lists it (a block the loop knows only from an event has no program).
 	const shellOf = (b) => JSON.stringify([b.program ?? null, b.args ?? [], b.command ?? null]);
 	const runsIn = (b) => b.command ?? [b.program, ...(b.args ?? [])].filter(Boolean).join(" ");
 	// Tern relaunched the tab without the loop's command, as it restores an agent after a restart
 	// (`omp --restore <session>` in a plain shell): that agent runs without the loop's env and no status file
-	// will ever come from it. A record from before the loop noted its shell counts a block that runs omp itself.
-	const relaunchedTab = (rec, b) => rec.shell ? shellOf(b) !== rec.shell : /(^|\/)omp$/.test(b.program ?? "") || /^\S*omp\b/.test(b.command ?? "");
-	// This session's blocks, as tern inspect lists them.
+	// will ever come from it. Only a restart relaunches, and a restart ends the events child, so the fresh read
+	// shows it. A block that runs omp itself is one; so is one whose program isn't the shell an older loop's
+	// record noted (rec.shell; this loop notes none, as it reads no tab's program at launch).
+	const relaunchedTab = (rec, b) => "program" in b && (rec.shell ? shellOf(b) !== rec.shell : /(^|\/)omp$/.test(b.program ?? "") || /^\S*omp\b/.test(b.command ?? ""));
+	// This session's blocks, as tern inspect lists them: only to clean up after a launch tern refused.
 	async function sessionBlocks() {
 		const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
 		return sessions.find(inSession)?.tabs.flatMap((t) => t.blocks) ?? [];
@@ -616,24 +621,28 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (r.code) alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
 	}
 	const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim(); return /^-?\d+$/.test(t) ? Number(t) : null; } catch { return null; } };
-	// The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came,
-	// or once the loop closed a relaunched tab (stopRestored; rec.interrupted).
+	// The code the typed command wrote when omp exited; -1 once tern says the tab is gone (exited or closed) and no
+	// code came, or once the loop closed a relaunched tab (stopRestored; rec.interrupted). The status file is read
+	// every 2 s; an event or fresh read that touches the tab wakes it at once.
 	async function exitCode(rec) {
-		for (let i = 1; ; i++) {
-			await time.sleep(ms(2000));
-			round("status");
-			const code = readStatus(rec.statusFile);
-			round("status done");
-			if (code !== null) return code;
-			if (i % 15) continue;
-			let b;
-			try { b = await tabBlock(rec.tab); } catch { continue; }
-			if (!b || b.exited != null) {
-				await time.sleep(ms(2000));
-				return readStatus(rec.statusFile) ?? -1;
+		try {
+			for (let look = time.now() + ms(30_000); ;) {
+				await Promise.race([time.sleep(ms(2000)), new Promise((r) => wakers.set(rec.tab, r))]);
+				round("status");
+				const code = readStatus(rec.statusFile);
+				round("status done");
+				if (code !== null) return code;
+				const b = tern.block(rec.tab);
+				if (b === null) continue; // tern couldn't say
+				if (!b || b.exited != null) {
+					await time.sleep(ms(2000));
+					return readStatus(rec.statusFile) ?? -1;
+				}
+				if (time.now() < look) continue;
+				look = time.now() + ms(30_000);
+				if ((rec.interrupted || rec.relaunched || relaunchedTab(rec, b)) && await stopRestored(rec, b)) return -1;
 			}
-			if ((rec.interrupted || rec.relaunched || relaunchedTab(rec, b)) && await stopRestored(rec, b)) return -1;
-		}
+		} finally { wakers.delete(rec.tab); }
 	}
 	// A relaunched tab's agent has none of the loop's env (KATA_AUTHOR, ROUNDHOUSE_SESSION, ROUNDHOUSE_OMP, its
 	// PATH) and never ends the run, so the loop stops it by closing its tab, and finalizes the run as interrupted:
@@ -744,16 +753,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		}
 	}
 	// Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
-	// checkWindow sees a window, then it ticks.
-	let windowWait = false, lookingForWindow = false;
+	// checkWindow sees a window (the view's window clients), then it ticks.
+	let windowWait = false;
 	function waitForWindow(why) {
 		if (!windowWait) say(yellow(`${clock()}  Waiting for a Tern window: Tern couldn't open a tab while none is open (${why}). Nothing launches until one opens.`));
 		windowWait = true;
 	}
-	async function checkWindow() {
-		if (!windowWait || lookingForWindow) return;
-		lookingForWindow = true;
-		try { if (!((await windows()) > 0)) return; } finally { lookingForWindow = false; }
+	function checkWindow() {
+		if (!windowWait || !(tern.windows() > 0)) return;
 		windowWait = false;
 		say(green(`${clock()}  A Tern window is open: launching again`));
 		void tick();
@@ -762,7 +769,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const { role, id } = rec;
 		rec.state = "launching";
 		records.save(rec);
-		let before = null; // the session's block ids just before tern new tab, while its answer is still owed
+		let before = null; // the block ids just before tern new tab, while its answer is still owed
 		const clean = async (why) => {
 			if (rec.tab) await closeTab(rec.tab, id);
 			else if (before) { // tern may have made the tab and then failed: a new block in this worktree is it
@@ -798,17 +805,15 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const by = retryingOn(rec.model);
 		if (by) { hold(rec, by); return "held"; }
 		try {
-			before = new Set((await sessionBlocks()).map((b) => String(b.id)));
+			before = new Set(tern.known() ? tern.ids() : (await sessionBlocks()).map((b) => String(b.id)));
 			const tab = await openTab(rec.wt);
 			rec.tab = String(tab);
 			before = null;
 			records.save(rec);
 			await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
 			await must(["tern", "rename", rec.tab, tabName(rec.title, role)]);
-			const shell = await tabBlock(rec.tab).catch(() => null); // unknown: relaunchedTab's fallback decides
-			if (shell) rec.shell = shellOf(shell);
 		} catch (e) {
-			if (before && (await windows()) === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
+			if (before && tern.windows() === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
 			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 			return clean(e.message);
 		}
@@ -1371,6 +1376,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	{
 		const { records: saved, unreadable } = records.load();
 		if (unreadable.length) fail(`Refusing to start: unreadable run record${unreadable.length === 1 ? "" : "s"} (can't tell which issue or process is live):\n  ${unreadable.join("\n  ")}\nLeft untouched. Check them, then fix or delete them and start again.`);
+		tern = makeTernView({
+			spawn, env, cwd: root, after, ms, inspect: async () => JSON.parse(await must(["tern", "inspect", "--json"])),
+			changed: (id) => { for (const [tab, wake] of wakers) if (id === undefined || tab === id) wake(); },
+			broke: (why) => say(dim(`${clock()}  ${why}: following tern events again after a fresh tern inspect`)),
+		});
+		handle.cleanups.push(() => tern.close());
+		await tern.ready;
 		for (const rec of saved) {
 			if (rec.state === "blocked" || rec.state === "recovery") {
 				pending.set(rec.runId, rec);
@@ -1389,7 +1401,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			running.set(rec.runId, rec);
 			if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
 			const code = readStatus(rec.statusFile);
-			const alive = rec.tab ? await tabAlive(rec.tab) : false;
+			const alive = rec.tab ? tabAlive(rec.tab) : false;
 			if (rec.state === "launching" && code === null && alive !== true) { block(rec, "launch state unknown and its tab is gone"); continue; }
 			if (rec.state === "launching") { rec.state = "running"; rec.notes.push("launch was interrupted: adopted its running tab"); records.save(rec); }
 			say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);

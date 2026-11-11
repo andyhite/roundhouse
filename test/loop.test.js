@@ -70,7 +70,11 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			return ok("", 1);
 		};
 		const spawned = [];
-		const spawn = (cmd) => { spawned.push(cmd[0]); return { exited: Promise.resolve(0) }; };
+		const spawn = (cmd) => { // tern events: a stream that stays open and says nothing
+			spawned.push(cmd[0]);
+			if (cmd[1] === "events") return { stdout: new ReadableStream(), stderr: new ReadableStream({ start(c) { c.close(); } }), exited: new Promise(() => {}), kill() {} };
+			return { exited: Promise.resolve(0) };
+		};
 		const clock = fakeClock(Date.parse("2026-01-05T10:00:00Z"));
 		const handle = start({ argv: ["run", "--session", "pane", "--slots", "1"], cwd: repo, env, run, spawn, clock, exit: () => {} });
 		let code;
@@ -103,7 +107,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		expect(calls.filter((c) => c.startsWith("tern run"))).toHaveLength(1); // drained: no evaluator after it
 		expect(calls).toContain("tern close 101");
 		expect(unknown).toEqual([]);
-		expect(spawned.every((c) => ["caffeinate", "osascript"].includes(c))).toBe(true);
+		expect(spawned.filter((c) => !["caffeinate", "osascript"].includes(c))).toEqual(["tern"]); // one tern events for the whole run
 		expect(clock.now() - started).toBeGreaterThan(0); // time passed on the fake clock alone
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -1387,6 +1391,50 @@ describe("launch failures", () => {
 		writeFileSync(fx.f("fail-close"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the close failure", () => loop.out.includes("couldn't close tab 101 (g1): no such block"));
+	}, 30_000);
+});
+
+// ── what Tern shows: one tern events stream, tern inspect only at startup and after the stream breaks ──
+describe("the tern event stream", () => {
+	const inspects = (fx) => fx.count("tern.log", /^tern inspect\b/);
+	const streams = (fx) => fx.count("tern.log", /^tern events --filter /);
+	const tabOf = (loop, id) => loop.handle.state().running.find((r) => r.id === id).tab;
+	const ms = (n) => n * 0.05; // the fixture's ROUNDHOUSE_TIME_SCALE
+
+	test("a tab-closed event ends its session's run at once, with no tern inspect since startup", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("linger-g1"), ""); // the agent runs until released: only its tab closing ends the run
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		loop.stop(); // drain: the run that ends is the last
+		expect([inspects(fx), streams(fx)]).toEqual([1, 1]); // the startup read, and the stream
+		const at = fx.clock.now();
+		fx.event({ event: "pane_closed", pane: Number(tabOf(loop, "g1")), by: 9 });
+		expect(await exited(fx, loop, "the loop to end the closed tab's run and exit")).toBe(0);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
+		expect(fx.clock.now() - at).toBeLessThan(ms(30_000)); // sooner than the 30 s look the inspect poll took
+		expect([inspects(fx), streams(fx)]).toEqual([1, 1]);
+	}, 30_000);
+
+	test("a broken stream is read once with tern inspect and followed again: a tab closed meanwhile is noticed, and later events still are", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue g2", created_at: "2026-01-02T00:00:00Z" }; });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // the clash check lets them run side by side
+		for (const id of ["g1", "g2"]) writeFileSync(fx.f(`linger-${id}`), "");
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "both agents to start", () => existsSync(fx.f("omp-g1.started")) && existsSync(fx.f("omp-g2.started")));
+		loop.stop();
+		expect([inspects(fx), streams(fx)]).toEqual([1, 1]);
+		fx.breakEvents(); // as a Tern restart ends it
+		writeFileSync(fx.f(`closed-${tabOf(loop, "g1")}`), ""); // closed while no stream runs: no line says so
+		await waitFor(fx, "g1's run to end", () => fx.jsonl().length === 1);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
+		expect([inspects(fx), streams(fx)]).toEqual([2, 2]);
+		expect(loop.out).toContain("tern events exited 1: following tern events again after a fresh tern inspect");
+		fx.event({ event: "pane_closed", pane: Number(tabOf(loop, "g2")), by: 9 }); // on the new stream
+		expect(await exited(fx, loop, "the loop to end g2's run and exit")).toBe(0);
+		expect(fx.jsonl().map((r) => [r.id, r.exit])).toEqual([["g1", -1], ["g2", -1]]);
+		expect([inspects(fx), streams(fx)]).toEqual([2, 2]);
 	}, 30_000);
 });
 

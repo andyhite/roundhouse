@@ -53,7 +53,9 @@ process.exit(r.code);
 // when unset) beside its tabs; `new session NAME` makes one more (named/NAME), and where/<block> says which
 // session a tab is in. inspect lists a window among its clients unless no-window exists; refuse-new makes
 // tern new fail before it makes anything. A tab is a zsh block until relaunched-<block> exists: then it runs
-// `omp --restore <that file's text>`, as Tern relaunches an agent's tab after a restart.
+// `omp --restore <that file's text>`, as Tern relaunches an agent's tab after a restart. events writes, from
+// the same files, a pane_closed line for each closed-<block> and a window's client_connected or client_left as
+// no-window goes or comes, until restart-tern exists (it removes it and exits, as a Tern restart ends the stream).
 const fakeTern = `#!/bin/sh
 echo "tern $*" >> "$FAKE_DIR/tern.log"
 case $1 in
@@ -73,8 +75,25 @@ inspect)
 		name=pane; [ "$s" = 7 ] || name=$s
 		out="$out\${out:+,}{\\"id\\":\\"$s\\",\\"name\\":\\"$name\\",\\"tabs\\":[{\\"blocks\\":[$blocks]}]}"
 	done
-	clients='{"kind":"cli"}'; [ -e "$FAKE_DIR/no-window" ] || clients="$clients,{\\"kind\\":\\"window\\"}"
+	clients='{"kind":"cli","conn":1}'; [ -e "$FAKE_DIR/no-window" ] || clients="$clients,{\\"kind\\":\\"window\\",\\"conn\\":2}"
 	printf '{"sessions":[%s],"clients":[%s]}\\n' "$out" "$clients" ;;
+events)
+	seen=; win=1; [ -e "$FAKE_DIR/no-window" ] && win=0
+	while [ -d "$FAKE_DIR" ]; do
+		[ -e "$FAKE_DIR/restart-tern" ] && { rm -f "$FAKE_DIR/restart-tern"; exit 1; }
+		for f in "$FAKE_DIR"/closed-*; do
+			[ -e "$f" ] || continue
+			b=\${f##*/closed-}
+			case " $seen " in *" $b "*) continue ;; esac
+			seen="$seen $b"; echo "{\\"event\\":\\"pane_closed\\",\\"pane\\":$b,\\"by\\":3}"
+		done
+		w=1; [ -e "$FAKE_DIR/no-window" ] && w=0
+		if [ $w != $win ]; then
+			win=$w; ev=client_left; [ $w = 1 ] && ev=client_connected
+			echo "{\\"event\\":\\"$ev\\",\\"conn\\":2,\\"kind\\":\\"window\\"}"
+		fi
+		sleep 0.2
+	done ;;
 new)
 	[ -e "$FAKE_DIR/refuse-new" ] && { echo "no window to open a tab in" >&2; exit 1; }
 	if [ "$2" = session ]; then

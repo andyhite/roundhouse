@@ -4,7 +4,8 @@
 // processes), plus: fx.clock, the loop's fake clock; fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
 // test/fake-loop-kata.js on the fixture's files; tern, omp, next-issue, pgrep, ioreg, osascript and caffeinate
 // are answered here as the fixture's fake commands answer them, a tab's typed command running its fake agent
-// in-process on the fake clock; anything else (git, roundhouse verify, a project's lock or notify hook) is
+// in-process on the fake clock; `tern events` is a stream fx.event(e) writes to (the fake tern's new and close write
+// theirs) and fx.breakEvents() ends; anything else (git, roundhouse verify, a project's lock or notify hook) is
 // the real command. No real time passes for the loop: waitFor and exited move the clock to its next timer
 // whenever the loop isn't waiting on a command, until what they wait for is true.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -181,7 +182,7 @@ function tern(fx, argv) {
 				}
 				return { id: s, name: s === "7" ? "pane" : s, tabs: [{ blocks }] };
 			});
-			return result(0, JSON.stringify({ sessions, clients: [{ kind: "cli" }, ...(existsSync(f("no-window")) ? [] : [{ kind: "window" }])] }));
+			return result(0, JSON.stringify({ sessions, clients: [{ kind: "cli", conn: 1 }, ...(existsSync(f("no-window")) ? [] : [{ kind: "window", conn: 2 }])] }));
 		}
 		case "new": {
 			if (existsSync(f("refuse-new"))) return result(1, "", "no window to open a tab in");
@@ -195,17 +196,40 @@ function tern(fx, argv) {
 			mkdirSync(f("where"), { recursive: true });
 			writeFileSync(f(`where/${n}`), argv[2]);
 			if (existsSync(f("fail-new"))) return result(1, "", "timed out");
+			fx.event({ event: "pane_spawned", pane: n, by: 3 });
 			return result(0, JSON.stringify({ block: n }));
 		}
 		case "close":
 			if (existsSync(f("fail-close"))) return result(1, "", "no such block");
 			writeFileSync(f(`closed-${argv[1]}`), "");
+			fx.event({ event: "pane_closed", pane: Number(argv[1]), by: 3 });
 			return result();
 		case "run":
 			void agent(fx, argv[2]).catch((e) => fx.errors.push(e));
 			return result();
 		default: return result();
 	}
+}
+
+// `tern events` for a loop in this process: a child with Bun.spawn's shape that writes each fx.event(e) as a line
+// until fx.breakEvents() ends it (as a Tern restart ends the real one) or the loop kills it. It is never a command in
+// flight: the clock moves while it runs, as the real one runs for the loop's whole life.
+function ternEvents(fx, cmd) {
+	appendFileSync(fx.f("tern.log"), `${cmd.join(" ")}\n`);
+	const enc = new TextEncoder();
+	let out, done, code = null;
+	const end = (c) => { if (code !== null) return; code = c; out.close(); done(c); };
+	const child = {
+		pid: ++gatewayPids,
+		stdout: new ReadableStream({ start(c) { out = c; } }),
+		stderr: new ReadableStream({ start(c) { c.close(); } }),
+		exited: new Promise((r) => { done = r; }),
+		kill: () => end(143),
+		end,
+		write: (e) => { if (code === null) out.enqueue(enc.encode(`${JSON.stringify(e)}\n`)); },
+	};
+	fx.ternEvents.push(child);
+	return child;
 }
 
 // `omp auth-gateway stdio` as test/fake-gateway.js answers it, in this process: a child with Bun.spawn's shape
@@ -256,10 +280,14 @@ export function fixture(config, opts) {
 	// The gateway (`omp auth-gateway stdio`) is test/fake-gateway.js in-process (gateway()): a spawned bun can take
 	// longer than the loop's 30 s request timeout to start while other test processes start theirs (yk7r).
 	fx.gateways = []; // every gateway child started, the last one live: kill() ends it as a signal would
+	fx.ternEvents = []; // every `tern events` child started (ternEvents())
+	fx.event = (e) => { for (const c of fx.ternEvents) c.write(e); };
+	fx.breakEvents = (code = 1) => { for (const c of fx.ternEvents) c.end(code); };
 	fx.loopSpawn = (cmd, opts = {}) => {
 		if (cmd[0] === "osascript") appendFileSync(fx.f("osascript.log"), `${cmd.slice(1).join(" ")}\n`);
 		if (cmd[0] === "osascript" || cmd[0] === "caffeinate") return { exited: Promise.resolve(0) };
 		if (cmd.join(" ") === "omp auth-gateway stdio") return gateway(fx, opts.env ?? fx.env, track);
+		if (cmd[0] === "tern" && cmd[1] === "events") return ternEvents(fx, cmd);
 		const p = Bun.spawn(cmd, { env: fx.env, ...opts });
 		void track(p.exited);
 		return p;
