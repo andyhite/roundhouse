@@ -179,10 +179,16 @@ kata label add "$id" needs-review >/dev/null
 exit 0
 `;
 
+// Fixtures live under /tmp, not tmpdir(): bun lists every folder above its script and its working directory as it
+// starts, and macOS's per-user tmpdir() gathers other tools' leftovers (190,000 entries here, roundhouse#jsrc). Each
+// fake kata, loop and cli call in a fixture there took 0.1 s to start alone and 2 s under this file's load.
+const base = `/tmp/roundhouse-cli-${process.getuid()}`;
+mkdirSync(base, { recursive: true });
+
 // ownTool: run a private copy of the tool, so a test can change its source under a running loop.
 // name: the repo's folder name (the Tern block shows sections by it).
 export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-cli-")));
+	const dir = realpathSync(mkdtempSync(join(base, "fx-")));
 	const repo = join(dir, name), bin = join(dir, "bin"), fake = join(dir, "fake");
 	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home")]) mkdirSync(d, { recursive: true });
 	const put = (path, text) => { writeFileSync(path, text); chmodSync(path, 0o755); };
