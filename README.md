@@ -203,7 +203,7 @@ The clash check (would two generators edit the same files?) and the question che
 `roundhouse status` (and `--json`'s `budget`) and the block show both totals:
 
 - **completed**: finished sessions' cost, which is what the limits count.
-- **active**: running and blocked sessions' cost so far. A session moves from active to completed once, when it finishes.
+- **active**: running and blocked sessions' cost so far. A session moves from active to completed once, when it finishes. A running session reports its own running cost (its omp extension keeps it in the session's state file, subagents included), so status and the block never re-read its transcripts; a session without one (an older loop's) is measured from its transcripts. A finished session is always measured from its transcripts when it is logged.
 - **left**: the limit minus both, `at most` when some cost is unknown. A cost omp hasn't reported reads `unknown`, never `$0.00`; a limit you haven't set reads `no … limit configured` in `roundhouse status`, and the block leaves it out (no Issue limit row, only the spend on Run budget).
 
 ## Command line

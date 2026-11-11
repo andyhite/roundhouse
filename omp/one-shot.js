@@ -6,7 +6,9 @@
 // Writes the main session's state to ROUNDHOUSE_STATE (atomically, on every event below), which the loop's
 // watch reads instead of the screen: { state: working | idle | waiting_approval | waiting_input, since (when
 // state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
-// only, first 200 chars), since } | null (the longest-running tool of the main agent) }. Times are ISO strings.
+// only, first 200 chars), since } | null (the longest-running tool of the main agent), cost (USD, running
+// total of every assistant message of the main agent and its subagents: what core.js's ompUsage sums from the
+// transcripts, kept here so status needn't re-read them) }. Times are ISO strings.
 // In a managed session (ROUNDHOUSE_MANAGED=1) it holds the agent to the session prompt's rules (src/core.js decides):
 // a bash command the role must not run (bashRefusal) is blocked before it runs, in subagents too, and the main session
 // can't end while its issue lacks this session's work.handoff (handoffRefusal), up to 3 refusals; a kata it can't read
@@ -112,16 +114,19 @@ export default function oneShot(pi) {
 		writeFileSync(`${file}.tmp`, JSON.stringify(s));
 		renameSync(`${file}.tmp`, file);
 	};
-	const report = () => {
+	const report = (paid = 0) => {
 		const s = approvals ? "waiting_approval" : [...tools.values()].some((t) => t.name === "ask") ? "waiting_input" : base;
 		if (s !== state) { state = s; since = now(); }
-		write({ state, since, activity: now(), tool: tools.values().next().value ?? null });
+		let cost = 0; // subagents add to it in the file between the main agent's events
+		try { cost = JSON.parse(readFileSync(file, "utf8")).cost ?? 0; } catch {}
+		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid });
 	};
-	// A subagent runs its own copy of this extension, so its events only move the main session's activity in
-	// the file (sync read and write: nothing else runs between them); the main agent's set its state.
+	// A subagent runs its own copy of this extension, so its events only move the main session's activity and
+	// cost in the file (sync read and write: nothing else runs between them); the main agent's set its state.
 	const on = (name, fn = () => {}) => pi.on(name, (event, ctx) => {
-		if (ctx.agent?.kind !== "sub") { fn(event); return report(); }
-		try { write({ ...JSON.parse(readFileSync(file, "utf8")), activity: now() }); } catch {} // no main state yet: nothing to move
+		const paid = name === "message_end" && event.message?.role === "assistant" ? event.message.usage?.cost?.total ?? 0 : 0;
+		if (ctx.agent?.kind !== "sub") { fn(event); return report(paid); }
+		try { const s = JSON.parse(readFileSync(file, "utf8")); write({ ...s, activity: now(), cost: (s.cost ?? 0) + paid }); } catch {} // no main state yet: nothing to move
 	});
 	on("agent_start", () => { base = "working"; });
 	on("agent_end", () => { base = "idle"; tools.clear(); approvals = 0; });

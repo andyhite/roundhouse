@@ -292,13 +292,13 @@ function tally(rs) {
 }
 
 // What the budget has counted and what is still running, from the same log loggedSpend reads plus the
-// saved run records (each with omp: its ompUsage). completed: logged sessions; active: records not in the
+// saved run records (each with omp: its runUsage, computed here when the record has none). completed: logged sessions; active: records not in the
 // log yet (finalize logs a session before it drops its record, so it moves across exactly once). run: the
 // running loop's run start (owner.json run, kept across self-restarts), else null for no run summary.
 // ids: the issues to summarize. Limits are a launch gate and a drain, not a cap: running sessions keep spending.
 export function budgetSummary(logFile, budget, { run = null, records = [], ids = [] } = {}) {
 	const logged = logRecords(logFile), done = new Set(logged.map((r) => r.runId));
-	const live = records.filter((r) => !done.has(r.runId));
+	const live = records.filter((r) => !done.has(r.runId)).map((r) => ("omp" in r ? r : { ...r, omp: runUsage(r) }));
 	const summary = (kind, limit, completed, active) => {
 		const spent = Math.round(((completed.usd ?? 0) + (active.usd ?? 0)) * 100) / 100;
 		const state = limit == null ? "no limit" : (completed.usd ?? 0) > limit ? "over" : (completed.usd ?? 0) >= limit ? "reached" : spent >= limit ? "running past" : "ok";
@@ -1087,6 +1087,18 @@ export function ompUsage(statsFile) {
 		}
 	}
 	return { session: s.id, cost: Math.round(cost * 100) / 100, turns };
+}
+
+// A running session's cost: the running total its extension keeps in the state file (the main agent's and its
+// subagents'), so a poll never reads transcripts that grow all session. A session without one (an older loop's,
+// a missing or torn file) falls back to its transcripts. Finalize still measures with ompUsage, so log.jsonl
+// holds the transcripts' figure.
+export function runUsage(rec) {
+	if (!rec.ompFile) return null;
+	const cost = readReported(rec.stateFile)?.cost;
+	if (typeof cost !== "number") return ompUsage(rec.ompFile);
+	const s = readJsonSafe(rec.ompFile, null);
+	return s?.id ? { session: s.id, cost: Math.round(cost * 100) / 100 } : null;
 }
 
 // ── time ────────────────────────────────────────────────────────────────────────────────────

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionIssue, skipReason, snapshot, supervision } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, releaseLock, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, skipReason, snapshot, supervision } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -1028,6 +1028,44 @@ describe("omp usage", () => {
 		writeFileSync(stats, JSON.stringify({ id: "abc", file: join(d, "gone.jsonl") }));
 		expect(ompUsage(stats)).toEqual({ session: "abc" });
 		expect(ompUsage(join(d, "missing.json"))).toBeNull();
+	});
+	test("a running session's cost comes from its state file, without opening the transcript; no cost there falls back to the transcript", () => {
+		const d = tmp(), file = join(d, "s.jsonl"), rec = { ompFile: join(d, "omp.json"), stateFile: join(d, "state.json") };
+		writeFileSync(rec.ompFile, JSON.stringify({ id: "abc", file: join(d, "gone.jsonl") })); // no transcript to open
+		writeFileSync(rec.stateFile, JSON.stringify({ state: "working", cost: 2.755 }));
+		expect(runUsage(rec)).toEqual({ session: "abc", cost: 2.76 });
+		const f = join(tmp(), "log.jsonl");
+		writeFileSync(f, "");
+		expect(budgetSummary(f, null, { run: 0, records: [{ runId: "r", id: "x", ...rec }], ids: ["x"] }).issues.x.active).toEqual({ usd: 2.76, unknown: 0, sessions: 1 });
+		writeFileSync(file, JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 0.5 } } } }));
+		writeFileSync(rec.ompFile, JSON.stringify({ id: "abc", file }));
+		for (const state of ["{torn", JSON.stringify({ state: "working", cost: "1" })]) { // torn, or no usable cost: the transcript
+			writeFileSync(rec.stateFile, state);
+			expect(budgetSummary(f, null, { records: [{ runId: "r", id: "x", ...rec }], ids: ["x"] }).issues.x.active.usd).toBe(0.5);
+		}
+		expect(runUsage({})).toBeNull();
+	});
+	test("the extension's running cost, subagents included, matches ompUsage over the transcripts", async () => {
+		const d = tmp(), file = join(d, "s.jsonl"), rec = { ompFile: join(d, "omp.json"), stateFile: join(d, "state.json") };
+		const handlers = {};
+		process.env.ROUNDHOUSE_STATE = rec.stateFile;
+		(await import("../omp/one-shot.js")).default({ on: (name, fn) => (handlers[name] ??= []).push(fn) });
+		delete process.env.ROUNDHOUSE_STATE;
+		const main = { agent: { kind: "main" } }, sub = { agent: { kind: "sub" } };
+		const say = (ctx, cost, role = "assistant") => { for (const h of handlers.message_end) h({ message: { role, usage: { cost: { total: cost } } } }, ctx); };
+		const said = (cost) => JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: cost } } } });
+		mkdirSync(join(d, "s"), { recursive: true });
+		writeFileSync(file, [said(0.0123), said(1.5)].join("\n"));
+		writeFileSync(join(d, "s", "A.jsonl"), [said(0.4567), said(2)].join("\n"));
+		writeFileSync(rec.ompFile, JSON.stringify({ id: "abc", file }));
+		for (const h of handlers.agent_start) h({}, main);
+		say(main, 0.0123);
+		say(sub, 0.4567); // a subagent's message lands between the main agent's events
+		say(main, 0, "user");
+		say(sub, 2);
+		say(main, 1.5);
+		expect(runUsage(rec)).toEqual({ session: "abc", cost: 3.97 });
+		expect(runUsage(rec).cost).toBe(ompUsage(rec.ompFile).cost);
 	});
 });
 
