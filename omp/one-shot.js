@@ -14,6 +14,8 @@
 // can't end while its issue lacks this session's work.handoff (handoffRefusal), up to 3 refusals; a kata it can't read
 // lets it end, as the loop's finalize already handles a missing handoff and a session must never be trapped. The
 // same guard registers the `handoff` tool, how a managed session records its outcome (handoffPlan decides what's written).
+// Adds the issue, role, branch, acceptance criteria (read fresh from kata) and the handoff rule to every compaction summary
+// of a managed main session (ROUNDHOUSE_ISSUE, ROUNDHOUSE_MANAGED), so a long session keeps its contract.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bashRefusal, handoffPlan, handoffRefusal, sessionIssue, snapshot } from "../src/core.js";
@@ -87,8 +89,38 @@ function guard(pi) {
 	});
 }
 
+// What a compaction summary must keep of the prompt's start: the issue, role and branch, the acceptance criteria
+// verbatim as kata has them now (the acceptance children, else the issue's own text), and the handoff rule. `show` is
+// `kata show --json`'s parsed output, or null when kata failed: then only the ids, from the last read, are named.
+let lastIds = [];
+export function compactionContext(id, role, show) {
+	const issue = show?.issue ?? {};
+	const kids = (show?.children ?? []).filter((c) => (c.labels ?? []).includes("acceptance"));
+	if (show) lastIds = kids.map((c) => c.short_id);
+	const text = (c) => `${c.short_id ?? id}: ${c.title ?? ""}${c.body ? `\n${c.body}` : ""}`;
+	const criteria = !show
+		? `kata was unavailable, so the criteria's text is not here: run kata show ${id} and read ${lastIds.length ? `its acceptance children (${lastIds.join(", ")})` : "its acceptance children, or its own text if it has none"}.`
+		: kids.length ? kids.map(text).join("\n\n") : `(none labelled acceptance: the issue's own text)\n${text({ ...issue, short_id: id })}`;
+	return [
+		`Roundhouse session: you are the ${role} for kata issue ${id}${issue.title ? ` (${issue.title})` : ""}. Branch (work.branch): ${issue.metadata?.["work.branch"] || "none recorded"}.`,
+		`Acceptance criteria, as kata has them. They are the contract: NEVER reword, weaken or delete them.\n${criteria}`,
+		`Before this session ends you MUST commit and record the handoff: kata meta set ${id} work.handoff '{"commit":"<full sha>","acceptance":["<id>"],"evidence":["<command run or screenshot path>"],"blocker":null}' --json-value, then set work.attention and work.attention_msg and comment what changed and what remains.`,
+	];
+}
+
 export default function oneShot(pi) {
 	if (process.env.ROUNDHOUSE_MANAGED === "1") guard(pi);
+	// Managed main session only: a subagent compacts its own context, and a manual session has no issue in its env.
+	pi.on("session.compacting", async (_event, ctx) => {
+		const id = process.env.ROUNDHOUSE_ISSUE;
+		if (process.env.ROUNDHOUSE_MANAGED !== "1" || !id || ctx.agent?.kind === "sub") return;
+		let show = null;
+		try {
+			const r = await pi.exec("kata", ["show", id, "--json"], { cwd: ctx.cwd, timeout: 10_000 });
+			if (r.code === 0) show = JSON.parse(r.stdout);
+		} catch {}
+		return { context: compactionContext(id, process.env.KATA_AUTHOR ?? "agent", show) };
+	});
 	pi.on("session_start", (_event, ctx) => {
 		const out = process.env.ROUNDHOUSE_OMP;
 		if (out && ctx.agent?.kind !== "sub") writeFileSync(out, JSON.stringify({ id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() }));

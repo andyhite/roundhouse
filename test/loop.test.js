@@ -2091,6 +2091,7 @@ describe("asking you", () => {
 		const { loop, tab } = await asking(fx);
 		expect(overlay(fx)).toEqual({ ask: { timeout: 1800 } });
 		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
+		expect(typed(fx)).toContain(" ROUNDHOUSE_ISSUE='g1' ROUNDHOUSE_OMP="); // the issue's id, for omp/one-shot.js's compaction context
 		untouched(fx);
 		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "g1"]]);
 		const from = fx.clock.now();
