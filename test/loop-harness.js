@@ -258,6 +258,9 @@ function gateway(fx, env, track) {
 // ── the fixture ─────────────────────────────────────────────────────────────────────────────
 export function fixture(config, opts) {
 	const fx = base(config, opts);
+	// Polls at their real periods: on the fake clock a minute costs one step per timer that fires in it, so the spawned
+	// loops' 0.05 time scale only multiplied the steps a test takes (20x), each slow under load (roundhouse#vjxh).
+	fx.env.ROUNDHOUSE_TIME_SCALE = "1";
 	fx.clock = fakeClock();
 	fx.inflight = 0; // the loop's commands and processes still running: no time passes until they're done
 	fx.errors = [];

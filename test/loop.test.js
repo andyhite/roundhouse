@@ -1399,7 +1399,6 @@ describe("the tern event stream", () => {
 	const inspects = (fx) => fx.count("tern.log", /^tern inspect\b/);
 	const streams = (fx) => fx.count("tern.log", /^tern events --filter /);
 	const tabOf = (loop, id) => loop.handle.state().running.find((r) => r.id === id).tab;
-	const ms = (n) => n * 0.05; // the fixture's ROUNDHOUSE_TIME_SCALE
 
 	test("a tab-closed event ends its session's run at once, with no tern inspect since startup", async () => {
 		const fx = fixture();
@@ -1412,7 +1411,7 @@ describe("the tern event stream", () => {
 		fx.event({ event: "pane_closed", pane: Number(tabOf(loop, "g1")), by: 9 });
 		expect(await exited(fx, loop, "the loop to end the closed tab's run and exit")).toBe(0);
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
-		expect(fx.clock.now() - at).toBeLessThan(ms(30_000)); // sooner than the 30 s look the inspect poll took
+		expect(fx.clock.now() - at).toBeLessThan(30_000); // sooner than the 30 s look the inspect poll took
 		expect([inspects(fx), streams(fx)]).toEqual([1, 1]);
 	}, 30_000);
 
@@ -2061,11 +2060,10 @@ test("ticks during repeated finalization failures add no retries; once it succee
 	await waitFor(fx, "finalizing to fail", () => errors().length > 0);
 	// Ticks, each of which used to start another retry chain: signalled ones and the 60 s ones the clock reaches.
 	for (let i = 0; i < 20; i++) { loop.p.kill("SIGUSR2"); for (let j = 0; j < 10; j++) await fx.step(); }
-	await waitFor(fx, "a few minutes of failures", () => fx.clock.now() - Date.parse(errors()[0].time) > 300_000);
-	// One schedule: the k-th failure's retry comes 5k s later, capped at 60 s (x0.05, the fixture's time scale), never sooner.
+	await waitFor(fx, "over 20 failures, the 60 s ticks among them", () => errors().length > 20);
+	// One schedule: the k-th failure's retry comes 5k s later, capped at 60 s, never sooner.
 	const at = errors().map((e) => Date.parse(e.time));
-	expect(at.length).toBeGreaterThan(20);
-	for (let k = 1; k < at.length; k++) expect(at[k] - at[k - 1]).toBeGreaterThanOrEqual(Math.min(250 * k, 3000));
+	for (let k = 1; k < at.length; k++) expect(at[k] - at[k - 1]).toBeGreaterThanOrEqual(Math.min(5000 * k, 60_000));
 	rmSync(fx.f("fail-show-g1"));
 	await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
 	const settled = fx.clock.now();

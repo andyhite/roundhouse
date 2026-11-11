@@ -473,7 +473,7 @@ test("carly: the context names running loops and what needs you in at most 400 c
 	expect(c.context).toEndWith(", …");
 	// nothing listed: no loops, none need you
 	expect(tower().carly).toEqual({ context: "0 loops running; 0 need you", loops: [] });
-}, 20_000);
+});
 
 // log.jsonl records as finalize writes them; end is minutes ago.
 const logged = (runId, id, ago, over = {}) => ({ runId, id, role: "generator", title: `Title ${id}`, start: new Date(Date.now() - (ago + 10) * 60_000).toISOString(), end: new Date(Date.now() - ago * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, notes: [], omp: null, ...over });
