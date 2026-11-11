@@ -55,7 +55,7 @@ const pushText = (p) => !p ? "" : `  on main, ${{
 	failed: `push to ${p.remote} failed: ${p.error}. Retry: ${retryOf(p)}`,
 	pending: `push to ${p.remote} unknown (interrupted or still running). Retry: ${retryOf(p)}`,
 }[p.push] ?? "push unknown (no push recorded)"}`;
-const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.exit ? `exit ${r.exit}` : r.status}${pushText(r.publish)}${model(r)}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
+const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.interrupted ? "interrupted" : r.exit ? `exit ${r.exit}` : r.status}${pushText(r.publish)}${model(r)}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
 
 // roundhouse merge's outcome per published SHA (published/<sha>.json; see libexec/merge-to-main), by SHA.
 // A failed or pending push counts as pushed once that remote's tracking ref contains the SHA: a

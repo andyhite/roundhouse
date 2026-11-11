@@ -1649,72 +1649,63 @@ describe("dry run", () => {
 	}, 60_000);
 });
 
-// ── a tab Tern relaunched without the loop's command (as after a restart): no status file ever comes ──
+// ── a tab Tern relaunched without the loop's command (as after a restart): no status file or env comes ──
 describe("a relaunched tab", () => {
-	const kata = (fx, ...args) => { const r = Bun.spawnSync(["kata", ...args], { cwd: fx.repo, env: fx.env }); if (r.exitCode) throw new Error(`kata ${args}: ${r.stderr}`); };
-	const handoff = (fx) => kata(fx, "meta", "set", "g1", "work.handoff", JSON.stringify({ commit: "a".repeat(40), acceptance: [], evidence: ["bun test"], blocker: null }));
 	const relaunch = (fx) => writeFileSync(fx.f("relaunched-101"), "/sessions/g1.jsonl");
+	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH
+	// The restored agent is stopped (its tab closed), the run logged as interrupted with no human steps, and the
+	// issue launched again in a new tab with the loop's env, in the same worktree; that session then finishes normally.
+	async function stoppedAndRelaunched(fx, loop, first) {
+		await waitFor(fx, "the relaunched tab to be closed and the run logged", () => existsSync(fx.f("closed-101")) && fx.jsonl().length === 1);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", interrupted: true, notes: [expect.stringContaining("the loop stopped that agent and closed the tab")] }]);
+		expect(loop.out).toContain("g1: Tern relaunched its tab 101 without the loop's command or env (it runs omp --restore /sessions/g1.jsonl): stopping that agent and closing the tab, then launching g1 again");
+		expect(loop.out).toContain("↻ interrupted");
+		await waitFor(fx, "g1 to launch again in a new tab", () => fx.count("tern.log", /^tern run 102 /) === 1 && existsSync(fx.f("omp-g1.env")) && envOf(fx)[2] !== first[2]);
+		const [cwd, managed, session] = envOf(fx);
+		expect([cwd, managed]).toEqual([first[0], "1"]);
+		expect(session).toMatch(/^g1-/);
+		expect(fx.lines("tern.log").find((l) => l.startsWith("tern run 102 "))).toContain("KATA_AUTHOR='generator' ROUNDHOUSE_MANAGED=1");
+		expect(loop.out).not.toContain("is blocked");
+		fx.release();
+		await waitFor(fx, "the relaunched session to finish", () => fx.jsonl().length === 2 && !fx.records().length);
+		expect(fx.jsonl()[1]).toMatchObject({ id: "g1", exit: 0, labels: ["needs-review"] });
+		expect(fx.issue()).toMatchObject({ owner: null });
+	}
 
-	test("is blocked with recovery steps, frees its slot, and is finalized once its agent hands off", async () => {
+	test("its agent is stopped, the run ends interrupted and the issue launches again managed", async () => {
 		const fx = fixture();
 		writeFileSync(fx.f("vanish-g1"), ""); // the typed command line is gone: its status is never written
 		const loop = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const first = envOf(fx);
+		rmSync(fx.f("vanish-g1"));
+		rmSync(fx.f("omp-g1.env"));
 		relaunch(fx);
-		await waitFor(fx, "the run to be blocked", () => loop.out.includes("g1 (generator) is blocked"));
-		expect(loop.out).toContain("Tern relaunched its tab 101 without the loop's command (it runs omp --restore /sessions/g1.jsonl)");
-
-		const s = await until(fx, "the blocked run on the board", (s) => s.idle?.slots === 1);
-		expect(s.active).toEqual([]);
-		expect(s.pending).toMatchObject([{ id: "g1", state: "blocked", reason: expect.stringContaining("relaunched its tab 101 without the loop's command") }]);
-		expect(stepLines(s.pending[0].clear).join("\n")).toContain("Let the agent in tab 101 finish: once it records work.handoff on g1, the loop finalizes this run");
-		expect(stepLines(s.pending[0].clear).join("\n")).toContain("quit the agent and close tab 101");
-		const text = (await cli(fx, ["status"])).out;
-		expect(text).toContain("blocked  generator g1");
-		expect(text).toContain("Let the agent in tab 101 finish");
-		expect(fx.issue()).toMatchObject({ owner: "generator" });
-
-		kata(fx, "label", "add", "g1", "needs-human"); // so the freed issue isn't launched again
-		handoff(fx);
-		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1 && !fx.records().length); // logged, then its record removed
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0, notes: expect.arrayContaining([expect.stringContaining("finalized from the handoff its agent recorded")]) }]);
-		expect(fx.records()).toEqual([]);
-		expect(existsSync(fx.f("closed-101"))).toBe(true);
-		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-human"] });
+		await stoppedAndRelaunched(fx, loop, first);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("a restarted loop that adopts it blocks it, keeps watching, and finalizes it when its tab closes", async () => {
+	test("a restarted loop adopts a run an older loop blocked for it, stops its agent and relaunches the issue", async () => {
 		const fx = fixture();
 		writeFileSync(fx.f("vanish-g1"), "");
-		const first = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const old = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const first = envOf(fx);
 		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
-		expect(await exited(fx, first, "the first loop to detach", 10_000)).toBe(0);
-		// a record from a loop that didn't note its tab's shell: a block that runs omp itself is the relaunch
+		expect(await exited(fx, old, "the first loop to detach", 10_000)).toBe(0);
+		// as an older loop left it: blocked for the relaunch, from before records noted the tab's shell
 		const [name] = fx.records();
 		const rec = readRecord(fx, name);
-		expect(rec.shell).toBeTruthy();
 		delete rec.shell;
+		Object.assign(rec, { state: "blocked", reason: "Tern relaunched its tab 101 without the loop's command", relaunched: { runs: "omp --restore /sessions/g1.jsonl", handoff: null } });
 		writeFileSync(join(runsDir(fx), name), JSON.stringify(rec));
+		rmSync(fx.f("vanish-g1"));
+		rmSync(fx.f("omp-g1.env"));
 		relaunch(fx);
-
-		let next = startLoop(fx);
-		await waitFor(fx, "the next loop to block the adopted run", () => next.out.includes("picked up from the last run") && next.out.includes("g1 (generator) is blocked"));
-		// blocked survives another restart, and is still watched
-		next.stop();
-		expect(await exited(fx, next, "the loop to drain")).toBe(1);
-		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "blocked", relaunched: { runs: "omp --restore /sessions/g1.jsonl" } }]);
-		next = startLoop(fx);
-		await waitFor(fx, "the third loop to start", () => next.out.includes("loop "));
-		kata(fx, "label", "add", "g1", "needs-human");
-		writeFileSync(fx.f("closed-101"), ""); // the human quit the agent and closed the tab
-		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1 && !fx.records().length);
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
-		expect(fx.records()).toEqual([]);
-		expect(fx.issue()).toMatchObject({ owner: null });
-		next.stop();
-		expect(await exited(fx, next, "the loop to exit")).toBe(0);
+		const loop = startLoop(fx);
+		await stoppedAndRelaunched(fx, loop, first);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 90_000);
 });

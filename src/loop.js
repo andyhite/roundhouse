@@ -38,7 +38,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realp
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, parseHandoff, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.error) { console.error(args.error); process.exit(2); }
@@ -435,8 +435,8 @@ async function tabAlive(tab) {
 const shellOf = (b) => JSON.stringify([b.program ?? null, b.args ?? [], b.command ?? null]);
 const runsIn = (b) => b.command ?? [b.program, ...(b.args ?? [])].filter(Boolean).join(" ");
 // Tern relaunched the tab without the loop's command, as it restores an agent after a restart
-// (`omp --restore <session>`): no status file will ever come from it. A record from before the loop
-// noted its shell counts a block that runs omp itself.
+// (`omp --restore <session>` in a plain shell): that agent runs without the loop's env and no status file
+// will ever come from it. A record from before the loop noted its shell counts a block that runs omp itself.
 const relaunchedTab = (rec, b) => rec.shell ? shellOf(b) !== rec.shell : /(^|\/)omp$/.test(b.program ?? "") || /^\S*omp\b/.test(b.command ?? "");
 // This session's blocks, as tern inspect lists them.
 async function sessionBlocks() {
@@ -449,8 +449,8 @@ async function closeTab(tab, id) {
 	if (r.code) alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
 }
 const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim(); return /^-?\d+$/.test(t) ? Number(t) : null; } catch { return null; } };
-// The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came;
-// 0 once a relaunched tab's agent recorded its handoff (relaunchEnded).
+// The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came,
+// or once the loop closed a relaunched tab (stopRestored; rec.interrupted).
 async function exitCode(rec) {
 	for (let i = 1; ; i++) {
 		await Bun.sleep(ms(2000));
@@ -463,27 +463,22 @@ async function exitCode(rec) {
 			await Bun.sleep(ms(2000));
 			return readStatus(rec.statusFile) ?? -1;
 		}
-		if (rec.relaunched || relaunchedTab(rec, b)) {
-			try { if (await relaunchEnded(rec, b)) return 0; } catch (e) { say(red(`${clock()}  ${rec.id}: reading its relaunched tab's handoff: ${e.message}`)); }
-		}
+		if ((rec.interrupted || rec.relaunched || relaunchedTab(rec, b)) && await stopRestored(rec, b)) return -1;
 	}
 }
-// A relaunched tab ends the run when its agent records a new work.handoff (finalized once the same one
-// held for a whole check, so the agent's last writes land) or when the tab closes (exitCode). Until then
-// the run is blocked: it holds no slot, and these checks go on, in a restarted loop too.
-async function relaunchEnded(rec, b) {
-	const raw = (await showIssue(rec.id)).issue.metadata?.["work.handoff"] ?? null;
-	const handoff = parseHandoff(raw) && JSON.stringify(raw) !== JSON.stringify(rec.pre?.meta?.handoff ?? null) ? JSON.stringify(raw) : null;
-	const seen = rec.relaunched?.handoff;
-	if (!rec.relaunched) say(yellow(`${clock()}  ${rec.id}: Tern relaunched its tab ${rec.tab} without the loop's command (it runs ${runsIn(b)})`));
-	rec.relaunched = { runs: runsIn(b), handoff };
-	records.save(rec);
-	if (handoff && handoff === seen) {
-		rec.notes.push(`its tab was relaunched without the loop's command (${rec.relaunched.runs}): finalized from the handoff its agent recorded`);
-		return true;
+// A relaunched tab's agent has none of the loop's env (KATA_AUTHOR, ROUNDHOUSE_SESSION, ROUNDHOUSE_OMP, its
+// PATH) and never ends the run, so the loop stops it by closing its tab, and finalizes the run as interrupted:
+// no human step, the claim is released and the issue launches again, managed, in the same worktree. A tab
+// that won't close is tried again on the next look. (rec.relaunched: a record an older loop blocked for this.)
+async function stopRestored(rec, b) {
+	if (!rec.interrupted) {
+		rec.interrupted = { runs: rec.relaunched?.runs ?? runsIn(b) };
+		records.save(rec);
+		say(yellow(`${clock()}  ${rec.id}: Tern relaunched its tab ${rec.tab} without the loop's command or env (it runs ${rec.interrupted.runs}): stopping that agent and closing the tab, then launching ${rec.id} again`));
 	}
-	if (!handoff && rec.state !== "blocked") block(rec, `Tern relaunched its tab ${rec.tab} without the loop's command (it runs ${rec.relaunched.runs}), so no exit status will come from it`);
-	return false;
+	const r = await run(["tern", "close", rec.tab]);
+	if (r.code) { say(red(`${clock()}  ${rec.id}: couldn't close its relaunched tab ${rec.tab} (${r.err || r.out || `status ${r.code}`}); trying again`)); return false; }
+	return true;
 }
 // Keeps observing until the exit is recorded: a failed save or tern hiccup schedules another look, never a silent stop.
 function watchExit(rec) {
@@ -719,7 +714,8 @@ async function finalizeRun(rec) {
 	finishIfDone();
 }
 function outcomeLines(r) {
-	const outcome = r.exit === -1 ? yellow("■ tab closed")
+	const outcome = r.interrupted ? yellow("↻ interrupted")
+		: r.exit === -1 ? yellow("■ tab closed")
 		: r.exit !== 0 ? red(`✗ exited ${r.exit}`)
 		: r.status === "closed" ? green("✓ closed")
 		: r.labels.includes("needs-human") ? yellow("⚑ needs you")
@@ -896,7 +892,7 @@ function finish() {
 	const counts = {};
 	for (const r of finished) counts[outcomeOf(r)] = (counts[outcomeOf(r)] ?? 0) + 1;
 	say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
-		...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
+		...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.interrupted ? "interrupted" : r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
 	listWaiting();
 	for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
 	notify("The loop stopped.");
@@ -1048,7 +1044,7 @@ say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · t
 	for (const rec of saved) {
 		if (rec.state === "blocked" || rec.state === "recovery") {
 			pending.set(rec.runId, rec);
-			if (rec.relaunched) watchExit(rec); // it still ends when its agent hands off or its tab closes
+			if (rec.relaunched) watchExit(rec); // an older loop blocked it for its relaunched tab: stopped and relaunched now
 			continue;
 		}
 		// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.

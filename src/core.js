@@ -97,11 +97,6 @@ export function readFeed(file, n = 20) {
 // loop's feed and plain `roundhouse status` give it as stepLines. Nothing is released or deleted for the human.
 export function clearSteps(rec, file) {
 	const code = (t) => ({ t, s: "code" });
-	// Tern relaunched its tab (the loop's relaunchEnded): the run still ends by itself, so the steps only end the agent.
-	if (rec.relaunched) return { lead: `Tern relaunched tab ${rec.tab} without the loop's command (it runs ${rec.relaunched.runs}), as it does when it restores a session after a restart, so the loop gets no exit status from it. Nothing is released or deleted for you, and you never write ${rec.statusFile} yourself. To clear it, either:`,
-		steps: [[`Let the agent in tab ${rec.tab} finish: once it records work.handoff on ${rec.id}, the loop finalizes this run within a minute and releases the claim.`],
-			[`Or, if it won't finish, quit the agent and close tab ${rec.tab}: the loop finalizes the run as a closed tab and releases the claim; its worktree ${rec.wt} stays for the next session.`]],
-		after: `No loop running? Start one: it picks this run up and does the same.` };
 	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
 	return { lead: "Nothing is released or deleted for you. To clear it, in order:", steps: [
 		["Stop the loop now (Stop now in the Roundhouse block, or ", code("roundhouse --stop --now"), ")."],
@@ -480,6 +475,7 @@ export async function finalize(ctx, rec) {
 	// push is reconciled by looking for the stash, never by pushing again blind or by skipping the handoff.
 	const hasStash = async (label) => (await R(() => ctx.must(["git", "stash", "list", "--format=%gs"], { cwd: rec.wt }))).split("\n").some((subject) => subject.endsWith(`: ${label}`)); // git's subject is "On <branch>: <label>"
 	await once("stash", async () => {
+		if (rec.interrupted) return; // its changes stay in the worktree for the session that relaunches the issue
 		if (!rec.stashIntent) {
 			let dirty = "";
 			try { dirty = await R(() => ctx.must(["git", "status", "--porcelain"], { cwd: rec.wt })); } catch (e) { rec.preserve = `couldn't read git status: ${e.message}`; }
@@ -545,6 +541,7 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("counted", () => {
+		if (rec.interrupted) return; // Tern's restart ended it: neither an infrastructure failure nor a session's work
 		if (code !== 0) return void ctx.counters.infraFail(rec.runId);
 		ctx.counters.session(rec.runId, { role: rec.role, id: rec.id, progressed: !rec.pre || sigOf(rec.pre) !== sigOf(after), sentBack: after.labels.includes("needs-work") && after.status !== "closed" });
 	});
@@ -560,6 +557,7 @@ export async function finalize(ctx, rec) {
 	// A worktree goes only when its issue is closed and every commit is provably in main; any
 	// doubt (no local branch, needs-human, a failed session, a git error) keeps it. Never --force.
 	await once("cleanup", async () => {
+		if (rec.interrupted) return void rec.notes.push(`Tern relaunched its tab without the loop's command or env (${rec.interrupted.runs}): the loop stopped that agent and closed the tab; ${rec.wt} stays for the session it launches next`);
 		if (code !== 0) {
 			if (code > 0) await ctx.tern.rename(rec.tab, `${rec.title} · ✗ ${rec.role}`).catch(() => {});
 			return void rec.notes.push(`its tab and ${rec.wt} stay for you to read`);
@@ -583,7 +581,7 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("log", () => {
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, exit: code, status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -654,10 +652,10 @@ export function supervision(p, repo) {
 
 // ── control tower ───────────────────────────────────────────────────────────────────────────
 // A finished session's outcome (a log.jsonl record), as the loop's closing summary and the tower's dock name it.
-export const outcomeOf = (r) => r.exit === -1 ? "tab closed" : r.exit ? "failed" : r.status === "closed" ? "closed"
+export const outcomeOf = (r) => r.interrupted ? "interrupted" : r.exit === -1 ? "tab closed" : r.exit ? "failed" : r.status === "closed" ? "closed"
 	: r.labels?.includes("needs-human") ? "needs-human" : r.handoff?.reported?.blocker ? "blocked"
 	: r.labels?.includes("needs-work") ? "sent back" : r.labels?.includes("needs-review") ? "to review" : "unfinished";
-const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", blocked: "error", failed: "error", "tab closed": "error" };
+const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", interrupted: "info", blocked: "error", failed: "error", "tab closed": "error" };
 // Records logged before `landed` was name it only in their notes.
 export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWith(" is in main")));
 // A landed record's push outcome (status --json's publish.push; roundhouse merge's published/<sha>.json),
