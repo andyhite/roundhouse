@@ -14,7 +14,8 @@
 --   every loop's feed entries newest first with a range pager. Sessions, Needs you, Recent and Feed carry one
 --   Project filter (towerView's filters), a quiet select of All and each project in a toolbar over the table (the
 --   inspector stays beside it): one choice for all four, Projects has none. ←/→ page Recent and Feed. A bar pinned under the view (the
---   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
+--   view's dock) holds the hints for the keys that act on the selection (towerView's keys). A selected row's card
+--   is the inspector: a sheet in the block's layer, docked right or, in a narrow block, a drawer (see `inspector`);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toasts),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
@@ -1464,21 +1465,25 @@ local function keyed(node: any, key: string): any
 	return node
 end
 
--- The selected row's card beside the Sessions, Needs you and Recent tables (towerView's target detail): under its
+-- The selected row's inspector for the Sessions, Needs you and Recent tables (towerView's target detail): under its
 -- head the action row (buttons for ↵ and e), then its facts,
 -- a session's agent with its live timer, what the loop's watch alerts about it, a blocked run's clear steps, a
 -- waiting agent's answer field, an issue waiting on you's question and reply field (Send stays in its editor),
 -- then its issue's history (detail.history: a rule and a kv per part, a table for Attempts). With no row of the view
--- selected there is none: the table takes the width. In a block at least WIDE_COLS wide, a card with an Attempts table of
--- at least one attempt takes SIDE_MAX outright, which its six columns ("evaluator", "1h30m ago", "to review", "$0.50")
+-- selected there is none: the table takes the width. In a block at least WIDE_COLS wide, one with an Attempts table of
+-- at least one attempt is the wide sheet, which its six columns ("evaluator", "1h30m ago", "to review", "$0.50")
 -- need; narrower, the table hides its least useful columns first (ATTEMPT_COLS' priorities).
-local SIDE = { w = "44ch" }
-local SIDE_MAX = { w = "56ch" }
--- The inspector: a card in a scroll beside the table, as tall as the view (styles.css) and scrolling on its own.
-local function side(card: any): any
-	return tern.ui.node("scroll", { key = "side" }, { card })
-end
+-- The inspector is Tern's sheet in the layer, its body scrolling on its own: docked to the block's right edge, as
+-- tall as the block; in a block under NARROW_COLS, where that would leave the view too little width, a drawer over
+-- the block's lower half instead. It floats over main and the dock, which styles.css moves out from under it:
+-- their roles are the sheet's (INSPECT and where it is: md, lg or bottom).
+local INSPECT = "roundhouse.inspect."
 local WIDE_COLS = 160
+local NARROW_COLS = 110
+local function inspector(state: any, head: any, meta: any, body: { any }, wide: boolean): any
+	local where = if state.narrow then "bottom" elseif wide then "lg" else "md"
+	return tern.ui.node("overlay", { key = "inspect", role = INSPECT .. where, side = if state.narrow then "bottom" else "right", size = if wide then "lg" else "md", head = head, meta = meta }, body)
+end
 local function detailCard(state: any, asking: any): any
 	local t = target(state)
 	local d = t and t.detail
@@ -1518,7 +1523,7 @@ local function detailCard(state: any, asking: any): any
 		table.insert(body, keyed(if h.rows then tern.ui.table(ATTEMPT_COLS, h.rows) else tern.ui.kv(h.facts), "history " .. h.title))
 		attempts = attempts or (h.rows ~= nil and #h.rows > 1) -- more than its Total
 	end
-	return side(tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = if attempts and state.wide then SIDE_MAX else SIDE, max = SIDE_MAX }))
+	return inspector(state, d.head, d.meta, body, attempts and state.wide)
 end
 
 -- The toolbar over a view's table: the Project filter, a select of All and each project, with the rows each choice
@@ -1556,10 +1561,9 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A view's table at full width beside the selected row's card; key names the view's root. Its left column is the
--- Project filter's toolbar over the table (with a paged view's pager under it: Recent), which scrolls on its own
--- beside the card (styles.css); the card keeps the view's whole height.
-local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
+-- A view's table, and the selected row's inspector; key names the view's root. The Project filter's toolbar sits
+-- over the table (with a paged view's pager under it: Recent), which scrolls on its own under it (styles.css).
+local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): (any, any)
 	local pages, p = pagesOf(state)
 	local opts = { selectable = true, selected = state.sel, empty = emptyLine(state, key) }
 	local list = if pages
@@ -1570,8 +1574,7 @@ local function tableView(state: any, key: string, cols: { any }, rows: { any }, 
 			filterBar(state, key, nil),
 			tern.ui.node("scroll", { key = "list" }, list),
 		}),
-		detailCard(state, asking),
-	})
+	}), detailCard(state, asking)
 end
 
 -- The Feed view: the Project filter's toolbar (how many entries, muted, at the left; the filter at the right)
@@ -1588,12 +1591,12 @@ local function feedView(state: any): any
 	})
 end
 
--- The Projects view: one table of the projects (towerView's sections' rows) beside the selected one's card (none
+-- The Projects view: one table of the projects (towerView's sections' rows), and the selected one's inspector (none
 -- while none is selected):
 -- head its name, meta its path (with ~), then the action row (towerView's buttons: the one primary, its loop controls, Add
 -- or Cancel start, Stop last, then Remove), then its facts, errors, Start panel and Set up's notes. What's waiting on you is the
 -- Needs you view's; the feed is the Feed view's.
-local function projectsView(state: any): any
+local function projectsView(state: any): (any, any)
 	local rows, s = {}, nil
 	for _, x in state.data.sections do
 		table.insert(rows, x.row)
@@ -1642,12 +1645,11 @@ local function projectsView(state: any): any
 		if state.setups[s.dir] then
 			table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
 		end
-		card = side(tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.path, "path") }, min = SIDE, max = SIDE_MAX }))
+		card = inspector(state, s.name, { tern.ui.span(s.path, "path") }, body, false)
 	end
 	return tern.ui.node("row", { key = "projects", align = "stretch", gap = "lg" }, {
 		tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }),
-		card,
-	})
+	}), card
 end
 
 -- The tabs strip: towerView's views with their counts (the four filtered views' under the Project filter).
@@ -1711,7 +1713,7 @@ tern.block.define("loops", {
 		return if state.data then state.data.title else "Roundhouse"
 	end,
 	view = function(state, cx)
-		state.wide = cx.cols >= WIDE_COLS
+		state.wide, state.narrow = cx.cols >= WIDE_COLS, cx.cols < NARROW_COLS
 		local data = state.data
 		local add = tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } })
 		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
@@ -1748,13 +1750,22 @@ tern.block.define("loops", {
 				tern.ui.code(state.error),
 			}, { key = key, tone = "error", ["end"] = `main.{key}.end` }))
 		end
+		local sheet
 		if any then
 			local asking = answering(state)
-			table.insert(nodes, if state.view == "projects" then projectsView(state)
-				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, data.dock, nil)
-				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, inProject(state, needRows(state)), asking)
-				elseif state.view == "feed" then feedView(state)
-				else tableView(state, "sessions", COLS, inProject(state, data.rows), asking))
+			local node
+			if state.view == "projects" then
+				node, sheet = projectsView(state)
+			elseif state.view == "recent" then
+				node, sheet = tableView(state, "recent", DOCK_COLS, data.dock, nil)
+			elseif state.view == "needs" then
+				node, sheet = tableView(state, "needs", NEEDS_COLS, inProject(state, needRows(state)), asking)
+			elseif state.view == "feed" then
+				node = feedView(state)
+			else
+				node, sheet = tableView(state, "sessions", COLS, inProject(state, data.rows), asking)
+			end
+			table.insert(nodes, node)
 		elseif not data and not state.error then
 			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
 		elseif not state.error then
@@ -1773,7 +1784,7 @@ tern.block.define("loops", {
 		local main = tern.ui.col(nodes)
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live.
 		-- Ops queued here apply after this view's frame, which adds the field.
-		state.field = editorId(main, "main")
+		state.field = sheet and editorId(sheet, "layer.inspect")
 		local want = state.field and `{state.sel} {state.field}`
 		if want and want ~= state.focused and not state.dialog then
 			cx:frame({ { "focus", state.field } })
@@ -1790,7 +1801,21 @@ tern.block.define("loops", {
 		if keys then
 			table.insert(docked, tern.ui.row({ keys }))
 		end
-		return { main = main, dock = if #docked > 0 then tern.ui.col(docked) else nil, layer = if state.dialog then tern.ui.col({ dialogOverlay(state.dialog) }) else nil }
+		local dock = if #docked > 0 then tern.ui.col(docked) else nil
+		local layered = {}
+		if sheet then
+			table.insert(layered, sheet)
+			-- what styles.css moves out from under the sheet: main and the dock beside a right one; over a drawer
+			-- only the lowest of them, which lifts the other
+			for _, root in if state.narrow then { dock or main } else { main, dock } do
+				root.p = root.p or {}
+				root.p.role = sheet.p.role
+			end
+		end
+		if state.dialog then
+			table.insert(layered, dialogOverlay(state.dialog))
+		end
+		return { main = main, dock = dock, layer = if #layered > 0 then tern.ui.col(layered) else nil }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
 		if ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then

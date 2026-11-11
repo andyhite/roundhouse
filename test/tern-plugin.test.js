@@ -94,7 +94,7 @@ const polls = async (n = 1) => {
 	let last = stamp(), seen = 0;
 	await poll(`${n} poll(s) of the host half`, () => { const s = stamp(); if (s !== last) [last, seen] = [s, seen + 1]; return seen >= n; }, patient(5_000 * n));
 };
-const MAIN = /\bsf-(main|dock)\b/;
+const MAIN = /\bsf-(main|dock|layer)\b/;
 // The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
 const nodes = (under = null) => {
 	const out = [];
@@ -133,7 +133,7 @@ const region = (re, all = false) => {
 	return out;
 };
 const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
-const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
+const buttonLabels = () => region(MAIN).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
 // The block's tabs (Sessions, Projects, Recent, Feed): the active one's label, and showView clicks one and waits for
 // it to be active. The tabs show once a project is listed. Several blocks can show at once: the focused
 // pane's tabs, else the first block's.
@@ -197,8 +197,10 @@ const expectTableColumns = (card, cols) => {
 // How many cards and tables the focused block shows in the regions matching re (each counted once, by its own class).
 const cardsIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-card")).length;
 const tablesIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-table")).length;
-// The card holding a text: the selected row's detail card, for one in it.
-const cardWith = (text) => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => c.text === text));
+// How many inspector sheets the focused block shows (in its layer).
+const sheetsIn = () => region(/\bsf-layer\b/, true).filter((n) => classed(n, "sf-ov-card")).length;
+// The inspector's sheet (or a card) holding a text: the selected row's detail, for one in it.
+const cardWith = (text) => node((n) => /\bsf-(ov-)?card\b/.test(n.class ?? "") && has(n.children, (c) => c.text === text));
 
 beforeAll(async () => {
 	mkdirSync(env.HOME);
@@ -414,7 +416,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		for (const x of ["ENOTDIR", "scandir"]) expect(c).not.toContain(x);
 		expect(c.split("\n").filter((x) => x.includes("/repos/"))).toEqual([`${dirname(r.dir)}/`]); // the meta's path span: its folder, then its name
 		expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
-		expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([1, 1]);
+		expect([cardsIn(/\bsf-main\b/), sheetsIn(), tablesIn(/\bsf-main\b/)]).toEqual([0, 1, 1]); // its inspector is the only sheet, and no card
 	}
 	// alpha's card: its slots, main and run budget, Pause and Stop in its action row; its facts in two columns
 	const a = cardText("alpha").replace(/\s+/g, " "); // a kv value wraps over several text nodes
@@ -687,7 +689,7 @@ test("rows act: selecting a session shows its card beside the table with its act
 	shot("running-session-card");
 	// its agent waiting for input (kv agents and asked, as the window writes them): what it asked and the
 	// answer field show in its card beside the table, not under its row; once it works again they go
-	const asking = () => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => c.text?.includes("Which colour should it be?")));
+	const asking = () => node((n) => /\bsf-ov-card\b/.test(n.class ?? "") && has(n.children, (c) => c.text?.includes("Which colour should it be?")));
 	setKv({ agents: { [pane]: "waiting_input" }, asked: { [pane]: "Which colour should it be?" } });
 	await until("z1's answer field in its card", () => asking() && has(asking(), (n) => /\bsf-editor\b/.test(n.class ?? "")), 10_000);
 	expect(asking().rect[0]).toBeGreaterThanOrEqual(table.rect[0] + table.rect[2]);
@@ -1495,8 +1497,8 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await showView("Projects");
 		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop"), 10_000);
 		expect(A()).not.toContain("Stop now");
-		// its buttons are in its card's action row, the card's only one
-		expect(cardsIn(MAIN)).toBe(1);
+		// its buttons are in its inspector's action row, the block's only sheet
+		expect([cardsIn(MAIN), sheetsIn()]).toEqual([0, 1]);
 		shot("controls");
 
 		// Pause: the section says paused and the loop launches nothing: not g1's evaluator, not the ready g2
@@ -1677,7 +1679,7 @@ const shownIn = (root) => {
 };
 const isButton = (label) => (n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label;
 const focusedNodes = () => region(MAIN, true);
-const headed = (name) => focusedNodes().find((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (h) => /\bsf-card-head\b/.test(h.class ?? "") && has(h, (t) => t.text === name))) ?? null;
+const headed = (name) => focusedNodes().find((n) => /\bsf-(ov-)?card\b/.test(n.class ?? "") && has(n.children, (h) => /\bsf-(card|ov)-head\b/.test(h.class ?? "") && has(h, (t) => t.text === name))) ?? null;
 // The focused block's Projects table row whose Project cell is name.
 const projectRow = (name) => (activeView() === "Projects" ? focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.role === "cell" && has(c, (t) => t.text === name))) ?? null : null);
 // Clicks name's row in the focused block's Projects table, selecting it; false, so a wait's predicate can retry.
@@ -1686,14 +1688,16 @@ const pickProject = (name) => {
 	if (r) click(r);
 	return false;
 };
-// The card headed name: a confirm strip, or a project's card in the Projects view, whose row a click selects
-// first when another project's card shows.
+// What is headed name: a confirm strip, or a project's inspector in the Projects view, whose row a click selects
+// first when another project's shows.
 const cardOf = (name) => {
 	let card = headed(name);
 	const row = card ? null : projectRow(name);
 	if (!row) return card;
 	click(row);
 	for (let i = 0; i < 40 && !(card = headed(name)); i++) ctl("wait", "50");
+	// the sheet slides in from its edge: once it rests, a click on what it holds lands
+	for (let i = 0, at = null; card && i < 20 && String(at) !== String(card.rect); i++) { at = card.rect; ctl("wait", "60"); card = headed(name); }
 	return card;
 };
 const button = (label, card = null) => {
@@ -1713,8 +1717,9 @@ const cardText = (name) => {
 };
 const press = (label, card = null) => click(button(label, card));
 const block = () => texts(MAIN), shown = () => block().join("\n");
-// The focused block's open overlay (Add project, Set up): its text nodes, in its layer.
-const overlay = () => region(/\bsf-overlay\b/);
+// The focused block's open dialog (Add project, Set up): its text nodes, in its layer. Not the inspector's sheet,
+// which is docked to an edge.
+const overlay = () => region(/\bsf-overlay\b(?!.*\bat-side\b)/);
 // The Add project overlay's rows: each one's label and detail.
 const picker = () => overlay().filter((n) => /\bsf-item-(label|detail)\b/.test(n.class ?? "")).map((n) => n.text);
 // Presses Add project. A block just opened draws before its first poll, which can then move Add project
@@ -1851,7 +1856,7 @@ test("a check waiting for the verification lock shows in the block with its hold
 		setProjects(om.dir);
 		ctl("resize", "6000", "900"); // earlier tests' block and shell share the window: room for the heading and every column beside the card
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n"); // this block only: earlier tests' stay open beside it
+		const block = () => region(MAIN).map((n) => n.text), shown = () => block().join("\n"); // this block only: earlier tests' stay open beside it
 		const held = "held by check by hand (4 min)";
 		// The project card's Check fact (in Projects) keeps the durations when a narrow block hides the title cells,
 		// which give each wait's place in line (in the Sessions table).
@@ -1916,7 +1921,7 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 		setProjects(chi.dir);
 		ctl("resize", "6000", "900"); // room for the heading and every column beside the card
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n");
+		const block = () => region(MAIN).map((n) => n.text), shown = () => block().join("\n");
 		await showView("Sessions");
 		await until("the wait naming both holders", () => shown().includes("waits for the check, 1st in line · 0 min · 2 of 2 slots held: psi t7 (0 min), check by hand (0 min)")
 			&& shown().includes("psi t7 · runs the check · 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
@@ -2020,11 +2025,12 @@ test("the head row shows the title, its meta and Add project at its right, the s
 
 // One project with thirty sessions, more rows than the block's height holds, the first wanting approval so Needs
 // you lists it, and twelve finished attempts at the first one's issue in its log: Recent lists them and the
-// first session's card lists each, taller than the block. In each view with an inspector (Sessions, Needs you,
-// Projects, Recent), nothing selected shows no card and the table takes the width; selecting a row shows the
-// card from under the tabs to the bar, its content as far from its top edge as from its left. The table and
-// the card each scroll on their own; the head row, stats, tabs and bar never move, and the block doesn't scroll.
-test("the inspector: none while nothing is selected, the table at full width; full height with even padding once a row is; only the table and the inspector scroll", async () => {
+// first session's inspector lists each, taller than the block. In each view with an inspector (Sessions, Needs you,
+// Projects, Recent), nothing selected shows none and the table takes the width; selecting a row shows it as a
+// sheet at the block's right edge, from the block's top to its bottom, the view and the bar beside it. The table
+// and the sheet's body each scroll on their own; the head row, stats, tabs and bar never move, and the block
+// doesn't scroll. In a narrow block the sheet is a drawer along the block's bottom, the bar right above it.
+test("the inspector: none while nothing is selected, the table at full width; a sheet as tall as the block beside the view once a row is, a drawer under it in a narrow block; only the table and the inspector scroll", async () => {
 	const ins = repo("inspect"), now = Date.now();
 	const two = (i) => String(i).padStart(2, "0");
 	owner(ins, 30);
@@ -2038,34 +2044,34 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 		omp: { session: `sess-${i}`, cost: 0.25 },
 	}) + "\n").join(""));
 	setProjects(ins.dir);
-	ctl("resize", "2400", "800");
+	ctl("resize", "4000", "800"); // the third pane of the window: wide enough for the sheet beside the view
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the sessions", () => activeView() === "Sessions" && block().includes("Inspect 00"), 10_000);
-	// the focused block's boxes: its main region and bar, the view's table column and inspector, the card's
-	// head (its title) and its action row (the buttons sharing the first button's line), and where a text shows
+	// the focused block's boxes: its main region, bar and layer, the view's table column, the inspector's sheet
+	// with its head and its action row (the buttons sharing the first button's line), and where a text shows
+	// (inSheet: in the sheet)
 	const box = () => {
 		const all = focusedNodes(), cls = (c) => (n) => new RegExp(`\\b${c}\\b`).test(n.class ?? "");
-		const main = all.find(cls("sf-main")), dock = all.find(cls("sf-dock")), card = all.find(cls("sf-card"));
+		const main = all.find(cls("sf-main")), dock = all.find(cls("sf-dock")), layer = all.find(cls("sf-layer")), card = all.find(cls("sf-ov-card"));
 		const scrolls = all.filter(cls("sf-scroll"));
-		const head = card && card.children.find(cls("sf-card-head"));
-		const inHead = head ? [...head.children].filter((n) => (cls("sf-head")(n) || cls("sf-card-end")(n)) && !cls("sf-hidden")(n) && n.rect[3] > 0) : [];
+		const head = card && card.children.find(cls("sf-ov-head"));
 		const tabsBottom = Math.max(...all.filter(isTab).map((n) => n.rect[1] + n.rect[3]));
 		const node_ = (n, c) => { let found = n; has(n, (x) => cls(c)(x) && (found = x)); return found; }; // the descendant with class c (the label, apart from its keycap)
-		const buttons = [];
-		if (card) has(card, (n) => { if (cls("sf-button")(n)) buttons.push(n); return false; });
+		const buttons = [], inSheet = {};
+		if (card) has(card, (n) => { if (cls("sf-button")(n)) buttons.push(n); if (n.text) inSheet[n.text.trim()] ??= n.rect; return false; });
 		const first = buttons[0];
 		const actions = first && head ? { gap: first.rect[1] - (head.rect[1] + head.rect[3]), left: first.rect[0] - card.rect[0], height: first.rect[3],
 			row: buttons.filter((n) => n.rect[1] === first.rect[1]).map((n) => textOf(node_(n, "sf-btn-label"))) } : null;
 		return {
-			main: main.rect, dock: dock.rect, tabsBottom, card: card?.rect ?? null, actions,
-			list: scrolls.find((n) => has(n, cls("sf-table")))?.rect, side: scrolls.find((n) => has(n, cls("sf-card")))?.rect ?? null,
-			content: inHead.length ? [Math.min(...inHead.map((n) => n.rect[0])), Math.min(...inHead.map((n) => n.rect[1]))] : null,
+			main: main.rect, dock: dock.rect, layer: layer.rect, tabsBottom, card: card?.rect ?? null, head: head?.rect ?? null, actions, inSheet,
+			list: scrolls.find((n) => has(n, cls("sf-table")))?.rect,
 			shown: shownIn(main), at: (t) => all.find((n) => n.text === t)?.rect ?? null,
 		};
 	};
+	const end = (r) => r[1] + r[3], right = (r) => r[0] + r[2];
 	const pick = (t) => click(focusedNodes().find((n) => n.text === t));
 	const variants = [["Sessions", "Inspect 01", "sessions"], ["Needs you", "i00", "needs-you"], ["Projects", "inspect", "projects"], ["Recent", "Inspect 00", "recent"]];
-	const bottoms = [], rows = {};
+	const sheets = [], rows = {};
 	let variantsShown = null;
 	for (const [view, row, name] of variants) {
 		await showView(view);
@@ -2073,36 +2079,27 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 		// nothing selected: no card, no placeholder, the table as wide as the view
 		let b = box();
 		expect(b.card).toBe(null);
-		expect(b.side).toBe(null);
+		expect(right(b.dock)).toBe(right(b.layer));
 		for (const t of ["No session selected", "Select a session", "Nothing selected", "Select what needs you", "No project selected", "Select a project"]) expect(b.shown).not.toContain(t);
 		expect(Math.abs(b.list[2] - b.main[2])).toBeLessThanOrEqual(1);
 		shot(`inspector-none-${name}`);
-		// a row selected: its card beside the narrower table, from under the tabs to the bar whatever its
-		// content (the inspector's box; a card longer than it scrolls inside it), its head's content as far below
-		// its top edge as right of its left one
+		// a row selected: its sheet at the block's right edge, Tern's md width, from the block's top to its
+		// bottom whatever its content; the view and the bar end where it starts
 		pick(row);
-		await until(`${view}'s card`, () => box().card !== null, 5_000);
-		await Bun.sleep(300); // a poll can redraw the card's content; its box stays
+		await until(`${view}'s sheet`, () => box().card !== null, 5_000);
+		await Bun.sleep(400); // its slide-in; a poll can redraw its content, its box stays
 		b = box();
-		const end = (r) => r[1] + r[3];
-		expect(b.list[2]).toBeLessThan(b.main[2] - b.side[2]);
-		// the inspector keeps the view's whole height; the table starts under the Project filter's toolbar (Projects has none) and ends where it does
-		expect(end(b.side)).toBe(end(b.list));
-		if (view === "Projects") expect(b.list[1]).toBe(b.side[1]);
-		else expect(b.list[1] - b.side[1]).toBeGreaterThan(0);
-		expect(b.card[1]).toBe(b.side[1]);
-		expect(b.card[3]).toBeGreaterThanOrEqual(b.side[3]);
-		expect(b.side[1]).toBeGreaterThanOrEqual(b.tabsBottom);
-		expect(b.side[1] - b.tabsBottom).toBeLessThan(24);
-		expect(b.dock[1]).toBeGreaterThanOrEqual(end(b.side));
-		expect(b.dock[1] - end(b.side)).toBeLessThan(24);
-		expect(Math.abs((b.content[1] - b.card[1]) - (b.content[0] - b.card[0]))).toBeLessThanOrEqual(1);
-		bottoms.push(end(b.side));
+		expect([b.card[1], b.card[3], right(b.card), b.card[2]]).toEqual([b.layer[1], b.layer[3], right(b.layer), 400]);
+		for (const r of [b.main, b.dock]) expect(Math.abs(right(r) - b.card[0])).toBeLessThanOrEqual(1);
+		expect(right(b.list)).toBeLessThanOrEqual(right(b.main));
+		expect(end(b.list)).toBeLessThanOrEqual(b.dock[1]);
+		expect(b.dock[1] - end(b.list)).toBeLessThan(24);
+		sheets.push(JSON.stringify(b.card));
 		rows[name] = b.actions;
 		if (name === "projects") variantsShown = Object.fromEntries(["primary", "danger"].map((v) => [v, ctl("tree", `.sf-button[data-variant='${v}']`).nodes.map((n) => n.text)]));
 		shot(`inspector-${name}`);
 	}
-	expect(new Set(bottoms).size).toBe(1); // every variant reaches the same bar, long or short
+	expect(new Set(sheets).size).toBe(1); // every variant's sheet is the same box, long or short
 	// one action row in every variant: directly under the head, at the same offsets and button height; its
 	// buttons in the same order, the danger ones (Stop, Remove) last and alike
 	expect(rows.sessions.row).toEqual(["Evidence"]);
@@ -2114,27 +2111,27 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	expect(variantsShown.danger).toEqual([expect.stringContaining("Stop"), expect.stringContaining("Remove")]);
 	for (const r of Object.values(rows)) for (const k of ["gap", "left", "height"]) expect(Math.abs(r[k] - rows.sessions[k])).toBeLessThanOrEqual(1);
 
-	// Sessions with the first session selected: its card (twelve attempts) is taller than the view, and so is the
-	// table (thirty rows). The wheel over the table moves only its rows; over the card, only the card; over the
-	// head row, nothing.
+	// Sessions with the first session selected: its sheet's body (twelve attempts) is taller than the block, and
+	// the table (thirty rows) than the view. The wheel over the table moves only its rows; over the sheet, only
+	// its body under its head; over the head row, nothing.
 	await showView("Sessions");
 	pick("Inspect 00");
 	const selectedRow = () => focusedNodes().find((n) => n.role === "row" && n["aria-selected"] === "true");
-	await until("i00's row selected", () => selectedRow() && has(selectedRow(), (n) => n.text === "Inspect 00") && box().card !== null, 5_000);
-	await Bun.sleep(300); // its card drawn
-	const still = (b) => [b.at("Roundhouse"), b.at("Busy"), b.tabsBottom, b.dock, b.main];
+	await until("i00's row selected", () => selectedRow() && has(selectedRow(), (n) => n.text === "Inspect 00") && box().inSheet.Attempts, 5_000);
+	await Bun.sleep(400); // its sheet drawn
+	const still = (b) => [b.at("Roundhouse"), b.at("Busy"), b.tabsBottom, b.dock, b.main, b.card, b.head];
 	const before = box();
-	const head = (b) => b.content[1];
+	const body = (b) => b.inSheet.Attempts[1];
 	expect(before.shown).not.toContain("Inspect 29");
 	ctl("move", String(before.list[0] + before.list[2] / 2), String(before.list[1] + before.list[3] / 2));
 	await until("the table's last rows", () => { ctl("wheel", "0", "400"); return box().shown.includes("Inspect 29"); }, 10_000);
 	const listed = box();
 	expect(listed.shown).not.toContain("Inspect 01");
-	expect(head(listed)).toBe(head(before)); // the card stayed
+	expect(body(listed)).toBe(body(before)); // the sheet stayed
 	expect(still(listed)).toEqual(still(before));
 	shot("inspector-table-scrolled");
-	ctl("move", String(before.side[0] + before.side[2] / 2), String(before.side[1] + before.side[3] / 2));
-	await until("the card scrolled", () => { ctl("wheel", "0", "400"); return head(box()) < before.side[1]; }, 10_000);
+	ctl("move", String(before.card[0] + before.card[2] / 2), String(before.card[1] + before.card[3] / 2));
+	await until("the sheet's body scrolled", () => { ctl("wheel", "0", "400"); return body(box()) < body(before); }, 10_000);
 	const carded = box();
 	expect(carded.at("Inspect 29")).toEqual(listed.at("Inspect 29")); // the table stayed
 	expect(still(carded)).toEqual(still(before));
@@ -2144,7 +2141,20 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	ctl("wheel", "0", "400");
 	await Bun.sleep(300);
 	const atHead = box();
-	expect([still(atHead), head(atHead), atHead.at("Inspect 29")]).toEqual([still(before), head(carded), carded.at("Inspect 29")]);
+	expect([still(atHead), body(atHead), atHead.at("Inspect 29")]).toEqual([still(before), body(carded), carded.at("Inspect 29")]);
+
+	// narrow: the sheet is a drawer along the block's bottom, as wide as the block; the view keeps its width and
+	// ends, with the bar under it, where the drawer starts
+	ctl("resize", "2400", "800");
+	await until("the drawer", () => { const b = box(); return b.card && Math.abs(b.card[2] - b.layer[2]) <= 1; }, 10_000);
+	await Bun.sleep(400);
+	const low = box();
+	expect([low.card[0], end(low.card)]).toEqual([low.layer[0], end(low.layer)]);
+	expect([low.main[2], low.dock[2]]).toEqual([low.layer[2], low.layer[2]]);
+	expect(Math.abs(end(low.dock) - low.card[1])).toBeLessThanOrEqual(1);
+	expect(end(low.list)).toBeLessThanOrEqual(low.dock[1]);
+	expect(low.list[3]).toBeGreaterThan(40); // rows still show over it
+	shot("inspector-drawer");
 	ctl("close");
 	setProjects();
 	ctl("resize", "2200", "900");
@@ -2411,6 +2421,7 @@ test("a running loop's card has a Slots field that Apply sends once, and a read-
 		board(slotted, { paused: false });
 		running(slotted, { runId: "r1", id: "o1", title: "Slotted o1" });
 		await restartTern();
+		ctl("resize", "4400", "900"); // wide enough for the inspector's sheet beside the view, as tall as the block: its Slots field stays in view
 		setProjects(slotted.dir);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		await showView("Projects");
@@ -2507,6 +2518,7 @@ test("a running loop's card has a Slots field that Apply sends once, and a read-
 		expect(existsSync(slotted.state("runs/r1.json")) && readdirSync(slotted.state("runs"))).toEqual(["r1.json"]);
 	} finally {
 		fakeLoop.kill();
+		ctl("resize", "2200", "900");
 		setKv({ projects: listedBefore }); // the tests after list their own projects beside the earlier ones, not slotted
 	}
 }, 180_000);
