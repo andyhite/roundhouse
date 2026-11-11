@@ -1,7 +1,7 @@
 /* The Roundhouse block (plugin.toml `styles`). tern.ui has no prop for height: Tern's layout keeps a node at
    least as tall as its content unless it clips (overflow), and grow/basis size only across a row. So the active
-   view takes the height left under the head, stats and tabs, its table (a `scroll` node, host.luau) fills it and
-   scrolls on its own, and the block's own page never scrolls. */
+   view takes the height left under the head, stats and tabs, its table column and inspector (`scroll` nodes,
+   host.luau) fill it and scroll on their own, and the block's own page never scrolls. */
 .sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.projects'], [data-id='main.recent'], [data-id='main.feed']) {
 	flex: 1 1 0px !important;
 	min-height: 0;
@@ -12,7 +12,7 @@
 	flex: 1 1 0px !important;
 	overflow: hidden;
 }
-/* a table view's column: the Project filter's toolbar, the table scrolling under it */
+/* a table view's left column: the Project filter's toolbar, the table scrolling under it beside the inspector */
 .sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) > [data-id$='.pane'] {
 	min-height: 0;
 	overflow: hidden;
@@ -21,24 +21,17 @@
 	flex: 1 1 0px !important;
 	overflow: hidden;
 }
-/* The inspector is a sheet in the layer (host.luau's inspector), which narrows nothing: main and the dock make room
-   for it, so it sits beside them, not over them. Docked right, by its width (Tern's md and lg sheet widths). A
-   drawer in a narrow block is 24em tall (--ov-size, Tern's own variable for it), and the block's lowest region ends
-   that far above the block's bottom.
-   ponytail: a fixed height, since a margin's % is of the width: a narrow block under about 40em tall leaves the
-   view little room. A drawer height Tern reports to main would replace it. */
-.sf-main[data-surface='plugin.roundhouse.loops'][data-role='roundhouse.inspect.md'],
-.sf-dock[data-surface='plugin.roundhouse.loops'][data-role='roundhouse.inspect.md'] {
-	margin-right: 400px;
+/* the inspector reaches the dock whatever its content */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view {
+	flex: 1 1 auto;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'][data-role='roundhouse.inspect.lg'],
-.sf-dock[data-surface='plugin.roundhouse.loops'][data-role='roundhouse.inspect.lg'] {
-	margin-right: 560px;
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card {
+	flex: 1 0 auto;
 }
-.sf-overlay[data-role='roundhouse.inspect.bottom'] {
-	--ov-size: 24em !important;
+/* even padding: the card's head sits 6px under its edge and its body ends 10px over it, its sides 12px in */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card > .sf-card-head {
+	padding-top: 12px;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'][data-role='roundhouse.inspect.bottom'],
-.sf-dock[data-surface='plugin.roundhouse.loops'][data-role='roundhouse.inspect.bottom'] {
-	margin-bottom: 24em;
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card > .sf-card-body {
+	padding-bottom: 12px;
 }
