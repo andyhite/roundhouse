@@ -109,6 +109,7 @@ A bar pinned to the block's bottom holds hints for the keys that act on what's s
 | Stop | Ask in a confirm strip at the block's bottom: Let them finish, Stop now or Cancel (Esc). While the loop drains it offers only Stop now |
 | `s` | Open Stop's strip with Let them finish on ↵: running sessions finish, then the loop exits |
 | ⇧S | Open Stop's strip with Stop now on ↵: the loop exits at once; running sessions keep going and the next loop picks them up |
+| Right-click a row | Its actions that can run there, each doing what its key does: a session's Show tab (↵), Open evidence (`e`), Copy omp resume (`o`), Pause or Resume loop (`p`), Stop loop (`s`, opens the strip); Recent's Open evidence and Copy omp resume; Needs you's Reply (selects it) and Show tab. One that can't run (no tab, no evidence folder, no known omp session, no running loop) is left out |
 | Remove | Drop the project from the block; nothing else changes |
 | `r`, Retry | While a refresh has failed: refresh again at once |
 

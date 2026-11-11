@@ -308,8 +308,8 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs).toEqual([
-		{ id: `${a.dir}#h1`, cells: [{ dot: "pending", text: "question" }, "alpha", "h1", { text: "Which name?", title: "Which\nname?" }, "7m"] },
-		{ id: `${a.dir}#h2`, cells: [{ dot: "pending", text: "question" }, "alpha", "h2", { text: "pick a name", title: "pick a name" }, ""] },
+		{ id: `${a.dir}#h1`, cells: [{ dot: "pending", text: "question" }, "alpha", "h1", { text: "Which name?", title: "Which\nname?" }, "7m"], menu: expect.any(Array) },
+		{ id: `${a.dir}#h2`, cells: [{ dot: "pending", text: "question" }, "alpha", "h2", { text: "pick a name", title: "pick a name" }, ""], menu: expect.any(Array) },
 		{ id: `unknown ${broken.dir}`, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "broken", "", expect.anything(), ""] },
 	]);
 	// each question's card: its question and who asked, for the reply field
@@ -697,6 +697,48 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	board(a, { draining: true });
 	expect(keys(tower(a.dir).keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", "⇧S stop now", tab]);
 	expect(tower().keys.none).toEqual([]); // nothing listed: nothing to select
+});
+
+test("rows' right-click menus offer the actions their keys can run there: Sessions, Needs you and Recent, each mapped to its key", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta");
+	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
+	board(a, { alerts: { r2: "approval" } });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Tabbed", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
+	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
+	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Alerting", state: "running", start: now, tab: "43" });
+	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
+	mkdirSync(join(a.dir, ".evidence/a1"), { recursive: true });
+	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
+	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [] } } }));
+	mkdirSync(join(b.dir, ".evidence/b1"), { recursive: true });
+	const menu = (rows, id) => rows.find((x) => x.id === id).menu;
+	let v = tower(a.dir, b.dir);
+	// every action names the key it runs on the row
+	expect(v.menuKeys).toEqual({ "show-tab": "enter", "open-evidence": "e", "copy-omp-resume": "o", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" });
+	expect(menu(v.rows, "run r1")).toEqual(["show-tab", "open-evidence", "copy-omp-resume", "pause-loop", "stop-loop"]);
+	// what can't run is left out: a blocked run has no tab, evidence folder or known omp session
+	expect(menu(v.rows, "run r3")).toEqual(["pause-loop", "stop-loop"]);
+	expect(menu(v.dock, "done f1")).toEqual(["open-evidence"]); // its omp session isn't logged
+	// Needs you: reply for a question or an agent waiting for input, show-tab with a tab
+	expect(menu(v.needs, `${b.dir}#q1`)).toEqual(["reply"]);
+	expect(menu(v.needs, "run r2")).toEqual(["show-tab"]); // an alert: nothing to reply to
+	expect(v.needs.find((x) => x.id === "run r3").menu).toBeUndefined(); // blocked: no tab, nothing to reply to
+	v = tower(a.dir, b.dir, "--agents", JSON.stringify({ 43: "waiting_input" }));
+	expect(menu(v.needs, "run r2")).toEqual(["reply", "show-tab"]);
+
+	// a paused loop resumes; a draining one offers neither p nor s; with no loop running, neither runs
+	board(a, { paused: true });
+	expect(menu(tower(a.dir).rows, "run r1").slice(3)).toEqual(["resume-loop", "stop-loop"]);
+	board(a, { draining: true });
+	expect(menu(tower(a.dir).rows, "run r1")).toEqual(["show-tab", "open-evidence", "copy-omp-resume"]);
+	a.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, slots: 3 }); // alpha's loop exited
+	expect(menu(tower(a.dir).rows, "run r1")).toEqual(["show-tab", "open-evidence", "copy-omp-resume"]);
+	// disabled rows (an idle slot) have no menu
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
+	board(a, { idle: { slots: 1, reason: null } });
+	expect(tower(a.dir).rows.find((x) => x.id === `idle ${a.dir}`).menu).toBeUndefined();
 });
 
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without

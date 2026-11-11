@@ -1389,7 +1389,7 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 // Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
 // "aardvark2", each with a shell in it. The block's controls, in the selected project's card head, drive them
 // as `roundhouse --pause/--resume/--stop [--now]` would.
-test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm strip in the dock, then drains or exits it", async () => {
+test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm strip in the dock, then drains or exits it; a session row's right-click menu offers what can run there and does what s, p and o do", async () => {
 	const block = () => texts(MAIN);
 	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
 	const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
@@ -1454,10 +1454,47 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(loop.p.exitCode).toBeNull();
 		expect(existsSync(lf.f("omp-g2.started"))).toBe(true);
 
+		// A right-click on a session row (not selected) offers the actions its keys can run there, then Copy row;
+		// a choice selects the row and does what its key does. g2 has no evidence folder: Open evidence is left out.
+		await showView("Sessions");
+		const items = () => nodes().filter((n) => n.role === "menuitem").map((n) => n.text);
+		// by its title: the one column a selected row's card leaves room for
+		const titled = (title) => node((n) => /\bsf-tbl-t\b/.test(n.class ?? "") && n.text === title);
+		const rightClick = async (title) => {
+			await until(`${title}'s row`, () => titled(title), 5_000);
+			const n = titled(title);
+			ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2), "right");
+			await until(`${title}'s menu`, () => items().includes("Copy row"), 5_000);
+			return items();
+		};
+		const choose = async (label) => {
+			click(nodes().find((n) => n.role === "menuitem" && n.text === label));
+			await until("the menu closed", () => items().length === 0, 5_000);
+		};
+		expect(await rightClick("Issue two")).toEqual(["Show tab", "Copy omp resume", "Pause loop", "Stop loop", "Copy row"]);
+		shot("row-menu");
+		await choose("Stop loop"); // as s: Stop's strip with Let them finish on ↵
+		await until("Stop's strip from the menu", () => asks("aardvark"), 5_000);
+		expect(enterOn()).toBe("Let them finish");
+		ctl("key", "Escape");
+		await until("the strip gone", () => !asks("aardvark"), 5_000);
+		await rightClick("Issue two");
+		await choose("Pause loop"); // as p
+		await until("paused from the menu", () => existsSync(join(lf.repo, ".git/roundhouse/paused")), 5_000);
+		expect(await rightClick("Issue two")).toContain("Resume loop");
+		await choose("Resume loop");
+		await until("resumed from the menu", () => !existsSync(join(lf.repo, ".git/roundhouse/paused")), 5_000);
+		await rightClick("Issue two");
+		await choose("Copy omp resume"); // as o
+		await until("the copy's toast", () => texts().some((t) => t.startsWith("Copied omp --resume ")), 5_000);
+		shot("row-menu-copied");
+		await showView("Projects");
+		await until("aardvark running again", () => !A().includes("paused") && A().includes("Pause"), 5_000);
+
 		// s on a selected session row opens it with Let them finish on ↵: the section says draining until the
 		// loop exits, then shows the project as stopped
 		await showView("Sessions");
-		click(row("g2"));
+		click(titled("Issue two")); // selected already (the menu's choices select it): its card leaves only the title
 		ctl("type", '"s"');
 		await until("Stop's strip again", () => asks("aardvark"), 5_000);
 		expect(enterOn()).toBe("Let them finish");
@@ -1477,7 +1514,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		ctl("key", "Escape");
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
 		await showView("Sessions");
-		click(row("g2"));
+		click(titled("Issue two"));
 		ctl("type", '"s"');
 		await polls(1);
 		expect(asks("aardvark")).toBe(false);

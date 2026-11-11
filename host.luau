@@ -43,7 +43,8 @@
 -- Show tab, Evidence and Copy resume. ↵, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
 -- Evidence opens the issue's .evidence/<id>/ in the repo's main checkout, `o` or Copy resume copies
--- `omp --resume <session id>`.
+-- `omp --resume <session id>`. A right-click on a row offers towerView's menu for it (the actions that can run
+-- there); a choice selects the row and runs what its key runs (menuKeys, rowKey), Reply only selecting it.
 --
 -- Selecting an issue waiting on you in Needs you shows its question and a reply field in its card, focused. Keys typed while one is
 -- selected edit its draft at its caret, which a click places; typing over Tern's own selection arrives as
@@ -1340,6 +1341,36 @@ local function resume(state: any, cx: BlockCx): boolean
 	return true
 end
 
+-- What a row key does on the selection: ↵ (enter) shows its tab, e its evidence, o copies omp --resume, p
+-- pauses or resumes, s and ⇧S (S) open Stop's strip with Let them finish or Stop now on ↵, when Stop offers it.
+-- The keys and the rows' right-click menus (towerView's `row=<key>` items) both run it.
+local function rowKey(state: any, cx: BlockCx, k: string): boolean
+	if k == "enter" then
+		return reveal(state, cx)
+	elseif k == "e" then
+		return evidence(state, cx)
+	elseif k == "o" then
+		return resume(state, cx)
+	elseif k ~= "p" and k ~= "s" and k ~= "S" then
+		return false
+	end
+	local dir = selectedLoop(state)
+	local s = dir and section(state, dir)
+	if not s then
+		return false
+	end
+	if k == "p" then
+		press(state, cx, s.dir, if s.controls[1].act == "resume" then "resume" else "pause")
+		return true
+	end
+	local act = if k == "s" then "stop" else "stop-now"
+	if not choice(s, act) then
+		return false
+	end
+	state.confirm = { dir = s.dir, act = act }
+	return true
+end
+
 -- The key hints in the bar: towerView's keys for an open reply or answer field, else for the selected row,
 -- else for nothing selected; then ←→ pages while the view has more than one.
 local function hint(state: any): any
@@ -1774,6 +1805,13 @@ tern.block.define("loops", {
 			evidence(state, cx)
 		elseif ev.ev == "action" and ev.act == "resume" then
 			resume(state, cx)
+		elseif ev.ev == "action" and type(ev.item) == "string" and state.data and state.data.menuKeys and state.data.menuKeys[ev.act] then
+			-- a row's right-click choice (towerView's menu): the row becomes the selection, then its key runs on it
+			if state.data.ids[ev.item] then
+				state.sel = ev.item
+				rowKey(state, cx, state.data.menuKeys[ev.act])
+				cx:render()
+			end
 		elseif ev.ev == "action" and ev.act == "setup-done" and type(ev.value) == "string" then
 			state.setups[ev.value] = nil
 			cx:render()
@@ -1901,33 +1939,10 @@ tern.block.define("loops", {
 			at = if at == nil then (if key.name == "down" then 1 else #ids) else math.clamp(at + (if key.name == "down" then 1 else -1), 1, #ids)
 			state.sel = ids[at]
 			return true
-		elseif key.name == "enter" then
-			return reveal(state, cx)
-		elseif key.text == "e" then
-			return evidence(state, cx)
 		elseif key.text == "r" and state.error then
 			pollNow() -- Retry on the error card
 			return true
-		elseif key.text == "o" then
-			return resume(state, cx)
-		elseif key.text == "p" or key.text == "s" or key.text == "S" then
-			local dir = selectedLoop(state)
-			local s = dir and section(state, dir)
-			if not s then
-				return false
-			end
-			if key.text == "p" then
-				press(state, cx, s.dir, if s.controls[1].act == "resume" then "resume" else "pause")
-				return true
-			end
-			-- s and ⇧S open Stop's strip with Let them finish or Stop now on ↵, when Stop offers it
-			local act = if key.text == "s" then "stop" else "stop-now"
-			if not choice(s, act) then
-				return false
-			end
-			state.confirm = { dir = s.dir, act = act }
-			return true
 		end
-		return false
+		return rowKey(state, cx, if key.name == "enter" then "enter" else key.text or "")
 	end,
 })

@@ -1198,6 +1198,11 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   issue, text. { size (FEED_PAGE), control: how its filter draws ("tabs" for All and up to 4 projects, else
 //   "select"), filters: [{ id, label, count, pages }]: All (id "all"), then each section (id its dir, label its
 //   name), each with its entries' count and its entries cut into pages of size }.
+// - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
+//   Tern action names: Sessions: show-tab (↵), open-evidence (e), copy-omp-resume (o), pause-loop or resume-loop
+//   (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field), show-tab; Recent:
+//   open-evidence, copy-omp-resume. An action its key can't run on that row (no tab, no evidence folder, no known
+//   omp session, no running loop, a draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
 // - targets: per selectable row id (unique across rows, needs and dock), what its row actions act on:
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
@@ -1474,10 +1479,32 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		{ label: "Blocked", value: String(blocked), sub: count(blocked, "blocked run"), ...(blocked ? { tone: "error" } : {}) },
 		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : { label: "Main", value: "all ok", tone: "success" },
 	] : null;
+	// Right-click menus. Tern (0.9.16) takes a table row's menu as action names only, labelled from the name
+	// (show-tab reads Show tab): no keys, disabled rows or danger tone, so an action its key can't run on that row is
+	// left out. menuKeys maps each name to the key the block runs on the row (`reply` selects it, showing its reply or
+	// answer field), so a choice does exactly what its key does. The loop actions act on the loop p and s act on: the
+	// row's section's running loop, else the only running one.
+	const running = sections.filter((s) => s.controls.length);
+	const loopFor = (id) => running.find((s) => s.rows.some((r) => r.id === id)) ?? (running.length === 1 ? running[0] : null);
+	const showTab = (t) => (t?.pane != null ? ["show-tab"] : []);
+	const targetActs = (t) => [...(t?.hasEvidence ? ["open-evidence"] : []), ...(t?.session ? ["copy-omp-resume"] : [])];
+	const loopActs = (s) => {
+		const pause = s?.controls.find((c) => c.act === "pause" || c.act === "resume");
+		const stop = s?.controls.some((c) => c.confirm?.choices.some((x) => x.act === "stop"));
+		return [...(pause ? [`${pause.act}-loop`] : []), ...(stop ? ["stop-loop"] : [])];
+	};
+	const withMenu = (r, menu) => (r.disabled || !menu.length ? r : { ...r, menu });
 	// the Sessions view's one table: every section's rows, its project's name after the state
-	const rows = sections.flatMap((s) => s.rows.map((r) => ({ ...r, cells: [r.cells[0], s.name, ...r.cells.slice(1)] })));
-	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read
-	const needList = [...needed.values()].sort((a, b) => a.rank - b.rank).map((n) => n.row);
+	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, cells: [r.cells[0], s.name, ...r.cells.slice(1)] },
+		[...showTab(targets[r.id]), ...targetActs(targets[r.id]), ...loopActs(loopFor(r.id))])));
+	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read. Reply is
+	// for a question or an agent waiting for input (its answer field).
+	const needList = [...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => {
+		const t = targets[row.id];
+		return withMenu(row, [...(row.id.includes("#") || t?.asked != null ? ["reply"] : []), ...showTab(t)]);
+	});
+	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
+	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "copy-omp-resume": "o", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
 	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row)].filter((r) => !r.disabled).map((r) => [r.id, true]));
 	// the Feed view: newest first (an entry with a bad date last), filtered by project
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -1488,7 +1515,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// each table view's `empty`: the line its table shows with no rows
 	const views = [{ id: "sessions", label: "Sessions", count: rows.filter((r) => targets[r.id]).length, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: needList.length, empty: "Nothing needs you" },
 		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: fed.length, empty: "No loop events yet" }];
-	return { title, head, stats, views, rows, needs: needList, sections, dock, recent, feed, targets, ids, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
+	return { title, head, stats, views, rows, needs: needList, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.
