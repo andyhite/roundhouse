@@ -86,7 +86,12 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"recovery alpha generator a3 tab vanished 0m",
 		"running beta generator b1 Left over no recorded activity 0m",
 	]);
-	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4 }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0 }]);
+	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4 }, { id: "needs", label: "Needs you", count: 2 }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0 }]);
+	// Needs you: the stuck session's alert and the run in recovery; nothing else waits on you
+	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
+		"alert alpha a2 looks stuck: no activity from its agent for a while 2m",
+		"blocked alpha a3 tab vanished 0m",
+	]);
 });
 
 // verify/ as roundhouse verify leaves it (holder.<slot>.json, wait-<arrival ms>-<pid>.json), with live stand-in processes as their pids.
@@ -276,7 +281,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect(view({ 13: "garbage" }).status[0].segments[2]).toEqual({ text: "none need you", tone: "muted" });
 });
 
-test("each section lists the issues waiting on you with their question; the title counts them", () => {
+test("issues waiting on you are Needs you rows with their question, across projects; the title counts them; an unreadable list is an unknown row", () => {
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha"), b = repo(r, "beta"), broken = repo(r, "broken");
 	for (const x of [a, b, broken]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
@@ -293,19 +298,80 @@ test("each section lists the issues waiting on you with their question; the titl
 	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 waiting on you");
 	const [alpha, beta, br] = v.sections;
 	expect(meta(alpha)).toBe("0/1 busy  ·  2 waiting on you  ·  main not verified");
-	expect(alpha.waiting.map(({ row, ...w }) => w)).toEqual([
-		{ id: "h1", title: "Issue h1", question: "Which\nname?", from: "generator · 7m ago" },
-		{ id: "h2", title: "Issue h2", question: null, from: "" },
+	expect(v.needs).toEqual([
+		{ id: `${a.dir}#h1`, cells: [{ dot: "pending", text: "question" }, "alpha", "h1", { text: "Which name?", title: "Which\nname?" }, "7m"] },
+		{ id: `${a.dir}#h2`, cells: [{ dot: "pending", text: "question" }, "alpha", "h2", { text: "pick a name", title: "pick a name" }, ""] },
+		{ id: `unknown ${broken.dir}`, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "broken", "", expect.anything(), ""] },
 	]);
-	expect(alpha.waiting.map((w) => w.row)).toEqual([
-		{ id: `${a.dir}#h1`, title: "Which\nname?", cells: ["h1", { text: "Issue h1", title: "Issue h1" }, "Which name?", "generator · 7m ago"] },
-		{ id: `${a.dir}#h2`, title: "pick a name", cells: ["h2", { text: "Issue h2", title: "Issue h2" }, [{ t: "pick a name", s: "muted" }], ""] },
-	]);
-	expect([beta.waiting, err(beta)]).toEqual([[], ""]);
-	expect(br.waiting).toEqual([]);
-	// a restored block keeps a selection only while its row is in ids: the rows waiting on you are
+	// each question's card: its question and who asked, for the reply field
+	expect(v.targets[`${a.dir}#h1`]).toMatchObject({ name: "alpha", id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", detail: { meta: "alpha · waiting on you" } });
+	expect(v.targets[`${a.dir}#h2`]).toMatchObject({ question: null, from: "" });
+	expect(err(beta)).toBe("");
+	// a restored block keeps a selection only while its row is in ids: the questions are; the unknown row isn't selectable
 	expect(Object.keys(v.ids).sort()).toEqual([`${a.dir}#h1`, `${a.dir}#h2`]);
 	expect(err(br)).toStartWith("Can't list what's waiting on you: ");
+});
+
+test("Needs you lists a question, a blocked run and an alert from three projects; each leaves once resolved, and one condition shows once", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta"), c = repo(r, "gamma"), clone = repo(r, "alpha-clone");
+	for (const x of [a, b, c, clone]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+	const board = (alerts) => ({ draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts });
+	const asked = { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "generator", body: "Which name?", created_at: new Date(now - 4 * 60_000).toISOString() }] };
+	// alpha and its clone share a kata project: the same question twice
+	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: asked } }));
+	b.put("runs/r1.json", { runId: "r1", id: "b1", role: "generator", title: "Claimed", state: "blocked", reason: "claim intent left by a crashed loop", start: now - 9 * 60_000 });
+	c.put("runs/r2.json", { runId: "r2", id: "c1", role: "evaluator", title: "Checking", state: "running", start: now - 20 * 60_000, tab: "5" });
+	c.put("loop.lock/board.json", board({ r2: "approval" }));
+	const rowText = (v) => v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "));
+
+	let v = tower(a.dir, b.dir, c.dir, clone.dir);
+	expect(rowText(v)).toEqual([
+		"question alpha q1 Which name? 4m",
+		"alert gamma c1 wants approval for a tool in its tab 20m",
+		"blocked beta b1 claim intent left by a crashed loop 9m",
+	]);
+	expect(v.needs.map((row) => row.cells[0].dot)).toEqual(["pending", "warning", "error"]);
+	expect(v.views.find((x) => x.id === "needs").count).toBe(3);
+	// the cards: the blocked run's clear steps, the alert's text
+	expect(v.targets["run r1"].clear.steps.length).toBeGreaterThan(0);
+	expect(v.targets["run r2"]).toMatchObject({ alert: "wants approval for a tool in its tab", pane: 5 });
+	// the agent asking instead of alerting is an agent asks row with what it asked
+	c.put("loop.lock/board.json", board({}));
+	v = tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "waiting_input" }), "--asked", JSON.stringify({ 5: "Merge now?" }));
+	expect(rowText(v)[1]).toBe("agent asks gamma c1 Merge now? 20m");
+	expect(v.needs[1].cells[0]).toEqual({ dot: "pending", text: "agent asks" });
+
+	// resolved: the question answered (needs-human off), the blocked run cleared, the agent back at work
+	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { ...asked, labels: [] } } }));
+	rmSync(join(b.dir, ".git/roundhouse/runs/r1.json"));
+	v = tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
+	expect(v.needs).toEqual([]);
+	expect(v.views.find((x) => x.id === "needs").count).toBe(0);
+});
+
+test("a project whose data can't be read is one unknown row in Needs you, never an empty all-clear", () => {
+	const r = root();
+	const a = repo(r, "alpha"), gone = join(r, "gone");
+	mkdirSync(gone); // listed, but not a repo any more
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	let v = tower(a.dir, gone);
+	expect(v.needs).toEqual([{ id: `unknown ${gone}`, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, "gone", "", expect.anything(), ""] }]);
+	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
+	// the whole refresh failed and nothing was kept: every listed project is unknown
+	v = tower(a.dir, gone, "--outage", "tower timed out");
+	expect(v.needs.map((row) => [row.cells[1], row.cells[3].text])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
+});
+
+test("a stale project shows only its unknown row in Needs you, not what it last held", () => {
+	const now = Date.now();
+	const s = { running: true, slots: 1, active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now, alert: "stuck" }], pending: [{ runId: "r2", id: "a2", role: "generator", state: "blocked", reason: "why", start: now }], main: { status: "ok" } };
+	const waiting = [{ id: "q1", title: "T", question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } }];
+	const repo = { dir: "/x/alpha", name: "alpha", listed: true, status: null, last: { at: now - 60_000, status: s }, error: "status timed out", waiting };
+	expect(towerView([repo], now).needs.map((row) => [row.cells[0].text, row.cells[3].text])).toEqual([["unknown", "status timed out"]]);
+	// read fresh: the stuck session, the blocked run, the question; the question twice is one row
+	const v = towerView([{ ...repo, status: s, last: null, error: null, waiting: [...waiting, ...waiting] }], now);
+	expect(v.needs.map((row) => row.cells[0].text)).toEqual(["question", "alert", "blocked"]);
 });
 
 test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", () => {
@@ -425,7 +491,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(meta(v.sections[1])).not.toContain("unpushed");
 	// each row's card: its facts and, for a session, its agent with the age that counts on while it runs
 	const { detail: d1, ...t1 } = v.targets["run r1"];
-	expect(t1).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, reason: null, clear: null });
+	expect(t1).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, alert: null, reason: null, clear: null, question: null });
 	const { agent: { stats, ...agent }, history: _running, ...card } = d1;
 	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", facts: [
 		["State", [{ t: "running", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
@@ -435,7 +501,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(stats.age).toBeGreaterThanOrEqual(3 * 60_000);
 	expect(stats.age).toBeLessThan(4 * 60_000);
 	const { detail: df1, ...tf1 } = v.targets["done f1"];
-	expect(tf1).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, reason: null, clear: null });
+	expect(tf1).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, alert: null, reason: null, clear: null, question: null });
 	const { history: _finished, ...df1Card } = df1;
 	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, facts: [
 		["Outcome", [{ t: "closed", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],

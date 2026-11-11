@@ -293,7 +293,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		"No session selected", "Select a session",
 	]) expect(s).toContain(t);
 	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
-	expect(tabs).toEqual(["Sessions 3", "Projects 4", "Recent 0"]);
+	expect(tabs).toEqual(["Sessions 3", "Needs you 4", "Projects 4", "Recent 0"]);
 	// sessions that need you come first, alpha's rows then beta's, each naming its project
 	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
@@ -318,6 +318,12 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(rowNode("Parse the config").class).not.toMatch(/\bdis\b/);
 	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", "waits for a1: both touch the parser"]) expect(cellNode(t).title).toBe(t);
 
+	// Needs you: a2's alert and a3's blocked run, then gamma (a torn record) and delta (no status) as unknown, never all clear
+	await showView("Needs you");
+	s = shown();
+	for (const t of ["alert", "a2", "wants approval for a tool in its tab", "blocked", "a3", "unknown", "gamma", "delta", "Select what needs you"]) expect(s).toContain(t);
+	for (const p of ["gamma", "delta"]) expect(rowNode(p).class).toMatch(/\bdis\b/); // nothing to act on: its reason is its tooltip
+	shot("needs-you-unknown");
 	// Projects: a card per project with its meta and errors, and no sessions table
 	await showView("Projects");
 	s = shown();
@@ -357,7 +363,11 @@ return table.concat(out, "; ")`));
 	ctl("key", "Shift+Tab");
 	await until("⇧Tab back to Projects", () => activeView() === "Projects" && block().includes("2/3 busy"), 5_000);
 	ctl("type", '"["');
+	await until("[ to Needs you", () => activeView() === "Needs you" && block().includes("wants approval for a tool in its tab") && !block().includes("2/3 busy"), 5_000);
+	ctl("type", '"["');
 	await until("[ to Sessions", () => activeView() === "Sessions" && block().includes("Parse the config") && !block().includes("2/3 busy"), 5_000);
+	ctl("type", '"]"');
+	await until("] to Needs you", () => activeView() === "Needs you", 5_000);
 	ctl("type", '"]"');
 	await until("] to Projects", () => activeView() === "Projects", 5_000);
 	ctl("key", "Tab");
@@ -801,10 +811,11 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	Bun.spawnSync(["pkill", "-f", join(bin, "omp")]);
 }, 120_000);
 
-// epsilon's loop (a shell standing in for it, which logs each SIGUSR2) has two issues waiting on you. The
-// block lists them; a reply typed into it goes out as yours and the issue leaves the list; a reply whose
-// label removal fails shows the error, keeps the draft, and sending it again posts nothing twice.
-test("the block lists what's waiting on you and sends your reply; a failed reply keeps it for a retry", async () => {
+// epsilon's loop (a shell standing in for it, which logs each SIGUSR2) has two issues waiting on you. Needs you
+// lists them; a reply typed into the selected one's card goes out as yours and the issue leaves the list; a reply whose
+// label removal fails shows the error, keeps the draft, and sending it again posts nothing twice. No project card has
+// a Waiting on you table of its own.
+test("Needs you lists what's waiting on you and sends your reply from its card; a failed reply keeps it for a retry", async () => {
 	const eps = repo("epsilon"), now = Date.now();
 	const woke = join(eps.dir, "woke.log");
 	const fakeLoop = Bun.spawn(["sh", "-c", `trap 'echo usr2 >> "$0"' USR2; while [ -d "\${0%/*}" ]; do sleep 0.1; done`, woke]); // ends with its repo
@@ -819,17 +830,22 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		await shellIn(eps.dir);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => texts(MAIN), shown = () => block().join("\n");
-		await showView("Projects"); // the issues waiting on you follow their project's card
+		await showView("Projects"); // the project cards hold no Waiting on you table
+		await until("epsilon's card", () => cardOf("epsilon") !== null && shown().includes("2 waiting on you"), 10_000);
+		expect(shown()).not.toContain("Waiting on you");
+		expect(shown()).not.toContain("Which name should the parser use?");
+		await showView("Needs you");
 		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);
 		expect(ctl("state").focused.label).toContain("2 waiting on you");
-		for (const t of ["Waiting on you", "2 waiting on you", "h1", "Name the h1 thing", "evaluator · 7m ago", "h2", "Keep the old flag?", "evaluator · 3m ago"]) expect(shown()).toContain(t);
+		for (const t of ["question", "epsilon", "h1", "Which name should the parser use?", "7m", "h2", "Keep the old flag?", "3m", "Select what needs you"]) expect(shown()).toContain(t);
 		shot("waiting");
 
 		const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
 		const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
-		// selecting h1 opens its reply field, focused (its caret live); an empty reply sends nothing
+		// selecting h1 shows its card with its question and reply field, focused (its caret live); an empty reply sends nothing
 		click(row("h1"));
 		await until("h1's reply field", () => draft() === "");
+		for (const t of ["Name the h1 thing", "epsilon · waiting on you", "evaluator · 7m ago"]) expect(shown()).toContain(t);
 		const one = (sel) => ctl("tree", sel).nodes[0];
 		await until("the field focused", () => /\bfocused\b/.test(one(".sf-editor").class), 5_000);
 		expect(shown()).toContain("Reply to h1");
@@ -866,7 +882,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		expect(primaries()).toEqual([expect.stringContaining("Send")]);
 		click(node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === "Send"));
 		let start = Date.now();
-		await until("h1 to leave the list", () => !block().includes("Name the h1 thing"), 5_000);
+		await until("h1 to leave the list", () => !row("h1"), 5_000);
 		const took = { replyLeavesList: Date.now() - start };
 		expect(kata().h1.comments.at(-1)).toMatchObject({ author: "human", body: "Use the shortest name" });
 		expect(kata().h1.labels).toEqual([]);
@@ -874,7 +890,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		await until("the loop woken", () => existsSync(woke) && readFileSync(woke, "utf8").includes("usr2"));
 		// a poll since the reply turns the title to one; under load that can take well past the 2 s poll
 		await until("the title to count one", () => ctl("state").focused.label.includes("1 waiting on you"));
-		expect(block()).not.toContain("Name the h1 thing"); // and that poll left it gone
+		await until("h1's card gone with it", () => !block().includes("Name the h1 thing"), 10_000); // and that poll left it gone
 
 		// the label removal fails: the error shows and the draft stays; sending again posts nothing twice
 		writeFileSync(join(eps.dir, "fail-label-rm"), "");
@@ -892,7 +908,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		unlinkSync(join(eps.dir, "fail-label-rm"));
 		ctl("key", "Meta+Enter");
 		start = Date.now();
-		await until("h2 to leave the list", () => !block().includes("Name the h2 thing"), 5_000);
+		await until("h2 to leave the list", () => !row("h2"), 5_000);
 		took.retryLeavesList = Date.now() - start;
 		expect(calls(/^comment h2 /)).toBe(1);
 		expect(kata().h2.comments.filter((c) => c.author === "human").map((c) => c.body)).toEqual(["Drop it"]);
@@ -913,6 +929,37 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		expect(primaries()).toEqual([expect.stringContaining("Send")]);
 		expect(texts(MAIN)).toContain("Show tab"); // the card's, beside the field
 		shot("answer-field-send");
+
+		// Needs you across three projects: epsilon's new question and its agent asking, eta's blocked run, theta's
+		// session the loop's watch says looks stuck; each card acts on its kind
+		const eta = repo("eta"), theta = repo("theta");
+		owner(eta, 1); board(eta, {});
+		eta.put("runs/rb.json", { runId: "rb", id: "e1", role: "generator", title: "Claimed twice", state: "blocked", reason: "claim intent left by a crashed loop", start: now - 9 * 60_000 });
+		owner(theta, 1); board(theta, { alerts: { rt: "stuck" } });
+		running(theta, { runId: "rt", id: "t7", title: "Quiet one" });
+		const k = JSON.parse(readFileSync(kataFile, "utf8"));
+		k.issues.h3 = asked("h3", "Ship it as is?", 2, "2026-01-03T00:00:00Z");
+		writeFileSync(kataFile, JSON.stringify(k));
+		setProjects(eps.dir, eta.dir, theta.dir);
+		await showView("Needs you");
+		const kinds = () => ["question", "agent asks", "alert", "blocked"].filter((x) => block().includes(x));
+		await until("all four kinds", () => kinds().length === 4 && block().includes("e1") && block().includes("t7"), 10_000);
+		for (const t of ["Ship it as is?", "Which parser name should I use?", "looks stuck: no activity from its agent for a while", "claim intent left by a crashed loop", "eta", "theta"]) expect(shown()).toContain(t);
+		shot("needs-you");
+		click(row("e1"));
+		await until("e1's clear steps", () => shown().includes("Release only a claim you have proven"), 5_000);
+		shot("needs-you-blocked");
+		click(row("t7"));
+		await until("t7's alert in its card", () => block().filter((t) => t.trim() === "looks stuck: no activity from its agent for a while").length >= 2 && shown().includes("Quiet one"), 5_000);
+		shot("needs-you-alert");
+		click(row("a9"));
+		await until("a9's answer field in Needs you", () => draft() === "" && shown().includes("its agent asks"), 5_000);
+		// resolved: the blocked run cleared and the alert gone leave the list at the next poll
+		rmSync(eta.state("runs/rb.json"));
+		board(theta, {});
+		await until("e1 and t7 to leave", () => !row("e1") && !row("t7"), 10_000);
+		expect(kinds()).toEqual(["question", "agent asks"]);
+		shot("needs-you-resolved");
 	} finally {
 		setKv({ agents: {}, asked: {} });
 		fakeLoop.kill();
@@ -944,7 +991,7 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 			ctl("plugins", "fixtures");
 			await until("the reloaded block", () => ctl("state").focused.id === before && button("Add project"), 10_000);
 		};
-		await showView("Projects");
+		await showView("Needs you");
 		await until("tau's waiting issues", () => row("t1") && row("t2"), 10_000);
 
 		click(row("t2"));
@@ -961,19 +1008,24 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		const ed = ctl("tree", ".sf-ed-text").nodes[0].rect;
 		ctl("click", String(ed[0] + 1), String(ed[1] + 8));
 		await until("the caret at the start", () => Math.abs(ctl("tree", ".sf-caret").nodes[0].rect[0] - ed[0]) < 2, 5_000);
+		await showView("Projects");
 		press("Feed", "tau");
 		await until("tau's feed", () => shown().includes("tau's feed entry"), 5_000);
+		await showView("Needs you"); // t1 still selected there, its draft and caret as left
+		await until("t1's draft again", () => draft() === "Blue, I think, but", 5_000);
 		shot("before-reload");
 
 		await reload();
 		await until("t1's draft back", () => draft() === "Blue, I think, but", 10_000);
 		ctl("type", '"Oh, "');
 		await until("typing at the restored caret", () => draft() === "Oh, Blue, I think, but", 5_000).catch((e) => { throw new Error(`${e.message}; it reads "${draft()}"`); });
-		expect(activeView()).toBe("Projects"); // the view it was on
+		expect(activeView()).toBe("Needs you"); // the view it was on
 		expect(bar().join(" ")).toContain("send"); // t1 selected: the bar names its field's keys
+		shot("after-reload");
+		await showView("Projects");
 		expect(shown()).toContain("tau's feed entry");
 		expect(button("Hide feed", "tau")).not.toBeNull();
-		shot("after-reload");
+		await showView("Needs you");
 		// t2 asks again: its field opens empty, the reply sent before the reload isn't a draft
 		relabel("t2", ["needs-human"]);
 		await until("t2 back", () => row("t2"), 10_000);
@@ -988,16 +1040,20 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		relabel("t1", []);
 		setProjects(ups.dir);
 		await reload();
-		await until("tau gone", () => cardOf("tau") === null && cardOf("upsilon") !== null, 10_000);
+		await until("t1 gone", () => !row("t1"), 10_000);
 		expect(draft()).toBeNull();
 		expect(shown()).not.toContain("Can't read the loops");
+		await showView("Projects");
+		await until("tau's card gone", () => cardOf("tau") === null && cardOf("upsilon") !== null, 10_000);
 		shot("stale-dropped");
 		// back again, nothing is selected and no feed is open
 		relabel("t1", ["needs-human"]);
 		setProjects(tau.dir, ups.dir);
+		await showView("Needs you");
 		await until("t1 back", () => row("t1"), 10_000);
 		await polls(2); // a poll past the one that showed it
 		expect(draft()).toBeNull();
+		await showView("Projects");
 		expect(button("Feed", "tau")).not.toBeNull();
 		expect(shown()).not.toContain("tau's feed entry");
 		shot("stale-back");
