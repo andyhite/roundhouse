@@ -39,14 +39,15 @@
 // nothing. A failing main admits only its repair issue
 // until a later SHA passes. Finished sessions are logged to .git/roundhouse/log.jsonl with their
 // handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
-// issue whose logged sessions spent it from launching again and asks you about it; budget.run drains
+// issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
+// that takes its issue past it, once, to hand off (through the run's inbox, see tell in core.js); budget.run drains
 // the loop once the sessions this run logged spent it (a self-restart is the same run).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, retryLabel, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, tabName, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, retryLabel, routableRoles, routeRoles, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -823,11 +824,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		rec.launch.typing = true;
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
 		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/one-shot.js reports the session's state there
+		rec.inboxFile = join(records.dir, `${rec.runId}.inbox.jsonl`); // and delivers what the loop tells it from here (tell)
+		atomicWrite(rec.inboxFile, "");
 		records.save(rec);
 		try {
 			// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
 			// first on PATH so the session's `roundhouse next`/`merge` are this loop's, installed or not.
-			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_ISSUE=${quote(id)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} ROUNDHOUSE_STATE=${quote(rec.stateFile)} ROUNDHOUSE_ASK_TIMEOUT=${askTimeout}${subagentTier ? ` ROUNDHOUSE_SUBAGENT_MODEL=${quote(config.route.tiers[subagentTier])}` : ""} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} --config ${quote(askConfig)} -e ${quote(join(tool, "omp/one-shot.js"))} -e ${quote(join(tool, "omp/verify.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_ISSUE=${quote(id)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} ROUNDHOUSE_STATE=${quote(rec.stateFile)} ROUNDHOUSE_INBOX=${quote(rec.inboxFile)} ROUNDHOUSE_ASK_TIMEOUT=${askTimeout}${subagentTier ? ` ROUNDHOUSE_SUBAGENT_MODEL=${quote(config.route.tiers[subagentTier])}` : ""} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} --config ${quote(askConfig)} -e ${quote(join(tool, "omp/one-shot.js"))} -e ${quote(join(tool, "omp/verify.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 		} catch (e) {
 			block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 			infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
@@ -1236,7 +1239,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// Once a minute: a locked screen, and what each session's omp reports (omp/one-shot.js, sessionAlert): a tool
 	// waiting for your approval, no activity for 15 minutes (45 while a tool runs), or 15 minutes of retrying a failing
 	// provider. A session without a report (an older loop started it) gets none: no guess. A model omp fell back to is
-	// kept on the run (fallback, logged with it), and launches held for a provider that works again resume.
+	// kept on the run (fallback, logged with it), and launches held for a provider that works again resume. And
+	// budget.issue: a running session whose spend, with what its issue's logged sessions spent, reaches it is told once
+	// (rec.budgetTold, saved) to hand off; never stopped.
 	async function watch() {
 		if (watching) return;
 		watching = true;
@@ -1257,8 +1262,20 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 				const kind = a?.kind === "stuck" && verifyState(verifyDir(common, config.checks, env)).waiting.some((w) => w.session === t.session) ? null : a?.kind ?? null;
 				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`);
 				t.alerted = kind;
+				overBudget(t);
 			}
 		} finally { watching = false; }
+	}
+	function overBudget(rec) {
+		const limit = config.budget?.issue;
+		if (limit == null || rec.budgetTold) return;
+		const spent = loggedSpend(logFile, { id: rec.id }) + (runUsage(rec)?.cost ?? 0);
+		if (spent < limit) return;
+		const why = `${rec.id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
+		const told = tell(rec.inboxFile, `roundhouse: ${why}. Stop here: commit your work, record work.handoff with what remains, and finish.`, time.now());
+		rec.budgetTold = true;
+		records.save(rec);
+		say(`${clock()}  ${yellow("⚑")} ${bold(rec.id)}  ${why}: ${told ? "told its session to hand off" : "its session can't be told (no inbox), so it runs to its end"}`);
 	}
 
 	// ── shutdown ────────────────────────────────────────────────────────────────────────────────

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, releaseLock, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, skipReason, snapshot, supervision } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, releaseLock, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, skipReason, snapshot, supervision, tell } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -1069,6 +1069,27 @@ describe("omp usage", () => {
 		say(main, 1.5);
 		expect(runUsage(rec)).toEqual({ session: "abc", cost: 3.97 });
 		expect(runUsage(rec).cost).toBe(ompUsage(rec.ompFile).cost);
+	});
+});
+
+describe("session inbox", () => {
+	test("each complete line is read once across polls; a line still being written waits for its newline; a missing file is never made", () => {
+		const f = join(tmp(), "r.inbox.jsonl");
+		expect(tell(f, "nobody")).toBe(false);
+		expect(existsSync(f)).toBe(false);
+		writeFileSync(f, "");
+		expect(tell(f, "one\ntwo lines")).toBe(true);
+		let got = readInbox(f);
+		expect(got.texts).toEqual(["one\ntwo lines"]);
+		expect(readInbox(f, got.offset)).toEqual({ texts: [], offset: got.offset });
+		fs.appendFileSync(f, '{"text":"thr');
+		const torn = readInbox(f, got.offset);
+		expect(torn).toEqual({ texts: [], offset: got.offset });
+		fs.appendFileSync(f, 'ee"}\n');
+		tell(f, "four");
+		got = readInbox(f, torn.offset);
+		expect(got.texts).toEqual(["three", "four"]);
+		expect(readInbox(join(tmp(), "gone"), 7)).toEqual({ texts: [], offset: 7 });
 	});
 });
 

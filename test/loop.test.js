@@ -3,10 +3,11 @@
 // it had there); what only a process shows (signals, drains, --stop --now, self-restart, supervise, a loop
 // killed mid-claim, lock takeover, relaunched tabs across restarts) stays there.
 import { afterAll, describe, expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
+import { tell } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { exited, fakeClock, fixture, startLoop, waitFor } from "./loop-harness.js";
 import { checksFile, claimRecord, cleanup, cli, concurrent as test, gitIn, owned, patient, readRecord, runsDir, setKata, status } from "./loop-fixture.js";
@@ -1507,6 +1508,37 @@ describe("budget", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.jsonl().slice(1, 3)).toMatchObject([{ role: "generator", omp: { cost: 100 } }, { role: "evaluator", omp: { cost: 100 } }]);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(0);
+	}, 60_000);
+
+	test("a running session whose transcript cost crosses budget.issue is told once, in its inbox and the feed, and runs on; once it ends, a message to it is dropped and leaves no file", async () => {
+		const fx = fixture({ budget: { issue: 2 } });
+		logged(fx, [{ runId: "old", id: "g1", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 0.75 } }]);
+		writeFileSync(fx.f("cost-g1"), "0.5");
+		writeFileSync(fx.f("linger-g1"), ""); // runs until released, however far the clock moves
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		const { inboxFile, ompFile } = readRecord(fx, fx.records()[0]);
+		const watches = (n) => { const from = fx.lines("ioreg.log").length; return waitFor(fx, `${n} watch(es)`, () => fx.lines("ioreg.log").length >= from + n); };
+		const inbox = () => readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
+		const fed = () => loop.out.split("\n").filter((l) => l.includes("budget (budget.issue)"));
+		await watches(2);
+		expect(inbox()).toEqual([]); // $1.25 of $2.00
+		appendFileSync(JSON.parse(readFileSync(ompFile, "utf8")).file, `{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":1}}}}\n`);
+		await watches(1);
+		expect(inbox()).toEqual(["roundhouse: g1's sessions spent $2.25 of its $2.00 budget (budget.issue). Stop here: commit your work, record work.handoff with what remains, and finish."]);
+		expect(fed()).toEqual([expect.stringMatching(/⚑ g1 {2}g1's sessions spent \$2\.25 of its \$2\.00 budget \(budget\.issue\): told its session to hand off$/)]);
+		await watches(3);
+		expect(inbox()).toHaveLength(1);
+		expect(fed()).toHaveLength(1);
+		expect(fx.count("tern.log", /^tern close/)).toBe(0); // not killed
+		expect(readRecord(fx, fx.records()[0])).toMatchObject({ state: "running", budgetTold: true });
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.jsonl().at(-1)).toMatchObject({ id: "g1", exit: 0, omp: { cost: 1.5 } });
+		expect(existsSync(inboxFile)).toBe(false); // finalize removed it
+		expect(tell(inboxFile, "too late")).toBe(false);
+		expect(existsSync(inboxFile)).toBe(false);
 	}, 60_000);
 });
 

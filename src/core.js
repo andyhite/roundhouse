@@ -1062,7 +1062,7 @@ export async function finalize(ctx, rec) {
 	});
 	rec.state = "done";
 	ctx.records.remove(rec.runId);
-	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile]) if (f) rmSync(f, { force: true });
+	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile, rec.inboxFile]) if (f) rmSync(f, { force: true });
 	return rec;
 }
 
@@ -1107,6 +1107,29 @@ export function runUsage(rec) {
 export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
 // An age to the second under a minute ("4s"), else as mins does.
 const age = (ms) => (ms < 60_000 ? `${Math.floor(Math.max(0, ms) / 1000)}s` : mins(ms));
+
+// ── a session's inbox ───────────────────────────────────────────────────────────────────────
+// The loop's messages to a running session: one JSON line {at, text} each in the run's inboxFile, which launch creates
+// empty (ROUNDHOUSE_INBOX) and finalize removes; omp/one-shot.js delivers each line to the agent once (readInbox).
+// Best effort, never awaited: false when the file is gone (the run was finalized, or an older loop started it, with no
+// inbox) or the write fails. It never creates the file, so a message to an ended run leaves nothing behind.
+export function tell(file, text, at = Date.now()) {
+	if (!file || !existsSync(file)) return false;
+	try { appendFileSync(file, `${JSON.stringify({ at: new Date(at).toISOString(), text })}\n`); return true; } catch { return false; }
+}
+// The messages after byte offset in an inbox, and the offset past them: only complete lines (a line still being
+// written is read next time), so a reader that keeps the offset delivers each once. A missing file has none.
+export function readInbox(file, offset = 0) {
+	let buf;
+	try { buf = readFileSync(file); } catch { return { texts: [], offset }; }
+	const end = buf.lastIndexOf(10) + 1;
+	if (end <= offset) return { texts: [], offset };
+	const texts = [];
+	for (const line of buf.subarray(offset, end).toString().split("\n")) {
+		try { const m = JSON.parse(line); if (typeof m?.text === "string" && m.text) texts.push(m.text); } catch {} // blank or torn: nothing to deliver
+	}
+	return { texts, offset: end };
+}
 
 // ── a session's reported state ──────────────────────────────────────────────────────────────
 // What omp/one-shot.js writes to a run's stateFile ({state, since, activity, tool, retry?, fallback?}); null when it's

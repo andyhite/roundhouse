@@ -20,9 +20,12 @@
 // same guard registers the `handoff` tool, how a managed session records its outcome (handoffPlan decides what's written).
 // Adds the issue, role, branch, acceptance criteria (read fresh from kata) and the handoff rule to every compaction summary
 // of a managed main session (ROUNDHOUSE_ISSUE, ROUNDHOUSE_MANAGED), so a long session keeps its contract.
+// Delivers what the loop writes to ROUNDHOUSE_INBOX (src/core.js tell/readInbox) to the main agent, each line once, polled
+// every second: a steer while it works, a new turn while it's idle. No deliverAs: omp's explicit "steer" queues even when
+// idle, and a queued message would keep the idle shutdown below from ever ending the session.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bashRefusal, handoffPlan, handoffRefusal, sessionIssue, snapshot } from "../src/core.js";
+import { bashRefusal, handoffPlan, handoffRefusal, readInbox, sessionIssue, snapshot } from "../src/core.js";
 
 function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
@@ -131,6 +134,17 @@ export default function oneShot(pi) {
 	});
 	const subagentModel = process.env.ROUNDHOUSE_SUBAGENT_MODEL;
 	if (subagentModel) pi.on("before_subagent_spawn", () => ({ model: subagentModel, note: "roundhouse route.subagents" }));
+	const inbox = process.env.ROUNDHOUSE_INBOX;
+	if (inbox) pi.on("session_start", (_event, ctx) => {
+		if (ctx.agent?.kind === "sub") return; // a subagent's copy shares the env: only the main session reads it
+		let offset = 0;
+		// ctx.setInterval: a throw in a raw timer would end the session
+		ctx.setInterval(() => {
+			const got = readInbox(inbox, offset);
+			offset = got.offset;
+			for (const text of got.texts) pi.sendUserMessage(text, { attribution: "agent" });
+		}, 1_000);
+	});
 	let timer, retrying = false;
 	// The pause lets a mechanical "Continue" nudge start its run before the check. A later
 	// agent_end (or the end of a retry) restarts the pause, so only one check is ever pending.
