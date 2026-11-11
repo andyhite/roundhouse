@@ -937,7 +937,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 
 	// ── admission ───────────────────────────────────────────────────────────────────────────────
-	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why} from the latest fill
+	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why, title, withTitle} from the latest fill
 	async function branchFiles(branch) {
 		if (!branch || (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code) return [];
 		return (await must(["git", "diff", "--name-only", `main...${branch}`])).split("\n").filter((f) => f && !f.startsWith("docs/"));
@@ -964,7 +964,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 				score = a?.overlap ?? null;
 			}
 			const why = clashReason({ linked, mineFiles: mine.files, theirFiles: theirs.files, score });
-			const result = why ? { with: t.id, why } : null;
+			const result = why ? { with: t.id, why, title: mine.shown.issue.title, withTitle: t.title ?? theirs.shown.issue.title } : null;
 			if (score !== null || linked || why?.startsWith("both change")) clashCache.set(key, { clash: result, at: time.now() }); // a fallback answer isn't kept: the model may answer next time
 			if (result) return result;
 		}
@@ -1190,9 +1190,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const text = JSON.stringify({
 			draining,
 			paused,
-			idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait ? "waiting for a Tern window" : idle ? "nothing is ready" : null } : null,
+			idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait ? "waiting for a Tern window" : idle && !clashes.size ? "nothing is ready" : null } : null, // a hold is why slots are empty: the block says which, so never "nothing is ready"
 			waitingForWindow: windowWait,
-			waits: [...clashes].map(([id, c]) => ({ id, with: c.with, why: c.why })),
+			waits: [...clashes].map(([id, c]) => ({ id, title: c.title, with: c.with, withTitle: c.withTitle, why: c.why })),
 			alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
 			checking: checkingSha,
 			waitingOnYou: waiting.map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),

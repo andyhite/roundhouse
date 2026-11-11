@@ -7,7 +7,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
-import { tell } from "../src/core.js";
+import { tell, towerView } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { exited, fakeClock, fixture, startLoop, waitFor } from "./loop-harness.js";
 import { checksFile, claimRecord, cleanup, cli, concurrent as test, gitIn, owned, patient, readRecord, runsDir, setKata, status } from "./loop-fixture.js";
@@ -492,7 +492,7 @@ describe("routing", () => {
 			const loop = startLoop(fx, ["--slots", "3"]);
 			await waitFor(fx, "the question sent back", () => loop.out.includes("question sent back to the agent"));
 			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
-			expect(s.waits).toContainEqual({ id: "g2", with: "g1", why: "the model expects overlap (0.90)" }); // h1, sent back, may wait for g1 too
+			expect(s.waits).toContainEqual({ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "the model expects overlap (0.90)" }); // h1, sent back, may wait for g1 too
 			const asked = nouls(seen);
 			const clashReq = asked.find((r) => r.questions.overlap), triageReq = asked.find((r) => r.questions.technical);
 			expect(Object.keys(clashReq.questions)).toEqual(["overlap"]);
@@ -537,7 +537,7 @@ describe("routing", () => {
 		try {
 			const loop = startLoop(fx, ["--slots", "3"]);
 			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
-			expect(s.waits).toEqual([{ id: "g2", with: "g1", why: "no changed files to compare and the model didn't answer" }]);
+			expect(s.waits).toEqual([{ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "no changed files to compare and the model didn't answer" }]);
 			await waitFor(fx, "the triage", () => nouls(seen).some((r) => r.questions.technical));
 			await waitFor(fx, "the warning", () => loop.out.includes(`The judge model typesafe/j failed (${why}`));
 			expect(loop.out).not.toContain("question sent back to the agent");
@@ -949,9 +949,13 @@ describe("status --json", () => {
 		expect(s).toMatchObject({
 			running: true, slots: 3, session: "pane", draining: false, paused: false, checking: sha, lock: { holder: "g1-run" }, infra: 0, done: 0,
 			idle: { slots: 2, reason: null }, // g2 waits for g1, so two slots are free with something still to admit
-			waits: [{ id: "g2", with: "g1", why: "no changed files to compare and the model didn't answer" }],
+			waits: [{ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "no changed files to compare and the model didn't answer" }],
 			waitingOnYou: [{ id: "h1", title: "Question", why: "pick a name" }],
 		});
+		// what the block draws from it: the hold has no row, the free slots' idle row names it
+		const [section] = towerView([{ dir: fx.repo, name: "fx", status: s }], Date.now()).sections;
+		expect(section.rows.filter((r) => r.id.startsWith("wait ") || r.cells[0].text === "waiting")).toEqual([]);
+		expect(section.rows.find((r) => r.id.startsWith("idle "))).toMatchObject({ cells: [{ text: "2 idle" }, "", "", "", { text: "held back: Issue two waits for Issue one (no changed files to compare and the model didn't answer)" }, "", "", ""] });
 		expect(s.active.find((a) => a.id === "g1")).toMatchObject({ alert: null }); // g2's record may still be on disk while its claim is given back
 
 		loop.stop();

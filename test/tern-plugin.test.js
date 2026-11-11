@@ -328,7 +328,9 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	const [alpha, beta, gamma, delta] = ["alpha", "beta", "gamma", "delta"].map(repo);
 	fx = { alpha, beta, gamma };
 	alpha.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: now - 60 * 60_000 }); // its run: the budget line
-	board(alpha, { idle: { slots: 1, reason: null }, waits: [{ id: "a4", with: "a1", why: "both touch the parser" }], alerts: { r2: "approval" } });
+	const held = "held back: Update the docs waits for Parse the config (both touch the parser)"; // alpha's a4 is held back, so it has no row: its free slot says why
+	const holds = [{ id: "a4", title: "Update the docs", with: "a1", withTitle: "Parse the config", why: "both touch the parser" }];
+	board(alpha, { idle: { slots: 1, reason: null }, waits: holds, alerts: { r2: "approval" } });
 	running(alpha, { runId: "r1", id: "a1", title: "Parse the config", ompFile: alpha.state("runs/r1.omp.json") });
 	alpha.put("runs/r1.omp.json", { id: "s1", file: join(alpha.dir, "s1.jsonl") });
 	writeFileSync(join(alpha.dir, "s1.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 2.25 } } } }) + "\n");
@@ -355,7 +357,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		"Project", "Title",
 		"wants approval", "evaluator", "a2", "Check the parser", "3m",
 		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
-		"1 idle", "free", "2 idle", "nothing is ready", "waiting", "a4", "waits for a1: both touch the parser",
+		"1 idle", held, "2 idle", "nothing is ready",
 		"blocked", "a3", "claim intent left by a crashed loop",
 	]) expect(s).toContain(t);
 	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 1]);
@@ -364,7 +366,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	// sessions that need you come first, alpha's rows then beta's, each naming its project
 	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
-	expect(projectTags(["alpha", "beta"])).toEqual(["alpha", "alpha", "alpha", "alpha", "alpha", "beta"]);
+	expect(projectTags(["alpha", "beta"])).toEqual(["alpha", "alpha", "alpha", "alpha", "beta"]);
 	// only the active view is drawn: no project card and none of their errors; no card holds a table
 	for (const t of ["Unreadable state:", "main failing · repair fix1", "Pause"]) expect(s).not.toContain(t);
 	expect(cardsWithTables()).toBe(0);
@@ -374,15 +376,16 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	const strip = trimmed.slice(trimmed.indexOf("Busy"), trimmed.indexOf("Main") + 3);
 	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
 	shot("sessions");
-	// the dots carry meaning: approval wants you (warning), idle slots and waits are muted placeholders,
-	// disabled with their reason as the row's tooltip; title and reason cells carry their whole text as title
+	// the dots carry meaning: approval wants you (warning), idle slots are a muted placeholder, disabled with
+	// their reason as the row's tooltip; title and reason cells carry their whole text as title
 	const rowNode = (text) => nodes(MAIN).find((n) => n.role === "row" && has(n.children, (c) => c.text === text)) ?? null;
 	const cellNode = (text) => nodes(MAIN).find((n) => n.role === "cell" && has(n.children, (c) => c.text === text)) ?? null;
-	expect(rowNode("free")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot" });
-	expect(rowNode("waits for a1: both touch the parser")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "a4 waits for a1: both touch the parser" });
+	expect(rowNode(held)).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: `A free slot: ${held}` });
+	expect(block()).not.toContain("waiting"); // the held issue is no row of its own
+	expect(block()).not.toContain("a4");
 	expect(rowNode("nothing is ready")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "2 free slots: nothing is ready" });
 	expect(rowNode("Parse the config").class).not.toMatch(/\bdis\b/);
-	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", "waits for a1: both touch the parser"]) expect(cellNode(t).title).toBe(t);
+	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", held]) expect(cellNode(t).title).toBe(t);
 
 	// Needs you: a2's alert and a3's blocked run, then gamma (a torn record) and delta (no status) as unknown, never all clear
 	await showView("Needs you");
@@ -502,10 +505,10 @@ return table.concat(out, "; ")`));
 	expect(has(card, (n) => /Issue limit|limit configured/.test(n.text ?? ""))).toBe(false);
 	expect(expectKvColumns(card)).toBeGreaterThan(1); // its facts, its clear steps, its history
 	shot("blocked-steps");
-	// ↑/↓ step over the placeholders (alpha's idle slot and wait, put back below r1, and beta's idle slots):
+	// ↑/↓ step over the placeholders (alpha's idle slot, put back below r1, and beta's idle slots):
 	// r3 → r1 → r2, then back down to r3 and no further; a click on a placeholder selects nothing
-	board(alpha, { draining: true, idle: { slots: 1, reason: null }, waits: [{ id: "a4", with: "a1", why: "both touch the parser" }], alerts: { r2: "approval" } });
-	await until("alpha's placeholders back", () => rowNode("waits for a1: both touch the parser") !== null, 10_000);
+	board(alpha, { draining: true, idle: { slots: 1, reason: null }, waits: holds, alerts: { r2: "approval" } });
+	await until("alpha's placeholders back", () => rowNode(held) !== null, 10_000);
 	const selected = () => nodes(MAIN).filter((n) => n.role === "row" && n["aria-selected"] === "true").map((n) => n.children.find((c) => c.title)?.title ?? "?");
 	const moves = [];
 	for (const k of ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowDown"]) {

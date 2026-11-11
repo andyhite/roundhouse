@@ -1424,10 +1424,11 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   else the newest feed entry naming its issue since it started, as "<age> ago · <text>" (the feed is sparse,
 //   so never a current step), else "no recorded activity" (unknown, never stuck). Sessions that
 //   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
-//   idle slots, waits, external checks holding or waiting for a verification slot (status `verify`, another repo's too in machine scope) and blocked runs.
+//   idle slots, external checks holding or waiting for a verification slot (status `verify`, another repo's too in machine scope) and blocked runs.
 //   A session's check shows on its row and the loop's main check on main, with hold/wait durations; holds or waits
-//   over CHECK_WARNING use warning tones. Idle slots and waits are placeholders: `disabled` (their reason, the
-//   row's tooltip), so nothing selects them. Title and reason cells carry their whole text as `title` (hover
+//   over CHECK_WARNING use warning tones. The idle row is a placeholder: `disabled` (its reason, the row's tooltip),
+//   so nothing selects it. Issues the loop holds back (status `waits`) have no rows of their own: free slots they leave
+//   empty say so in the idle row's reason. Title and reason cells carry their whole text as `title` (hover
 //   shows it). `listed` and `setup` (the check to suggest, "" for none, while it has
 //   no .roundhouse.json) come through; a listed project's card offers Remove. `buttons` are its card head's
 //   ({act, label, variant, control?}): Start (primary) for a listed, set-up project whose loop is stopped and not
@@ -1713,14 +1714,19 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${p.retry}` });
 		}
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
-		// Idle slots and waits are placeholders nothing acts on: disabled (Tern sends nothing for them), the reason their tooltip.
+		// Idle slots are a placeholder nothing acts on: disabled (Tern sends nothing for it), the reason its tooltip. Issues held
+		// back by clash detection aren't slots and get no rows: when a hold is why slots are empty, the idle row's reason names it
+		// (one hold: whole; several: counted, the tooltip listing each); with every slot busy, they show nowhere here.
+		const holds = (s.waits ?? []).map((w) => `${w.title ?? w.id} waits for ${w.withTitle ?? w.with} (${w.why})`);
+		const heldBack = !s.idle?.reason && holds.length;
+		const idleReason = s.idle?.reason ?? (holds.length === 1 ? `held back: ${holds[0]}` : holds.length ? `${holds.length} held back` : null);
+		const idleTip = `${s.idle?.slots === 1 ? "A free slot" : `${s.idle?.slots} free slots`}${heldBack && holds.length > 1 ? `, held back:\n${holds.join("\n")}` : idleReason ? `: ${idleReason}` : ""}`;
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
 				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}`, s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
 			] })),
 			// a loop's free slots fold into one row, so ↑/↓ steps over them once
-			...(s.idle?.slots > 0 ? [{ id: `idle ${dir}`, disabled: `${s.idle.slots === 1 ? "A free slot" : `${s.idle.slots} free slots`}${s.idle.reason ? `: ${s.idle.reason}` : ""}`, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(s.idle.reason ?? "free"), "", "", ""] }] : []),
-			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, disabled: `${w.id} waits for ${w.with}: ${w.why}`, cells: [{ dot: "muted", text: "waiting" }, "", "", w.id, full(`waits for ${w.with}: ${w.why}`), "", "", ""] })),
+			...(s.idle?.slots > 0 ? [{ id: `idle ${dir}`, disabled: idleTip, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(idleReason ?? "free"), "", "", ""] }] : []),
 			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""] })),
 			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
