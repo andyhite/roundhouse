@@ -1044,21 +1044,22 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await shows(alpha.dir, alphaLine);
 }, 60_000);
 
-// Tab titles: a loop session's tab (named as the loop names it, and listed by kappa's run records) whose agent
+// Tab titles: a loop session's tab (named as the loop names it, and listed by tabs' run records) whose agent
 // waits for input reads "<name> · needs you", and goes back when the agent works again. A session's tab the
 // user renamed, and a tab that is no session's, keep their titles while their agents wait. The agents are a
 // fake omp typed at each tab's prompt: Tern reads its state from OSC 9;4 progress (paused: waiting_input),
 // which it prints from the file named by its argument whenever that changes.
 test("a loop session's tab title says when its agent needs you; renamed and other tabs keep theirs", async () => {
-	const kappa = repo("kappa"), bin = join(tmp, "agent-bin");
-	owner(kappa, 3);
-	board(kappa, {});
-	setProjects(kappa.dir);
+	const tabs = repo("tabs"), bin = join(tmp, "agent-bin");
+	owner(tabs, 3);
+	board(tabs, {});
+	setProjects(tabs.dir);
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
 	mkdirSync(bin, { recursive: true });
 	writeFileSync(join(bin, "omp"), `#!/bin/sh\nlast=\nwhile :; do s=$(cat "$1" 2>/dev/null); [ "$s" = exit ] && printf '\\033]9;4;0;0\\007' && exit 0; [ -n "$s" ] && [ "$s" != "$last" ] && printf '\\033]9;4;%s;50\\007' "$s" && last=$s; sleep 0.1; done\n`, { mode: 0o755 });
 	const agents = [];
 	const agentIn = async (name, state) => {
-		const pane = await shellIn(kappa.dir);
+		const pane = await shellIn(tabs.dir);
 		if (name) ctl("rename", JSON.stringify(name));
 		const file = join(bin, `state-${pane}`);
 		writeFileSync(file, state);
@@ -1068,9 +1069,9 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 		return { pane, set: (s) => writeFileSync(file, s) };
 	};
 	const ours = await agentIn("Name the thing · generator", "1");
-	running(kappa, { runId: "k1", id: "k1", title: "Name the thing", tab: String(ours.pane) });
+	running(tabs, { runId: "k1", id: "k1", title: "Name the thing", tab: String(ours.pane) });
 	const renamed = await agentIn("my tab", "4");
-	running(kappa, { runId: "k2", id: "k2", title: "Renamed", tab: String(renamed.pane) });
+	running(tabs, { runId: "k2", id: "k2", title: "Renamed", tab: String(renamed.pane) });
 	await agentIn(null, "4"); // a tab that is no session's
 	// the titles the tab strip draws (ctl state's tabs give Tern's own, before any formatter)
 	const titles = () => {
