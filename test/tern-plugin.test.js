@@ -1227,19 +1227,26 @@ test("a check waiting for the verification lock shows in the block with its hold
 			writeFileSync(path, JSON.stringify({ ...record, since: Date.now() - minutes * 60_000 }));
 		}
 		setProjects(om.dir);
-		ctl("resize", "3200", "900"); // earlier tests' block and shell share the window: room for the heading and every column
+		ctl("resize", "6000", "900"); // earlier tests' block and shell share the window: room for the heading and every column beside the card
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n"); // this block only: earlier tests' stay open beside it
 		const held = "held by check by hand (4 min)";
-		// The heading keeps the durations when a narrow block hides the title cells, which give each wait's place in line.
+		// The heading (in Projects) keeps the durations when a narrow block hides the title cells, which give each
+		// wait's place in line (in the Sessions table).
 		const waits = () => block().filter((t) => t === "waiting for verification").length;
 		const placed = () => shown().includes(`waits for the check, 1st in line · 12 min · ${held}`) && shown().includes(`o2 · waits for the check, 2nd in line · 18 min · ${held}`);
-		await until("the waits, places and holder durations", () => block().includes("check: check by hand 4 min · 2 waiting, longest 18 min") && waits() === 2 && shown().includes("runs the check · 4 min") && placed(), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		await showView("Sessions");
+		await until("the waits, places and holder durations", () => waits() === 2 && shown().includes("runs the check · 4 min") && placed(), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
 		expect(block()).toContain("o1");
 		shot("verification-waits");
+		await showView("Projects");
+		await until("the heading's durations", () => block().includes("check: check by hand 4 min · 2 waiting, longest 18 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		shot("verification-heading");
 		other.kill("SIGTERM"); // cancelled: its row goes
 		await other.exited;
-		await until("the cancelled wait to go", () => block().includes("check: check by hand 4 min · 1 waiting, longest 12 min") && waits() === 1, 10_000);
+		await until("the cancelled wait to go from the heading", () => block().includes("check: check by hand 4 min · 1 waiting, longest 12 min"), 10_000);
+		await showView("Sessions");
+		await until("the cancelled wait's row to go", () => waits() === 1, 10_000);
 		writeFileSync(go, ""); // the holder finishes: the merge's session row now says checking
 		await holder.exited;
 		await until("the merge's check to start", () => !shown().includes("waiting for verification") && block().includes("checking") && shown().includes("runs the check · 0 min") && block().includes("o1"), 10_000);
