@@ -89,9 +89,9 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 		expect(meta(alpha)).toContain("main waits for the check, 2nd in line · 2 min");
 		expect(meta(alpha)).toContain("check: a2 4 min · 3 waiting, longest 2 min");
 		expect(alpha.rows.map((r) => r.cells[0].text)).toEqual(["waiting for verification", "checking", "waiting for verification"]);
-		expect(cell(alpha.rows[0].cells[3])).toContain(`waits for the check, 1st in line · 2 min · ${held}`);
-		expect(cell(alpha.rows[1].cells[3])).toContain("runs the check · 4 min");
-		expect(cell(alpha.rows[2].cells[3])).toContain(`by hand · waits for the check, 3rd in line · 2 min · ${held}`);
+		expect(cell(alpha.rows[0].cells[4])).toContain(`waits for the check, 1st in line · 2 min · ${held}`);
+		expect(cell(alpha.rows[1].cells[4])).toContain("runs the check · 4 min");
+		expect(cell(alpha.rows[2].cells[4])).toContain(`by hand · waits for the check, 3rd in line · 2 min · ${held}`);
 		for (const p of live) { p.kill(); await p.exited; } // the waits ended (started, failed or cancelled): their files may stay behind
 		[alpha] = tower(a.dir).sections;
 		expect(meta(alpha)).not.toContain("waiting");
@@ -114,7 +114,7 @@ test("the block lists a waiting merge 1st in line, ahead of session checks that 
 		a.put(`verify/wait-${now - 9}-${live[0].pid}.json`, rec(live[0], { for: "a2", session: "a2-r2", issue: "a2", since: now - 9 }));
 		a.put(`verify/wait-${now - 5}-${live[1].pid}.json`, rec(live[1], { for: "merge feat", session: "a1-r1", issue: "a1", since: now - 5, merge: true }));
 		const [alpha] = tower(a.dir).sections;
-		const row = (id) => cell(alpha.rows.find((x) => x.cells.some((c) => cell(c).includes(id))).cells[3]);
+		const row = (id) => cell(alpha.rows.find((x) => x.cells.some((c) => cell(c).includes(id))).cells[4]);
 		expect(row("a1")).toContain("waits for the check, 1st in line");
 		expect(row("a2")).toContain("waits for the check, 2nd in line");
 	} finally { for (const p of live) p.kill(); }
@@ -130,8 +130,8 @@ test("check holders, waits and heading show their own ages, warn only over 15 mi
 	], verify: { holder, waiting: [waiter, { ...waiter, pid: 3, session: null, position: 2 }, { ...waiter, pid: 4, session: null, position: 3 }] } };
 	const view = () => towerView([{ dir: "/alpha", name: "alpha", status }], now).sections[0];
 	let section = view();
-	expect(cell(section.rows[0].cells[3])).toContain("waits for the check, 1st in line · 12 min · held by a2 (4 min)");
-	expect(cell(section.rows[1].cells[3])).toContain("runs the check · 4 min");
+	expect(cell(section.rows[0].cells[4])).toContain("waits for the check, 1st in line · 12 min · held by a2 (4 min)");
+	expect(cell(section.rows[1].cells[4])).toContain("runs the check · 4 min");
 	expect(meta(section)).toContain("check: a2 4 min · 3 waiting, longest 12 min");
 	const heading = (s) => s.meta.find((m) => m.t?.startsWith("check:"));
 	for (const record of [holder, waiter]) {
@@ -141,7 +141,7 @@ test("check holders, waits and heading show their own ages, warn only over 15 mi
 			section = view();
 			const row = section.rows[record === holder ? 1 : 0], tone = ms > 15 * minute ? "warning" : "info";
 			expect(row.cells[0].dot).toBe(tone);
-			expect(row.cells[3][0].s).toBe(tone);
+			expect(row.cells[4][0].s).toBe(tone);
 			expect(heading(section).s).toBe(tone);
 		}
 		record.since = original;
@@ -153,7 +153,7 @@ test("check holders, waits and heading show their own ages, warn only over 15 mi
 	status.verify.holder.for = "merge feat";
 	section = view();
 	expect(section.rows[2].cells[0]).toEqual({ dot: "info", text: "checking" });
-	expect(cell(section.rows[2].cells[3])).toContain("merge feat · runs the check · 4 min");
+	expect(cell(section.rows[2].cells[4])).toContain("merge feat · runs the check · 4 min");
 	status.verify = { holder: null, waiting: [] };
 	section = view();
 	expect(heading(section)).toBeUndefined();
@@ -311,15 +311,17 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const a = repo(r, "alpha"), b = repo(r, "beta");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Pick a name", why: "which name?" }] });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json"), model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 });
+	b.put("runs/r2.json", { runId: "r2", id: "b9", role: "evaluator", title: "Unrouted", state: "running", start: now, model: null });
+	b.put("runs/r3.json", { runId: "r3", id: "b8", role: "generator", title: "Pinned", state: "running", start: now, model: "cli/model" });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
 	mkdirSync(join(a.dir, ".evidence/a2"), { recursive: true });
 	a.put("log.jsonl", [
-		logged("f1", "a2", 30, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: "abcdef0123456789".repeat(2) + "abcdef01", acceptance: { closed: 3, total: 3 } }, omp: { session: "sess-f1", cost: 1.25 } }),
-		logged("f2", "a3", 5, { labels: ["needs-human"] }),
+		logged("f1", "a2", 30, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: "abcdef0123456789".repeat(2) + "abcdef01", acceptance: { closed: 3, total: 3 } }, omp: { session: "sess-f1", cost: 1.25 }, model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 }),
+		logged("f2", "a3", 5, { labels: ["needs-human"], model: null }),
 		logged("f3", "a4", 50, { exit: 1 }),
 	].map((x) => JSON.stringify(x)).join("\n") + "\n");
-	b.put("log.jsonl", [
+	b.put("log.jsonl", [ // logged before roundhouse logged models: no model key, an empty cell
 		logged("g1", "b1", 10, { labels: ["needs-work"], handoff: { reported: null, commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
 		logged("g2", "b2", 20, { handoff: { reported: { blocker: "no API key" }, commit: "e".repeat(40), acceptance: { closed: 0, total: 1 } } }),
 		logged("g3", "b3", 40, { status: "closed", landed: undefined, notes: ["roundhouse/b3 is in main"] }), // logged before `landed`
@@ -331,19 +333,22 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const v = tower(a.dir, b.dir);
 	const cell = (c) => (typeof c === "string" ? c : c.text ?? c.badge.text);
 	expect(v.dock.map((row) => row.cells.map(cell).join(" "))).toEqual([
-		"5m ago alpha a3 generator needs-human   ",
-		"10m ago beta b1 generator sent back 1/2  ",
-		"20m ago beta b2 generator blocked 0/1  ",
-		"30m ago alpha a2 evaluator closed 3/3 abcdef01 push failed $1.25",
-		"40m ago beta b3 generator closed  cccccccc push unknown ",
-		"50m ago alpha a4 generator failed   ",
+		"5m ago alpha a3 generator omp default needs-human   ",
+		"10m ago beta b1 generator  sent back 1/2  ",
+		"20m ago beta b2 generator  blocked 0/1  ",
+		"30m ago alpha a2 evaluator claude-sonnet-5-5:low · light closed 3/3 abcdef01 push failed $1.25",
+		"40m ago beta b3 generator  closed  cccccccc push unknown ",
+		"50m ago alpha a4 generator  failed   ",
 	]);
-	expect(v.dock[3].cells[6].dot).toBe("error");
+	expect(v.dock[3].cells[7].dot).toBe("error");
+	// a running session's model cell: selector without its provider, its tier when routed; omp's default; a pinned one
+	const modelOf = (s, id) => s.rows.find((row) => row.cells[3] === id).cells[2];
+	expect([modelOf(v.sections[0], "a1"), modelOf(v.sections[1], "b9"), modelOf(v.sections[1], "b8")]).toEqual(["claude-opus-5-5:high · heavy", "omp default", "model"]);
 	expect(meta(v.sections[0])).toContain("1 unpushed");
 	expect(meta(v.sections[1])).not.toContain("unpushed");
 	expect(v.targets["run r1"]).toEqual({ name: "alpha", id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), hasEvidence: false, session: "s1", asked: null, reason: null, clear: null });
 	expect(v.targets["done f1"]).toEqual({ name: "alpha", id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), hasEvidence: true, session: "sess-f1", asked: null, reason: null, clear: null });
-	expect(Object.keys(v.ids).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1"]); // sessions and the dock, never feed rows
+	expect(Object.keys(v.ids).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1", "run r2", "run r3"]); // sessions and the dock, never feed rows
 	expect(v.notices.map((n) => [n.key, n.dir, n.text, n.sub])).toEqual([
 		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main, push failed", "Title a2"],
 		[`push ${a.dir} ${a2}`, a.dir, "alpha: abcdef01 is on main but its push to origin failed", "Retry: git push origin main"],

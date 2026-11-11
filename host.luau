@@ -107,10 +107,11 @@ local function roundhouse(args: { string }, cwd: string, timeout: number, done: 
 	end
 	tern.process.run(argv, { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 end
--- When narrow, the role hides first, then the title and the last event, then time and cost.
+-- When narrow, the role hides first, then the model, the title and the last event, then time and cost.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
 	{ id = "role", head = "Role" },
+	{ id = "model", head = "Model", mono = true, priority = 1 },
 	{ id = "issue", head = "Issue", mono = true, priority = 4 },
 	{ id = "title", head = "Title", grow = 1, priority = 1 },
 	{ id = "activity", head = "Last recorded event", grow = 1, priority = 1 },
@@ -177,6 +178,7 @@ local DOCK_COLS = {
 	{ id = "project", head = "Project", grow = 1, priority = 3 },
 	{ id = "issue", head = "Issue", mono = true, priority = 4 },
 	{ id = "role", head = "Role" },
+	{ id = "model", head = "Model", mono = true, priority = 1 },
 	{ id = "outcome", head = "Outcome", priority = 4 },
 	{ id = "acceptance", head = "Criteria", align = "end", mono = true, priority = 1 },
 	{ id = "commit", head = "Commit", mono = true, priority = 1 },

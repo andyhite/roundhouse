@@ -4,7 +4,7 @@
 // changed in .git/roundhouse, no lock, no model calls, no Tern. Pending replies (replied/) are applied to
 // the counters in memory only, as a loop applies them before admitting; a running loop that --pause paused
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
-// still wait for a running one.
+// still wait for a running one. With a route, neither is each launch's model tier: that needs its judge.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
 // main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked },
 // or { error } with exit 1.
@@ -67,7 +67,8 @@ try {
 	const ctx = { open, ready, gate: checks.gate(), limit, slots: args.slots, inUse: active.length, paused };
 	const picked = new Set(launches.map((l) => l.id));
 	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, title: i.title ?? "", why: skipReason(i, ctx) }));
-	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)";
+	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)"
+		+ (config.route ? "; each launch's model tier (routing asks the route's judge at launch)" : "");
 	if (args.json) {
 		console.log(JSON.stringify({
 			slots: args.slots, inUse: active.map((r) => ({ role: r.role, id: r.id })), main: { broken: checks.state.broken?.sha ?? null }, paused,

@@ -71,14 +71,14 @@ The head row's meta ends `updated just now` after each refresh (every 2 s). When
 
 Each listed project has its own section. The heading shows how many slots are busy, main's check, the project lock (if any), and anyone waiting on you. While a check holds the verification lock or waits for it, the heading adds `check: a2 4 min · 3 waiting, longest 12 min`. A hold or wait over 15 minutes uses the warning tone in the heading and its row. `roundhouse status` lists the same durations; `--json` includes `since` and `elapsedMs` for the holder and every waiter. Under the heading are rows for the following:
 
-- running sessions: role, issue, state, the last event the loop's feed recorded for it with its age (`no recorded activity` when there's none: unknown, not stuck), elapsed time and cost; a session holding the check lock shows `checking` and `runs the check · 4 min`; one waiting shows its place in line, `waits for the check, 2nd in line · 12 min · held by a2 (4 min)`, separate from its total session time
+- running sessions: role, model, issue, state, the last event the loop's feed recorded for it with its age (`no recorded activity` when there's none: unknown, not stuck), elapsed time and cost; a session holding the check lock shows `checking` and `runs the check · 4 min`; one waiting shows its place in line, `waits for the check, 2nd in line · 12 min · held by a2 (4 min)`, separate from its total session time. The model is the selector without its provider prefix (`claude-opus-5-5:high`), followed by the tier when routed (`claude-opus-5-5:high · heavy`), or `omp default`
 - idle slots, with the reason they're idle
 - sessions held back so they don't collide with work in flight
 - other checks holding or waiting for the verification lock, each with its hold or wait duration and a waiter's place in line; the loop's main check shows on main (with its place) instead of a separate row
 - blocked runs; select one to see the steps to clear it
 - issues waiting on you, with their question
 
-A Recent sessions card under them lists the latest finished sessions: outcome, acceptance criteria met, the commit that reached `main` with its push outcome (pushed, push failed, push disabled, or push unknown for work published before roundhouse recorded pushes or by hand), and cost. A section's heading counts its unpushed publications.
+A Recent sessions card under them lists the latest finished sessions: the model it ran with (as on the running rows; empty for a session logged before roundhouse logged models), outcome, acceptance criteria met, the commit that reached `main` with its push outcome (pushed, push failed, push disabled, or push unknown for work published before roundhouse recorded pushes or by hand), and cost. A section's heading counts its unpushed publications.
 
 A bar pinned to the block's bottom holds hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, and `p`, `s` and ⇧S only while they would act on a loop. With no project listed, the block says how to add one.
 
@@ -122,6 +122,7 @@ Every key except `check` is optional. The loop reads this file when it starts, s
 | `budget` | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. An issue that reaches `issue` gets `needs-human`. A loop whose sessions reach `run` drains. |
 | `limits` | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | `noProgress`: how many sessions in a row may leave an issue unchanged. `rounds`: how many evaluations in a row may send it back. An issue that reaches either limit gets `needs-human`. `infra`: how many crashed sessions or Tern failures in a row drain the loop. |
 | `notify` | `null` | Command run with `sh -c` for every notification, alongside the macOS one. The message is passed as `$1`, so quote it: `"curl -d \"$1\" ntfy.sh/my-loop"`. |
+| `route` | `null` | Pick each session's model from its issue with a hosted SystemOne judge: `{ "judge": "typesafe/jev-1.14.0", "tiers": { "light": "…", "standard": "…", "heavy": "…" }, "roles": "auto" }`. `judge` is `typesafe/<model>` (TypeSafe's API) or `openrouter/<model>` (OpenRouter's, e.g. `openrouter/typesafe/jev-1.14`); `tiers` needs all three, each an omp selector (`:effort` allowed). `roles` (default `"auto"`) is a string for both roles or `{ "generator": …, "evaluator": … }` (a missing role is `"auto"`), each `"auto"` (the judge picks) or `"light"`, `"standard"` or `"heavy"`, which pins the role to that tier's selector: no judgment and no raise for send-backs. With both roles pinned, `judge` may be left out and no judge is asked. `null` routes nothing. See [Models](#models). |
 
 ## Models
 
@@ -129,10 +130,12 @@ The loop resolves each role's model in order; the first match wins.
 
 | Role | Order |
 |---|---|
-| generator, evaluator | `--generator-model` / `--evaluator-model` > `--model` > `model.generator` / `model.evaluator` > `model.default` or a `model` string > omp's default |
+| generator, evaluator | `--generator-model` / `--evaluator-model` > `--model` > pinned tier (`route.roles`) > routed tier > `model.generator` / `model.evaluator` > `model.default` or a `model` string > omp's default |
 | judge | `--judge-model` > `model.judge` > `pi/smol` |
 
 The block's Start uses `.roundhouse.json`; the flags apply only to `roundhouse run`. At startup the loop sends one test prompt to each selected model and refuses to start if one fails. The error appears in the block.
+
+With `route` set, each launch of a role no flag pins and `route.roles` leaves `auto` asks the judge one question about the issue (its role, title, body, labels, priority, how many evaluations sent it back, and for an evaluator `git diff --stat main...<branch>`): is it `light` (mechanical, the fix given, one file), `standard` (an ordinary feature or bug fix) or `heavy` (cause or design open, spans subsystems)? Each evaluation that sent the issue back raises the answer one tier, up to `heavy`, and the session runs that tier's selector. The judge's key comes from `omp token typesafe` or `omp token openrouter`, read once at startup and sent only to that provider. At startup the loop also sends the judge one tiny judgment and probes every tier's selector, and refuses to start if either fails. A judgment that fails later (an HTTP error, no answer within 30 s, an answer out of shape) launches that session on the role's model from the order above without the tier, and the feed warns once until a judgment succeeds again. `status`, `history` and `log.jsonl` show a routed session's tier and the judge's probability (`tier heavy 0.99`); a pinned one shows its tier alone (`tier heavy`). `--dry-run` makes no model calls, so it lists the tiers as not checked.
 
 ## Command line
 

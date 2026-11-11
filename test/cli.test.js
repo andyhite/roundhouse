@@ -179,7 +179,7 @@ describe("roundhouse run (no terminal)", () => {
 
 		let v = tower(false);
 		expect(row(v)[0]).toBe("running");
-		expect(row(v)[4]).toMatch(/^\d+s ago · ▶ generator g1 Issue one$/);
+		expect(row(v)[5]).toMatch(/^\d+s ago · ▶ generator g1 Issue one$/);
 		expect([v.head.updated, v.head.stale, v.sections[0].errors]).toEqual(["updated just now", false, []]);
 		expect(v.status[0].segments[0].text).toBe("alpha 1/8 busy"); // headless: 8 slots
 		expect(v.status[0].dirs).toContain(worktree);
@@ -189,7 +189,7 @@ describe("roundhouse run (no terminal)", () => {
 		expect(alpha.errors.flat().map((s) => s.t ?? s).join("")).toContain("main is unreadable");
 		expect(row(v)[0]).toBe("running (stale)");
 		expect(alpha.rows.find((r) => r.id.startsWith("run ")).cells[0].dot).toBe("muted");
-		expect(row(v)[4]).toMatch(/ago · ▶ generator g1 Issue one$/);
+		expect(row(v)[5]).toMatch(/ago · ▶ generator g1 Issue one$/);
 		expect(v.head).toMatchObject({ stale: true, updated: expect.stringMatching(/^stale · alpha updated \d+s ago$/) });
 		expect(v.status[0].segments[1]).toEqual({ text: expect.stringMatching(/^stale · updated \d+s ago$/), tone: "warning" });
 		expect(v.status[0].dirs).toContain(worktree); // cached coverage survives the failed read

@@ -47,8 +47,9 @@ function history(dir, count) {
 	return { records, unreadable };
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
-// model: null ran on omp's default; absent: recorded before roundhouse logged models.
-const model = (r) => r.model === undefined ? "" : `  model ${r.model ?? "omp default"}`;
+// model: null ran on omp's default; absent: recorded before roundhouse logged models. tier: a routed session's
+// tier and the judge's probability for its answer.
+const model = (r) => (r.model === undefined ? "" : `  model ${r.model ?? "omp default"}`) + (r.tier ? `  tier ${r.tier}${typeof r.tierP === "number" ? ` ${r.tierP.toFixed(2)}` : ""}` : "");
 const retryOf = (p) => p.retry ?? `git push ${p.remote} main`;
 const pushText = (p) => !p ? "" : `  on main, ${{
 	pushed: `pushed to ${p.remote}`, disabled: "push disabled",

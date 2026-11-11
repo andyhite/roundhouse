@@ -22,8 +22,11 @@
 // it exits now and leaves the sessions running for the next loop. `--pause` stops admission (no sessions,
 // hand-offs or repair launch; running ones finish and are finalized) until `--resume`. When its own files
 // change it restarts onto them at a safe moment (see self-restart below); bin/roundhouse runs it and starts
-// it again. Each start first probes every distinct omp model selector it will use and exits 1, claiming
-// nothing, if one fails.
+// it again. Each start first probes every distinct omp model selector it will use (with a route, every tier's
+// too) and, with a route, asks its judge one tiny judgment; it exits 1, claiming nothing, if one fails.
+// With a route, each launch of a role no flag pins asks the judge how hard the issue is and runs that tier's
+// selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
+// to a tier runs that tier's selector with no judgment.
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
@@ -39,7 +42,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, routableRoles, routeKey, routeRoles, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -241,6 +244,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (r.timedOut) throw new Error(`no answer within ${timeoutMs / 1000} s`);
 		if (r.code) throw new Error(firstLine(`${r.err}\n${r.out}`) ?? `omp exited ${r.code}`);
 	};
+	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
+	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
+	const routed = config.route ? routableRoles(args).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
+	const routeOpts = { origin: env.ROUNDHOUSE_ROUTE_URL };
+	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has the judge's key
 	const wtDir = resolve(root, config.worktrees);
 	const runStart = Number(env.ROUNDHOUSE_RUN_START) || time.now(); // bin/roundhouse keeps it across self-restarts
 	const usd = (n) => `$${n.toFixed(2)}`;
@@ -268,9 +276,20 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
 	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	{
-		const failed = await probeModels(models, { exec: probe });
-		if (failed.length) fail(failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`).join("\n")
-			+ "\nNothing was claimed. Fix the model flags or model in .roundhouse.json, then start again.");
+		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel])) : {};
+		// One tiny judgment proves the key, the URL and the model before anything is claimed.
+		const judged = !routed.length ? null : (async () => {
+			try {
+				const key = await routeKey(config.route.judge, run);
+				await judgeTier(config.route.judge, key, { role: "generator", title: "Rename a variable", body: "Rename x to count in one file." }, routeOpts);
+				router = makeRouter(config.route, key, (line) => say(yellow(line)), routeOpts);
+				return null;
+			} catch (e) { return e.message; }
+		})();
+		const [failed, judgeWhy] = await Promise.all([probeModels({ generator: models.generator, evaluator: models.evaluator, judge: models.judge, ...tiers }, { exec: probe }), judged]);
+		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`Routing judge ${config.route.judge} failed its startup judgment: ${judgeWhy}`] : []),
+			...failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")
+			+ "\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json, then start again.");
 	}
 	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
 
@@ -721,10 +740,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			say(red(`${clock()}  ✗ can't start ${role} ${id}: ${why}`));
 			return false;
 		};
+		let shown, branch;
 		try {
-			const shown = await showIssue(id);
+			shown = await showIssue(id);
 			rec.title = shown.issue.title;
-			const branch = shown.issue.metadata?.["work.branch"];
+			branch = shown.issue.metadata?.["work.branch"];
 			rec.wt = await worktree(id);
 			rec.pre = snapshot(shown, (await run(["git", "rev-parse", "--verify", "--quiet", branch ? `refs/heads/${branch}` : "HEAD"], { cwd: rec.wt })).out || null);
 			before = new Set((await sessionBlocks()).map((b) => String(b.id)));
@@ -741,12 +761,17 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 			return clean(e.message);
 		}
+		if (pinned.includes(role)) { rec.tier = routeFor[role]; rec.model = config.route.tiers[rec.tier]; } // no judgment, no send-back raise
+		else if (router && routed.includes(role)) {
+			const routing = await router(await routeState(role, shown, branch, rec.wt), counters.state.rounds[id] ?? 0);
+			if (routing) { rec.model = routing.model; rec.tier = routing.tier; rec.tierP = routing.tierP; }
+		}
 		if (draining) return clean("the loop is draining");
 		if (checkPause()) return clean("the loop is paused");
 		// From here a failure is ambiguous: the command may have been typed. Never retried.
 		rec.launch.typing = true;
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
-		rec.model = models[role]; // null: omp's own default
+		if (!rec.tier) rec.model = models[role]; // unrouted or the judgment failed; null: omp's own default
 		records.save(rec);
 		try {
 			// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
@@ -763,6 +788,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		say(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
 		watchExit(rec);
 		return true;
+	}
+	// What the routing judge sees: the issue, the evaluations that sent it back, and for an evaluator the branch's
+	// diff summary. ponytail: body and diff are cut at fixed lengths; summarize them if long issues route badly.
+	async function routeState(role, shown, branch, wt) {
+		const i = shown.issue;
+		const diff = role === "evaluator" && branch ? (await run(["git", "diff", "--stat", `main...${branch}`], { cwd: wt })).out.slice(0, 4000) : undefined;
+		return { role, title: i.title, body: String(i.body ?? "").slice(0, 8000), labels: shown.labels.map((l) => l.label ?? l), priority: i.priority ?? null, rounds: counters.state.rounds[i.short_id] ?? 0, ...(diff !== undefined ? { diff } : {}) };
 	}
 	// Ambiguous: only the human can say what happened. The claim, tab and worktree stay.
 	function block(rec, why) {

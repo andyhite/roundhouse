@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, skipReason, snapshot, supervision } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, releaseLock, resolveModels, retry, routableRoles, routeRoles, skipReason, snapshot, supervision } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -44,6 +44,74 @@ describe("resolveModels", () => {
 	test("a config string covers generator and evaluator, never the judge", () => {
 		expect(resolveModels({}, "c/str")).toEqual({ generator: "c/str", evaluator: "c/str", judge: "pi/smol" });
 		expect(resolveModels({ evaluatorModel: "f/eval" }, "c/str")).toEqual({ generator: "c/str", evaluator: "f/eval", judge: "pi/smol" });
+	});
+	test("a role flag or --model pins a role, so a route never picks its model", () => {
+		expect(routableRoles({})).toEqual(["generator", "evaluator"]);
+		expect(routableRoles({ generatorModel: "x" })).toEqual(["evaluator"]);
+		expect(routableRoles({ evaluatorModel: "x", judgeModel: "j" })).toEqual(["generator"]);
+		expect(routableRoles({ model: "x" })).toEqual([]);
+	});
+});
+
+describe("routing", () => {
+	test("each evaluation that sent the issue back raises the tier one step, up to heavy", () => {
+		expect([0, 1, 2, 3].map((n) => raiseTier("light", n))).toEqual(["light", "standard", "heavy", "heavy"]);
+		expect([0, 1].map((n) => raiseTier("standard", n))).toEqual(["standard", "heavy"]);
+		expect([0, 4].map((n) => raiseTier("heavy", n))).toEqual(["heavy", "heavy"]);
+	});
+
+	// A local SystemOne server: each request is kept; answer(req body) gives the response.
+	const serve = (answer) => {
+		const seen = [];
+		const server = Bun.serve({ port: 0, async fetch(req) {
+			const body = await req.json();
+			seen.push({ path: new URL(req.url).pathname, auth: req.headers.get("authorization"), body });
+			return answer(body);
+		} });
+		return { origin: `http://127.0.0.1:${server.port}`, seen, stop: () => server.stop(true) };
+	};
+	const tier = (choice, p = 0.9) => Response.json({ answers: { tier: { type: "choice", choice, confidence: p, probabilities: { [choice]: p } } } });
+	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
+
+	test("typesafe/<id> posts to /v1/systemone and openrouter/<id> to /api/alpha/decisions, with the model id and the key as Bearer", async () => {
+		const s = serve(() => tier("standard", 0.8));
+		try {
+			expect(await judgeTier("typesafe/jev-1.14.0", "k1", { title: "t" }, { origin: s.origin })).toEqual({ tier: "standard", p: 0.8 });
+			expect(await judgeTier("openrouter/typesafe/jev-1.14", "k2", { title: "t" }, { origin: s.origin })).toEqual({ tier: "standard", p: 0.8 });
+			expect(s.seen.map((r) => [r.path, r.auth, r.body.model])).toEqual([["/v1/systemone", "Bearer k1", "jev-1.14.0"], ["/api/alpha/decisions", "Bearer k2", "typesafe/jev-1.14"]]);
+			expect(s.seen[0].body.state).toEqual({ title: "t" });
+			expect(s.seen[0].body.questions.tier).toMatchObject({ type: "choice", criteria: { light: expect.any(String), standard: expect.any(String), heavy: expect.any(String) } });
+		} finally { s.stop(); }
+	});
+
+	test("the router maps the raised tier to its selector, and on HTTP errors, timeouts or answers out of shape returns null, warning once per run of failures", async () => {
+		let next = () => tier("light", 1);
+		const s = serve(() => next());
+		const warned = [];
+		const route = makeRouter({ judge: "typesafe/j", tiers }, "secret-key", (l) => warned.push(l), { origin: s.origin, timeoutMs: 300 });
+		try {
+			expect(await route({}, 0)).toEqual({ tier: "light", tierP: 1, model: "p/light" });
+			expect(await route({}, 1)).toEqual({ tier: "standard", tierP: 1, model: "p/std" });
+			next = () => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 });
+			expect(await route({}, 0)).toBeNull();
+			next = () => Bun.sleep(1000).then(() => tier("light"));
+			expect(await route({}, 0)).toBeNull();
+			next = () => tier("enormous");
+			expect(await route({}, 0)).toBeNull();
+			expect(warned).toEqual([expect.stringContaining("The routing judge typesafe/j failed (HTTP 401: bad key)")]);
+			next = () => tier("heavy", 0.97);
+			expect(await route({}, 0)).toEqual({ tier: "heavy", tierP: 0.97, model: "p/heavy" });
+			next = () => Response.json({ answers: {} });
+			expect(await route({}, 0)).toBeNull();
+			expect(warned).toHaveLength(2);
+			expect(warned[1]).toContain("answered out of shape");
+			expect(warned.join("\n")).not.toContain("secret-key");
+		} finally { s.stop(); }
+	});
+
+	test("a judgment that outlasts its timeout fails as a timeout", async () => {
+		const s = serve(() => Bun.sleep(1000).then(() => tier("light")));
+		try { await expect(judgeTier("typesafe/j", "k", {}, { origin: s.origin, timeoutMs: 200 })).rejects.toThrow("no answer within 0.2 s"); } finally { s.stop(); }
 	});
 });
 
@@ -543,7 +611,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, limits: { noProgress: 3, rounds: 3, infra: 3 } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
@@ -575,6 +643,34 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", notify: null })).notify).toBeNull();
 		expect(loadConfig(at({ check: "x", notify: "say \"$1\"" })).notify).toBe("say \"$1\"");
 		for (const bad of ["", " ", 5, ["say"]]) expect(() => loadConfig(at({ check: "x", notify: bad }))).toThrow(/notify must be/);
+	});
+	test("route names a typesafe/ or openrouter/ judge and all three tiers; other shapes are refused, naming what's wrong", () => {
+		const tiers = { light: "a/l:low", standard: "a/s", heavy: "a/h:high" };
+		for (const judge of ["typesafe/jev-1.14.0", "openrouter/typesafe/jev-1.14"]) expect(loadConfig(at({ check: "x", route: { judge, tiers } })).route).toEqual({ judge, tiers });
+		expect(loadConfig(at({ check: "x", route: null })).route).toBeNull();
+		const bad = {
+			"route must be null": [5, [], "typesafe/jev"],
+			"route has unknown key extra": [{ judge: "typesafe/j", tiers, extra: 1 }],
+			"route.judge must be": [{ judge: "anthropic/x", tiers }, { judge: "typesafe/", tiers }, { judge: "typesafe", tiers }, { tiers }],
+			"route.tiers must have exactly light, standard and heavy": [{ judge: "typesafe/j" }, { judge: "typesafe/j", tiers: { light: "a", standard: "b" } },
+				{ judge: "typesafe/j", tiers: { ...tiers, heavy: " " } }, { judge: "typesafe/j", tiers: { ...tiers, huge: "c" } }, { judge: "typesafe/j", tiers: { ...tiers, light: 3 } }],
+		};
+		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", route }))).toThrow(why);
+	});
+	test("route.roles pins either role to a tier or leaves it auto; a judge is optional only when both are pinned", () => {
+		const tiers = { light: "a/l", standard: "a/s", heavy: "a/h" };
+		expect(routeRoles(loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers } })).route)).toEqual({ generator: "auto", evaluator: "auto" });
+		expect(routeRoles(loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers, roles: { evaluator: "heavy" } } })).route)).toEqual({ generator: "auto", evaluator: "heavy" });
+		expect(routeRoles(loadConfig(at({ check: "x", route: { tiers, roles: "light" } })).route)).toEqual({ generator: "light", evaluator: "light" });
+		expect(routeRoles(loadConfig(at({ check: "x", route: { tiers, roles: { generator: "standard", evaluator: "heavy" } } })).route)).toEqual({ generator: "standard", evaluator: "heavy" });
+		const bad = {
+			'route.roles "medium" must be auto, light, standard, heavy': [{ judge: "typesafe/j", tiers, roles: "medium" }],
+			'route.roles.evaluator "medium" must be': [{ judge: "typesafe/j", tiers, roles: { evaluator: "medium" } }],
+			"route.roles has unknown key planner: only generator and evaluator": [{ judge: "typesafe/j", tiers, roles: { planner: "light" } }],
+			"route.roles must be a string or": [{ judge: "typesafe/j", tiers, roles: ["light"] }],
+			"route.judge must be": [{ tiers, roles: { evaluator: "heavy" } }, { tiers, roles: "auto" }, { judge: "anthropic/x", tiers, roles: "light" }],
+		};
+		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", route }))).toThrow(why);
 	});
 });
 

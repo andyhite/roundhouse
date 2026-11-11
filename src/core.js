@@ -147,11 +147,12 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // budget: { issue?, run? } in USD, see loggedSpend; absent or null means no limit.
 // limits: { noProgress?, rounds?, infra? }, positive integers merged over LIMITS.
 // notify: a command run with sh -c for every loop notification, the message as $1; null means none.
+// route: null (no routing), or { judge, tiers, roles } that picks each session's model, see makeRouter and routeRoles.
 export const CONFIG = ".roundhouse.json";
 export function loadConfig(root) {
 	const raw = readJson(join(root, CONFIG), null);
 	if (!raw) throw new Error(`${CONFIG} is missing in ${root}: run roundhouse init`);
-	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, ...raw };
+	const c = { worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, ...raw };
 	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
 	const bad = [
 		(typeof c.check !== "string" || !c.check.trim()) && "check must be a command",
@@ -165,6 +166,7 @@ export function loadConfig(root) {
 		!validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD",
 		!validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer",
 		c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null",
+		routeProblem(c.route),
 	].filter(Boolean);
 	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
 	c.limits = { ...LIMITS, ...c.limits };
@@ -193,13 +195,106 @@ export function loggedSpend(logFile, { id, since } = {}) {
 	return Math.round(sum * 100) / 100;
 }
 
-// The model each role runs with: role flag > --model > config role key > config default/string > omp's
-// own default (null). --model and the config default/string cover generator and evaluator only; the
-// judge (askModel's small calls) stays pi/smol unless --judge-model or config judge names one.
+// The model each role runs with: role flag > --model > pinned tier (route.roles) > routed tier (makeRouter) >
+// config role key > config default/string > omp's own default (null). --model and the config default/string
+// cover generator and evaluator only; the judge (askModel's small calls) stays pi/smol unless --judge-model or
+// config judge names one. generator and evaluator are what a role launches on unrouted, or when its judgment fails.
 export function resolveModels(args, configModel) {
 	const c = typeof configModel === "string" ? { default: configModel } : configModel ?? {};
 	const worker = (role) => args[`${role}Model`] ?? args.model ?? c[role] ?? c.default ?? null;
 	return { generator: worker("generator"), evaluator: worker("evaluator"), judge: args.judgeModel ?? c.judge ?? "pi/smol" };
+}
+// The roles a configured route picks models for: those no role flag or --model pins.
+export const routableRoles = (args) => ["generator", "evaluator"].filter((role) => !(args[`${role}Model`] ?? args.model));
+// route.roles as { generator, evaluator }, each "auto" (the judge picks) or the tier it is pinned to.
+export const routeRoles = (r) => { const v = r?.roles ?? "auto"; return typeof v === "string" ? { generator: v, evaluator: v } : { generator: "auto", evaluator: "auto", ...v }; };
+
+// ── routing ─────────────────────────────────────────────────────────────────────────────────
+// route.judge is a hosted SystemOne model: typesafe/<model> on TypeSafe, openrouter/<model> through
+// OpenRouter (whose model ids carry their own provider, so the judge is split at its first /).
+// judgeTier's origin replaces the providers' origin, path kept: the loop passes its env's ROUNDHOUSE_ROUTE_URL (the tests' fake server).
+export const TIERS = ["light", "standard", "heavy"];
+const JUDGE = /^(typesafe|openrouter)\/(\S+)$/;
+const ROUTE_URL = { typesafe: "https://api.typesafe.ai/v1/systemone", openrouter: "https://openrouter.ai/api/alpha/decisions" };
+function routeProblem(r) {
+	if (r === null) return null;
+	if (typeof r !== "object" || Array.isArray(r)) return "route must be null or an object with judge, tiers and roles";
+	const extra = Object.keys(r).filter((k) => !["judge", "tiers", "roles"].includes(k));
+	if (extra.length) return `route has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only judge, tiers and roles`;
+	const choices = ["auto", ...TIERS];
+	const v = r.roles;
+	if (v !== undefined) {
+		const why = `must be ${choices.join(", ")}`;
+		if (typeof v === "string") { if (!choices.includes(v)) return `route.roles ${JSON.stringify(v)} ${why}`; }
+		else if (!v || typeof v !== "object" || Array.isArray(v)) return "route.roles must be a string or { generator, evaluator }";
+		else {
+			const unknown = Object.keys(v).filter((k) => k !== "generator" && k !== "evaluator");
+			if (unknown.length) return `route.roles has unknown key${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}: only generator and evaluator`;
+			const bad = Object.entries(v).find(([, t]) => !choices.includes(t));
+			if (bad) return `route.roles.${bad[0]} ${JSON.stringify(bad[1])} ${why}`;
+		}
+	}
+	const pinned = Object.values(routeRoles(r)).every((t) => t !== "auto");
+	if (!(pinned && r.judge === undefined) && (typeof r.judge !== "string" || !JUDGE.test(r.judge)))
+		return "route.judge must be typesafe/<model> or openrouter/<model>" + (pinned ? " or left out" : "");
+	const t = r.tiers;
+	if (!t || typeof t !== "object" || Array.isArray(t) || Object.keys(t).length !== TIERS.length || !TIERS.every((k) => typeof t[k] === "string" && t[k].trim()))
+		return "route.tiers must have exactly light, standard and heavy, each a non-blank omp model selector";
+	return null;
+}
+// Each evaluation that sent the issue back raises the judge's tier one step, up to heavy.
+export const raiseTier = (tier, rounds) => TIERS[Math.min(TIERS.length - 1, TIERS.indexOf(tier) + rounds)];
+const ROUTE_QUESTION = { tier: { type: "choice", instructions: "How capable a coding agent does this issue need?", criteria: {
+	light: "Mechanical: the fix is given, one file",
+	standard: "An ordinary feature or bug fix",
+	heavy: "The cause or design is open, or it spans subsystems",
+} } };
+// One judgment: { tier, p } (p: the judge's probability for it, null if it gave none), or throws why.
+// The key goes only into the Authorization header; no error message carries it.
+export async function judgeTier(judge, key, state, { timeoutMs = 30_000, origin } = {}) {
+	const [, provider, model] = JUDGE.exec(judge);
+	const url = origin ? `${origin.replace(/\/$/, "")}${new URL(ROUTE_URL[provider]).pathname}` : ROUTE_URL[provider];
+	let res;
+	try {
+		res = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+			body: JSON.stringify({ model, state, questions: ROUTE_QUESTION }), signal: AbortSignal.timeout(timeoutMs) });
+	} catch (e) {
+		throw new Error(e.name === "TimeoutError" ? `no answer within ${timeoutMs / 1000} s` : e.message);
+	}
+	const text = await res.text();
+	let body = null;
+	try { body = JSON.parse(text); } catch {}
+	if (!res.ok) throw new Error(`HTTP ${res.status}${body?.error?.message ?? body?.detail ? `: ${body.error?.message ?? JSON.stringify(body.detail)}` : ""}`);
+	const a = body?.answers?.tier;
+	if (!TIERS.includes(a?.choice)) throw new Error(`answered out of shape: no answers.tier.choice in ${TIERS.join(", ")}`);
+	const p = a.probabilities?.[a.choice];
+	return { tier: a.choice, p: typeof p === "number" ? p : null };
+}
+// The judge's key, from omp's credential store (`omp token <provider>`), read once at startup through run
+// (the loop's commands: runCommand's options and result).
+export async function routeKey(judge, run) {
+	const provider = JUDGE.exec(judge)[1];
+	const r = await run(["omp", "token", provider], { timeout: 30_000 });
+	if (r.code || !r.out.trim()) throw new Error(`omp token ${provider} gave no key${r.err?.trim() ? `: ${r.err.trim().split("\n")[0]}` : ""}`);
+	return r.out.trim();
+}
+// The loop's router: (state, rounds) → { tier, tierP, model } for a launch, or null when the judgment
+// failed and the role's fallback model runs it. Warns once when judgments start failing and again only
+// after one has succeeded in between, as makeJudge does.
+export function makeRouter(route, key, warn, opts) {
+	let failing = false;
+	return async (state, rounds) => {
+		try {
+			const { tier, p } = await judgeTier(route.judge, key, state, opts);
+			failing = false;
+			const raised = raiseTier(tier, rounds);
+			return { tier: raised, tierP: p, model: route.tiers[raised] };
+		} catch (e) {
+			if (!failing) warn(`The routing judge ${route.judge} failed (${e.message}); sessions launch on their fallback model until it answers.`);
+			failing = true;
+			return null;
+		}
+	};
 }
 
 // omp reads kata's contract from each checkout's .omp/extensions/kata.js (never user-level, so only
@@ -583,7 +678,7 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("log", () => {
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -696,7 +791,7 @@ function problem(prefix, msg, dir, path = null) {
 //   running loops), Needs you (issues waiting on you plus sessions needing you), Blocked (blocked runs) and
 //   Main (running loops whose main fails, named in sub). null while no project is listed.
 // - sections: one per repo, its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells})
-//   under the columns state, role, issue, title, activity, time, cost. A session's activity (the block heads
+//   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Last recorded event": the feed is sparse, so never a current step) is the newest feed entry naming
 //   its issue since it started, as "<age> ago · <text>", else "no recorded activity" (unknown, never stuck). Sessions that
 //   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
@@ -715,7 +810,7 @@ function problem(prefix, msg, dir, path = null) {
 //   while it drains, only Stop, offering only Stop now. `feed` is its loop's feed, newest first (its latest FEED
 //   entries), as rows under time, level, issue, text.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
-//   role, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
+//   role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
@@ -875,14 +970,14 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.id} needs you`, sub: w.why ?? w.title ?? "" });
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
-				state(r), role(r.role), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText}`, s: tone(sessionWait(r) ?? holder) }] : r.title ?? r.id, activity(r), mins(now - r.start), cost(r.omp),
+				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText}`, s: tone(sessionWait(r) ?? holder) }] : r.title ?? r.id, activity(r), mins(now - r.start), cost(r.omp),
 			] })),
-			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", s.idle.reason ?? "free", "", "", ""] })),
-			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", w.id, `waits for ${w.with}: ${w.why}`, "", "", ""] })),
-			...(otherHold ? [{ id: `verify ${dir} ${holder.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(holder), text: "checking" }, "", holder.issue ?? "", [{ t: `${holder.for} · ${holdText}`, s: tone(holder) }], "", verifyTime(holder, now), ""] }] : []),
-			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", w.issue ?? "", [{ t: `${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
+			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", "", s.idle.reason ?? "free", "", "", ""] })),
+			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", "", w.id, `waits for ${w.with}: ${w.why}`, "", "", ""] })),
+			...(otherHold ? [{ id: `verify ${dir} ${holder.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(holder), text: "checking" }, "", "", holder.issue ?? "", [{ t: `${holder.for} · ${holdText}`, s: tone(holder) }], "", verifyTime(holder, now), ""] }] : []),
+			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", w.issue ?? "", [{ t: `${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
-				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), r.id, r.reason ?? r.lockPending ?? "", "", r.start ? mins(now - r.start) : "", "",
+				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, r.reason ?? r.lockPending ?? "", "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
 		return { dir, name, listed, setup, actions, meta, rows, waiting, feed, errors, controls: s.running ? controls(name, s, active) : [] };
@@ -891,7 +986,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
 		target(id, repo, r);
 		return { id, cells: [
-			ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : r.end.slice(0, 10), repo.name, r.id, role(r.role),
+			ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : r.end.slice(0, 10), repo.name, r.id, role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", landedOf(r) && r.handoff?.commit ? { dot: pushOf(r.publish)[1], text: `${r.handoff.commit.slice(0, 8)} ${pushOf(r.publish)[0]}` } : "", cost(r.omp),
 		] };
@@ -946,6 +1041,9 @@ function controls(name, s, active) {
 }
 const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
 const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "");
+// The model a session runs with: its selector without the provider prefix, then its tier when routed; null
+// ran on omp's default; absent: a session not launched yet, or logged before roundhouse logged models.
+const modelCell = (r) => (r.model === undefined ? "" : r.model === null ? "omp default" : `${r.model.slice(r.model.indexOf("/") + 1)}${r.tier ? ` · ${r.tier}` : ""}`);
 const FEED_TONE = { alert: "error", error: "error", warn: "warning", info: "muted" };
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────

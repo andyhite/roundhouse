@@ -86,9 +86,11 @@ async function nextIssue(argv, env) {
 	return result();
 }
 
-// omp -p: a model probe logs its --model in probe.log and fails bad/* selectors the way omp does; a judge call
-// records its --model in judge.models and prints judge.answer if it exists, else fails with a stderr line.
+// omp token <provider>: key-<provider>, or fails while no-token exists. omp -p: a model probe logs its --model in
+// probe.log and fails bad/* selectors the way omp does; a judge call records its --model in judge.models and prints
+// judge.answer if it exists, else fails with a stderr line.
 function ompPrint(argv, dir) {
+	if (argv[0] === "token") return existsSync(join(dir, "no-token")) ? result(1, "", `No credentials for ${argv[1]}`) : result(0, `key-${argv[1]}`);
 	const model = argv[argv.indexOf("--model") + 1], prompt = argv.at(-1);
 	if (prompt === "Reply with OK.") {
 		appendFileSync(join(dir, "probe.log"), `${model}\n`);

@@ -210,6 +210,206 @@ describe("worker model", () => {
 	}, 30_000);
 });
 
+// ── routing: a hosted SystemOne judge picks each session's model ───────────────────────────
+describe("routing", () => {
+	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
+	// A fake SystemOne provider: answer(state) → { choice, p } or a Response; every request kept.
+	const judgeServer = (fx, answer) => {
+		const seen = [];
+		const server = Bun.serve({ port: 0, async fetch(req) {
+			const body = await req.json();
+			seen.push({ path: new URL(req.url).pathname, auth: req.headers.get("authorization"), model: body.model, state: body.state });
+			const a = await answer(body.state);
+			return a instanceof Response ? a : Response.json({ answers: { tier: { type: "choice", choice: a.choice, confidence: a.p, probabilities: { [a.choice]: a.p } } } });
+		} });
+		fx.env.ROUNDHOUSE_ROUTE_URL = `http://127.0.0.1:${server.port}`;
+		fx.stopServer = () => server.stop(true);
+		return seen;
+	};
+	const byTitle = (s) => ({ choice: s.title === "Issue two" ? "heavy" : "light", p: s.title === "Issue two" ? 0.99 : 1 });
+	const modelOf = (fx, id) => { const argv = fx.lines(`omp-${id}.argv`); return argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : null; };
+	// g1 waits for a generator, g2 for an evaluator: only generators clash, so both launch at once.
+	const twoIssues = (fx) => setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", labels: ["needs-review"], created_at: "2026-01-02T00:00:00Z" }; });
+
+	test("each launch runs the tier the judge picks; the key goes only to the provider; status, history and log.jsonl show the tier", async () => {
+		const fx = fixture({ model: "cfg/fallback", route: { judge: "typesafe/jev-1.14.0", tiers } });
+		twoIssues(fx);
+		setKata(fx, (s) => { s.issues.g2.metadata = { "work.branch": "g2-branch" }; });
+		await gitIn(fx, "checkout", "-q", "-b", "g2-branch");
+		writeFileSync(join(fx.repo, "feature.txt"), "x\n");
+		await gitIn(fx, "add", "feature.txt");
+		await gitIn(fx, "commit", "-qm", "feature");
+		await gitIn(fx, "checkout", "-q", "main");
+		const seen = judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/heavy"]);
+			expect(new Set(seen.map((r) => `${r.path} ${r.auth} ${r.model}`))).toEqual(new Set(["/v1/systemone Bearer key-typesafe jev-1.14.0"]));
+			const g2 = seen.find((r) => r.state.title === "Issue two").state;
+			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
+			expect(fx.lines("probe.log").sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std", "pi/smol"]);
+			const st = (await cli(fx, ["status"])).out;
+			expect(st).toMatch(/generator g1 .*model p\/light  tier light 1\.00/);
+			expect(st).toMatch(/evaluator g2 .*model p\/heavy  tier heavy 0\.99/);
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl().map((r) => [r.id, r.model, r.tier, r.tierP]).sort()).toEqual([["g1", "p/light", "light", 1], ["g2", "p/heavy", "heavy", 0.99]]);
+			const history = (await cli(fx, ["history"])).out;
+			expect(history).toMatch(/generator g1 .*model p\/light  tier light 1\.00/);
+			expect(history).toMatch(/evaluator g2 .*model p\/heavy  tier heavy 0\.99/);
+			const state = join(fx.repo, ".git/roundhouse");
+			const written = readdirSync(state, { recursive: true }).map((f) => join(state, f)).filter((f) => statSync(f).isFile()).map((f) => readFileSync(f, "utf8")).join("\n") + loop.out + loop.err;
+			expect(written).not.toContain("key-typesafe");
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("openrouter/<id> goes to OpenRouter's decisions path with its own key", async () => {
+		const fx = fixture({ route: { judge: "openrouter/typesafe/jev-1.14", tiers } });
+		const seen = judgeServer(fx, () => ({ choice: "standard", p: 0.7 }));
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
+			expect(modelOf(fx, "g1")).toBe("p/std");
+			expect(new Set(seen.map((r) => `${r.path} ${r.auth} ${r.model}`))).toEqual(new Set(["/api/alpha/decisions Bearer key-openrouter typesafe/jev-1.14"]));
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("rounds the evaluator sent the issue back raise the judged tier", async () => {
+		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 1 }, counted: [], escalated: {} }));
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
+			expect(modelOf(fx, "g1")).toBe("p/std");
+			expect(seen.at(-1).state.rounds).toBe(1);
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl()[0]).toMatchObject({ model: "p/std", tier: "standard", tierP: 1 });
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("a role flag skips routing for that role only", async () => {
+		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		twoIssues(fx);
+		const seen = judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx, ["--slots", "2", "--generator-model", "gen/X"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["gen/X", "p/heavy"]);
+			expect(seen.filter((r) => r.state.title !== "Rename a variable").map((r) => r.state.role)).toEqual(["evaluator"]);
+			expect((await cli(fx, ["status"])).out).toMatch(/generator g1 .*model gen\/X  \S/); // no tier
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl().find((r) => r.id === "g1")).not.toHaveProperty("tier");
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("judgments failing mid-run launch on the fallback model and warn once", async () => {
+		const fx = fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
+		twoIssues(fx);
+		judgeServer(fx, (s) => (s.title === "Rename a variable" ? { choice: "light", p: 1 } : new Response("{}", { status: 503 })));
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["cfg/gen", "cfg/eval"]);
+			await waitFor(fx, "the warning", () => loop.out.includes("The routing judge typesafe/j failed (HTTP 503)"));
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(loop.out.split("The routing judge typesafe/j failed").length - 1).toBe(1);
+			expect(fx.jsonl().map((r) => r.tier)).toEqual([undefined, undefined]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	// [what breaks, setup, what the error names]
+	const refused = {
+		"no key": [(fx) => writeFileSync(fx.f("no-token"), ""), "Routing judge typesafe/j failed its startup judgment: omp token typesafe gave no key: No credentials for typesafe"],
+		"a refused key": [(fx) => judgeServer(fx, () => Response.json({ error: { message: "invalid API key" } }, { status: 401 })), "Routing judge typesafe/j failed its startup judgment: HTTP 401: invalid API key"],
+		"an unreachable judge": [(fx) => { fx.env.ROUNDHOUSE_ROUTE_URL = "http://127.0.0.1:9"; }, "Routing judge typesafe/j failed its startup judgment: "],
+		"a bad tier selector": [(fx) => judgeServer(fx, () => ({ choice: "light", p: 1 })), "Model bad/typo (tier heavy) failed its startup probe"],
+	};
+	for (const [name, [setup, why]] of Object.entries(refused)) {
+		test(`${name} stops the loop at startup before it claims anything`, async () => {
+			const fx = fixture({ route: { judge: "typesafe/j", tiers: { ...tiers, heavy: "bad/typo" } } });
+			if (name !== "a bad tier selector") writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", route: { judge: "typesafe/j", tiers } }));
+			setup(fx);
+			try {
+				const loop = startLoop(fx);
+				expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+				expect(loop.err).toContain(why);
+				expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+				expect(fx.count("tern.log", /^tern /)).toBe(0);
+				expect((await status(fx)).startError.error).toContain(why);
+			} finally { fx.stopServer?.(); }
+		}, 30_000);
+	}
+
+	test("a bad route shape stops the loop at startup, naming it", async () => {
+		const fx = fixture({ route: { judge: "anthropic/x", tiers } });
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain("route.judge must be typesafe/<model> or openrouter/<model>");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
+	test("route.roles pins the evaluator to heavy: no judgment, no send-back raise; generators still judged", async () => {
+		const fx = fixture({ route: { judge: "typesafe/j", tiers, roles: { evaluator: "heavy" } } });
+		twoIssues(fx);
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g2: 1 }, counted: [], escalated: {} }));
+		const seen = judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/heavy"]);
+			expect(seen.filter((r) => r.state.title !== "Rename a variable").map((r) => r.state.role)).toEqual(["generator"]);
+			expect((await cli(fx, ["status"])).out).toMatch(/evaluator g2 .*model p\/heavy  tier heavy  omp/); // pinned: no probability
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl().find((r) => r.id === "g2")).toMatchObject({ model: "p/heavy", tier: "heavy" });
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("route.roles \"light\" with no judge: the loop starts with no judge probe, both roles on light, sent-back rounds not raised", async () => {
+		const fx = fixture({ route: { tiers, roles: "light" } });
+		twoIssues(fx);
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 2, g2: 1 }, counted: [], escalated: {} }));
+		const seen = judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/light"]);
+			expect(seen).toEqual([]);
+			expect(fx.lines("probe.log").sort()).toEqual(["p/heavy", "p/light", "p/std", "pi/smol"]);
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl().map((r) => [r.id, r.model, r.tier]).sort()).toEqual([["g1", "p/light", "light"], ["g2", "p/light", "light"]]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	for (const [roles, why] of [["medium", 'route.roles "medium" must be auto, light, standard, heavy'], [{ planner: "heavy" }, "route.roles has unknown key planner"]]) {
+		test(`route.roles ${JSON.stringify(roles)} stops the loop at startup, naming it`, async () => {
+			const fx = fixture({ route: { judge: "typesafe/j", tiers, roles } });
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+			expect(loop.err + loop.out).toContain(why);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		}, 30_000);
+	}
+});
+
 // ── status --json: the running loop's board, saved for readers ─────────────────────────────
 describe("status --json", () => {
 	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "waits", "checking", "waitingOnYou", "lock", "infra", "done"];

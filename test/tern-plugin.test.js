@@ -233,7 +233,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 
 	setProjects(alpha.dir, beta.dir, gamma.dir, delta.dir);
 	for (const r of [alpha, beta, gamma, delta]) await shellIn(r.dir);
-	ctl("resize", "1800", "900"); // the block opens beside, at half the width: room for every column
+	ctl("resize", "2200", "900"); // the block opens beside, at half the width: room for every column, the model's too
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const block = () => texts(MAIN), shown = () => block().join("\n");
 	await until("the four sections", () => ["alpha", "beta", "gamma", "delta"].every((n) => block().includes(n)), 10_000);
@@ -326,8 +326,8 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	const ended = (ago) => new Date(now - ago * 60_000).toISOString();
 	const logged = (rec) => JSON.stringify({ role: "generator", start: ended(90), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: null, ...rec }) + "\n";
 	zeta.put("log.jsonl", [
-		logged({ runId: "f0", id: "z8", title: "Older", end: ended(40), labels: ["needs-work"], handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
-		logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: ended(20), status: "closed", landed: true, handoff: { commit: "0123456789abcdef".repeat(2) + "01234567", acceptance: { closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 } }),
+		logged({ runId: "f0", id: "z8", title: "Older", end: ended(40), labels: ["needs-work"], handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }), // before models were logged: no model cell
+		logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: ended(20), status: "closed", landed: true, handoff: { commit: "0123456789abcdef".repeat(2) + "01234567", acceptance: { closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 }, model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 }),
 	].join(""));
 	const z0 = "0123456789abcdef".repeat(2) + "01234567", pubAt = "2026-01-01T00:00:00Z";
 	zeta.put(`published/${z0}.json`, { sha: z0, branch: "roundhouse/z0", at: pubAt, remote: "origin", push: "pushed" });
@@ -335,7 +335,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	writeFileSync(join(zeta.dir, ".evidence/z0/report.txt"), "ok\n");
 	setProjects(zeta.dir);
 	const pane = await shellIn(zeta.dir, ["session", "new", "work"]);
-	running(zeta, { runId: "z1", id: "z1", title: "Zeta at work", tab: String(pane) });
+	running(zeta, { runId: "z1", id: "z1", title: "Zeta at work", tab: String(pane), model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 });
 	ctl("session", "switch", "Default");
 	ctl("focus", "right");
 	expect(ctl("state").focused.label).toStartWith("Roundhouse");
@@ -346,7 +346,8 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	const block = () => texts(MAIN), shown = () => block().join("\n");
 	await until("zeta's session and the dock", () => shown().includes("Zeta at work") && block().includes("z0"), 10_000);
 	const s = shown();
-	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2"]) expect(s).toContain(t);
+	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "Model", "claude-opus-5-5:high · heavy", "claude-sonnet-5-5:low · light"]) expect(s).toContain(t);
+	expect(block().filter((t) => t.includes("omp default") || t.includes("anthropic/"))).toEqual([]); // z8 predates models: an empty cell
 	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
 	ctl("shot", "dock");
 	// the bar: only the keys that act on the selection; zeta's loop runs, so its keys show.
@@ -1077,7 +1078,7 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	await until("the picker gone", () => !texts().includes("Other folder…"), 5_000);
 	ctl("close");
 	setProjects();
-	ctl("resize", "1800", "900");
+	ctl("resize", "2200", "900");
 }, 60_000);
 
 // lambda has scripts/check and mu doesn't; neither has .roundhouse.json. mu's init fails (kata refuses).
