@@ -690,7 +690,6 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the reopened block", () => block().includes("Zeta at work"), 10_000);
 	expect(await noticesWithinTwoPolls()).toEqual([]);
-	ctl("resize", "2200", "900");
 }, 120_000);
 
 // Eta runs two sessions, e1 and e2, each in a tab of the Tern session "agents" where a fake omp (a shell
