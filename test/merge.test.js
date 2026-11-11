@@ -140,7 +140,7 @@ test("main advanced: stale candidate refused, main unchanged", () => {
   const before = git(f.root, "rev-parse", "main");
   const r = f.merge("feat", "--verified", f.sha);
   expect(r.code).toBe(1);
-  expect(r.out).toContain("Merge main into feat");
+  expect(r.out).toContain("Rebase feat onto main");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
 });
 
@@ -175,7 +175,7 @@ test("main advancing during check is caught by the recheck after it", () => {
   const sha = git(f.wt, "rev-parse", "HEAD");
   const r = f.merge("feat", "--verified", sha);
   expect(r.code).toBe(1);
-  expect(r.out).toContain("Merge main into feat");
+  expect(r.out).toContain("Rebase feat onto main");
   expect(git(f.root, "rev-parse", "main")).not.toBe(sha);
 });
 
@@ -336,7 +336,7 @@ test("a merge not based on the main another merge lands while it waits stops wit
   expect(await b.exited).toBe(1);
   const out = await h.out(b);
   expect(out).toContain("main moved past feat2");
-  expect(out).toContain("Merge main into feat2, then recheck");
+  expect(out).toContain("Rebase feat2 onto main, then recheck");
   expect(h.ran()).toBe("start-feat\n"); // no check ran for feat2
   expect(git(h.f.root, "rev-parse", "main")).toBe(h.sha);
 }, backstop(20_000));

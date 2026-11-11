@@ -4,7 +4,7 @@
 #   roundhouse merge <branch> --verified <full-sha>
 # <full-sha> is the caller's attestation that it checked/walked exactly that commit. Refuses (main
 # untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
-# (stale/divergent: merge main into the branch, then recheck and re-walk affected slices).
+# (stale/divergent: rebase the branch onto main, then recheck and re-walk affected slices).
 # Then takes the publish lock (one merge at a time per repo) and holds it through the check, the
 # fast-forward and the push, so no landing can throw away a check in flight. After the wait main is
 # read again: if it moved past the candidate meanwhile, it stops at once without running a check. The check
@@ -70,10 +70,10 @@ refuse_unless_current() {
   snapshot
   now=$(git -C "$root" rev-parse --verify -q refs/heads/main) || fail "cannot read main."
   [ -z "$base" ] || [ "$now" = "$base" ] ||
-    fail "main changed ${1-} (was $base, now $now); main untouched. Merge main into $branch, then recheck and re-walk affected slices."
+    fail "main changed ${1-} (was $base, now $now); main untouched. Rebase $branch onto main, then recheck and re-walk affected slices."
   base=$now
   git -C "$root" merge-base --is-ancestor "$base" "$sha" ||
-    fail "main moved past $branch (not an ancestor of $sha). Merge main into $branch, then recheck and re-walk affected slices."
+    fail "main moved past $branch (not an ancestor of $sha). Rebase $branch onto main, then recheck and re-walk affected slices."
 }
 
 timeout=${ROUNDHOUSE_MERGE_LOCK_TIMEOUT:-3600}

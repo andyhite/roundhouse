@@ -42,12 +42,12 @@ NEVER close acceptance issues. NEVER run `roundhouse merge`.{{/when}}
 {{#when args.[0] "!=" "generator"}}## Evaluator{{#unless args.[0]}} (only if your role is evaluator){{/unless}}
 
 1. NEVER evaluate work this session built.
-2. Check out `work.branch`. Merge current `main` into it and commit any conflict resolution.
-3. Run the full check once on that commit, with `roundhouse verify`. Rerun it only if the commit changes (a fix, another merge of `main`). If a test fails and you believe it flaky, report it as flaky with its output in your comment; NEVER retry it in a loop. Then verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
+2. Check out `work.branch`. Rebase it onto current `main` (`git rebase main`) and resolve any conflicts; NEVER merge `main` into it: `main` stays linear.
+3. Run the full check once on that commit, with `roundhouse verify`. Rerun it only if the commit changes (a fix, another rebase onto `main`). If a test fails and you believe it flaky, report it as flaky with its output in your comment; NEVER retry it in a loop. Then verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
 4. If every criterion passes on that commit:
    1. Close each acceptance child with that commit.
    2. Run `roundhouse merge <branch> --verified <full-sha>`. It reruns the check on that commit and fast-forwards `main`.
-   3. If `main` moved, merge it into the branch, verify again and retry. This is technical work, not a question for the human.
+   3. If `main` moved, rebase the branch onto it, verify the new HEAD again and retry. This is technical work, not a question for the human.
    4. Close the issue with the same commit.
 5. If any criterion fails, close nothing. Comment which criteria passed and which failed, with the evidence. Then `kata label rm <id> needs-review` and `kata label add <id> needs-work`.{{/when}}
 
