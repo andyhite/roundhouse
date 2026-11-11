@@ -1992,7 +1992,7 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	}) + "\n").join(""));
 	setProjects(ins.dir);
 	ctl("resize", "2400", "800");
-	await reopenBlock();
+	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the sessions", () => activeView() === "Sessions" && block().includes("Inspect 00"), 10_000);
 	// the focused block's boxes: its main region and bar, the view's table column and inspector, the card's
 	// head (its title, and its buttons when it has them), and where a text shows
