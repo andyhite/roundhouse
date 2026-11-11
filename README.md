@@ -78,13 +78,15 @@ Each listed project has its own section. The heading shows how many slots are bu
 - blocked runs; select one to see the steps to clear it
 - issues waiting on you, with their question
 
+Idle slots and held-back sessions are placeholders: dimmed, not selectable, their reason in their tooltip. A session's dot is muted while its agent is idle, amber while it wants approval or input, and red when it looks stuck. Hover a cut-off title or reason to read all of it.
+
 A Recent sessions card under them lists the latest finished sessions: the model it ran with (as on the running rows; empty for a session logged before roundhouse logged models), outcome, acceptance criteria met, the commit that reached `main` with its push outcome (pushed, push failed, push disabled, or push unknown for work published before roundhouse recorded pushes or by hand), and cost. A section's heading counts its unpushed publications.
 
 A bar pinned to the block's bottom holds hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, and `p`, `s` and ⇧S only while they would act on a loop. With no project listed, the block says how to add one.
 
 | Key or button | Does |
 |---|---|
-| ↑ / ↓, click | Select a row |
+| ↑ / ↓, click | Select a row (placeholders are skipped) |
 | ↵, double-click | Show a running session's Tern tab |
 | `e` | Open the issue's `.evidence/<id>/` |
 | `o` | Copy `omp --resume <session>` |

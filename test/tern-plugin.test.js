@@ -276,6 +276,15 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	const strip = trimmed.slice(trimmed.indexOf("Busy"), trimmed.indexOf("Main") + 3);
 	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
 	shot("sections");
+	// the dots carry meaning: approval wants you (warning), idle slots and waits are muted placeholders,
+	// disabled with their reason as the row's tooltip; title and reason cells carry their whole text as title
+	const rowNode = (text) => nodes(MAIN).find((n) => n.role === "row" && has(n.children, (c) => c.text === text)) ?? null;
+	const cellNode = (text) => nodes(MAIN).find((n) => n.role === "cell" && has(n.children, (c) => c.text === text)) ?? null;
+	expect(rowNode("free")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot" });
+	expect(rowNode("waits for a1: both touch the parser")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "a4 waits for a1: both touch the parser" });
+	expect(rowNode("nothing is ready")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot: nothing is ready" });
+	expect(rowNode("Parse the config").class).not.toMatch(/\bdis\b/);
+	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", "waits for a1: both touch the parser"]) expect(cellNode(t).title).toBe(t);
 
 	// Carly: the context line under Plugins and the loops export, from the same state
 	ctl("carly", "open");
@@ -324,6 +333,41 @@ return table.concat(out, "; ")`));
 	expect(nums.every((n, i) => n > at("Nothing is released or deleted for you.") && (i === 0 || n > nums[i - 1]))).toBe(true);
 	for (const c of steps) expect(node((n) => n.text === c).class).toMatch(/\bcode\b/);
 	shot("blocked-steps");
+	// ↑/↓ step over the placeholders (alpha's idle slot and wait, put back below r1, and beta's idle slots):
+	// r3 → r1 → r2, then back down to r3 and no further; a click on a placeholder selects nothing
+	board(alpha, { draining: true, idle: { slots: 1, reason: null }, waits: [{ id: "a4", with: "a1", why: "both touch the parser" }], alerts: { r2: "approval" } });
+	await until("alpha's placeholders back", () => rowNode("waits for a1: both touch the parser") !== null, 10_000);
+	const selected = () => nodes(MAIN).filter((n) => n.role === "row" && n["aria-selected"] === "true").map((n) => n.children.find((c) => c.title)?.title ?? "?");
+	const moves = [];
+	for (const k of ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowDown"]) {
+		const before = selected().join();
+		ctl("key", k);
+		await until(`${k} to move or settle`, () => selected().join() !== before || moves.length === 4, 5_000);
+		if (moves.length === 4) await Bun.sleep(500); // the last ↓ has nowhere to go: give it time to (not) move
+		moves.push(selected().join());
+	}
+	expect(moves).toEqual(["Parse the config", "Check the parser", "Parse the config", "claim intent left by a crashed loop", "claim intent left by a crashed loop"]);
+	const placeholders = nodes(MAIN).filter((n) => n.role === "row" && /\bdis\b/.test(n.class ?? ""));
+	expect(placeholders.length).toBeGreaterThanOrEqual(2);
+	for (const p of placeholders) {
+		click(p);
+		await Bun.sleep(500);
+		expect(selected()).toEqual(["claim intent left by a crashed loop"]);
+	}
+	shot("placeholders-unselectable");
+	// a title too long for its column is cut, and hovering it shows the whole title (on alpha, whose rows sit
+	// above the selected run's steps, so the cell is on screen)
+	const long = "Make the parser accept every config file the old loader took, including the ones with comments after values and tabs before keys";
+	running(alpha, { runId: "r9", id: "a9", title: long, start: Date.now() });
+	await until("alpha's long title", () => cellNode(long) !== null, 10_000);
+	const cell = cellNode(long), span = cell.children.find((c) => c.text === long);
+	expect(cell.title).toBe(long);
+	expect(span.rect[2]).toBeLessThan(long.length * 5); // cut: far narrower than its text at any sans width
+	ctl("move", String(cell.rect[0] + cell.rect[2] / 2), String(cell.rect[1] + cell.rect[3] / 2));
+	// the tooltip shows after a hover delay, and serve's clock runs only while something draws: let app time pass
+	await until("the hover tooltip with the whole title", () => (ctl("wait", "300"), nodes().some((n) => n.role === "tooltip" && has(n.children, (c) => c.text === long))), 5_000);
+	shot("long-title-hover");
+	unlinkSync(alpha.state("runs/r9.json"));
 	// each active row: its issue's last recorded event since it started, with its age; none is no recorded activity
 	alpha.put("feed.jsonl", JSON.stringify({ time: new Date(Date.now() - 4 * 60_000).toISOString(), level: "info", issue: "a1", text: "14:06  a1: handoff written" }) + "\n");
 	await until("a1's last event", () => shown().includes("a1: handoff written") && shown().includes("no recorded activity"), 5_000);

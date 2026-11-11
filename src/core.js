@@ -799,7 +799,9 @@ function problem(prefix, msg, dir, path = null) {
 //   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
 //   idle slots, waits, external checks holding or waiting for the verification lock (status `verify`) and blocked runs.
 //   A session's check shows on its row and the loop's main check on main, with hold/wait durations; holds or waits
-//   over CHECK_WARNING use warning tones. Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
+//   over CHECK_WARNING use warning tones. Idle slots and waits are placeholders: `disabled` (their reason, the
+//   row's tooltip), so nothing selects them. Title and reason cells carry their whole text as `title` (hover
+//   shows it). Its `waiting` lists what's waiting on you ({id, title, question, from, row}; row under
 //   issue, title, question, asked). `listed` and `setup` (the check to suggest, "" for none, while it has
 //   no .roundhouse.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
 //   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, then Add
@@ -817,7 +819,7 @@ function problem(prefix, msg, dir, path = null) {
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null }.
-// - ids: { [row id]: true } for every row the block can select: the sections' rows, their waiting rows and the
+// - ids: { [row id]: true } for every row the block can select: the sections' rows (not disabled), their waiting rows and the
 //   dock's. A selection a restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
@@ -876,7 +878,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
 			const question = i.question?.body ?? null;
 			return { id: i.id, title: i.title, question, from, row: { id: `${dir}#${i.id}`, title: question ?? i.why ?? "", cells: [
-				i.id, i.title, question ? question.replace(/\s+/g, " ") : [{ t: i.why ?? "no question asked", s: "muted" }], from,
+				i.id, full(i.title), question ? question.replace(/\s+/g, " ") : [{ t: i.why ?? "no question asked", s: "muted" }], from,
 			] } };
 		});
 		asks += waiting.length;
@@ -964,12 +966,13 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			needing ? { text: plural(needing), tone: "warning" } : { text: "none need you", tone: "muted" },
 			{ text: partialRepo ? "partly read" : "updated just now", tone: partialRepo ? "warning" : "muted" },
 		] });
+		// muted for idle (nothing to do), warning for what wants you (approval, input), error for a failure to act on;
 		// a stale or partly read row's state is what it was: its dot muted, never drawn as live
 		const state = (r) => {
-			const st = r.alert ? { dot: "warning", text: r.alert === "approval" ? "wants approval" : "looks stuck" }
+			const st = r.alert ? (r.alert === "approval" ? { dot: "warning", text: "wants approval" } : { dot: "error", text: "looks stuck" })
 				: sessionWait(r) ? { dot: tone(sessionWait(r)), text: "waiting for verification" }
 				: sessionHold(r) ? { dot: tone(holder), text: "checking" }
-				: { working: { dot: "success", text: "working" }, waiting_input: { dot: "warning", text: "needs you" }, idle: { dot: "info", text: "idle" } }[agents[r.tab]]
+				: { working: { dot: "success", text: "working" }, waiting_input: { dot: "warning", text: "needs you" }, idle: { dot: "muted", text: "idle" } }[agents[r.tab]]
 				?? { dot: r.state === "running" ? "success" : "info", text: r.state };
 			return stale || partialRepo ? { dot: "muted", text: `${st.text} (${stale ? "stale" : "partial"})` } : st;
 		};
@@ -984,16 +987,17 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${p.retry}` });
 		}
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.id} needs you`, sub: w.why ?? w.title ?? "" });
+		// Idle slots and waits are placeholders nothing acts on: disabled (Tern sends nothing for them), the reason their tooltip.
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
-				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText}`, s: tone(sessionWait(r) ?? holder) }] : r.title ?? r.id, activity(r), mins(now - r.start), cost(r.omp),
+				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText}`, s: tone(sessionWait(r) ?? holder) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
 			] })),
-			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, cells: [{ dot: "muted", text: "idle" }, "", "", "", s.idle.reason ?? "free", "", "", ""] })),
-			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, cells: [{ dot: "muted", text: "waiting" }, "", "", w.id, `waits for ${w.with}: ${w.why}`, "", "", ""] })),
+			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, disabled: s.idle.reason ? `A free slot: ${s.idle.reason}` : "A free slot", cells: [{ dot: "muted", text: "idle" }, "", "", "", full(s.idle.reason ?? "free"), "", "", ""] })),
+			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, disabled: `${w.id} waits for ${w.with}: ${w.why}`, cells: [{ dot: "muted", text: "waiting" }, "", "", w.id, full(`waits for ${w.with}: ${w.why}`), "", "", ""] })),
 			...(otherHold ? [{ id: `verify ${dir} ${holder.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(holder), text: "checking" }, "", "", holder.issue ?? "", [{ t: `${holder.for} · ${holdText}`, s: tone(holder) }], "", verifyTime(holder, now), ""] }] : []),
 			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", w.issue ?? "", [{ t: `${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
-				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, r.reason ?? r.lockPending ?? "", "", r.start ? mins(now - r.start) : "", "",
+				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
 		return { dir, name, listed, setup, actions, meta, rows, waiting, feed, errors, controls: s.running ? controls(name, s, active) : [] };
@@ -1021,7 +1025,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		{ label: "Blocked", value: String(blocked), sub: count(blocked, "blocked run"), ...(blocked ? { tone: "error" } : {}) },
 		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : { label: "Main", value: "all ok", tone: "success" },
 	] : null;
-	const ids = Object.fromEntries([...sections.flatMap((s) => [...s.rows, ...s.waiting.map((w) => w.row)]), ...dock].map((r) => [r.id, true]));
+	const ids = Object.fromEntries([...sections.flatMap((s) => [...s.rows.filter((r) => !r.disabled), ...s.waiting.map((w) => w.row)]), ...dock].map((r) => [r.id, true]));
 	return { title, head, stats, sections, dock, targets, ids, keys: hintKeys(sections, dock, targets), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
 }
 
@@ -1047,9 +1051,9 @@ function hintKeys(sections, dock, targets) {
 		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }, { key: "o", what: "copy omp --resume" }] : []), ...loop];
 	};
 	const rows = {};
-	for (const s of sections) for (const r of s.rows) rows[r.id] = rowKeys(r.id, s.controls.length ? loopKeys(s) : only);
+	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(r.id, s.controls.length ? loopKeys(s) : only);
 	for (const r of dock) rows[r.id] = rowKeys(r.id, only);
-	const any = dock.length > 0 || sections.some((s) => s.rows.length);
+	const any = dock.length > 0 || sections.some((s) => s.rows.some((r) => !r.disabled));
 	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows };
 }
 
@@ -1072,6 +1076,8 @@ const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}`
 // The model a session runs with: its selector without the provider prefix, then its tier when routed; null
 // ran on omp's default; absent: a session not launched yet, or logged before roundhouse logged models.
 const modelCell = (r) => (r.model === undefined ? "" : r.model === null ? "omp default" : `${r.model.slice(r.model.indexOf("/") + 1)}${r.tier ? ` · ${r.tier}` : ""}`);
+// A cell a narrow column may cut: hovering it shows the whole text.
+const full = (t) => (t ? { text: t, title: t } : "");
 const FEED_TONE = { alert: "error", error: "error", warn: "warning", info: "muted" };
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────

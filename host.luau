@@ -1107,13 +1107,16 @@ local function replyField(state: any, w: any): { any }
 	return nodes
 end
 
--- Row ids in the order they're drawn: the sections' rows, then the dock's.
+-- Row ids ↑/↓ step through, in the order they're drawn: the sections' rows, then the dock's. Disabled rows
+-- (idle slots, waits) are skipped: nothing acts on them.
 local function order(state: any): { string }
 	local ids = {}
 	if state.data then
 		for _, s in state.data.sections do
 			for _, r in s.rows do
-				table.insert(ids, r.id)
+				if not r.disabled then
+					table.insert(ids, r.id)
+				end
 			end
 		end
 		for _, r in state.data.dock do

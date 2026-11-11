@@ -63,6 +63,17 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"waiting a4 waits for a1: same files",
 		"recovery generator a3 tab vanished 0m",
 	]);
+	// looks stuck is a failure (error), not a wait for you; idle slots and waits are disabled with their reason,
+	// not selectable and without keys; title and reason cells carry their whole text as title
+	const rowOf = (id) => alpha.rows.find((x) => x.id === id);
+	expect(alpha.rows[0].cells[0]).toEqual({ dot: "error", text: "looks stuck" });
+	expect(rowOf("run r1").cells[3]).toEqual({ text: "First", title: "First" });
+	expect(rowOf(`idle ${a.dir} 0`)).toMatchObject({ disabled: "A free slot: nothing is ready", cells: [{ dot: "muted", text: "idle" }, "", "", { text: "nothing is ready", title: "nothing is ready" }, "", "", ""] });
+	expect(rowOf(`wait ${a.dir} a4`).disabled).toBe("a4 waits for a1: same files");
+	expect(rowOf("run r3").cells[3]).toEqual({ text: "tab vanished", title: "tab vanished" });
+	expect(alpha.rows.filter((x) => x.disabled).map((x) => x.id)).toEqual([`idle ${a.dir} 0`, `wait ${a.dir} a4`]);
+	expect(Object.keys(v.ids).sort()).toEqual(["run r1", "run r2", "run r3", "run r9"]);
+	expect(Object.keys(v.keys.rows).sort()).toEqual(["run r1", "run r2", "run r3", "run r9"]);
 	expect(err(alpha)).toBe("");
 	expect(meta(beta)).toBe("loop stopped  ·  1 running without a loop  ·  main not verified");
 	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m"]);
@@ -213,6 +224,8 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	]);
 	expect(meta(v.sections[0])).toBe("4/4 busy  ·  2 need you  ·  main ✓ ok");
 	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m"]);
+	expect(v.sections[1].rows[0].cells[0]).toEqual({ dot: "muted", text: "idle" }); // idle: nothing to act on
+	expect(v.sections[0].rows[1].cells[0]).toEqual({ dot: "warning", text: "wants approval" });
 	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3" });
 	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over" });
 	// what a waiting agent asked goes to its row's target ("" when it said nothing); others have none
@@ -258,8 +271,8 @@ test("each section lists the issues waiting on you with their question; the titl
 		{ id: "h2", title: "Issue h2", question: null, from: "" },
 	]);
 	expect(alpha.waiting.map((w) => w.row)).toEqual([
-		{ id: `${a.dir}#h1`, title: "Which\nname?", cells: ["h1", "Issue h1", "Which name?", "generator · 7m ago"] },
-		{ id: `${a.dir}#h2`, title: "pick a name", cells: ["h2", "Issue h2", [{ t: "pick a name", s: "muted" }], ""] },
+		{ id: `${a.dir}#h1`, title: "Which\nname?", cells: ["h1", { text: "Issue h1", title: "Issue h1" }, "Which name?", "generator · 7m ago"] },
+		{ id: `${a.dir}#h2`, title: "pick a name", cells: ["h2", { text: "Issue h2", title: "Issue h2" }, [{ t: "pick a name", s: "muted" }], ""] },
 	]);
 	expect([beta.waiting, err(beta)]).toEqual([[], ""]);
 	expect(br.waiting).toEqual([]);
@@ -446,7 +459,7 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", ...loop]);
 	expect(keys(v.keys.rows["run r3"])).toEqual(["e evidence", "o copy omp --resume", ...loop]); // blocked: no tab
 	expect(keys(v.keys.rows["done f1"])).toEqual(["e evidence", "o copy omp --resume", ...loop]); // the only running loop
-	expect(keys(v.keys.rows[`idle ${a.dir} 0`])).toEqual(loop);
+	expect(v.keys.rows[`idle ${a.dir} 0`]).toBeUndefined(); // a placeholder: nothing selects it
 	expect(keys(v.keys.field)).toEqual(["⌘↵ send", "Esc closes"]);
 
 	// two running loops: a row outside them and nothing selected name no loop; a draining loop has only ⇧S
