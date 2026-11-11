@@ -47,6 +47,10 @@ const slots = args.slots;
 const tool = resolve(import.meta.dir, "..");
 // The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
 const ms = (n) => n * (Number(process.env.ROUNDHOUSE_TIME_SCALE) || 1);
+// What tests wait on instead of sleeping, to show something didn't happen: with ROUNDHOUSE_ROUNDS set, each of the
+// loop's rounds (an admission pass, a status read, the periodic checks) appends "<name>" to that file as it
+// starts and "<name> done" as it ends (fx.rounds in test/loop-fixture.js).
+const round = (name) => { if (process.env.ROUNDHOUSE_ROUNDS) try { appendFileSync(process.env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
 const startHash = toolHash(tool); // before anything awaits: a change from here on restarts onto it
 // Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
 // lock, records and feed under ./roundhouse, where no reader (status, --stop, the block) looks.
@@ -226,10 +230,13 @@ for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signa
 process.on("SIGINT", interrupt);
 process.on("unhandledRejection", (e) => say(red(`${clock()}  ${e?.message ?? e}`)));
 async function admit() { // every fill, counted until its claim is launched or released
-	if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
-	admitting++;
-	clashes.clear(); // this fill says again what still waits
-	try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
+	round("admit");
+	try {
+		if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
+		admitting++;
+		clashes.clear(); // this fill says again what still waits
+		try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
+	} finally { round("admit done"); }
 }
 
 // ── worktrees ───────────────────────────────────────────────────────────────────────────────
@@ -490,7 +497,9 @@ const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim()
 async function exitCode(rec) {
 	for (let i = 1; ; i++) {
 		await Bun.sleep(ms(2000));
+		round("status");
 		const code = readStatus(rec.statusFile);
+		round("status done");
 		if (code !== null) return code;
 		if (i % 15) continue;
 		let b;
@@ -1113,9 +1122,10 @@ if ((await run(["git", "branch", "--show-current"])).out === "main" && (await mu
 if (config.lock) holderNow = (await run([config.lock, "holder"])).out; // watch() reads it again once a minute
 
 setInterval(tick, 60_000);
-setInterval(checkPause, ms(1000));
-setInterval(checkWindow, ms(2000));
-setInterval(restartIfChanged, ms(5_000)); // hashing a few dozen small files is cheap; a restart lands well within a tick
+const every = (name, fn, period) => setInterval(async () => { round(name); try { await fn(); } finally { round(`${name} done`); } }, period);
+every("pause", checkPause, ms(1000));
+every("window", checkWindow, ms(2000));
+every("restart", restartIfChanged, ms(5_000)); // hashing a few dozen small files is cheap; a restart lands well within a tick
 setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
 checkPause(); // a self-restarted loop says it is still paused
 initializing = false;

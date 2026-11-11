@@ -33,7 +33,7 @@ describe("graceful shutdown", () => {
 
 			await trigger(fx, loop);
 			await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
-			await Bun.sleep(1000); // several of the loop's status polls (100 ms under the fixture's time scale)
+			await fx.rounds("status", 3); // the loop's status polls go on: still waiting for the agent
 			expect(loop.p.exitCode).toBeNull();
 			expect(existsSync(fx.lockDir)).toBe(true);
 			expect(fx.jsonl()).toHaveLength(0);
@@ -60,7 +60,7 @@ describe("graceful shutdown", () => {
 
 		loop.p.kill("SIGTERM");
 		await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
-		await Bun.sleep(1500);
+		await fx.rounds("pause", 3);
 		expect(loop.p.exitCode).toBeNull(); // the claim is still in flight: the loop must wait for it
 
 		rmSync(fx.f("hold-claim")); // the claim lands
@@ -399,7 +399,7 @@ describe("roundhouse run (no terminal)", () => {
 		expect(s).toMatchObject({ running: true, draining: false, idle: { slots: 1, reason: "waiting for a Tern window" } });
 		await waitFor(fx, "the claim given back", () => fx.issue().owner === null && !fx.issue().labels.includes("generating"));
 		expect(feed(fx).some((e) => e.text.includes("Waiting for a Tern window"))).toBe(true);
-		await Bun.sleep(1000); // a few window checks: still nothing launched or claimed again
+		await fx.rounds("window", 3); // a few window checks: still nothing launched or claimed again
 		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		const counters = join(fx.repo, ".git/roundhouse/counters.json");
@@ -441,9 +441,10 @@ describe("--stop, --pause and --resume", () => {
 		expect(r.out).toContain(`Paused loop ${pid}`);
 		await waitFor(fx, "the pause notice", () => loop.out.includes("⏸ Paused"));
 		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; }); // ready, with a slot free
+		const m = fx.mark();
 		fx.release(); // g1 ends: it marks itself needs-review, which an unpaused loop hands to an evaluator
 		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
-		await Bun.sleep(3000);
+		await fx.rounds("admit", 1, m); // the admission its end runs, paused
 		expect(runs(fx)).toHaveLength(1);
 		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
 		expect(await status(fx)).toMatchObject({ running: true, paused: true, idle: { slots: 2, reason: "paused" } });
@@ -469,13 +470,13 @@ describe("--stop, --pause and --resume", () => {
 		await until(fx, "paused", (s) => s.paused);
 		setKata(fx, (s) => { s.issues.g1.labels = []; }); // ready: a loop that isn't paused launches it
 		const pid = fx.loopPid();
-		const f = join(fx.tool, "src/loop.js");
+		const f = join(fx.tool, "src/loop.js"), m = fx.mark();
 		writeFileSync(f, `${readFileSync(f, "utf8")}\n`);
 		await waitFor(fx, "the loop to restart", () => loop.out.includes("↻ restarting") && fx.loopPid() && fx.loopPid() !== pid);
 		await waitFor(fx, "the restarted loop to say it's paused", () => loop.out.split("⏸ Paused").length === 3);
 		const s = await until(fx, "the restarted loop's board", (s) => s.running && s.pid !== pid && s.paused !== null);
 		expect(s).toMatchObject({ paused: true });
-		await Bun.sleep(3000);
+		await fx.rounds("admit", 1, m); // the restarted loop's first admission, paused
 		expect(runs(fx)).toHaveLength(0);
 		loop.stop();
 		expect(await exited(fx, loop, "the paused loop to exit")).toBe(0);
@@ -521,7 +522,7 @@ describe("--stop, --pause and --resume", () => {
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
 		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
 		await waitFor(fx, "the deferred exit notice", () => loop.out.includes("Asked to exit now"));
-		await Bun.sleep(1500);
+		await fx.rounds("pause", 3);
 		expect(loop.p.exitCode).toBeNull(); // the claim is still in flight
 		rmSync(fx.f("hold-claim")); // the claim lands
 		expect(await exited(fx, loop, "the loop to exit after the claim")).toBe(0);
@@ -677,7 +678,7 @@ describe("self-restart", () => {
 		const pid = fx.loopPid();
 		setKata(fx, (s) => { s.issues.g2 = issue("g2"); });
 		// the lock never looks free between the two loops: its wrapper holds it, so no other loop could start
-		const seen = [lockOwner(fx.lockDir)];
+		const seen = [lockOwner(fx.lockDir)], m = fx.mark();
 		const watch = setInterval(() => seen.push(lockOwner(fx.lockDir)), 1);
 		try {
 			change(fx, `console.log("new code running");`);
@@ -691,7 +692,7 @@ describe("self-restart", () => {
 		expect(loop.p.exitCode).toBeNull();
 		expect(loop.out).not.toContain("is blocked");
 		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
-		await Bun.sleep(3000);
+		await fx.rounds("admit", 1, m); // the new loop's first admission
 		expect(runs(fx)).toHaveLength(1); // --slots 1 kept: g2 waits for g1's slot
 		fx.release();
 		await waitFor(fx, "the next session", () => runs(fx).length >= 2); // more may follow at once: g1's evaluator needs no release
@@ -710,7 +711,7 @@ describe("self-restart", () => {
 		const pid = fx.loopPid();
 		change(fx);
 		await noticed(fx, loop);
-		await Bun.sleep(1000); // several restart checks (250 ms under the fixture's time scale)
+		await fx.rounds("restart", 2); // restart checks that found the claim in flight
 		expect(fx.loopPid()).toBe(pid);
 		rmSync(fx.f("hold-claim"));
 		await restarted(fx, loop, pid);
@@ -730,7 +731,7 @@ describe("self-restart", () => {
 		await waitFor(fx, "finalizing to start", () => fx.records().some((n) => readRecord(fx, n).state === "finalizing"));
 		change(fx);
 		await noticed(fx, loop);
-		await Bun.sleep(1000); // several restart checks
+		await fx.rounds("restart", 2);
 		expect(fx.loopPid()).toBe(pid);
 		rmSync(fx.f("hold-show-g1"));
 		await restarted(fx, loop, pid);
@@ -778,7 +779,7 @@ describe("self-restart", () => {
 		const pid = fx.loopPid();
 		change(fx);
 		await noticed(fx, loop);
-		await Bun.sleep(1000); // several restart checks
+		await fx.rounds("restart", 2);
 		expect(fx.loopPid()).toBe(pid);
 		expect(checksFile(fx)?.results?.[sha]).toBeUndefined();
 		rmSync(fx.f("hold-check"));
@@ -808,7 +809,7 @@ describe("self-restart", () => {
 		loop.stop();
 		await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
 		change(fx);
-		await Bun.sleep(1000); // several restart checks
+		await fx.rounds("restart", 2);
 		expect(loop.p.exitCode).toBeNull();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -993,7 +994,7 @@ describe("claiming", () => {
 		setKata(fx, (s) => Object.assign(s.issues.g1, owned("theirs", [])));
 		rmSync(fx.f("hold-claim"));
 		await waitFor(fx, "the record to be dropped", () => fx.records().length === 0);
-		await Bun.sleep(1500);
+		await fx.rounds("admit", 1, 0); // the admission that made the claim is over
 		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.run": "theirs" } });
 		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
 		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
@@ -1044,7 +1045,7 @@ describe("startup recovery", () => {
 		writeFileSync(fx.f("hold-show-g2"), ""); // registering the second record stays stuck until released
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "the finalizing record to finish", () => fx.jsonl().some((r) => r.runId === fin));
-		await Bun.sleep(2500);
+		await fx.rounds("admit", 1, 0); // the finalized record's admission, refused while recovery runs
 		expect(fx.count("kata.log", /^ready\b/)).toBe(0); // nothing was picked
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
@@ -1597,7 +1598,7 @@ describe("notify hook", () => {
 		waitingOnYou(fx);
 		const loop = startLoop(fx);
 		await waitFor(fx, "two hook runs", () => fx.lines("hook.log").length >= 2);
-		await Bun.sleep(300);
+		await fx.rounds("pause", 3);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(loop.out.split("The notify command failed (exit 3)").length - 1).toBe(1);

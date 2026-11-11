@@ -18,10 +18,16 @@ import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
 import { backstop, cleanup, exited, fixture, patient, slack, startLoop, waitFor } from "./loop-fixture.js";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const tmp = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tern-")));
+// Under /var/tmp, not tmpdir(): bun lists every folder above its script and working directory as it starts, and
+// macOS's per-user tmpdir() holds 200,000 entries (roundhouse#jsrc), which every poll's `roundhouse tower` (run
+// in the package here) paid for. Not /tmp either: Add project leaves out repos there. A run killed before its
+// afterAll leaves its folder behind: the next run removes those whose process is gone.
+const base = `/var/tmp/roundhouse-tern-${process.getuid()}`;
+mkdirSync(base, { recursive: true });
+for (const n of readdirSync(base)) if (!pidAlive(Number(n.split("-")[0]))) rmSync(join(base, n), { recursive: true, force: true });
+const tmp = realpathSync(mkdtempSync(join(base, `${process.pid}-`)));
 const plugin = join(tmp, "package");
 const ws = join(tmp, "ws/crates/tern"); // the fixture root: `plugins fixtures` reads ../plugins/fixtures
 const shots = process.env.TERN_SHOTS ? resolve(process.env.TERN_SHOTS) : join(tmp, "shots");
@@ -36,6 +42,8 @@ const env = {
 	// the repos here sit in the system's temp folder, which Add project leaves out (a test run's leftovers)
 	TMPDIR: join(tmp, "tmpdir"),
 	SHELL: "/bin/zsh",
+	// the host half's polls every 0.5 s, not 2 s (10 s idle: 2.5 s), its supervise rounds every 0.5 s (host.luau)
+	ROUNDHOUSE_TIME_SCALE: "0.25",
 };
 const control = join(tmp, "ctl.sock");
 let daemon, serve, fx; // fx: the loop repos the block test made, for the status-line test after it
@@ -62,6 +70,14 @@ const poll = async (what, ok, ms) => {
 };
 const until = (what, ok, ms = 30_000) => poll(what, ok, patient(ms));
 const test = (name, fn, ms = 30_000) => bunTest(name, fn, backstop(ms));
+// What shows something didn't happen, without a fixed sleep: n of the host half's polls finished after now. Each
+// `roundhouse tower` rewrites tower.json in the plugin's data dir (a rename: a new inode or mtime each time).
+const polls = async (n = 1) => {
+	const file = join(tmp, "config/plugin-data/roundhouse/tower.json");
+	const stamp = () => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}`; } catch { return null; } };
+	let last = stamp(), seen = 0;
+	await poll(`${n} poll(s) of the host half`, () => { const s = stamp(); if (s !== last) [last, seen] = [s, seen + 1]; return seen >= n; }, patient(5_000 * n));
+};
 const MAIN = /\bsf-(main|dock)\b/;
 // The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
 const nodes = (under = null) => {
@@ -373,13 +389,14 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await until("e to open z0's evidence folder", () => texts().includes("report"), 5_000); // report.txt, its extension apart
 	ctl("shot", "evidence");
 
-	// Toasts other than the copy toast that show while waiting two polls (2 s each), polling the window.
+	// Toasts other than the copy toast that show while two polls of the host half finish, sampling the window.
 	const noticesWithinTwoPolls = async () => {
-		const seen = [];
-		for (const end = Date.now() + 4_500 * slack(); Date.now() < end; await Bun.sleep(150)) {
-			const t = toast();
-			if (t && !t.startsWith("Copied") && t !== seen.at(-1)) seen.push(t);
-		}
+		const seen = [], sample = () => { const t = toast(); if (t && !t.startsWith("Copied") && t !== seen.at(-1)) seen.push(t); };
+		let done = false;
+		const two = polls(2).finally(() => { done = true; });
+		while (!done) { sample(); await Bun.sleep(150); }
+		await two;
+		sample();
 		return seen;
 	};
 	// A toast replaces the one showing, so a copy toast in between makes a repeat of the same text show.
@@ -478,7 +495,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		expect(region(/\bsf-main\b/).map((n) => n.text.trim())).not.toContain("Esc closes");
 		ctl("shot", "bar-reply-field");
 		ctl("key", "Meta+Enter");
-		await Bun.sleep(1_000);
+		await polls(1); // a poll since: an empty reply sent nothing
 		expect(calls(/^(comment|label)/)).toBe(0);
 		// The block's native editing: a double-click selects a word and typing replaces only it; a click
 		// places the caret, typing inserts there and Backspace deletes the character before it.
@@ -611,7 +628,7 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		relabel("t1", ["needs-human"]);
 		setProjects(tau.dir, ups.dir);
 		await until("t1 back", () => row("t1"), 10_000);
-		await Bun.sleep(2_500); // a poll past the one that showed it
+		await polls(2); // a poll past the one that showed it
 		expect(draft()).toBeNull();
 		expect(button("Feed", "tau")).not.toBeNull();
 		expect(shown()).not.toContain("tau's feed entry");
@@ -706,10 +723,12 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await until("aardvark paused", () => A().includes("paused") && A().includes("Resume"), 5_000);
 		expect(existsSync(join(lf.repo, ".git/roundhouse/paused"))).toBe(true);
 		kata(lf, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
+		const m = lf.mark();
 		lf.release();
 		await waitFor(lf, "g1 to be finalized", () => lf.jsonl().length === 1);
 		unlinkSync(lf.f("release-g1")); // g1's evaluator, once launched, waits
-		await Bun.sleep(3_000); // a poll and a supervise round
+		await lf.rounds("admit", 1, m); // the admission g1's end runs, paused
+		await polls(1);
 		expect(launches(lf)).toEqual(["generator g1"]);
 		expect(A()).toContain("paused");
 		ctl("shot", "paused");
@@ -735,7 +754,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		ctl("shot", "stop-asks");
 		click(button("Cancel"));
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
-		await Bun.sleep(2_500);
+		await polls(2);
 		expect(A()).not.toContain("draining");
 		expect(loop.p.exitCode).toBeNull();
 		expect(existsSync(lf.f("omp-g2.started"))).toBe(true);
@@ -762,14 +781,14 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
 		click(row("g2"));
 		ctl("type", '"s"');
-		await Bun.sleep(1_000);
+		await polls(1);
 		expect(asks("aardvark")).toBe(false);
 		ctl("type", '"S"');
 		await until("⇧S's draining strip", () => asks("aardvark"), 5_000);
 		expect(strip()).not.toContain("Let them finish");
 		ctl("key", "Escape");
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
-		await Bun.sleep(1_500);
+		await lf.rounds("status", 3); // the loop's status polls go on: still draining
 		expect(loop.p.exitCode).toBeNull(); // its sessions finish first
 		expect(A()).toContain("draining");
 		lf.release("g1");
@@ -1110,7 +1129,7 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	ctl("shot", "removed");
 	expect({ sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") }).toEqual(before);
 	expect(readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8")).toBe(kataProjects);
-	await Bun.sleep(2_500); // a poll later, sigma is still gone
+	await polls(2); // a poll later, sigma is still gone
 	expect(block()).not.toContain("sigma");
 }, 120_000);
 
@@ -1142,6 +1161,11 @@ const project = (name, extra = {}, issues = {}) => {
 const stopLoop = (dir) => Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/roundhouse"), "--stop", "--now"], { cwd: dir, env: gitEnv });
 const statusOf = (dir) => JSON.parse(Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/roundhouse"), "status", "--json"], { cwd: dir, env: gitEnv }).stdout.toString());
 const ownerOf = (r) => { try { return JSON.parse(readFileSync(r.state("loop.lock/owner.json"), "utf8")); } catch { return null; } };
+// Whether the host half keeps dir's loop running (its kv entry's run, set by Start, cleared by a stop): supervise
+// starts only those.
+const keptRunning = (dir) => {
+	try { return JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).projects.some((p) => p.path === dir && p.run === true); } catch { return false; }
+};
 const slotsShown = (name) => (cardText(name).match(/With (\d+) slots/) ?? [])[1];
 // The panel's own count (the text between − and +), and whether the preview shows that count, settled.
 const counter = (name) => Number((cardText(name).match(/\n−\n(\d+)\n\+\n/) ?? [])[1]);
@@ -1242,7 +1266,8 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		await until("Stop's strip", () => button("Stop now", "Stop nu's loop?"), 5_000);
 		press("Stop now", "Stop nu's loop?");
 		await until("nu stopped, with Start", () => cardText("nu").includes("loop stopped") && button("Start", "nu"), 15_000);
-		await Bun.sleep(5_000); // two supervise rounds
+		await until("nu no longer kept running", () => !keptRunning(nu.dir), 5_000); // what supervise acts on
+		await polls(2);
 		expect(statusOf(nu.dir).running).toBe(false);
 		ctl("shot", "stopped-for-good");
 	} finally {
@@ -1266,14 +1291,15 @@ test("a loop that exits at startup shows its error on the stopped project and is
 	expect(cardText("pi")).toContain("loop stopped");
 	expect(button("Start", "pi")).not.toBe(null);
 	const at = JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at;
-	await Bun.sleep(5_000); // two supervise rounds
+	await until("pi no longer kept running", () => !keptRunning(pi.dir), 5_000);
+	await polls(2);
 	expect(JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at).toBe(at);
 	expect(cardText("pi")).toContain("loop stopped");
 	ctl("shot", "start-failed");
 }, 120_000);
 
 // kappa runs a loop the plugin didn't start (none is marked to run) and, after a fresh Tern, no block is
-// open: the host polls every 10 s, which the kv `tower` it sets shows (kappa's busy count follows its runs).
+// open: the host polls every idle period (10 s, scaled to 5 s here), which the kv `tower` it sets shows (kappa's busy count follows its runs).
 // Opening the block polls at once. Then a listed path too long for an argument list (E2BIG) makes the
 // poll's process fail to start: the block shows why, and the polls go on once the path is gone.
 test("with nothing open or kept running the host polls every 10 s; opening the block shows fresh data within 2 s; a poll that can't start shows its error and polling goes on", async () => {
@@ -1281,7 +1307,8 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	owner(kappa, 2);
 	board(kappa, {});
 	setProjects(kappa.dir);
-	await restartTern();
+	const idle = 5_000; // the idle period at this scale; busy polls come every 1 s
+	await restartTern({ ROUNDHOUSE_TIME_SCALE: "0.5" });
 	// serve's clock runs only while something draws: a shell ticking once a second keeps it going, as a
 	// real Tern's daemon clock always does
 	await shellIn(kappa.dir);
@@ -1301,8 +1328,8 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 		gaps.push(Date.now() - at);
 	}
 	for (const g of gaps) {
-		expect(g).toBeGreaterThan(8_000);
-		expect(g).toBeLessThan(10_000 + 5_000 * slack()); // 10 s, then the tower's own run (slower on a loaded machine); a 2 s poll would show in under 3
+		expect(g).toBeGreaterThan(idle * 0.8);
+		expect(g).toBeLessThan(idle + 5_000 * slack()); // the idle period, then the tower's own run (slower on a loaded machine); a busy poll (1 s) would show well before
 	}
 
 	running(kappa, { runId: "k2", id: "k2", title: "Kappa two" });

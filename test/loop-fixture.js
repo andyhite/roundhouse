@@ -210,6 +210,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 	const env = {
 		PATH: `${bin}:${guard}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
 		ROUNDHOUSE_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
+		ROUNDHOUSE_ROUNDS: join(fake, "rounds.log"), // fx.rounds() waits on these
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 	};
@@ -232,6 +233,14 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		// bin/roundhouse is a wrapper: a hard kill has to reach the loop it runs, which holds the lock.
 		kill9(loop) { try { process.kill(fx.loopPid(), "SIGKILL"); } catch {} loop.p.kill("SIGKILL"); },
 		jsonl: () => { const f = join(repo, ".git/roundhouse/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
+		// What shows something didn't happen, without a fixed sleep: n of the loop's rounds of `name` (src/loop.js
+		// round(): admit, status, pause, window, restart) that started after `from` (a fx.mark()) have finished.
+		mark: () => fx.lines("rounds.log").length,
+		rounds: (name, n = 1, from = fx.mark()) => waitFor(fx, `${n} ${name} round(s) of the loop`, () => {
+			let started = 0, done = 0;
+			for (const l of fx.lines("rounds.log").slice(from)) if (l === name) started++; else if (l === `${name} done` && done < started) done++;
+			return done >= n;
+		}),
 		release: (id = "g1") => writeFileSync(join(fake, `release-${id}`), ""),
 		// detached: its own process group, which cleanup() kills whole, so a loop the wrapper started is gone
 		// even if it was killed before writing loop.lock/owner.json (kill9 finds the loop only through that).

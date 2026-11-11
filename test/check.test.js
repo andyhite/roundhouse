@@ -1,14 +1,13 @@
 // Exercise the real check runner against scratch suites: overlap, serial fallback, and either runner's failure.
 import { expect } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { concurrent as test, onCleanup } from "./loop-fixture.js";
 
 const check = join(import.meta.dir, "check.js");
 async function suite({ overlap = false, fail = null } = {}) {
-	const cwd = mkdtempSync(join(tmpdir(), "roundhouse-check-"));
+	const cwd = mkdtempSync("/tmp/roundhouse-check-"); // not tmpdir(): see the fixtures' base in test/loop-fixture.js
 	onCleanup(() => rmSync(cwd, { recursive: true, force: true }));
 	const env = { ...process.env, HOME: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 	const git = await runCommand(["git", "init", "-q"], { cwd, env });

@@ -58,8 +58,10 @@
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
 -- one being sent), the selected row and the open feed. Its first poll drops a selection or feed that's gone.
 
-local POLL_MS = 2000
-local IDLE_POLL_MS = 10000 -- no block open and no loop to keep running: only the status line and toasts wait on it
+-- The polling periods here, scaled down by the tests (test/tern-plugin.test.js) as the loop's are.
+local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
+local POLL_MS = 2000 * SCALE
+local IDLE_POLL_MS = 10000 * SCALE -- no block open and no loop to keep running: only the status line and toasts wait on it
 -- tern.kv keys: each has one writer, since two VMs setting at once race (kv.json is rewritten whole and the
 -- later rename wins). Host (this file): projects, tower, toasted. Window (window.luau): agents, asked.
 local PROJECTS = "projects"
@@ -264,7 +266,7 @@ end
 -- started by hand) is adopted: watched through its lock, never started twice. The entry's `since` is when
 -- its loop was last launched, or first adopted (supervise's clock), so a loop that stops after it, a reload in between or not, isn't
 -- taken for a crash. What only this VM can know (its process, how it ended, the backoff) is lost on reload.
-local SUPERVISE_MS = 2000
+local SUPERVISE_MS = 2000 * SCALE
 local RUN_LIMIT_MS = 7 * 24 * 3600 * 1000 -- tern.process.run kills only by timeout; a killed loop is started again
 local procs: { [string]: boolean } = {} -- dirs whose loop process this VM started and that still runs
 local exits: { [string]: any } = {} -- how that process ended ({ status, ms, stderr, timedOut }), until the next launch
