@@ -305,6 +305,15 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	const strip = trimmed.slice(trimmed.indexOf("Busy"), trimmed.indexOf("Main") + 3);
 	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
 	shot("sessions");
+	// the dots carry meaning: approval wants you (warning), idle slots and waits are muted placeholders,
+	// disabled with their reason as the row's tooltip; title and reason cells carry their whole text as title
+	const rowNode = (text) => nodes(MAIN).find((n) => n.role === "row" && has(n.children, (c) => c.text === text)) ?? null;
+	const cellNode = (text) => nodes(MAIN).find((n) => n.role === "cell" && has(n.children, (c) => c.text === text)) ?? null;
+	expect(rowNode("free")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot" });
+	expect(rowNode("waits for a1: both touch the parser")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "a4 waits for a1: both touch the parser" });
+	expect(rowNode("nothing is ready")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot: nothing is ready" });
+	expect(rowNode("Parse the config").class).not.toMatch(/\bdis\b/);
+	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", "waits for a1: both touch the parser"]) expect(cellNode(t).title).toBe(t);
 
 	// Projects: a card per project with its meta and errors, and no sessions table
 	await showView("Projects");
@@ -323,15 +332,6 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	// each path one mono, muted span
 	for (const p of [".git/roundhouse/runs/torn.json", ".git/roundhouse/runs"]) expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
 	shot("sections");
-	// the dots carry meaning: approval wants you (warning), idle slots and waits are muted placeholders,
-	// disabled with their reason as the row's tooltip; title and reason cells carry their whole text as title
-	const rowNode = (text) => nodes(MAIN).find((n) => n.role === "row" && has(n.children, (c) => c.text === text)) ?? null;
-	const cellNode = (text) => nodes(MAIN).find((n) => n.role === "cell" && has(n.children, (c) => c.text === text)) ?? null;
-	expect(rowNode("free")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot" });
-	expect(rowNode("waits for a1: both touch the parser")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "a4 waits for a1: both touch the parser" });
-	expect(rowNode("nothing is ready")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot: nothing is ready" });
-	expect(rowNode("Parse the config").class).not.toMatch(/\bdis\b/);
-	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", "waits for a1: both touch the parser"]) expect(cellNode(t).title).toBe(t);
 
 	// Carly: the context line under Plugins and the loops export, from the same state
 	ctl("carly", "open");
@@ -385,7 +385,7 @@ return table.concat(out, "; ")`));
 	shot("changed");
 	// selecting the blocked run shows, in its card beside the table, its reason and the steps to clear it
 	await showView("Sessions");
-	click(node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === "claim intent left by a crashed loop"));
+	click(cellNode("claim intent left by a crashed loop"));
 	const steps = ["roundhouse --stop --now", "ps", "kata show a3", "kata label rm a3 generating", "kata --as generator unassign a3 --expect-owner generator", `rm '${alpha.state("runs/r3.json")}'`];
 	await until("a3's steps", () => block().includes("kata label rm a3 generating"), 5_000);
 	const card = cardWith("kata label rm a3 generating"), table = node((n) => /\bsf-table\b/.test(n.class ?? ""));
