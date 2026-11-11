@@ -12,6 +12,15 @@
 	flex: 1 1 0px !important;
 	overflow: hidden;
 }
+/* a table view's left column: the Project filter's toolbar, the table scrolling under it beside the inspector */
+.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) > [data-id$='.pane'] {
+	min-height: 0;
+	overflow: hidden;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) > [data-id$='.pane'] > .sf-scroll {
+	flex: 1 1 0px !important;
+	overflow: hidden;
+}
 /* the inspector reaches the dock whatever its content */
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view {
 	flex: 1 1 auto;

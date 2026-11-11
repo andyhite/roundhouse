@@ -157,6 +157,16 @@ const showView = async (label) => {
 	if (activeView() !== label) click(tabOf(label));
 	await until(`the ${label} view`, () => activeView() === label, 5_000);
 };
+// The Project filter's select (Sessions, Needs you, Recent and Feed): the choice it shows, and chooseProject opens it and
+// takes one by its label.
+const filterValue = () => node((n) => /\bsf-select-v\b/.test(n.class ?? ""))?.text ?? null;
+const chooseProject = async (name) => {
+	click(node((n) => /\bsf-select-btn\b/.test(n.class ?? "")));
+	const option = (n) => /\bsf-select-opt\b/.test(n.class ?? "") && has(n, (c) => c.text === name);
+	await until(`the Project menu with ${name}`, () => node(option), 5_000);
+	click(node(option));
+	await until(`${name} chosen`, () => filterValue() === name, 5_000);
+};
 // Cards in the block that hold a table: none should but for an issue's Attempts (a view's table sits beside its card, never in one).
 const cardsWithTables = () => nodes(MAIN).filter((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => /\bsf-table\b/.test(c.class ?? ""))).length;
 const classed = (n, c) => (n.class ?? "").split(/\s+/).includes(c);
@@ -532,7 +542,7 @@ return table.concat(out, "; ")`));
 	expect(shown()).toContain("not fully read"); // gamma/delta are unavailable, not a fresh block
 	shot("activity");
 	// Feed: alpha's and beta's entries in one table, newest first, each naming its project; choosing beta in
-	// the toolbar's segmented filter leaves only beta's. No project card holds a feed, nor a Feed button.
+	// the toolbar's Project select leaves only beta's. No project card holds a feed, nor a Feed button.
 	// Colors: each level a badge in its tone, warn and error text tinted that tone, times muted, and each
 	// project a badge in a tone of its own, the same on all its rows.
 	const feedLine = (min, level, text) => JSON.stringify({ time: new Date(Date.now() - min * 60_000).toISOString(), level, issue: null, text }) + "\n";
@@ -552,14 +562,15 @@ return table.concat(out, "; ")`));
 	expect(tagTone("alpha")[0].split(" ")[1]).not.toBe(tagTone("beta")[0].split(" ")[1]);
 	expect([inTable(".sf-t-warning"), inTable(".sf-t-error")]).toEqual([["beta's feed entry"], ["beta's main check failed"]]);
 	expect(inTable(".sf-t-muted").filter((t) => /^\d+m ago$/.test(t))).toEqual(["1m ago", "2m ago", "3m ago", "4m ago"]);
-	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["All", "alpha", "beta", "gamma", "delta", "4 entries, newest first"]));
+	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4 entries, newest first"]));
+	expect(filterValue()).toBe("All");
 	expect(cardsWithTables()).toBe(0);
 	shot("feed-all");
-	click(tabOf("beta"));
+	await chooseProject("beta");
 	await until("only beta's entries", () => shown().includes("beta's feed entry") && !shown().includes("a1: handoff written") && block().some((t) => t.trim() === "2 entries, newest first"), 5_000);
 	expect(feedProjects()).toEqual(["beta", "beta"]);
 	shot("feed-filtered");
-	click(tabOf("All"));
+	await chooseProject("All");
 	await until("all entries again", () => shown().includes("a1: handoff written"), 5_000);
 	await showView("Projects");
 	expect(shown()).not.toContain("beta's feed entry");
@@ -1140,14 +1151,14 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 // t1's half-typed reply, its selection and the Feed view's filter (tau), but not t2's reply sent before it.
 // Saved state naming a row and a project that are gone by the next reload opens the block with nothing
 // selected, the Feed filter on All and no error, even once they're back.
-test("the block keeps drafts, the selection and the Feed filter across a plugin reload; a sent reply or a row that's gone isn't restored", async () => {
+test("the block keeps drafts, the selection and the Project filter across a plugin reload; a sent reply or a row that's gone isn't restored", async () => {
 	const tau = repo("tau"), ups = repo("upsilon"), now = Date.now();
 	const fakeLoop = Bun.spawn(["sh", "-c", `trap : USR2; while [ -d "$0" ]; do sleep 0.1; done`, tau.dir]); // a reply wakes it with SIGUSR2; it ends with its repo
 	try {
 		tau.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
 		tau.put("feed.jsonl", `${JSON.stringify({ time: new Date(now - 60_000).toISOString(), level: "info", text: "tau's feed entry" })}\n`);
 		ups.put("feed.jsonl", `${JSON.stringify({ time: new Date(now - 30_000).toISOString(), level: "info", text: "upsilon's feed entry" })}\n`);
-		const feedShows = (filter) => tabOf(filter) && /\bon\b/.test(tabOf(filter).class) && shown().includes("tau's feed entry") === (filter !== "upsilon") && shown().includes("upsilon's feed entry") === (filter !== "tau");
+		const feedShows = (filter) => filterValue() === filter && shown().includes("tau's feed entry") === (filter !== "upsilon") && shown().includes("upsilon's feed entry") === (filter !== "tau");
 		const asked = (id, body) => ({ short_id: id, title: `Name the ${id} thing`, status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "evaluator", body, created_at: new Date(now - 60_000).toISOString() }] });
 		const kataFile = join(tau.dir, "fake-kata.json");
 		writeFileSync(kataFile, JSON.stringify({ issues: { t1: asked("t1", "Which colour?"), t2: asked("t2", "Which size?") } }));
@@ -1181,7 +1192,7 @@ test("the block keeps drafts, the selection and the Feed filter across a plugin 
 		ctl("click", String(ed[0] + 1), String(ed[1] + 8));
 		await until("the caret at the start", () => Math.abs(ctl("tree", ".sf-caret").nodes[0].rect[0] - ed[0]) < 2, 5_000);
 		await showView("Feed");
-		click(tabOf("tau"));
+		await chooseProject("tau");
 		await until("tau's feed alone", () => feedShows("tau"), 5_000);
 		await showView("Needs you"); // t1 still selected there, its draft and caret as left
 		await until("t1's draft again", () => draft() === "Blue, I think, but", 5_000);
@@ -1997,18 +2008,15 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	shot("head-add-picker");
 	ctl("key", "Escape");
 	await until("the picker gone", () => !texts().includes("Other folder…"), 5_000);
-	// past four projects the Feed filter is a quiet Project select: picking many01 leaves only its entries
+	// the Project select with many projects: picking many01 leaves only its entries
 	const entry = (text) => JSON.stringify({ time: new Date().toISOString(), level: "info", text }) + "\n";
 	many[0].put("feed.jsonl", entry("many00's entry"));
 	many[1].put("feed.jsonl", entry("many01's entry"));
 	await showView("Feed");
 	await until("both entries under All", () => ["many00's entry", "many01's entry"].every((t) => texts(MAIN).includes(t)), 10_000);
-	const selectValue = () => node((n) => /\bsf-select-v\b/.test(n.class ?? ""))?.text;
-	expect(selectValue()).toBe("All");
-	click(node((n) => /\bsf-select-btn\b/.test(n.class ?? "")));
-	await until("the Project menu", () => node((n) => /\bsf-select-opt\b/.test(n.class ?? "") && has(n, (c) => c.text === "many01")), 5_000);
-	click(node((n) => /\bsf-select-opt\b/.test(n.class ?? "") && has(n, (c) => c.text === "many01")));
-	await until("only many01's entries", () => selectValue() === "many01" && texts(MAIN).includes("many01's entry") && !texts(MAIN).includes("many00's entry"), 5_000);
+	expect(filterValue()).toBe("All");
+	await chooseProject("many01");
+	await until("only many01's entries", () => texts(MAIN).includes("many01's entry") && !texts(MAIN).includes("many00's entry"), 5_000);
 	shot("feed-select");
 	ctl("close");
 	setProjects();
@@ -2026,7 +2034,8 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	const two = (i) => String(i).padStart(2, "0");
 	owner(ins, 30);
 	board(ins, { alerts: { s00: "approval" } });
-	for (let i = 0; i < 30; i++) running(ins, { runId: `s${two(i)}`, id: `i${two(i)}`, title: `Inspect ${two(i)}` });
+	// distinct starts, so the table lists them in order (equal ones fall back to the directory's order)
+	for (let i = 0; i < 30; i++) running(ins, { runId: `s${two(i)}`, id: `i${two(i)}`, title: `Inspect ${two(i)}`, start: now - (12 * 60 + 30 - i) * 1000 });
 	ins.put("log.jsonl", Array.from({ length: 12 }, (_, i) => JSON.stringify({
 		runId: `f${two(i)}`, id: "i00", title: "Inspect 00", role: i % 2 ? "evaluator" : "generator", start: now - (130 - 10 * i) * 60_000,
 		end: new Date(now - (125 - 10 * i) * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-work"], landed: false, notes: [],
@@ -2075,7 +2084,10 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 		b = box();
 		const end = (r) => r[1] + r[3];
 		expect(b.list[2]).toBeLessThan(b.main[2] - b.side[2]);
-		expect([b.side[1], end(b.side)]).toEqual([b.list[1], end(b.list)]);
+		// the inspector keeps the view's whole height; the table starts under the Project filter's toolbar (Projects has none) and ends where it does
+		expect(end(b.side)).toBe(end(b.list));
+		if (view === "Projects") expect(b.list[1]).toBe(b.side[1]);
+		else expect(b.list[1] - b.side[1]).toBeGreaterThan(0);
 		expect(b.card[1]).toBe(b.side[1]);
 		expect(b.card[3]).toBeGreaterThanOrEqual(b.side[3]);
 		expect(b.side[1]).toBeGreaterThanOrEqual(b.tabsBottom);
@@ -2119,6 +2131,68 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	await Bun.sleep(300);
 	const atHead = box();
 	expect([still(atHead), head(atHead), atHead.at("Inspect 29")]).toEqual([still(before), head(carded), carded.at("Inspect 29")]);
+	ctl("close");
+	setProjects();
+	ctl("resize", "2200", "900");
+}, 90_000);
+
+// Two projects with a running session, a finished one and a feed entry each, each session alerting (approval in the
+// first, stuck in the second): Sessions, Needs you, Recent and Feed each carry the one Project select; its choice leaves only that
+// project's rows and counts in each of them, holds when the view changes, and Projects has no select.
+test("the Project filter: one select in Sessions, Needs you, Recent and Feed leaves only the chosen project's rows and counts, the same choice in all four; Projects has none", async () => {
+	const pa = repo("pfa"), pb = repo("pfb"), now = Date.now();
+	const done = (id) => JSON.stringify({ runId: `${id}d`, id, title: `${id} finished`, role: "generator", start: now - 40 * 60_000, end: new Date(now - 30 * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null }) + "\n";
+	for (const [r, id] of [[pa, "pa"], [pb, "pb"]]) {
+		owner(r, 1);
+		running(r, { runId: `${id}1`, id: `${id}1`, title: `${id} session` });
+		r.put("log.jsonl", done(`${id}2`));
+		r.put("feed.jsonl", JSON.stringify({ time: new Date(now - 60_000).toISOString(), level: "info", issue: `${id}1`, text: `${id} feed entry` }) + "\n");
+	}
+	board(pa, { alerts: { pa1: "approval" } });
+	board(pb, { alerts: { pb1: "stuck" } });
+	setProjects(pa.dir, pb.dir);
+	ctl("resize", "2400", "800");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	const block = () => texts(MAIN), shown = () => block().join("\n");
+	const tags = () => projectTags(["pfa", "pfb"]);
+	const count = (view) => `${tabOf(view).text.trim()} ${tabOf(view).children.map((c) => c.text).join("")}`;
+	await until("both sessions", () => activeView() === "Sessions" && shown().includes("pa session") && shown().includes("pb session"), 10_000);
+	expect([filterValue(), tags(), count("Sessions")]).toEqual(["All", ["pfa", "pfb"], "Sessions 2"]);
+	shot("filter-sessions-all");
+
+	// pfb: only its session; the other three views keep the choice
+	await chooseProject("pfb");
+	await until("only pfb's session", () => shown().includes("pb session") && !shown().includes("pa session"), 5_000);
+	expect([tags(), count("Sessions")]).toEqual([["pfb"], "Sessions 1"]);
+	shot("filter-sessions-pfb");
+	await showView("Needs you");
+	await until("only pfb's alert", () => shown().includes("looks stuck: no activity from its agent for a while"), 5_000);
+	expect([filterValue(), tags(), shown().includes("wants approval"), count("Needs you")]).toEqual(["pfb", ["pfb"], false, "Needs you 1"]);
+	shot("filter-needs-pfb");
+	await showView("Recent");
+	await until("only pfb's finished session", () => shown().includes("pb2 finished") && !shown().includes("pa2 finished"), 5_000);
+	expect([filterValue(), tags(), count("Recent")]).toEqual(["pfb", ["pfb"], "Recent 1"]);
+	shot("filter-recent-pfb");
+	await showView("Feed");
+	await until("only pfb's entry", () => shown().includes("pb feed entry") && !shown().includes("pa feed entry"), 5_000);
+	expect([filterValue(), tags(), count("Feed"), block().some((t) => t.trim() === "1 entry, newest first")]).toEqual(["pfb", ["pfb"], "Feed 1", true]);
+	shot("filter-feed-pfb");
+
+	// Projects has no filter and lists both, its count the projects'
+	await showView("Projects");
+	expect([filterValue(), count("Projects")]).toEqual([null, "Projects 2"]);
+	expect(node((n) => /\bsf-select\b/.test(n.class ?? ""))).toBe(null);
+	shot("filter-projects");
+
+	// back to All in the Feed, and the other views follow
+	await showView("Feed");
+	await chooseProject("All");
+	await until("both entries", () => shown().includes("pa feed entry") && shown().includes("pb feed entry"), 5_000);
+	for (const [view, texts2] of [["Sessions", ["pa session", "pb session"]], ["Needs you", ["wants approval for a tool in its tab", "looks stuck: no activity from its agent for a while"]], ["Recent", ["pa2 finished", "pb2 finished"]]]) {
+		await showView(view);
+		await until(`${view} under All`, () => texts2.every((t) => shown().includes(t)), 5_000);
+		expect(filterValue()).toBe("All");
+	}
 	ctl("close");
 	setProjects();
 	ctl("resize", "2200", "900");

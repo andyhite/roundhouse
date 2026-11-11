@@ -11,8 +11,9 @@
 --   can't be read, as unknown) beside the selected one's card; Projects, one table of the projects (state, busy,
 --   main, needs you) beside the selected one's card, its buttons in the card's head; Recent, the latest
 --   finished sessions (towerView's recent pages, a range pager under them) beside the selected one's card; Feed,
---   every loop's feed entries newest first with a Project filter (towerView's feed: segmented tabs, or a quiet
---   select past a few projects) and a range pager. ←/→ page Recent and Feed. A bar pinned under the view (the
+--   every loop's feed entries newest first with a range pager. Sessions, Needs you, Recent and Feed carry one
+--   Project filter (towerView's filters), a quiet select of All and each project in a toolbar over the table (the
+--   inspector stays beside it): one choice for all four, Projects has none. ←/→ page Recent and Feed. A bar pinned under the view (the
 --   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toasts),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
@@ -77,7 +78,7 @@
 -- the selected field's Send, else Start loop on the panel opened or stepped last, else the selected project's
 -- Start or Set up. The rest draw default.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
--- one being sent) and their cursors, the view, its selected row and the Feed filter. Its first poll drops a selection or filter that's gone.
+-- one being sent) and their cursors, the view, its selected row and the Project filter. Its first poll drops a selection or filter that's gone.
 
 -- The polling periods here, scaled down by the tests (test/tern-plugin.test.js) as the loop's are.
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
@@ -425,7 +426,7 @@ local function superviseTick()
 end
 tern.timer(500, superviseTick)
 
--- A restored block's saved selection and Feed filter, checked against the first poll it gets: a row or
+-- A restored block's saved selection and Project filter, checked against the first poll it gets: a row or
 -- project that's gone is dropped without a word.
 local function restored(state: any)
 	if not (state.restoring and state.data) then
@@ -436,7 +437,7 @@ local function restored(state: any)
 		state.sel = nil
 	end
 	local kept = false
-	for _, f in state.data.feed.filters do
+	for _, f in state.data.filters do
 		kept = kept or f.id == state.filter
 	end
 	state.filter = if kept then state.filter else "all"
@@ -1257,20 +1258,46 @@ local function needRows(state: any): { any }
 	return rows
 end
 
--- The Feed filter shown (towerView's feed.filters): the chosen one, else All.
-local function feedFilter(state: any): any
-	for _, f in state.data.feed.filters do
+-- The Project filter shown (towerView's filters): the chosen one, else All.
+local function projectFilter(state: any): any
+	for _, f in state.data.filters do
 		if f.id == state.filter then
 			return f
 		end
 	end
-	return state.data.feed.filters[1]
+	return state.data.filters[1]
 end
 
--- The pages of the Recent or Feed view (towerView's recent pages, the Feed filter's), else nil, and the
--- page shown: the view's own, clamped into them.
+-- The rows the Project filter leaves: those of its project, or all of them under All.
+local function inProject(state: any, rows: { any }): { any }
+	local id = projectFilter(state).id
+	if id == "all" then
+		return rows
+	end
+	local kept = {}
+	for _, r in rows do
+		if r.dir == id then
+			table.insert(kept, r)
+		end
+	end
+	return kept
+end
+
+-- How many rows view id has under the Project filter (towerView's views[].counts).
+local function viewCount(state: any, id: string): number
+	for _, v in state.data.views do
+		if v.id == id then
+			return if v.counts then v.counts[projectFilter(state).id] or 0 else v.count
+		end
+	end
+	return 0
+end
+
+-- The pages of the Recent or Feed view (towerView's recent and feed pages under the Project filter), else nil,
+-- and the page shown: the view's own, clamped into them.
 local function pagesOf(state: any): ({ any }?, number)
-	local pages = if state.view == "recent" then state.data.recent.pages elseif state.view == "feed" then feedFilter(state).pages else nil
+	local id = projectFilter(state).id
+	local pages = if state.view == "recent" then state.data.recent.pages[id] elseif state.view == "feed" then state.data.feed.pages[id] else nil
 	return pages, if pages then math.clamp(state.pages[state.view] or 1, 1, #pages) else 1
 end
 
@@ -1290,7 +1317,7 @@ local function order(state: any): { string }
 		return ids
 	end
 	local pages, p = pagesOf(state)
-	for _, r in (if pages then pages[p] elseif state.view == "needs" then needRows(state) else data.rows) do
+	for _, r in (if pages then pages[p] elseif state.view == "needs" then inProject(state, needRows(state)) else inProject(state, data.rows)) do
 		if not r.disabled then
 			table.insert(ids, r.id)
 		end
@@ -1309,6 +1336,10 @@ local function switch(state: any, to: string)
 	state.view = to
 	local back = state.picked[to]
 	state.sel = if back and state.data and state.data.ids[back] then back else nil
+	-- a row the Project filter hides isn't selected
+	if state.sel and not table.find(order(state), state.sel) then
+		state.sel = nil
+	end
 end
 
 local function target(state: any): any
@@ -1489,6 +1520,26 @@ local function detailCard(state: any, asking: any): any
 	return side(tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = if attempts and state.wide then SIDE_MAX else SIDE, max = SIDE_MAX }))
 end
 
+-- The toolbar over a view's table: the Project filter, a select of All and each project, with the rows each choice
+-- leaves counted beside it; note (muted) at its left when the view has one.
+local function filterBar(state: any, view: string, note: string?): any
+	local counts, options = {}, {}
+	for _, v in state.data.views do
+		if v.id == view then
+			counts = v.counts or counts
+		end
+	end
+	for _, x in state.data.filters do
+		table.insert(options, { value = x.id, label = x.label, detail = tostring(counts[x.id] or 0) })
+	end
+	local control = tern.ui.node("select", { key = "filter", variant = "quiet", label = "Project", value = projectFilter(state).id, options = options, open = state.filterOpen == true })
+	local items = { control }
+	if note then
+		table.insert(items, 1, tern.ui.text(tern.ui.span(note, "muted")))
+	end
+	return tern.ui.node("row", { key = "bar", justify = if note then "between" else "end", align = "center" }, items)
+end
+
 -- A range pager under a paged table: page of total items, size a page.
 local function pager(page: number, total: number, size: number, label: string): any
 	return tern.ui.node("pager", { key = "pager", page = page, total = total, size = size, label = label })
@@ -1504,48 +1555,34 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A view's table at full width beside the selected row's card; key names the view's root. The table (with a
--- paged view's pager under it: Recent) scrolls on its own beside the card (styles.css).
+-- A view's table at full width beside the selected row's card; key names the view's root. Its left column is the
+-- Project filter's toolbar over the table (with a paged view's pager under it: Recent), which scrolls on its own
+-- beside the card (styles.css); the card keeps the view's whole height.
 local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
 	local pages, p = pagesOf(state)
 	local opts = { selectable = true, selected = state.sel, empty = emptyLine(state, key) }
 	local list = if pages
-		then { tern.ui.table(cols, pages[p], opts), pager(p, state.data.recent.total, state.data.recent.size, "sessions") }
+		then { tern.ui.table(cols, pages[p], opts), pager(p, viewCount(state, key), state.data.recent.size, "sessions") }
 		else { tern.ui.table(cols, rows, opts) }
 	return tern.ui.node("row", { key = key, align = "stretch", gap = "lg" }, {
-		tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, list),
+		tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
+			filterBar(state, key, nil),
+			tern.ui.node("scroll", { key = "list" }, list),
+		}),
 		detailCard(state, asking),
 	})
 end
 
--- The Feed view: a toolbar row (how many entries, muted, at the left; the Project filter at the right:
--- segmented tabs, or a quiet select past a few projects) over the filter's page of entries and its pager, which
--- scroll under it (styles.css).
+-- The Feed view: the Project filter's toolbar (how many entries, muted, at the left; the filter at the right)
+-- over its page of entries and their pager, which scroll under it (styles.css).
 local function feedView(state: any): any
-	local feed, f = state.data.feed, feedFilter(state)
-	local _, p = pagesOf(state)
-	local control
-	if feed.control == "select" then
-		local options = {}
-		for _, x in feed.filters do
-			table.insert(options, { value = x.id, label = x.label, detail = tostring(x.count) })
-		end
-		control = tern.ui.node("select", { key = "filter", variant = "quiet", label = "Project", value = f.id, options = options, open = state.filterOpen == true })
-	else
-		local items = {}
-		for _, x in feed.filters do
-			table.insert(items, { id = x.id, label = x.label })
-		end
-		control = tern.ui.node("tabs", { key = "filter", variant = "segmented", active = f.id, items = items })
-	end
+	local pages, p = pagesOf(state)
+	local n = viewCount(state, "feed")
 	return tern.ui.node("col", { key = "feed" }, {
-		tern.ui.node("row", { key = "bar", justify = "between", align = "center" }, {
-			tern.ui.text(tern.ui.span(`{f.count} {if f.count == 1 then "entry" else "entries"}, newest first`, "muted")),
-			control,
-		}),
+		filterBar(state, "feed", `{n} {if n == 1 then "entry" else "entries"}, newest first`),
 		tern.ui.node("scroll", { key = "entries" }, {
-			tern.ui.table(FEED_COLS, f.pages[p], { empty = emptyLine(state, "feed") }),
-			pager(p, f.count, feed.size, "entries"),
+			tern.ui.table(FEED_COLS, pages[p], { empty = emptyLine(state, "feed") }),
+			pager(p, n, state.data.feed.size, "entries"),
 		}),
 	})
 end
@@ -1611,11 +1648,11 @@ local function projectsView(state: any): any
 	})
 end
 
--- The tabs strip: towerView's views with their counts.
+-- The tabs strip: towerView's views with their counts (the four filtered views' under the Project filter).
 local function nav(state: any): any
 	local items = {}
 	for _, v in state.data.views do
-		table.insert(items, { id = v.id, label = { tern.ui.span(v.label .. " "), tern.ui.span(tostring(v.count), "muted") } })
+		table.insert(items, { id = v.id, label = { tern.ui.span(v.label .. " "), tern.ui.span(tostring(viewCount(state, v.id)), "muted") } })
 	end
 	return tern.ui.node("tabs", { key = "nav", active = state.view, items = items })
 end
@@ -1626,7 +1663,7 @@ tern.block.define("loops", {
 	init = function(cx, args, saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
 		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, lives = {}, liveSlots = {}, adding = false, data = latest.data, error = latest.error }
-		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the Feed filter (save below)
+		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the Project filter (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
 			for key, d in (if type(saved.drafts) == "table" then saved.drafts else {}) do
@@ -1713,9 +1750,9 @@ tern.block.define("loops", {
 			local asking = answering(state)
 			table.insert(nodes, if state.view == "projects" then projectsView(state)
 				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, data.dock, nil)
-				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, needRows(state), asking)
+				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, inProject(state, needRows(state)), asking)
 				elseif state.view == "feed" then feedView(state)
-				else tableView(state, "sessions", COLS, data.rows, asking))
+				else tableView(state, "sessions", COLS, inProject(state, data.rows), asking))
 		elseif not data and not state.error then
 			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
 		elseif not state.error then
@@ -1765,10 +1802,15 @@ tern.block.define("loops", {
 		elseif ev.ev == "select" and ev.id == "main.nav" and type(ev.item) == "string" then
 			switch(state, ev.item)
 			cx:render()
-		elseif ev.id == "main.feed.bar.filter" and ((ev.ev == "select" and type(ev.item) == "string") or (ev.ev == "change" and type(ev.value) == "string")) then
-			-- the Feed filter: a segmented tab or the select's option; its first page
+		elseif type(ev.id) == "string" and string.match(ev.id, "%.bar%.filter$") and ((ev.ev == "select" and type(ev.item) == "string") or (ev.ev == "change" and type(ev.value) == "string")) then
+			-- the Project filter, one for every view that has one: the select's option; the paged views go back to their first page
 			state.filter = if ev.ev == "select" then ev.item else ev.value
+			state.pages.recent = 1
 			state.pages.feed = 1
+			-- a selected row it hides is dropped
+			if state.sel and not table.find(order(state), state.sel) then
+				state.sel = nil
+			end
 			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel = ev.item
@@ -1868,7 +1910,7 @@ tern.block.define("loops", {
 			setEntry(ev.value, { run = false })
 			due[ev.value] = nil
 			cx:render()
-		elseif ev.ev == "toggle" and ev.id == "main.feed.bar.filter" then
+		elseif ev.ev == "toggle" and type(ev.id) == "string" and string.match(ev.id, "%.bar%.filter$") then
 			state.filterOpen = ev.open == true
 			cx:render()
 		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.pager$") and type(ev.value) == "number" then

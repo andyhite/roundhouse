@@ -1283,8 +1283,11 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
 //   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
 //   positive count. An unknown cost cell reads "?".
-// - views: the block's tabs, [{id, label, count}]: Sessions (session rows), Needs you (needs rows), Projects
-//   (sections), Recent (dock rows), Feed (feed entries).
+// - views: the block's tabs, [{id, label, count, counts?}]: Sessions (session rows), Needs you (needs rows), Projects
+//   (sections), Recent (dock rows), Feed (feed entries). counts, on every view but Projects: { [filter id]: rows the
+//   Project filter leaves }, count being All's.
+// - filters: the Project filter the Sessions, Needs you, Recent and Feed views share, [{ id, label }]: All (id "all"),
+//   then each section (id its dir, label its name). Every row in those views carries `dir`, its project's.
 // - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
 //   activity, time, cost.
 // - needs: the Needs you view's one table, every condition waiting on you across projects, under kind (a dot:
@@ -1296,13 +1299,12 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   kata project too) and only while its source says it holds.
 // - dock: the latest DOCK finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
-// - recent: the Recent view's pages: { size (DOCK_PAGE), total, pages: dock cut into pages of size, [[]] for none }.
+// - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [filter id]: dock's rows (that filter's) cut into pages of size, [[]] for none } }.
 // - feed: the Feed view: every repo's feed entries in one list, newest first, as rows under time (muted), project,
 //   level (a badge: alert and error in the error tone, warn warning, ok success, info info), issue, text (tinted
 //   its level's tone for alert, error and warn). The Sessions, Needs you, Recent and Feed tables' project cell is
-//   projectTag's badge, one tone per name. { size (FEED_PAGE), control: how its filter draws ("tabs" for All and up to 4 projects, else
-//   "select"), filters: [{ id, label, count, pages }]: All (id "all"), then each section (id its dir, label its
-//   name), each with its entries' count and its entries cut into pages of size }.
+//   projectTag's badge, one tone per name. { size (FEED_PAGE), pages: { [filter id]: that filter's entries cut into
+//   pages of size } }.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
 //   Tern action names: Sessions: show-tab (↵), open-evidence (e), copy-omp-resume (o), pause-loop or resume-loop
 //   (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field), show-tab; Recent:
@@ -1353,8 +1355,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
-	const need = (key, rank, id, [kind, dot], project, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
-		id, ...(disabled ? { disabled } : {}), cells: [{ dot, text: kind }, projectTag(project), issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""],
+	const need = (key, rank, id, [kind, dot], project, dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
+		id, dir, ...(disabled ? { disabled } : {}), cells: [{ dot, text: kind }, projectTag(project), issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""],
 	} });
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
@@ -1401,14 +1403,14 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// partial read or a failed waiting list adds one beside what was read.
 		const unreadAll = !fresh && error ? error.split("\n")[0] : null;
 		const cant = unreadAll ?? (partialRepo ? (error ? error.split("\n")[0] : `${unread}${fresh.unreadable[0]}`) : waitingError ? `Can't list what's waiting on you: ${waitingError}` : null);
-		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, name, "", cant, NaN, `${name} can't be read: ${cant}`);
+		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, name, dir, "", cant, NaN, `${name} can't be read: ${cant}`);
 		const waiting = w ?? [];
 		for (const i of waiting) {
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
 			const question = i.question?.body ?? null, id = `${dir}#${i.id}`;
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(`question ${i.id} ${i.title} ${question}`)) {
-				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, name, i.id, question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
+				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, name, dir, i.id, question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
 				targets[id] = { name, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)), session: null,
 					asked: null, alert: null, reason: null, clear: null, question, from, detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : [])], agent: null,
@@ -1420,7 +1422,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: "" });
 		}
 		// time muted, project its tag, level a badge in its tone; warn, alert and error text tinted that tone
-		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), dir, row: { id: `feed ${dir} ${i}`, cells: [
+		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { id: `feed ${dir} ${i}`, dir, cells: [
 			[{ t: now - Date.parse(e.time) < 86_400_000 ? `${mins(Math.max(0, now - Date.parse(e.time)))} ago` : String(e.time).slice(0, 10), s: "muted" }],
 			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, e.issue ?? "",
 			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
@@ -1460,9 +1462,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		if (!unreadAll) {
 			for (const r of active) if (needs(r)) {
 				const at = Date.parse(r.reported?.activity ?? "");
-				need(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, r.alert ? NEED.alert : NEED.asks, name, r.id, ALERT_WHY[r.alert] ?? (asked[r.tab] || "waiting for an answer"), Number.isFinite(at) ? at : r.start);
+				need(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, r.alert ? NEED.alert : NEED.asks, name, dir, r.id, ALERT_WHY[r.alert] ?? (asked[r.tab] || "waiting for an answer"), Number.isFinite(at) ? at : r.start);
 			}
-			for (const r of s.pending) need(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, name, r.id, r.reason ?? r.lockPending ?? r.state, r.start);
+			for (const r of s.pending) need(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, name, dir, r.id, r.reason ?? r.lockPending ?? r.state, r.start);
 		}
 		const repair = s.main.repair?.issue;
 		// roundhouse verify's checks: a session's shows on its row, main's on main, and the rest (another repo's too, in
@@ -1570,7 +1572,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
-		return { id, cells: [
+		return { id, dir: repo.dir, cells: [
 			when, projectTag(repo.name), r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
@@ -1606,7 +1608,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	};
 	const withMenu = (r, menu) => (r.disabled || !menu.length ? r : { ...r, menu });
 	// the Sessions view's one table: every section's rows, its project's name after the state
-	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, cells: [r.cells[0], projectTag(s.name), ...r.cells.slice(1)] },
+	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, dir: s.dir, cells: [r.cells[0], projectTag(s.name), ...r.cells.slice(1)] },
 		[...showTab(targets[r.id]), ...targetActs(targets[r.id]), ...loopActs(loopFor(r.id))])));
 	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read. Reply is
 	// for a question or an agent waiting for input (its answer field).
@@ -1617,16 +1619,21 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
 	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "copy-omp-resume": "o", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
 	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row)].filter((r) => !r.disabled).map((r) => [r.id, true]));
-	// the Feed view: newest first (an entry with a bad date last), filtered by project
+	// the Feed view: newest first (an entry with a bad date last)
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
-	const filter = (id, label, rows) => ({ id, label, count: rows.length, pages: paged(rows, FEED_PAGE) });
-	const filters = [filter("all", "All", fed.map((f) => f.row)), ...sections.map((s) => filter(s.dir, s.name, fed.filter((f) => f.dir === s.dir).map((f) => f.row)))];
-	const feed = { size: FEED_PAGE, control: filters.length > 5 ? "select" : "tabs", filters };
-	const recent = { size: DOCK_PAGE, total: dock.length, pages: paged(dock, DOCK_PAGE) };
-	// each table view's `empty`: the line its table shows with no rows
-	const views = [{ id: "sessions", label: "Sessions", count: rows.filter((r) => targets[r.id]).length, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: needList.length, empty: "Nothing needs you" },
-		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: fed.length, empty: "No loop events yet" }];
-	return { title, head, stats, views, rows, needs: needList, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
+	const feedRows = fed.map((f) => f.row);
+	// the Project filter every list view shares: All, then each project; a row belongs to the one its dir names
+	const filters = [{ id: "all", label: "All" }, ...sections.map((s) => ({ id: s.dir, label: s.name }))];
+	const inFilter = (list, id) => (id === "all" ? list : list.filter((r) => r.dir === id));
+	const countsBy = (list) => Object.fromEntries(filters.map((f) => [f.id, inFilter(list, f.id).length]));
+	const pagesBy = (list, size) => Object.fromEntries(filters.map((f) => [f.id, paged(inFilter(list, f.id), size)]));
+	const feed = { size: FEED_PAGE, pages: pagesBy(feedRows, FEED_PAGE) };
+	const recent = { size: DOCK_PAGE, pages: pagesBy(dock, DOCK_PAGE) };
+	// each table view's `empty`: the line its table shows with no rows; `counts` the rows each filter leaves (Projects has no filter)
+	const selectable = rows.filter((r) => targets[r.id]);
+	const views = [{ id: "sessions", label: "Sessions", count: selectable.length, counts: countsBy(selectable), empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: needList.length, counts: countsBy(needList), empty: "Nothing needs you" },
+		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
+	return { title, head, stats, views, filters, rows, needs: needList, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.

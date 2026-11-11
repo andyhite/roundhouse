@@ -95,7 +95,8 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"recovery alpha generator a3 tab vanished 0m",
 		"running beta generator b1 Left over no recorded activity 0m ?",
 	]);
-	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, empty: "Nothing needs you" }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, empty: "No loop events yet" }]);
+	const none = { all: 0, [a.dir]: 0, [b.dir]: 0 };
+	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1 }, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, counts: { all: 2, [a.dir]: 2, [b.dir]: 0 }, empty: "Nothing needs you" }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0, counts: none, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, counts: none, empty: "No loop events yet" }]);
 	// Needs you: the stuck session's alert and the run in recovery; nothing else waits on you
 	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
 		"alert alpha a2 looks stuck: no activity from its agent for a while 2m",
@@ -310,9 +311,9 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs).toEqual([
-		{ id: `${a.dir}#h1`, cells: [{ dot: "pending", text: "question" }, tag("alpha"), "h1", { text: "Which name?", title: "Which\nname?" }, "7m"], menu: expect.any(Array) },
-		{ id: `${a.dir}#h2`, cells: [{ dot: "pending", text: "question" }, tag("alpha"), "h2", { text: "pick a name", title: "pick a name" }, ""], menu: expect.any(Array) },
-		{ id: `unknown ${broken.dir}`, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, tag("broken"), "", expect.anything(), ""] },
+		{ id: `${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, tag("alpha"), "h1", { text: "Which name?", title: "Which\nname?" }, "7m"], menu: expect.any(Array) },
+		{ id: `${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, tag("alpha"), "h2", { text: "pick a name", title: "pick a name" }, ""], menu: expect.any(Array) },
+		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, tag("broken"), "", expect.anything(), ""] },
 	]);
 	// each question's card: its question and who asked, for the reply field
 	expect(v.targets[`${a.dir}#h1`]).toMatchObject({ name: "alpha", id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", detail: { meta: "alpha · waiting on you" } });
@@ -367,7 +368,7 @@ test("a project whose data can't be read is one unknown row in Needs you, never 
 	mkdirSync(gone); // listed, but not a repo any more
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	let v = tower(a.dir, gone);
-	expect(v.needs).toEqual([{ id: `unknown ${gone}`, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, tag("gone"), "", expect.anything(), ""] }]);
+	expect(v.needs).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, tag("gone"), "", expect.anything(), ""] }]);
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
 	v = tower(a.dir, gone, "--outage", "tower timed out");
@@ -866,13 +867,13 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 
 	const v = tower(a.dir);
 	expect(v.sections[0].feed).toBeUndefined(); // no project section holds a feed
-	expect(texts({ rows: v.feed.filters[0].pages[0] })).toEqual([
+	expect(texts({ rows: v.feed.pages.all[0] })).toEqual([
 		"5m ago alpha warn Draining: no new sessions",
 		"20m ago alpha alert a1 a1 (First) hasn't changed for 20 min: it looks stuck.",
 		"30m ago alpha info a1 launched generator a1",
 	]);
 	// time muted, level a badge in its tone, warn and alert text tinted, info text plain
-	const [warn, alert, info] = v.feed.filters[0].pages[0].map((row) => row.cells);
+	const [warn, alert, info] = v.feed.pages.all[0].map((row) => row.cells);
 	expect(warn[0][0].s).toBe("muted");
 	expect([warn[2].badge.tone, alert[2].badge.tone, info[2].badge.tone]).toEqual(["warning", "error", "info"]);
 	expect([warn[4][0].s, alert[4][0].s, info[4]]).toEqual(["warning", "error", "launched generator a1"]);
@@ -890,42 +891,70 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
 });
 
-// The Feed view: every project's entries in one table, newest first across projects, filtered to one project
-// by its filter; segmented tabs for All and up to 4 projects, a select past that; pages of 50.
-test("feed entries from two projects show in one table, and each project's filter holds only its own", () => {
+// The Project filter: Sessions, Needs you, Recent and Feed share one choice of All and each project; a row
+// names its project's dir, and each view's counts and pages are what the choice leaves.
+test("the Project filter lists All then each project; every row of Sessions, Needs you, Recent and Feed names its project, and counts and pages follow the choice", () => {
 	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta");
+	const a = repo(r, "alpha"), b = repo(r, "beta"), c = repo(r, "gamma");
 	const at = (ago) => new Date(now - ago * 60_000).toISOString();
 	const feed = (...es) => es.map(([ago, issue, text]) => JSON.stringify({ time: at(ago), level: "info", issue, text })).join("\n") + "\n";
+	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+	a.put("loop.lock/board.json", { alerts: { r1: "stuck" } });
+	b.put("loop.lock/board.json", { alerts: { r2: "stuck" } });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Alpha work", state: "running", start: now - 5 * 60_000 });
+	b.put("runs/r2.json", { runId: "r2", id: "b1", role: "generator", title: "Beta work", state: "running", start: now - 4 * 60_000 });
+	a.put("log.jsonl", JSON.stringify(logged("f1", "a2", 30)) + "\n");
+	b.put("log.jsonl", [logged("g1", "b2", 10), logged("g2", "b3", 20)].map((x) => JSON.stringify(x)).join("\n") + "\n");
 	a.put("feed.jsonl", feed([30, "a1", "alpha first"], [10, "a2", "alpha second"]));
 	b.put("feed.jsonl", feed([20, "b1", "beta first"], [5, "b2", "beta second"]));
 
-	const v = tower(a.dir, b.dir);
-	expect(v.views.at(-1)).toEqual({ id: "feed", label: "Feed", count: 4, empty: "No loop events yet" });
+	const v = tower(a.dir, b.dir, c.dir);
+	expect(v.filters).toEqual([{ id: "all", label: "All" }, { id: a.dir, label: "alpha" }, { id: b.dir, label: "beta" }, { id: c.dir, label: "gamma" }]);
+	// every row says which project's it is
+	for (const [name, rows] of [["rows", v.rows], ["needs", v.needs], ["dock", v.dock], ["feed", v.feed.pages.all.flat()]]) {
+		expect(rows.length, name).toBeGreaterThan(0);
+		expect(rows.every((row) => [a.dir, b.dir].includes(row.dir)), name).toBe(true);
+	}
+	// counts per view and filter; Projects has none, its count the projects'
+	const counts = (id) => v.views.find((x) => x.id === id).counts;
+	expect(counts("sessions")).toEqual({ all: 2, [a.dir]: 1, [b.dir]: 1, [c.dir]: 0 });
+	expect(counts("needs")).toEqual({ all: 2, [a.dir]: 1, [b.dir]: 1, [c.dir]: 0 });
+	expect(counts("recent")).toEqual({ all: 3, [a.dir]: 1, [b.dir]: 2, [c.dir]: 0 });
+	expect(counts("feed")).toEqual({ all: 4, [a.dir]: 2, [b.dir]: 2, [c.dir]: 0 });
+	expect(v.views.find((x) => x.id === "projects")).toEqual({ id: "projects", label: "Projects", count: 3 });
+	expect(v.views.find((x) => x.id === "feed")).toMatchObject({ count: 4, empty: "No loop events yet" });
+	// the rows each filter leaves, in the Sessions and Needs you tables
+	const mine = (rows, dir) => rows.filter((row) => row.dir === dir).map((row) => row.id);
+	expect(mine(v.rows, a.dir)).toEqual(["run r1"]);
+	expect(mine(v.rows, b.dir)).toEqual(["run r2"]);
+	expect(mine(v.needs, a.dir)).toEqual(["run r1"]);
+	expect(mine(v.needs, b.dir)).toEqual(["run r2"]);
+	// Recent's and the Feed's pages per filter
 	expect(v.feed.size).toBe(50);
-	expect(v.feed.control).toBe("tabs");
-	expect(v.feed.filters.map((f) => [f.id, f.label, f.count])).toEqual([["all", "All", 4], [a.dir, "alpha", 2], [b.dir, "beta", 2]]);
-	expect(texts({ rows: v.feed.filters[0].pages[0] })).toEqual([
+	expect(texts({ rows: v.feed.pages.all[0] })).toEqual([
 		"5m ago beta info b2 beta second",
 		"10m ago alpha info a2 alpha second",
 		"20m ago beta info b1 beta first",
 		"30m ago alpha info a1 alpha first",
 	]);
 	// each project's tag keeps one tone on all its rows, alpha's and beta's differ
-	const [b2, a2, b1, a1] = v.feed.filters[0].pages[0].map((row) => row.cells[1].badge);
+	const [b2, a2, b1, a1] = v.feed.pages.all[0].map((row) => row.cells[1].badge);
 	expect([b2, a2]).toEqual([b1, a1]);
 	expect(a1.tone).not.toBe(b1.tone);
-	expect(texts({ rows: v.feed.filters[1].pages[0] })).toEqual(["10m ago alpha info a2 alpha second", "30m ago alpha info a1 alpha first"]);
-	expect(texts({ rows: v.feed.filters[2].pages[0] })).toEqual(["5m ago beta info b2 beta second", "20m ago beta info b1 beta first"]);
+	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual(["10m ago alpha info a2 alpha second", "30m ago alpha info a1 alpha first"]);
+	expect(texts({ rows: v.feed.pages[b.dir][0] })).toEqual(["5m ago beta info b2 beta second", "20m ago beta info b1 beta first"]);
+	expect(v.feed.pages[c.dir]).toEqual([[]]);
+	expect(v.recent.pages.all.flat().map((row) => row.cells[2])).toEqual(["b2", "b3", "a2"]);
+	expect(v.recent.pages[b.dir].flat().map((row) => row.cells[2])).toEqual(["b2", "b3"]);
+	expect(v.recent.pages[c.dir]).toEqual([[]]);
 
-	// 120 of alpha's entries: pages of 50; past 4 projects the filter is a select
+	// 120 of alpha's entries: pages of 50 under All and under alpha, beta's own page unchanged
 	a.put("feed.jsonl", feed(...Array.from({ length: 120 }, (_, i) => [200 - i, "a1", `entry ${i}`])));
-	const more = ["c", "d", "e"].map((n) => repo(r, n).dir);
-	const w = tower(a.dir, b.dir, ...more);
-	expect(w.feed.control).toBe("select");
-	const all = w.feed.filters[0];
-	expect([all.count, all.pages.map((p) => p.length)]).toEqual([122, [50, 50, 22]]);
-	expect(w.feed.filters.find((f) => f.label === "c")).toEqual({ id: more[0], label: "c", count: 0, pages: [[]] });
+	const w = tower(a.dir, b.dir, c.dir);
+	expect(w.views.find((x) => x.id === "feed").counts).toEqual({ all: 122, [a.dir]: 120, [b.dir]: 2, [c.dir]: 0 });
+	expect(w.feed.pages.all.map((p) => p.length)).toEqual([50, 50, 22]);
+	expect(w.feed.pages[a.dir].map((p) => p.length)).toEqual([50, 50, 20]);
+	expect(w.feed.pages[b.dir].map((p) => p.length)).toEqual([2]);
 });
 
 // Recent keeps up to 100 finished sessions, newest first, 20 a page.
@@ -936,12 +965,12 @@ test("with 60 finished sessions Recent holds all 60 in three pages of 20; past 1
 	log(60);
 	const v = tower(a.dir);
 	expect(v.views.find((x) => x.id === "recent").count).toBe(60);
-	expect([v.recent.size, v.recent.total, v.recent.pages.map((p) => p.length)]).toEqual([20, 60, [20, 20, 20]]);
-	expect(v.recent.pages.flat().map((row) => row.cells[2])).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
-	expect(v.recent.pages.flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
+	expect([v.recent.size, v.recent.pages.all.map((p) => p.length)]).toEqual([20, [20, 20, 20]]);
+	expect(v.recent.pages.all.flat().map((row) => row.cells[2])).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
+	expect(v.recent.pages.all.flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
 	log(130);
 	const w = tower(a.dir);
-	expect([w.recent.total, w.recent.pages.length, w.recent.pages[0][0].cells[2], w.recent.pages[4][19].cells[2]]).toEqual([100, 5, "i129", "i30"]);
+	expect([w.views.find((x) => x.id === "recent").count, w.recent.pages.all.length, w.recent.pages.all[0][0].cells[2], w.recent.pages.all[4][19].cells[2]]).toEqual([100, 5, "i129", "i30"]);
 });
 
 // A session's activity is its issue's newest feed entry since it started: the feed is sparse, so it's the
