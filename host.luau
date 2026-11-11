@@ -41,10 +41,11 @@
 -- Its row and card show it starting (Cancel start drops the mark), then running or the loop's startup error.
 --
 -- Row actions: a click selects a row (each view keeps its own selection), ↑/↓ move it within the active view.
--- The selected session's card (towerView's target detail) shows, under its head, its Show tab and Evidence buttons
+-- The selected session's card (towerView's target detail) shows, under its head, its Show tab, Evidence and Open issue buttons
 -- (every card has its action row there), then its facts and its agent with a live timer. ↵, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
--- Evidence opens the issue's .evidence/<id>/ in the repo's main checkout.
+-- Evidence opens the issue's .evidence/<id>/ in the repo's main checkout, `i` or Open issue runs `kata ui <id>` there
+-- (kata's web UI on that issue). Needs you and Feed rows name each issue by its title, its id muted after it.
 -- A right-click on a row offers towerView's menu for it (the actions that can run
 -- there); a choice selects the row and runs what its key runs (menuKeys, rowKey), Reply only selecting it.
 --
@@ -147,12 +148,13 @@ local COLS = {
 	{ id = "time", head = "Time", align = "end", mono = true, priority = 2 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
 } :: { any }
--- The Needs you view's table, towerView's needs. Reason, its one grow column, hides last.
+-- The Needs you view's table, towerView's needs. Issue (a title, its id after it) and Reason share the spare width,
+-- cut rather than hidden; they hide last.
 local NEEDS_COLS = {
 	{ id = "kind", head = "Kind", priority = 4 },
 	{ id = "project", head = "Project", priority = 3 },
-	{ id = "issue", head = "Issue", mono = true, priority = 4 },
-	{ id = "reason", head = "Reason", grow = 1, priority = 5 },
+	{ id = "issue", head = "Issue", grow = 1, priority = 5 },
+	{ id = "reason", head = "Reason", grow = 2, priority = 5 },
 	{ id = "age", head = "Age", align = "end", mono = true, priority = 2 },
 } :: { any }
 
@@ -226,13 +228,13 @@ local PROJECT_COLS = {
 	{ id = "main", head = "Main", priority = 3 },
 	{ id = "needs", head = "Needs you", align = "end", priority = 1 },
 } :: { any }
--- The Feed view's table, a filter's page of towerView's feed. Text takes the spare width.
+-- The Feed view's table, a filter's page of towerView's feed. Text and Issue (a title, its id after it) take the spare width.
 local FEED_COLS = {
 	{ id = "time", head = "Time", mono = true, priority = 2 },
 	{ id = "project", head = "Project", priority = 3 },
 	{ id = "level", head = "Level", priority = 3 },
-	{ id = "issue", head = "Issue", mono = true, priority = 2 },
-	{ id = "text", head = "Text", grow = 1, priority = 4 },
+	{ id = "issue", head = "Issue", grow = 1, priority = 3 },
+	{ id = "text", head = "Text", grow = 2, priority = 4 },
 } :: { any }
 -- An issue's Attempts table in the selected row's card (towerView's history part with rows): oldest first, its
 -- Total last. A card too narrow for all six hides #, then Ran, then Started, then Role; Outcome and Cost stay.
@@ -1450,7 +1452,26 @@ local function evidence(state: any, cx: BlockCx): boolean
 	return true
 end
 
--- What a row key does on the selection: ↵ (enter) shows its tab, e its evidence, p
+-- i or Open issue: `kata ui <id>` in its repo's main checkout opens the issue in kata's web UI; a failure says why.
+local function openIssue(state: any, cx: BlockCx): boolean
+	local t = target(state)
+	if not t then
+		return false
+	end
+	local ok, err = pcall(tern.process.run, { "/usr/bin/env", "kata", "ui", t.id }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r: any)
+		if r.status == 0 then
+			cx:toast("success", `Opened {t.id} in kata's web UI`)
+		else
+			cx:toast("error", `Can't open {t.id}`, trim(if r.stderr ~= "" then r.stderr else `kata ui exited {r.status}`))
+		end
+	end)
+	if not ok then
+		cx:toast("error", `Can't open {t.id}`, tostring(err))
+	end
+	return true
+end
+
+-- What a row key does on the selection: ↵ (enter) shows its tab, e its evidence, i opens the issue, p
 -- pauses or resumes, s and ⇧S (S) open Stop's strip with Let them finish or Stop now on ↵, when Stop offers it.
 -- The keys and the rows' right-click menus (towerView's `row=<key>` items) both run it.
 local function rowKey(state: any, cx: BlockCx, k: string): boolean
@@ -1458,6 +1479,8 @@ local function rowKey(state: any, cx: BlockCx, k: string): boolean
 		return reveal(state, cx)
 	elseif k == "e" then
 		return evidence(state, cx)
+	elseif k == "i" then
+		return openIssue(state, cx)
 	elseif k ~= "p" and k ~= "s" and k ~= "S" then
 		return false
 	end
@@ -1549,12 +1572,13 @@ local function detailCard(state: any, asking: any): any
 		return nil
 	end
 	local question = string.find(state.sel, "#", 1, true) ~= nil
-	-- the action row under the head, as in every card: Show tab, then Evidence
+	-- the action row under the head, as in every card: Show tab, then Evidence and Open issue
 	local buttons = {}
 	if t.pane then
 		table.insert(buttons, tern.ui.button("Show tab", { key = "reveal", size = "sm", keys = { "enter" }, actions = { click = "reveal" } }))
 	end
 	table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", size = "sm", keys = { "e" }, actions = { click = "evidence" } }))
+	table.insert(buttons, tern.ui.button("Open issue", { key = "issue", size = "sm", keys = { "i" }, actions = { click = "issue" } }))
 	local body = { tern.ui.node("row", { key = "actions", gap = "sm" }, buttons), tern.ui.kv(d.facts) }
 	if d.agent then
 		local agent = table.clone(d.agent)
@@ -1929,6 +1953,8 @@ tern.block.define("loops", {
 			reveal(state, cx)
 		elseif ev.ev == "action" and ev.act == "evidence" then
 			evidence(state, cx)
+		elseif ev.ev == "action" and ev.act == "issue" then
+			openIssue(state, cx)
 		elseif ev.ev == "action" and type(ev.item) == "string" and state.data and state.data.menuKeys and state.data.menuKeys[ev.act] then
 			-- a row's right-click choice (towerView's menu): the row becomes the selection, then its key runs on it
 			if state.data.ids[ev.item] then

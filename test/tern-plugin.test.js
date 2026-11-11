@@ -199,6 +199,8 @@ const cardsIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s
 const tablesIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-table")).length;
 // The card holding a text: the selected row's detail card, for one in it.
 const cardWith = (text) => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => c.text === text));
+// The table cell naming id: the id alone, or an issue cell (Needs you, Feed) whose muted id follows its title.
+const cellOf = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && (n.text?.trim() === id || has(n.children ?? [], (c) => c.text?.trim() === id)));
 
 beforeAll(async () => {
 	mkdirSync(env.HOME);
@@ -608,7 +610,7 @@ return table.concat(out, "; ")`));
 // log, one with an evidence folder and an omp session id. The block above is closed and a new one opened
 // beside a shell in zeta: in tern serve, a session made after start-up stops blocks already open from
 // polling.
-test("rows act: selecting a session shows its card beside the table with its action row, its facts and a live timer; ↵, double-click and Show tab show its tab, e opens evidence, o does nothing; Recent lists finished sessions beside their card; merges and needs-human toast once", async () => {
+test("rows act: selecting a session shows its card beside the table with its action row (Show tab, Evidence, Open issue), its facts and a live timer; ↵, double-click and Show tab show its tab, e opens evidence, o does nothing, i opens the issue in kata's web UI; Recent lists finished sessions beside their card; Needs you and Feed name issues by title; merges, needs-human and alerts toast once, with the issue's title", async () => {
 	const zeta = repo("zeta", { parent: env.HOME }), now = Date.now(); // under HOME: the block shows its paths with ~
 	ctl("resize", "3600", "900"); // room for the tables' columns, the model's too, beside a card wide enough for its Attempts table
 	owner(zeta, 1);
@@ -627,6 +629,10 @@ test("rows act: selecting a session shows its card beside the table with its act
 	zeta.put(`published/${z0}.json`, { sha: z0, branch: "roundhouse/z0", at: pubAt, remote: "origin", push: "pushed" });
 	mkdirSync(join(zeta.dir, ".evidence/z0"), { recursive: true });
 	writeFileSync(join(zeta.dir, ".evidence/z0/report.txt"), "ok\n");
+	// zeta's kata (test/fake-kata.js): nothing waits on you yet; its log records the `kata ui` Open issue runs
+	const kataFile = join(zeta.dir, "fake-kata.json"), kataLog = join(zeta.dir, "fake-kata.log");
+	writeFileSync(kataFile, JSON.stringify({ issues: {} }));
+	const opened = () => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => l.startsWith("ui ")) : []);
 	setProjects(zeta.dir);
 	const pane = await shellIn(zeta.dir, ["session", "new", "work"]);
 	running(zeta, { runId: "z1", id: "z1", title: "Zeta at work", tab: String(pane), wt: join(zeta.dir, ".worktrees/z1"), model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 });
@@ -667,7 +673,7 @@ test("rows act: selecting a session shows its card beside the table with its act
 	expect(card().rect[0]).toBeGreaterThanOrEqual(table.rect[0] + table.rect[2]);
 	const inCard = [];
 	has(card(), (n) => { if (n.text) inCard.push(n.text.trim()); return false; });
-	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Show tab", "Evidence"]) expect(inCard).toContain(t);
+	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Show tab", "Evidence", "Open issue"]) expect(inCard).toContain(t);
 	// its issue's history, after the buttons: no log yet, so its one attempt is the one running and the rest is unknown
 	for (const t of ["Handoff", "Attempts", "generator", "Total", "Acceptance", "Criteria", "Evidence links", "Links"]) expect(inCard).toContain(t);
 	expect(expectTableColumns(card(), ["#", "Role", "Started", "Ran", "Outcome", "Cost"])).toBe(2); // the running attempt, then Total
@@ -709,12 +715,17 @@ test("rows act: selecting a session shows its card beside the table with its act
 	await backHome();
 
 	click(at("Zeta at work"));
-	await until("a running session's keys", () => hints() === `↵ show its tab E evidence ${loopKeys}`, 5_000);
+	await until("a running session's keys", () => hints() === `↵ show its tab E evidence I open issue ${loopKeys}`, 5_000);
 	shot("bar-running-session");
 	ctl("key", "e");
 	await until("e on a row with no evidence to say so, its folder with ~", () => toast().includes("z1 has no evidence folder") && toast().includes("~/zeta/.evidence/z1"), 5_000);
 	click(at("Evidence"));
 	await until("Evidence, as e, to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
+	// i opens the selected issue in kata's web UI: `kata ui z1` in zeta's checkout
+	ctl("key", "i");
+	await until("i to open z1 in kata's web UI", () => toast() === "Opened z1 in kata's web UI", 5_000);
+	expect(opened()).toEqual(["ui z1"]);
+	shot("open-issue");
 
 	// Recent: the finished sessions at full width, newest first, beside the selected one's card
 	await showView("Recent");
@@ -757,7 +768,7 @@ test("rows act: selecting a session shows its card beside the table with its act
 	ctl("resize", "3600", "900");
 	await until("Commit back", () => mine().includes("Commit"), 5_000);
 	click(at("z0"));
-	await until("a Recent row's keys: no ↵", () => hints() === `E evidence ${loopKeys}`, 5_000);
+	await until("a Recent row's keys: no ↵", () => hints() === `E evidence I open issue ${loopKeys}`, 5_000);
 	await until("z0's card", () => cardWith("Outcome"), 5_000);
 	const recentCard = [];
 	has(cardWith("Outcome"), (n) => { if (n.text) recentCard.push(n.text.trim()); return false; });
@@ -791,6 +802,14 @@ test("rows act: selecting a session shows its card beside the table with its act
 	ctl("key", "e");
 	await until("e to open z0's evidence folder", () => texts().includes("report"), 5_000); // report.txt, its extension apart
 	shot("evidence");
+	// Open issue in a Recent row's card opens that row's issue
+	await showView("Recent");
+	click(at("z0"));
+	await until("z0's card again", () => cardWith("Open issue") && cardTexts(cardWith("Outcome")).includes("Merged"), 5_000);
+	click(at("Open issue"));
+	await until("Open issue to open z0", () => opened().length === 2, 5_000);
+	expect(opened()).toEqual(["ui z1", "ui z0"]);
+	await until("its toast", () => toast() === "Opened z0 in kata's web UI", 5_000);
 
 	// Toasts other than the evidence toast that show while two polls of the host half finish, sampling the window.
 	const noticesWithinTwoPolls = async () => {
@@ -832,8 +851,14 @@ test("rows act: selecting a session shows its card beside the table with its act
 	expect(cardText("zeta")).not.toContain(env.HOME);
 	expectKvColumns(cardOf("zeta"));
 	shot("unpushed");
-	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
-		"zeta: z5 needs you | which product name?");
+	// an issue waiting on you: the toast names it by its title, its id and why below; Needs you's row names it by title, its id after
+	await toastsOnce("needs-human toast", () => {
+		writeFileSync(kataFile, JSON.stringify({ issues: { z5: { short_id: "z5", title: "Pick a name", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "evaluator", body: "Which product name?", created_at: new Date().toISOString() }] } } }));
+		board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] });
+	}, "zeta: Pick a name needs you | z5 · which product name?");
+	await showView("Needs you");
+	await until("z5 by its title in Needs you", () => block().includes("Pick a name") && block().some((t) => t.trim() === "z5"), 5_000);
+	shot("needs-you-titles");
 
 	// The Feed view shows zeta's feed newest first; a new entry shows within 5 s; an alert toasts once,
 	// naming the project, and stays in the feed.
@@ -846,11 +871,16 @@ test("rows act: selecting a session shows its card beside the table with its act
 	zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "info", "z1", "z1 finalized"));
 	await poll("the new feed entry", () => shown().includes("z1 finalized"), 5_000 * slack()); // the 5 s contract, as within5s
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "feed-took.json"), JSON.stringify({ newEntry: Date.now() - fed }));
+	// each z1 entry's Issue cell is its title with the id after it, never the id alone
+	const titled = () => [block().filter((t) => t === "Zeta at work").length, block().filter((t) => t.trim() === "z1").length];
+	expect(titled()).toEqual([2, 2]);
 	shot("feed");
-	await toastsOnce("alert toast", () => zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "alert", "z1", "z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.")),
-		"zeta: z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.");
+	// a loop alert whose text doesn't name the issue's title: the toast says it below
+	await toastsOnce("alert toast", () => zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "alert", "z1", "z1 (generator) is blocked: its tab is gone")),
+		"zeta: z1 (generator) is blocked: its tab is gone | Zeta at work");
 	await showView("Feed");
-	await until("the alert in zeta's feed", () => shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
+	await until("the alert in zeta's feed", () => shown().includes("z1 (generator) is blocked: its tab is gone"), 5_000);
+	expect(titled()).toEqual([3, 3]);
 	shot("feed-alert");
 
 	// Reopening the block repeats nothing.
@@ -1019,7 +1049,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		for (const t of ["question", "epsilon", "h1", "Which name should the parser use?", "7m", "h2", "Keep the old flag?", "3m"]) expect(shown()).toContain(t);
 		shot("waiting");
 
-		const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
+		const row = cellOf;
 		const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
 		// selecting h1 shows its card with its question and reply field, focused (its caret live); an empty reply sends nothing
 		click(row("h1"));
@@ -1165,7 +1195,7 @@ test("the block keeps drafts, the selection and the Project filter across a plug
 		setProjects(tau.dir, ups.dir);
 		await shellIn(tau.dir);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
+		const row = cellOf;
 		const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
 		// a plugin reload, as an edit to the package makes one: every block restarts from what it saved
 		const reload = async () => {
@@ -1478,7 +1508,7 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm strip in the dock, then drains or exits it; a session row's right-click menu offers what can run there and does what s and p do", async () => {
 	const block = () => texts(MAIN);
 	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
-	const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
+	const row = cellOf;
 	// what one project shows in the Projects view: its row and its card, selected
 	const section = (name) => cardText(name).split("\n");
 	const took = {};
@@ -1557,7 +1587,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 			click(nodes().find((n) => n.role === "menuitem" && n.text === label));
 			await until("the menu closed", () => items().length === 0, 5_000);
 		};
-		expect(await rightClick("Issue two")).toEqual(["Show tab", "Pause loop", "Stop loop", "Copy row"]);
+		expect(await rightClick("Issue two")).toEqual(["Show tab", "Open issue", "Pause loop", "Stop loop", "Copy row"]);
 		shot("row-menu");
 		await choose("Stop loop"); // as s: Stop's strip with Let them finish on ↵
 		await until("Stop's strip from the menu", () => asks("aardvark"), 5_000);
@@ -2490,7 +2520,8 @@ test("a running loop's card has a Slots field that Apply sends once, and a read-
 		// a refresh while a reply is half typed in Needs you keeps the selected row and the draft
 		await showView("Needs you");
 		const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
-		click(node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === "h1"));
+		await until("h1's row", () => cellOf("h1"), 10_000);
+		click(cellOf("h1"));
 		await until("h1's reply field", () => draft() === "", 10_000);
 		ctl("type", JSON.stringify("Half a rep"));
 		await until("the typed draft", () => draft() === "Half a rep", 5_000);

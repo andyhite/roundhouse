@@ -1453,7 +1453,8 @@ export const tabName = (title, role) => `${title} · ${role}`;
 // - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
 //   activity, time, cost.
 // - needs: the Needs you view's one table, every condition waiting on you across projects, under kind (a dot:
-//   question and agent asks pending, alert warning, blocked error, unknown muted), project, issue, reason, age:
+//   question and agent asks pending, alert warning, blocked error, unknown muted), project, issue (its title, the id
+//   muted after it; the id alone while no read names a title), reason, age:
 //   issues waiting on you (row id "<dir>#<issue>", reason its question), agents waiting for input and sessions the
 //   loop's watch alerts about (approval, stuck, provider; their session row's id), blocked runs (theirs), then one disabled
 //   unknown row per project that can't be read (no fresh status: none of its stale rows show; a partial read or
@@ -1463,17 +1464,18 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [filter id]: dock's rows (that filter's) cut into pages of size, [[]] for none } }.
 // - feed: the Feed view: every repo's feed entries in one list, newest first, as rows under time (muted), project,
-//   level (a badge: alert and error in the error tone, warn warning, ok success, info info), issue, text (tinted
+//   level (a badge: alert and error in the error tone, warn warning, ok success, info info), issue (as Needs you's: the title a read of its repo gives, from its sessions, recent ones and what waits
+//   on you), text (tinted
 //   its level's tone for alert, error and warn). The Sessions, Needs you, Recent and Feed tables' project cell is
 //   projectTag's badge, one tone per name. { size (FEED_PAGE), pages: { [filter id]: that filter's entries cut into
 //   pages of size } }.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
-//   Tern action names: Sessions: show-tab (↵), open-evidence (e), pause-loop or resume-loop
-//   (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field), show-tab; Recent:
-//   open-evidence. An action its key can't run on that row (no tab, no evidence folder, no running loop, a
-//   draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
+//   Tern action names: Sessions: show-tab (↵), open-evidence (e), open-issue (i: kata's web UI for it), pause-loop or
+//   resume-loop (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field), show-tab,
+//   open-issue; Recent: open-evidence, open-issue. An action its key can't run on that row (no tab, no evidence folder,
+//   no running loop, a draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
 // - targets: per selectable row id (unique across rows, needs and dock), what its row actions act on:
-//   { name, id, pane (its Tern pane while it runs), evidence (path) and evidenceShown (with ~), hasEvidence,
+//   { name, dir (its repo's main checkout, where `kata ui <id>` runs), id, pane (its Tern pane while it runs), evidence (path) and evidenceShown (with ~), hasEvidence,
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
 //   alert: what the loop's watch says of the session (ALERT_WHY), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null,
@@ -1491,14 +1493,14 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
-//   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e and o (a row with
+//   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e, o and i (a row with
 //   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the row's section's
 //   running loop, else the only running loop; a project's row: its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page.
-// - notices: what raises a toast once: an alert in a loop's feed (first, as an error), a session whose work
-//   reached main (with its push outcome), a publication whose push failed and is still unpushed, an issue
-//   waiting on you.
+// - notices: what raises a toast once: an alert in a loop's feed (first, as an error; its sub the issue's title
+//   when the text doesn't already say it), a session whose work reached main (with its push outcome), a publication
+//   whose push failed and is still unpushed, an issue waiting on you (named by its title, its id and why below).
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 // - sessions: { [pane]: { project, issue, role, title, tab } } names each session for the window's toast, and
 //   tab is the name the loop gave its tab (tabName), which the window's tab_title formatter recognizes it by.
@@ -1525,7 +1527,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// detail: what the selected row's card shows ({ head: spans, meta, facts: [[label, spans]], agent: agent node props | null })
 	const target = (row, repo, r, pane = null, detail = null) => {
 		const evidence = `${repo.dir}/.evidence/${r.id}`;
-		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, evidenceShown: homePath(evidence), hasEvidence: Boolean(repo.evidence?.(r.id)),
+		targets[row] = { name: repo.name, dir: repo.dir, id: r.id, pane: pane ?? null, evidence, evidenceShown: homePath(evidence), hasEvidence: Boolean(repo.evidence?.(r.id)),
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, alert: ALERT_WHY[r.alert] ?? null, reason: r.reason ?? null, clear: r.clear ?? null, question: null, detail };
 	};
 	const unknown = [{ t: "unknown", s: "muted" }];
@@ -1568,13 +1570,15 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const cant = unreadAll ?? (partialRepo ? (error ? error.split("\n")[0] : `${unread}${fresh.unreadable[0]}`) : waitingError ? `Can't list what's waiting on you: ${waitingError}` : null);
 		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, name, dir, "", cant, NaN, `${name} can't be read: ${cant}`);
 		const waiting = w ?? [];
+		// what this repo's reads call each issue: Needs you and Feed rows and the toasts name an issue by it
+		const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
 		for (const i of waiting) {
 			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
 			const question = i.question?.body ?? null, id = `${dir}#${i.id}`;
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(`question ${i.id} ${i.title} ${question}`)) {
-				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, name, dir, i.id, question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
-				targets[id] = { name, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
+				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, name, dir, issueCell(i.id, i.title), question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
+				targets[id] = { name, dir, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
 					asked: null, alert: null, reason: null, clear: null, question, from, detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : [])], agent: null,
 						history: issueHistory(s?.issues?.[i.id] ?? [], null, now) } };
@@ -1582,12 +1586,12 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		}
 		asks += waiting.length;
 		for (const e of entries.slice(0, ALERTS)) {
-			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: "" });
+			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "" });
 		}
 		// time muted, project its tag, level a badge in its tone; warn, alert and error text tinted that tone
 		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { id: `feed ${dir} ${i}`, dir, cells: [
 			[{ t: now - Date.parse(e.time) < 86_400_000 ? `${mins(Math.max(0, now - Date.parse(e.time)))} ago` : String(e.time).slice(0, 10), s: "muted" }],
-			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, e.issue ?? "",
+			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, issueCell(e.issue, titles.get(e.issue)),
 			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
 		] } }));
 		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: i.why ?? "waiting on you", question: i.question?.body ?? null }));
@@ -1625,9 +1629,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		if (!unreadAll) {
 			for (const r of active) if (needs(r)) {
 				const at = Date.parse(r.reported?.activity ?? "");
-				need(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, r.alert ? NEED.alert : NEED.asks, name, dir, r.id, ALERT_WHY[r.alert] ?? (asked[r.tab] || "waiting for an answer"), Number.isFinite(at) ? at : r.start);
+				need(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, r.alert ? NEED.alert : NEED.asks, name, dir, issueCell(r.id, r.title), ALERT_WHY[r.alert] ?? (asked[r.tab] || "waiting for an answer"), Number.isFinite(at) ? at : r.start);
 			}
-			for (const r of s.pending) need(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, name, dir, r.id, r.reason ?? r.lockPending ?? r.state, r.start);
+			for (const r of s.pending) need(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, name, dir, issueCell(r.id, r.title), r.reason ?? r.lockPending ?? r.state, r.start);
 		}
 		const repair = s.main.repair?.issue;
 		// roundhouse verify's checks: a session's shows on its row, main's on main, and the rest (another repo's too, in
@@ -1708,7 +1712,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		for (const p of s.unpushed ?? []) if (p.push === "failed") {
 			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${p.retry}` });
 		}
-		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.id} needs you`, sub: w.why ?? w.title ?? "" });
+		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
 		// Idle slots and waits are placeholders nothing acts on: disabled (Tern sends nothing for them), the reason their tooltip.
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
@@ -1764,7 +1768,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const running = sections.filter((s) => s.controls.length);
 	const loopFor = (id) => running.find((s) => s.rows.some((r) => r.id === id)) ?? (running.length === 1 ? running[0] : null);
 	const showTab = (t) => (t?.pane != null ? ["show-tab"] : []);
-	const targetActs = (t) => (t?.hasEvidence ? ["open-evidence"] : []);
+	const targetActs = (t) => [...(t?.hasEvidence ? ["open-evidence"] : []), ...(t ? ["open-issue"] : [])];
 	const loopActs = (s) => {
 		const pause = s?.controls.find((c) => c.act === "pause" || c.act === "resume");
 		const stop = s?.controls.some((c) => c.confirm?.choices.some((x) => x.act === "stop"));
@@ -1778,10 +1782,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// for a question or an agent waiting for input (its answer field).
 	const needList = [...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => {
 		const t = targets[row.id];
-		return withMenu(row, [...(row.id.includes("#") || t?.asked != null ? ["reply"] : []), ...showTab(t)]);
+		return withMenu(row, [...(row.id.includes("#") || t?.asked != null ? ["reply"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
 	});
 	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
-	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
+	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
 	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row)].filter((r) => !r.disabled).map((r) => [r.id, true]));
 	// the Feed view: newest first (an entry with a bad date last)
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -1821,7 +1825,7 @@ function hintKeys(sections, dock, targets, tabs) {
 	const only = loopKeys(running.length === 1 ? running[0] : null);
 	const rowKeys = (id, loop) => {
 		const t = targets[id];
-		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }] : []), ...loop, ...views];
+		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }, { key: "i", what: "open issue" }] : []), ...loop, ...views];
 	};
 	const views = tabs ? [{ key: "⇥", what: "views" }] : [];
 	const rows = {};
@@ -1866,6 +1870,8 @@ const BUDGET_TONE = { "no limit": "muted", ok: "muted", "running past": "warning
 const modelCell = (r) => modelShown(r);
 // A cell a narrow column may cut: hovering it shows the whole text.
 const full = (t) => (t ? { text: t, title: t } : "");
+// An issue cell: its title, its id muted after it; the id alone while no read names its title.
+const issueCell = (id, title) => (!id ? "" : title && title !== id ? [{ t: title }, { t: `  ${id}`, s: "muted" }] : id);
 // A feed level's tone (its badge, and the text of the levels in FEED_TINT).
 const FEED_TONE = { alert: "error", error: "error", warn: "warning", ok: "success", info: "info" };
 const FEED_TINT = new Set(["alert", "error", "warn"]);

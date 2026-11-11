@@ -6,6 +6,7 @@
 // there, `label rm` fails. `projects list|show` read $HOME/fake-kata-projects.json, { name: [aliases] }:
 // a path is a local:// alias, anything else (github.com/o/r) a git one. `init --project <name>` writes .kata.toml
 // (and appends to .gitignore while $HOME/kata-init-gitignore exists), and fails while $HOME/fail-kata-init exists.
+// `ui <ref>` prints the web UI address it would open.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -41,5 +42,6 @@ switch (a[0]) {
 		writeFileSync(".kata.toml", `[project]\nname = ${JSON.stringify(a[a.indexOf("--project") + 1])}\n`);
 		if (existsSync(join(homedir(), "kata-init-gitignore"))) appendFileSync(".gitignore", ".kata/\n");
 		break;
+	case "ui": console.log(`web UI: http://kata.invalid/issues/${a[1]}`); break;
 	default: console.error(`fake kata: ${a.join(" ")}`); process.exit(2);
 }
