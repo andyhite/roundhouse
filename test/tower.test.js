@@ -67,10 +67,10 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	// not selectable and without keys; title and reason cells carry their whole text as title
 	const rowOf = (id) => alpha.rows.find((x) => x.id === id);
 	expect(alpha.rows[0].cells[0]).toEqual({ dot: "error", text: "looks stuck" });
-	expect(rowOf("run r1").cells[3]).toEqual({ text: "First", title: "First" });
-	expect(rowOf(`idle ${a.dir} 0`)).toMatchObject({ disabled: "A free slot: nothing is ready", cells: [{ dot: "muted", text: "idle" }, "", "", { text: "nothing is ready", title: "nothing is ready" }, "", "", ""] });
+	expect(rowOf("run r1").cells[4]).toEqual({ text: "First", title: "First" });
+	expect(rowOf(`idle ${a.dir} 0`)).toMatchObject({ disabled: "A free slot: nothing is ready", cells: [{ dot: "muted", text: "idle" }, "", "", "", { text: "nothing is ready", title: "nothing is ready" }, "", "", ""] });
 	expect(rowOf(`wait ${a.dir} a4`).disabled).toBe("a4 waits for a1: same files");
-	expect(rowOf("run r3").cells[3]).toEqual({ text: "tab vanished", title: "tab vanished" });
+	expect(rowOf("run r3").cells[4]).toEqual({ text: "tab vanished", title: "tab vanished" });
 	expect(alpha.rows.filter((x) => x.disabled).map((x) => x.id)).toEqual([`idle ${a.dir} 0`, `wait ${a.dir} a4`]);
 	expect(Object.keys(v.ids).sort()).toEqual(["run r1", "run r2", "run r3", "run r9"]);
 	expect(Object.keys(v.keys.rows).sort()).toEqual(["run r1", "run r2", "run r3", "run r9"]);
