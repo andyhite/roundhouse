@@ -106,6 +106,10 @@ function ompPrint(argv, dir) {
 // release-<id>, hands the issue to review and exits 0. linger-<id>: it waits for release-<id> without that bound,
 // a minute of the clock at a time. cost-<id>: its transcript costs that many USD. exit-<id>: it
 // exits with that file's code at once, leaving the issue. vanish-<id>: the shell is killed, so no status is written.
+// ask-<id>: first it asks you that file's text, as prompts/roundhouse-next.md's decision rule says: with ROUNDHOUSE_ASK_TIMEOUT
+// above 0 it reports waiting_input (omp/one-shot.js's state file, its ask tool running) and waits up to its --config overlay's
+// ask.timeout seconds of the clock for answer-<id>. Answered, it saves the answer in omp-<id>.answer and goes on as above;
+// unanswered, or at 0, it comments the question, adds needs-human and exits 0.
 async function agent(fx, typed) {
 	const [cmdline] = typed.split("; echo $? > ");
 	const w = words(cmdline), dir = fx.f("."), env = { ...fx.env };
@@ -126,6 +130,26 @@ async function agent(fx, typed) {
 	const exit = (code) => { writeFileSync(`${status}.tmp`, `${code}\n`); renameSync(`${status}.tmp`, status); };
 	if (existsSync(join(dir, `exit-${id}`))) return exit(Number(readFileSync(join(dir, `exit-${id}`), "utf8")));
 	if (existsSync(join(dir, `vanish-${id}`))) return;
+	if (existsSync(join(dir, `ask-${id}`))) {
+		const answer = join(dir, `answer-${id}`);
+		let answered = false;
+		if (Number(env.ROUNDHOUSE_ASK_TIMEOUT) > 0) {
+			const report = (state) => {
+				const at = new Date(fx.clock.now()).toISOString();
+				writeFileSync(env.ROUNDHOUSE_STATE, JSON.stringify({ state, since: at, activity: at, tool: state === "waiting_input" ? { name: "ask", since: at } : null }));
+			};
+			const end = fx.clock.now() + JSON.parse(readFileSync(argv[argv.indexOf("--config") + 1], "utf8")).ask.timeout * 1000;
+			report("waiting_input");
+			while (!(answered = existsSync(answer)) && fx.clock.now() < end && existsSync(dir)) await fx.clock.sleep(Math.min(10_000, end - fx.clock.now()));
+			report("working");
+		}
+		if (answered) writeFileSync(join(dir, `omp-${id}.answer`), readFileSync(answer));
+		else {
+			await kataCall(["comment", id, "-m", readFileSync(join(dir, `ask-${id}`), "utf8")], env);
+			await kataCall(["label", "add", id, "needs-human"], env);
+			return exit(0);
+		}
+	}
 	const linger = existsSync(join(dir, `linger-${id}`));
 	for (let n = 0; !existsSync(join(dir, `release-${id}`)) && existsSync(dir) && (linger || n < 600); n++) await fx.clock.sleep(linger ? 60_000 : 100);
 	if (!existsSync(join(dir, `release-${id}`))) return exit(99);

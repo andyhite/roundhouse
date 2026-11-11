@@ -639,7 +639,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, checks: { concurrent: 1, scope: "repo" } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo" } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
@@ -673,6 +673,12 @@ describe("loadConfig", () => {
 		for (const bad of [5, -1, 1.5, "2", null]) expect(() => loadConfig(at({ check: "x", intake: { defaultPriority: bad } }))).toThrow(`intake.defaultPriority ${JSON.stringify(bad)} must be an integer from 0 to 4`);
 		expect(() => loadConfig(at({ check: "x", intake: { defaultPriority: 1, judge: "a", size: 3 } }))).toThrow("intake has unknown keys judge, size: only defaultPriority");
 		for (const bad of [null, 3, []]) expect(() => loadConfig(at({ check: "x", intake: bad }))).toThrow("intake must be an object with only defaultPriority");
+	});
+	test("ask.timeoutSeconds takes 0 or more whole seconds over the default 600; other values and keys are refused, named", () => {
+		expect(loadConfig(at({ check: "x", ask: { timeoutSeconds: 0 } })).ask).toEqual({ timeoutSeconds: 0 });
+		expect(loadConfig(at({ check: "x", ask: {} })).ask).toEqual({ timeoutSeconds: 600 });
+		for (const bad of [-1, 1.5, "60", null]) expect(() => loadConfig(at({ check: "x", ask: { timeoutSeconds: bad } }))).toThrow(`ask.timeoutSeconds ${JSON.stringify(bad)} must be a whole number of seconds, 0 or more`);
+		for (const bad of [null, 3, [], { timeout: 60 }]) expect(() => loadConfig(at({ check: "x", ask: bad }))).toThrow("ask must be an object with only timeoutSeconds");
 	});
 	test("notify is a command or null", () => {
 		expect(loadConfig(at({ check: "x", notify: null })).notify).toBeNull();
@@ -753,7 +759,7 @@ describe("loadConfig", () => {
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
 			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
-			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", budget: "default", notify: "user", route: "default", check: "project", model: "user", limits: "project", intake: "default", checks: "default" });
+			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", budget: "default", notify: "user", route: "default", check: "project", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
 		});
 	});
 });

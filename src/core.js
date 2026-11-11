@@ -185,6 +185,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // notify: a command run with sh -c for every loop notification, the message as $1; null means none.
 // route: null (no routing), or { judge, tiers, roles } that picks each session's model, see makeRouter and routeRoles.
 // intake: { defaultPriority } (0-4, default 2): the priority intake gives an issue that has none when no judge is set.
+// ask: { timeoutSeconds } (default 600): how long a session's omp ask waits for you before it escalates to needs-human; 0 skips the ask.
 // The user config (userConfigFile) holds the person's settings, USER_KEYS only, for every project; the project file
 // wins per top-level key, except limits, budget and model (both objects) merge one level and route merges tiers and
 // roles key by key. A project null switches a user setting back to the built-in default. Validation runs on the
@@ -211,9 +212,9 @@ export function readConfig(root, env = process.env) {
 	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
-	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || k === "check" || k === "intake" || k === "checks" ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
+	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || ["check", "intake", "ask", "checks"].includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
 	const c = { ...DEFAULTS, ...user }, from = {};
-	for (const k of [...Object.keys(DEFAULTS), "check", "model", "limits", "intake", "checks"]) from[k] = "default";
+	for (const k of [...Object.keys(DEFAULTS), "check", "model", "limits", "intake", "ask", "checks"]) from[k] = "default";
 	for (const k of Object.keys(user)) from[k] = "user";
 	for (const [k, v] of Object.entries(raw)) {
 		c[k] = k in user ? (v === null ? DEFAULTS[k] ?? (k === "limits" ? {} : null) : overlay(k, user[k], v)) : v;
@@ -234,6 +235,7 @@ export function readConfig(root, env = process.env) {
 		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],
 		["route", routeProblem(c.route)],
 		["intake", intakeProblem(c.intake)],
+		["ask", askProblem(c.ask)],
 		["checks", checksProblem(c.checks)],
 	].filter(([, why]) => why);
 	if (bad.length) {
@@ -243,6 +245,7 @@ export function readConfig(root, env = process.env) {
 	}
 	c.limits = { ...LIMITS, ...c.limits };
 	c.intake = { defaultPriority: 2, ...c.intake };
+	c.ask = { timeoutSeconds: 600, ...c.ask };
 	c.checks = { ...CHECKS, ...c.checks };
 	return { config: c, sources: Object.fromEntries(Object.entries(from).map(([k, s]) => [k, s === "both" ? "project" : s])) };
 }
@@ -259,6 +262,13 @@ function intakeProblem(i) {
 	if (extra.length) return `intake has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only defaultPriority`;
 	if (i.defaultPriority !== undefined && !(Number.isInteger(i.defaultPriority) && i.defaultPriority >= 0 && i.defaultPriority <= 4))
 		return `intake.defaultPriority ${JSON.stringify(i.defaultPriority)} must be an integer from 0 to 4`;
+	return null;
+}
+function askProblem(a) {
+	if (a === undefined) return null;
+	if (!isObject(a) || Object.keys(a).some((k) => k !== "timeoutSeconds")) return "ask must be an object with only timeoutSeconds";
+	if (a.timeoutSeconds !== undefined && !(Number.isInteger(a.timeoutSeconds) && a.timeoutSeconds >= 0))
+		return `ask.timeoutSeconds ${JSON.stringify(a.timeoutSeconds)} must be a whole number of seconds, 0 or more`;
 	return null;
 }
 

@@ -13,7 +13,7 @@ You are starting a manual build session: one issue, in one role (generator or ev
 - NEVER let stubs, placeholders, fake data or TODOs stand in for behavior. Unfinished work stays open.
 - Only a passing evaluator publishes, and only with `roundhouse merge <branch> --verified <full-sha>`.
 - You MUST record `work.handoff` before you finish (see Finish).
-- NEVER wait on the human mid-session. The decision rule says what you decide yourself.
+- NEVER wait on the human mid-session, except through the timed `ask` in the decision rule. The decision rule says what you decide yourself.
 </critical>
 
 ## Start
@@ -59,14 +59,18 @@ NEVER close acceptance issues. NEVER run `roundhouse merge`.{{/when}}
    - code structure, libraries and APIs, and how to test
    - reorganizing work in kata: `kata edit <id> --parent <ref>`, `--blocks`, or a new `harness` issue for groundwork several issues need
 
-   Add `needs-human` only for what only the human can do:
+   Ask the human only about what only the human can do:
    - product behavior, copy or scope
    - spending money
    - their accounts or credentials
    - an acceptance criterion that looks wrong
    - a step someone has to do at the computer
 
-   Put the question on the issue, add `needs-human`, then go to Finish.
+   For those, and only those:
+   1. If `ROUNDHOUSE_ASK_TIMEOUT` is a number above 0, ask with the `ask` tool first; omp answers for the human after that many seconds. The form holds the question and the context to answer it, and its first control is a radio group or `<select>` of the choices, not only text fields. Add no label and no comment to the issue while it is open.
+      - `User answers:` the human answered. Carry on with the answer in this session: no `needs-human`, no question comment.
+      - `No answer before the timeout`, or the human cancels the form: nobody answered, whatever the form's values say. Go to step 2.
+   2. Put the question on the issue, add `needs-human`, then go to Finish.
 3. If `.roundhouse.json` names a `lock`, run `<lock> acquire` before using the resource it guards and `<lock> release` after, with `ROUNDHOUSE_SESSION` set. NEVER delete or steal a lock.
 
 ## Finish

@@ -2033,3 +2033,78 @@ describe("watch", () => {
 		await finish(fx, next);
 	}, 90_000);
 });
+
+// ── asking you: a session's question goes to omp's ask first, needs-human only when nobody answers in time ──
+describe("asking you", () => {
+	const question = "Should the new command be called sync or pull?";
+	// g1's agent asks question (the harness's ask-<id>); resolves once status --json shows it waiting for your answer.
+	const asking = async (fx) => {
+		writeFileSync(fx.f("ask-g1"), question);
+		const loop = startLoop(fx);
+		const s = await until(fx, "g1 waiting for your answer", (s) => s.active[0]?.reported?.state === "waiting_input");
+		return { loop, tab: s.active[0].tab, since: Date.parse(s.active[0].reported.since) };
+	};
+	const typed = (fx) => fx.lines("tern.log").find((l) => l.startsWith("tern run "));
+	const overlay = (fx) => { const argv = fx.lines("omp-g1.argv"); return JSON.parse(readFileSync(argv[argv.indexOf("--config") + 1], "utf8")); };
+	// the block's Needs you rows as [kind, issue], with Tern reporting agents (by pane) as given
+	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).needs.map((row) => [row.cells[0].text, row.cells[2]]);
+	const alerts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert");
+	const untouched = (fx) => {
+		expect(fx.issue().labels).not.toContain("needs-human");
+		expect(fx.issue().comments ?? []).toEqual([]);
+	};
+
+	test("answered within ask.timeoutSeconds: the same session carries on with the answer; no needs-human, no comment, no stuck alert while it waits", async () => {
+		const fx = fixture({ ask: { timeoutSeconds: 1800 } });
+		const { loop, tab } = await asking(fx);
+		expect(overlay(fx)).toEqual({ ask: { timeout: 1800 } });
+		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
+		untouched(fx);
+		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "g1"]]);
+		const from = fx.clock.now();
+		await waitFor(fx, "16 min of waiting", () => fx.clock.now() - from >= 16 * 60_000); // past the watch's 15 min
+		expect(alerts(fx)).toEqual([]);
+		untouched(fx);
+		loop.stop(); // drain: no evaluator after it
+		writeFileSync(fx.f("answer-g1"), "sync");
+		fx.release();
+		await waitFor(fx, "g1 handed to review", () => fx.issue().labels.includes("needs-review"));
+		expect(readFileSync(fx.f("omp-g1.answer"), "utf8")).toBe("sync");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.count("kata.log", /label add g1 needs-human/)).toBe(0);
+		expect(fx.issue().comments ?? []).toEqual([]);
+		expect(fx.count("tern.log", /^tern run /)).toBe(1); // one session, never relaunched
+	}, 60_000);
+
+	test("no answer within the default 600 s: the session comments the question, adds needs-human and finishes; waiting and Needs you list it as a question", async () => {
+		const fx = fixture();
+		const { loop, tab, since } = await asking(fx);
+		expect(overlay(fx)).toEqual({ ask: { timeout: 600 } });
+		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 omp ");
+		untouched(fx);
+		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "g1"]]);
+		await waitFor(fx, "the question to come to you", () => fx.issue().labels.includes("needs-human"));
+		expect(fx.clock.now() - since).toBeGreaterThanOrEqual(600_000);
+		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", question]]);
+		await waitFor(fx, "the session to be finalized", () => fx.jsonl().length === 1);
+		expect(fx.jsonl()[0]).toMatchObject({ id: "g1", exit: 0, labels: ["needs-human"] });
+		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toMatchObject([{ id: "g1", question: { author: "generator", body: question } }]);
+		expect(await needs(fx)).toEqual([["question", "g1"]]);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("ask.timeoutSeconds 0 skips the ask: the session escalates to needs-human at once", async () => {
+		const fx = fixture({ ask: { timeoutSeconds: 0 } });
+		writeFileSync(fx.f("ask-g1"), question);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the session to be finalized", () => fx.jsonl().length === 1);
+		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=0 omp ");
+		expect(overlay(fx)).toEqual({ ask: { timeout: 0 } });
+		expect(fx.issue().labels).toContain("needs-human");
+		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", question]]);
+		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toMatchObject([{ id: "g1", question: { author: "generator", body: question } }]);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+});

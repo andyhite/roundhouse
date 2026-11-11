@@ -801,6 +801,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		}
 		if (draining) return clean("the loop is draining");
 		if (checkPause()) return clean("the loop is paused");
+		// omp's ask.timeout bounds the session's question to you (prompts/roundhouse-next.md, Rule 2); the prompt reads
+		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. JSON is YAML, which --config overlays are.
+		const askConfig = join(statusDir, "omp-ask.yml"), askTimeout = config.ask.timeoutSeconds;
+		atomicWrite(askConfig, JSON.stringify({ ask: { timeout: askTimeout } }));
 		// From here a failure is ambiguous: the command may have been typed. Never retried.
 		rec.launch.typing = true;
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
@@ -810,7 +814,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		try {
 			// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
 			// first on PATH so the session's `roundhouse next`/`merge` are this loop's, installed or not.
-			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} ROUNDHOUSE_STATE=${quote(rec.stateFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} ROUNDHOUSE_STATE=${quote(rec.stateFile)} ROUNDHOUSE_ASK_TIMEOUT=${askTimeout} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} --config ${quote(askConfig)} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 		} catch (e) {
 			block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 			infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
