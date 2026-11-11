@@ -2263,8 +2263,8 @@ describe("asking you", () => {
 	};
 	const typed = (fx) => fx.lines("tern.log").find((l) => l.startsWith("tern run "));
 	const overlay = (fx) => { const argv = fx.lines("omp-g1.argv"); return JSON.parse(readFileSync(argv[argv.indexOf("--config") + 1], "utf8")); };
-	// the block's Needs you rows as [kind, issue], with Tern reporting agents (by pane) as given
-	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).needs.map((row) => [row.cells[0].text, row.cells[2]]);
+	// the block's Needs you rows as [kind, issue cell's text (its title, then its id)], with Tern reporting agents (by pane) as given
+	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).needs.map((row) => [row.cells[0].text, [].concat(row.cells[2]).map((p) => p.t ?? p).join("")]);
 	const alerts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert");
 	const untouched = (fx) => {
 		expect(fx.issue().labels).not.toContain("needs-human");
@@ -2278,7 +2278,7 @@ describe("asking you", () => {
 		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
 		expect(typed(fx)).toContain(" ROUNDHOUSE_ISSUE='g1' ROUNDHOUSE_OMP="); // the issue's id, for omp/one-shot.js's compaction context
 		untouched(fx);
-		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "g1"]]);
+		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one  g1"]]);
 		const from = fx.clock.now();
 		await waitFor(fx, "16 min of waiting", () => fx.clock.now() - from >= 16 * 60_000); // past the watch's 15 min
 		expect(alerts(fx)).toEqual([]);
@@ -2300,14 +2300,14 @@ describe("asking you", () => {
 		expect(overlay(fx)).toEqual({ ask: { timeout: 600 }, compaction: { methodOrder: ["soft"] } });
 		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 omp ");
 		untouched(fx);
-		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "g1"]]);
+		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one  g1"]]);
 		await waitFor(fx, "the question to come to you", () => fx.issue().labels.includes("needs-human"));
 		expect(fx.clock.now() - since).toBeGreaterThanOrEqual(600_000);
 		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", question]]);
 		await waitFor(fx, "the session to be finalized", () => fx.jsonl().length === 1);
 		expect(fx.jsonl()[0]).toMatchObject({ id: "g1", exit: 0, labels: ["needs-human"] });
 		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toMatchObject([{ id: "g1", question: { author: "generator", body: question } }]);
-		expect(await needs(fx)).toEqual([["question", "g1"]]);
+		expect(await needs(fx)).toEqual([["question", "Issue one  g1"]]);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
