@@ -53,6 +53,23 @@ describe("resolveModels", () => {
 	});
 });
 
+// A local SystemOne server behind test/fake-gateway.js: each request is kept; answer(req body) gives the response.
+const serve = (answer) => {
+	const seen = [], dir = tmp();
+	const server = Bun.serve({ port: 0, async fetch(req) {
+		const body = await req.json();
+		seen.push({ path: new URL(req.url).pathname, body });
+		return answer(body);
+	} });
+	const spawned = [];
+	const spawn = (cmd, opts) => {
+		spawned.push(cmd);
+		return Bun.spawn([process.execPath, join(import.meta.dir, "fake-gateway.js")], { ...opts, env: { ...process.env, FAKE_DIR: dir, FAKE_SYSTEMONE: `http://127.0.0.1:${server.port}` } });
+	};
+	const gateway = makeGateway({ spawn, after: (fn) => setTimeout(fn, 10) });
+	return { gateway, seen, spawned, dir, stop: () => { gateway.close(); server.stop(true); } };
+};
+
 describe("routing", () => {
 	test("each evaluation that sent the issue back raises the tier one step, up to heavy", () => {
 		expect([0, 1, 2, 3].map((n) => raiseTier("light", n))).toEqual(["light", "standard", "heavy", "heavy"]);
@@ -60,22 +77,6 @@ describe("routing", () => {
 		expect([0, 4].map((n) => raiseTier("heavy", n))).toEqual(["heavy", "heavy"]);
 	});
 
-	// A local SystemOne server behind test/fake-gateway.js: each request is kept; answer(req body) gives the response.
-	const serve = (answer) => {
-		const seen = [], dir = tmp();
-		const server = Bun.serve({ port: 0, async fetch(req) {
-			const body = await req.json();
-			seen.push({ path: new URL(req.url).pathname, body });
-			return answer(body);
-		} });
-		const spawned = [];
-		const spawn = (cmd, opts) => {
-			spawned.push(cmd);
-			return Bun.spawn([process.execPath, join(import.meta.dir, "fake-gateway.js")], { ...opts, env: { ...process.env, FAKE_DIR: dir, FAKE_SYSTEMONE: `http://127.0.0.1:${server.port}` } });
-		};
-		const gateway = makeGateway({ spawn, after: (fn) => setTimeout(fn, 10) });
-		return { gateway, seen, spawned, dir, stop: () => { gateway.close(); server.stop(true); } };
-	};
 	const tier = (choice, p = 0.9) => Response.json({ answers: { tier: { type: "choice", choice, confidence: p, probabilities: { [choice]: p } } } });
 	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
 
@@ -789,6 +790,39 @@ describe("askModel", () => {
 		fail = true;
 		expect(await judge({}, q)).toBeNull();
 		expect(warned).toHaveLength(2);
+	});
+	test("with systemOne: one request of noul questions through the gateway; each answer's noul back; failures, gaps, out-of-range, timeouts and oversized bodies are null and reach onExec", async () => {
+		let reply = () => Response.json({ answers: { a: { type: "noul", noul: 0.7 }, b: { type: "noul", noul: 0 } } });
+		const s = serve(() => reply());
+		const errs = [];
+		const opts = (more = {}) => ({ systemOne: { gateway: s.gateway, judge: "typesafe/jev" }, exec: async () => { throw new Error("omp ran"); }, onExec: (e) => errs.push(e?.message ?? null), ...more });
+		const qs = { a: "Is it a?", b: "Is it b?" };
+		try {
+			expect(await askModel({ s: 1 }, qs, opts())).toEqual({ a: 0.7, b: 0 });
+			expect(s.seen).toEqual([{ path: "/v1/systemone", body: { model: "typesafe/jev", state: { s: 1 }, questions: { a: { type: "noul", instructions: "Is it a?" }, b: { type: "noul", instructions: "Is it b?" } } } }]);
+			reply = () => new Response("{}", { status: 500 });
+			expect(await askModel({}, qs, opts())).toBeNull();
+			reply = () => Response.json({ answers: { a: { type: "noul", noul: 0.5 } } });
+			expect(await askModel({}, qs, opts())).toBeNull();
+			reply = () => Response.json({ answers: { a: { noul: 0.5 }, b: { noul: -0.1 } } });
+			expect(await askModel({}, qs, opts())).toBeNull();
+			reply = () => Bun.sleep(300).then(() => Response.json({}));
+			expect(await askModel({}, qs, opts({ timeoutMs: 50 }))).toBeNull();
+			expect(errs).toEqual([null, "HTTP 500", expect.stringContaining("answered out of shape"), expect.stringContaining("answered out of shape"), "no answer within 0.05 s"]);
+			const n = s.seen.length;
+			expect(await askModel({ big: "x".repeat(200) }, qs, opts({ maxRequest: 200 }))).toBeNull(); // the body, not just the state, is measured
+			expect(s.seen).toHaveLength(n);
+		} finally { s.stop(); }
+	});
+	test("makeJudge with systemOne warns once naming route.judge", async () => {
+		const s = serve(() => new Response("{}", { status: 503 }));
+		const warned = [];
+		const judge = makeJudge("pi/smol", (l) => warned.push(l), async () => "{}", { gateway: s.gateway, judge: "typesafe/jev" });
+		try {
+			expect(await judge({}, q)).toBeNull();
+			expect(await judge({}, q)).toBeNull();
+			expect(warned).toEqual(["The judge model typesafe/jev failed (HTTP 503); plain rules decide until it answers."]);
+		} finally { s.stop(); }
 	});
 });
 

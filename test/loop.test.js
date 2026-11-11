@@ -214,12 +214,17 @@ describe("worker model", () => {
 describe("routing", () => {
 	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
 	// A fake SystemOne provider behind the fake gateway (test/fake-gateway.js): answer(state) → { choice, p } or a
-	// Response; every request kept.
-	const judgeServer = (fx, answer) => {
+	// Response for the tier question; nouls(questions) → { id: p } or a Response for askModel's noul questions
+	// (default: 503). Every request kept.
+	const judgeServer = (fx, answer, nouls = () => new Response("{}", { status: 503 })) => {
 		const seen = [];
 		const server = Bun.serve({ port: 0, async fetch(req) {
 			const body = await req.json();
-			seen.push({ path: new URL(req.url).pathname, model: body.model, state: body.state });
+			seen.push({ path: new URL(req.url).pathname, model: body.model, state: body.state, questions: body.questions });
+			if (!body.questions.tier) {
+				const a = await nouls(body.questions);
+				return a instanceof Response ? a : Response.json({ answers: Object.fromEntries(Object.entries(a).map(([k, p]) => [k, { type: "noul", noul: p }])) });
+			}
 			const a = await answer(body.state);
 			return a instanceof Response ? a : Response.json({ answers: { tier: { type: "choice", choice: a.choice, confidence: a.p, probabilities: { [a.choice]: a.p } } } });
 		} });
@@ -261,7 +266,7 @@ describe("routing", () => {
 			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p")).toEqual([]); // never `omp token`
 			const g2 = seen.find((r) => r.state.title === "Issue two").state;
 			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
-			expect(fx.lines("probe.log").sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std", "pi/smol"]);
+			expect(fx.lines("probe.log").sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std"]); // route.judge answers the judge's questions: no pi/smol
 			const st = (await cli(fx, ["status"])).out;
 			expect(st).toMatch(/generator g1 .*model p\/light  tier light 1\.00/);
 			expect(st).toMatch(/evaluator g2 .*model p\/heavy  tier heavy 0\.99/);
@@ -372,6 +377,79 @@ describe("routing", () => {
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 			expect(loop.out.split("The routing judge typesafe/j failed").length - 1).toBe(1);
 			expect(fx.jsonl().map((r) => r.tier)).toEqual([undefined, undefined]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	// g2 is a second generator, so it is checked for a clash with g1; h1 is a generator's question.
+	const clashAndQuestion = (fx) => setKata(fx, (s) => {
+		s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
+		s.issues.h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], created_at: "2026-01-03T00:00:00Z", labelBy: { "needs-human": "generator" },
+			comments: [{ author: "generator", body: "Should the cache use lru-cache or a Map?", created_at: "2026-01-03T00:00:00Z" }] };
+	});
+	const nouls = (seen) => seen.filter((r) => !r.questions.tier);
+	test("with route.judge, the clash check and question triage each ask one SystemOne request of noul questions, acted on by the thresholds; no omp -p judge runs", async () => {
+		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		clashAndQuestion(fx);
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.9 } : { technical: 0.95, product: 0.1, money: 0, physical: 0, contract: 0, review: 0.2 }));
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await waitFor(fx, "the question sent back", () => loop.out.includes("question sent back to the agent"));
+			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
+			expect(s.waits).toContainEqual({ id: "g2", with: "g1", why: "the model expects overlap (0.90)" }); // h1, sent back, may wait for g1 too
+			const asked = nouls(seen);
+			const clashReq = asked.find((r) => r.questions.overlap), triageReq = asked.find((r) => r.questions.technical);
+			expect(Object.keys(clashReq.questions)).toEqual(["overlap"]);
+			expect(clashReq.questions.overlap).toEqual({ type: "noul", instructions: expect.stringContaining("Two coding agents would build") });
+			expect(Object.keys(clashReq.state).sort()).toEqual(["work A (in progress)", "work B"]);
+			expect(Object.keys(triageReq.questions).sort()).toEqual(["contract", "money", "physical", "product", "review", "technical"]);
+			expect(Object.values(triageReq.questions).every((q) => q.type === "noul" && typeof q.instructions === "string")).toBe(true);
+			expect(triageReq.state).toEqual({ "question from a coding agent": "Should the cache use lru-cache or a Map?" });
+			expect(new Set(asked.map((r) => `${r.path} ${r.model}`))).toEqual(new Set(["/v1/systemone typesafe/j"]));
+			expect(fx.lines("judge.models")).toEqual([]);
+			expect(fx.lines("probe.log")).not.toContain("pi/smol");
+			loop.stop();
+			fx.release("g1");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("below the thresholds the SystemOne judge's answers change nothing: no clash, the question stays yours", async () => {
+		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		clashAndQuestion(fx);
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.1 } : { technical: 0.95, product: 0.6, money: 0, physical: 0, contract: 0, review: 0 }));
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await waitFor(fx, "both generators and the triage", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")) && nouls(seen).some((r) => r.questions.technical));
+			expect((await status(fx)).waits).toEqual([]);
+			expect(loop.out).not.toContain("question sent back to the agent");
+			expect(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1.labels).toContain("needs-human");
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	for (const [name, answer, why] of [
+		["an HTTP error", () => new Response("{}", { status: 503 }), "HTTP 503"],
+		["an answer missing a question", () => ({}), "answered out of shape"],
+		["an answer out of 0..1", () => ({ overlap: 1.5, technical: 2, product: 0, money: 0, physical: 0, contract: 0, review: 0 }), "answered out of shape"],
+	]) test(`${name} from the SystemOne judge falls back to plain rules and warns once`, async () => {
+		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		clashAndQuestion(fx);
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), answer);
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
+			expect(s.waits).toEqual([{ id: "g2", with: "g1", why: "no changed files to compare and the model didn't answer" }]);
+			await waitFor(fx, "the triage", () => nouls(seen).some((r) => r.questions.technical));
+			await waitFor(fx, "the warning", () => loop.out.includes(`The judge model typesafe/j failed (${why}`));
+			expect(loop.out).not.toContain("question sent back to the agent");
+			expect(fx.lines("judge.models")).toEqual([]);
+			loop.stop();
+			fx.release("g1");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(nouls(seen).length).toBeGreaterThan(1);
+			expect(loop.out.split("The judge model typesafe/j failed").length - 1).toBe(1);
 		} finally { fx.stopServer(); }
 	}, 60_000);
 

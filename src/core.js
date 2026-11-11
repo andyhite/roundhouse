@@ -197,8 +197,9 @@ export function loggedSpend(logFile, { id, since } = {}) {
 
 // The model each role runs with: role flag > --model > pinned tier (route.roles) > routed tier (makeRouter) >
 // config role key > config default/string > omp's own default (null). --model and the config default/string
-// cover generator and evaluator only; the judge (askModel's small calls) stays pi/smol unless --judge-model or
-// config judge names one. generator and evaluator are what a role launches on unrouted, or when its judgment fails.
+// cover generator and evaluator only; the judge (askModel's small calls, when no route.judge answers them) stays
+// pi/smol unless --judge-model or config judge names one. generator and evaluator are what a role launches on unrouted,
+// or when its judgment fails.
 export function resolveModels(args, configModel) {
 	const c = typeof configModel === "string" ? { default: configModel } : configModel ?? {};
 	const worker = (role) => args[`${role}Model`] ?? args.model ?? c[role] ?? c.default ?? null;
@@ -314,11 +315,16 @@ export async function checkJudges(gateway, opts) {
 	if (!r.body?.data?.some((m) => m.kind === "judge"))
 		throw new Error(`omp ${gateway.version ?? "(version unknown)"} serves no judge models: routing needs omp ${OMP_JUDGE_MIN} or newer`);
 }
+// One SystemOne request through the gateway: body (state and questions; the judge is added as its model) →
+// the response's answers, or throws why.
+async function systemOne(gateway, judge, body, opts) {
+	const r = await gateway.request("/v1/systemone", { model: judge, ...body }, opts);
+	if (r.status < 200 || r.status > 299) throw new Error(failure(r));
+	return r.body?.answers;
+}
 // One judgment through the gateway: { tier, p } (p: the judge's probability for it, null if it gave none), or throws why.
 export async function judgeTier(gateway, judge, state, opts) {
-	const r = await gateway.request("/v1/systemone", { model: judge, state, questions: ROUTE_QUESTION }, opts);
-	if (r.status < 200 || r.status > 299) throw new Error(failure(r));
-	const a = r.body?.answers?.tier;
+	const a = (await systemOne(gateway, judge, { state, questions: ROUTE_QUESTION }, opts))?.tier;
 	if (!TIERS.includes(a?.choice)) throw new Error(`answered out of shape: no answers.tier.choice in ${TIERS.join(", ")}`);
 	const p = a.probabilities?.[a.choice];
 	return { tier: a.choice, p: typeof p === "number" ? p : null };
@@ -1239,10 +1245,28 @@ export function clashReason({ linked, mineFiles, theirFiles, score = null, thres
 }
 
 // ── small model ─────────────────────────────────────────────────────────────────────────────
-// Yes/no questions about some text, answered by the judge model (pi/smol unless configured) as a
-// probability each: { id: question } → { id: p }, or null when it fails or answers out of shape.
-// onExec(error | null) hears whether the omp call itself failed, so a broken judge isn't silent.
-export async function askModel(state, questions, { model = "pi/smol", exec = ompPrint, timeoutMs = 60_000, maxRequest = 100_000, onExec = () => {} } = {}) {
+// Yes/no questions about some text, as a probability each: { id: question } → { id: p }, or null when it
+// fails or answers out of shape. With systemOne ({ gateway, judge }: route.judge through makeGateway) they go as one
+// SystemOne request of noul questions, which answer the probability natively; otherwise the judge model
+// (pi/smol unless configured) is asked through omp -p for a JSON object of them.
+// onExec(error | null) hears whether the call itself failed, so a broken judge isn't silent; for SystemOne
+// an answer missing a question or out of 0..1 is such a failure, since its shape is fixed.
+export async function askModel(state, questions, { model = "pi/smol", exec = ompPrint, systemOne: s1, timeoutMs = 60_000, maxRequest = 100_000, onExec = () => {} } = {}) {
+	const inRange = (answers) => Object.keys(questions).every((k) => typeof answers?.[k] === "number" && answers[k] >= 0 && answers[k] <= 1);
+	if (s1) {
+		const body = { state, questions: Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, { type: "noul", instructions: q }])) };
+		if (JSON.stringify(body).length > maxRequest) return null; // Jev takes about 33k tokens
+		try {
+			const got = await systemOne(s1.gateway, s1.judge, body, { timeoutMs });
+			const answers = Object.fromEntries(Object.keys(questions).map((k) => [k, got?.[k]?.noul]));
+			if (!inRange(answers)) throw new Error(`answered out of shape: each of ${Object.keys(questions).join(", ")} needs answers.<id>.noul in 0..1`);
+			onExec(null);
+			return answers;
+		} catch (e) {
+			onExec(e);
+			return null;
+		}
+	}
 	const prompt = "Answer each question about the state below with the probability, from 0 to 1, that the answer is yes. "
 		+ "Reply with only a JSON object mapping each question id to its number.\n\n"
 		+ `QUESTIONS:\n${JSON.stringify(questions, null, 1)}\n\nSTATE:\n${JSON.stringify(state, null, 1)}`;
@@ -1257,21 +1281,20 @@ export async function askModel(state, questions, { model = "pi/smol", exec = omp
 	onExec(null);
 	try {
 		const answers = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
-		for (const k of Object.keys(questions)) if (typeof answers?.[k] !== "number" || !(answers[k] >= 0 && answers[k] <= 1)) return null;
-		return answers;
+		return inRange(answers) ? answers : null;
 	} catch {
 		return null;
 	}
 }
-// The loop's judge: askModel with the model fixed, warning once when omp starts failing and again
-// only after a call has succeeded in between, not on every call of an outage.
-export function makeJudge(model, warn, exec) {
+// The loop's judge: askModel with the model (or route.judge, through systemOne) fixed, warning once when
+// it starts failing and again only after a call has succeeded in between, not on every call of an outage.
+export function makeJudge(model, warn, exec, systemOne) {
 	let failing = false;
 	const onExec = (e) => {
-		if (e && !failing) warn(`The judge model ${model} failed (${e.message}); plain rules decide until it answers.`);
+		if (e && !failing) warn(`The judge model ${systemOne?.judge ?? model} failed (${e.message}); plain rules decide until it answers.`);
 		failing = !!e;
 	};
-	return (state, questions) => askModel(state, questions, { model, exec, onExec });
+	return (state, questions) => askModel(state, questions, { model, exec, systemOne, onExec });
 }
 async function ompPrint(prompt, timeoutMs, model) {
 	// cwd: a temp dir, so the project's agent context isn't loaded into every call

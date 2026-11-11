@@ -230,15 +230,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 
 	const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
-	// The small model: every judge call and the startup probe. omp runs in a temp dir, so the project's agent
-	// context isn't loaded into each call. The errors read as core.js's ompPrint and ompProbe say them.
+	// The small model: the startup probe, and every judge call unless route.judge answers them. omp runs in a temp dir,
+	// so the project's agent context isn't loaded into each call. The errors read as core.js's ompPrint and ompProbe say them.
 	const firstLine = (text) => text.split("\n").map((l) => l.trim()).find(Boolean);
 	const omp = (model, prompt, timeoutMs) => run(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", model, prompt], { cwd: tmpdir(), timeout: timeoutMs });
-	const judge = makeJudge(models.judge, (line) => say(yellow(line)), async (prompt, timeoutMs, model) => {
-		const r = await omp(model, prompt, timeoutMs);
-		if (r.code) throw new Error(firstLine(r.err) ?? `omp exited ${r.signal ?? r.code}`);
-		return r.out;
-	});
 	const probe = async (model, timeoutMs = 60_000) => {
 		const r = await omp(model, "Reply with OK.", timeoutMs);
 		if (r.timedOut) throw new Error(`no answer within ${timeoutMs / 1000} s`);
@@ -248,6 +243,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
 	const routed = config.route ? routableRoles(args).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
 	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
+	let judge = null; // askModel's calls (clashes, agents' questions): route.judge through the gateway if it is set, else omp -p
 	const wtDir = resolve(root, config.worktrees);
 	const runStart = Number(env.ROUNDHOUSE_RUN_START) || time.now(); // bin/roundhouse keeps it across self-restarts
 	const usd = (n) => `$${n.toFixed(2)}`;
@@ -276,23 +272,29 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	{
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel])) : {};
-		// With a judged role, one `omp auth-gateway stdio` child serves every judgment for the loop's life (it
-		// ends with the loop). Before anything is claimed, its omp has to serve judge models and the judge has to
-		// answer one tiny judgment.
-		const judged = !routed.length ? null : (async () => {
-			const gateway = makeGateway({ spawn, env, cwd: tmpdir(), after });
-			handle.cleanups.push(() => gateway.close());
+		const warn = (line) => say(yellow(line));
+		// With route.judge set, one `omp auth-gateway stdio` child serves every judgment and askModel's questions for
+		// the loop's life (it ends with the loop). Before anything is claimed, its omp has to serve judge models and the
+		// judge has to answer one tiny judgment. Without it the judge model (pi/smol) answers askModel through omp -p.
+		const s1 = config.route?.judge ? { judge: config.route.judge, gateway: makeGateway({ spawn, env, cwd: tmpdir(), after }) } : null;
+		if (s1) handle.cleanups.push(() => s1.gateway.close());
+		const judged = !s1 ? null : (async () => {
 			try {
-				await checkJudges(gateway);
-				await judgeTier(gateway, config.route.judge, { role: "generator", title: "Rename a variable", body: "Rename x to count in one file." });
-				router = makeRouter(config.route, gateway, (line) => say(yellow(line)));
+				await checkJudges(s1.gateway);
+				await judgeTier(s1.gateway, s1.judge, { role: "generator", title: "Rename a variable", body: "Rename x to count in one file." });
+				if (routed.length) router = makeRouter(config.route, s1.gateway, warn);
 				return null;
 			} catch (e) { return e.message; }
 		})();
-		const [failed, judgeWhy] = await Promise.all([probeModels({ generator: models.generator, evaluator: models.evaluator, judge: models.judge, ...tiers }, { exec: probe }), judged]);
+		const [failed, judgeWhy] = await Promise.all([probeModels({ generator: models.generator, evaluator: models.evaluator, judge: s1 ? null : models.judge, ...tiers }, { exec: probe }), judged]);
 		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`Routing judge ${config.route.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")
 			+ "\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json, then start again.");
+		judge = makeJudge(models.judge, warn, async (prompt, timeoutMs, model) => {
+			const r = await omp(model, prompt, timeoutMs);
+			if (r.code) throw new Error(firstLine(r.err) ?? `omp exited ${r.signal ?? r.code}`);
+			return r.out;
+		}, s1);
 	}
 	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
 
