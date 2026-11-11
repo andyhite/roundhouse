@@ -42,8 +42,8 @@ const env = {
 	// the repos here sit in the system's temp folder, which Add project leaves out (a test run's leftovers)
 	TMPDIR: join(tmp, "tmpdir"),
 	SHELL: "/bin/zsh",
-	// the host half's polls every 0.5 s, not 2 s (10 s idle: 2.5 s), its supervise rounds every 0.5 s (host.luau)
-	ROUNDHOUSE_TIME_SCALE: "0.25",
+	// the host half's polls every 0.2 s, not 2 s (10 s idle: 1 s), its supervise rounds every 0.2 s (host.luau)
+	ROUNDHOUSE_TIME_SCALE: "0.1",
 };
 const control = join(tmp, "ctl.sock");
 let daemon, serve, fx; // fx: the loop repos the block test made, for the status-line test after it
@@ -63,9 +63,10 @@ const ctl = (...args) => {
 	if (!reply.ok) throw new Error(`tern ctl ${args.join(" ")}: ${r.out}${r.err}`);
 	return reply;
 };
-// Polls ok every 200 ms for ms. until is a harness deadline (patient, test/loop-fixture.js); a test's own timeout is a backstop.
+// Polls ok every 50 ms for ms (each look is a `tern ctl` or a file read: cheap). until is a harness deadline
+// (patient, test/loop-fixture.js); a test's own timeout is a backstop.
 const poll = async (what, ok, ms) => {
-	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (ok()) return;
+	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (ok()) return;
 	throw new Error(`timed out waiting for ${what}`);
 };
 const until = (what, ok, ms = 30_000) => poll(what, ok, patient(ms));
@@ -663,7 +664,7 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 		do {
 			ctl("type", JSON.stringify(`cd ${dir}`));
 			ctl("key", "Enter");
-			await Bun.sleep(400);
+			await Bun.sleep(200);
 			if (ctl("state").focused.cwd === dir && (want instanceof RegExp ? want.test(line()) : line() === want)) return;
 		} while (Date.now() < end);
 		throw new Error(`the status line in ${dir} reads "${line()}", not "${want}"`);
@@ -855,18 +856,22 @@ const block = () => texts(MAIN), shown = () => block().join("\n");
 // The picker's rows: each one's label and detail.
 const picker = () => nodes().filter((n) => /\bck-(label|sub)\b/.test(n.class ?? "")).map((n) => n.text).filter(Boolean);
 // Presses Add project. A block just opened draws before its first poll, which can then move Add project
-// (other blocks' layout around it, the head row's meta): the click waits for it to stay put a poll long, or it lands where the button
-// was. A toast (Added …) shows over the bar at the window's bottom, and serve's clock runs only while
-// something draws: the click lets app time pass until it goes.
+// (other blocks' layout around it, the head row's meta): the click waits for it to stay put across a poll, or it
+// lands where the button was. A toast (Added …) shows over the bar at the window's bottom, and serve's clock runs
+// only while something draws: the click lets app time pass until it goes.
 const pressAdd = async () => {
-	let at = null, since = 0;
-	await until("Add project in place and uncovered", () => {
-		const r = JSON.stringify(button("Add project")?.rect);
-		if (r !== at) [at, since] = [r, Date.now()];
-		const toast = has(ctl("tree").tree, (n) => /\btoast\b/.test(n.class ?? ""));
-		if (toast) ctl("wait", "500");
-		return r !== undefined && Date.now() - since >= 2_200 && !toast;
-	}, 20_000);
+	const end = Date.now() + patient(20_000);
+	for (;;) {
+		await until("Add project, uncovered", () => {
+			const toast = has(ctl("tree").tree, (n) => /\btoast\b/.test(n.class ?? ""));
+			if (toast) ctl("wait", "500");
+			return button("Add project") && !toast;
+		}, 20_000);
+		const at = JSON.stringify(button("Add project").rect);
+		await polls(1);
+		if (JSON.stringify(button("Add project")?.rect) === at) break;
+		if (Date.now() > end) throw new Error("timed out waiting for Add project to stay put");
+	}
 	press("Add project");
 };
 // Add project, then the picker's row matching `typed` (Enter takes the first match).
