@@ -387,7 +387,11 @@ async function settleRepair(repair, sha) {
 	await kataDo(["close", repair.issue, "--done", "-m", `Main passes the check at ${sha.slice(0, 12)}, after it failed at ${repair.sha.slice(0, 12)}, the commit this issue was filed for.`, "--commit", sha], "roundhouse");
 	say(`${clock()}  ${green("✓")} closed ${repair.issue}: main passes the check at ${sha.slice(0, 8)}`);
 }
-async function checkMain() {
+async function checkMain() { // a "main" round (fx.rounds): a test waits on one to show no other check ran
+	round("main");
+	try { await checkMainRound(); } finally { round("main done"); }
+}
+async function checkMainRound() {
 	if (checking) return void stopIfMainMoved().catch((e) => say(red(`${clock()}  checking whether main moved: ${e.message}`)));
 	if (seeding || draining || restartPending) return; // a draining or restarting loop exits; the next one checks main
 	checking = true;

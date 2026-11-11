@@ -1257,7 +1257,9 @@ describe("main check", () => {
 	test("main moving to a commit roundhouse merge verified stops the check and runs no other", async () => {
 		const { fx, loop, y } = await supersededCheck(true);
 		expect(loop.out).toContain(`main passes the check at ${y.slice(0, 8)} (roundhouse merge ran it)`);
-		await Bun.sleep(1000);
+		const m = fx.mark();
+		process.kill(fx.loopPid(), "SIGUSR2"); // another tick: its main round finds y recorded and runs nothing
+		await fx.rounds("main", 1, m);
 		expect(fx.lines("checks.log")).toEqual(["x"]);
 	}, 60_000);
 
