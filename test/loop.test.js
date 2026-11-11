@@ -977,6 +977,27 @@ describe("status --json", () => {
 		for (const k of board) expect(after[k]).toBeNull();
 	}, 60_000);
 
+	test("the queue is read again only once kata shows a change: an added issue moves it, unchanged rounds cost no kata calls", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
+		writeFileSync(fx.f("linger-g1"), ""); // g1 runs until released: kata changes only when the test changes it
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		await until(fx, "g2 queued", (s) => s.queue?.ready[0]?.id === "g2");
+		const reads = () => fx.lines("kata.log").filter((l) => l === "list --limit 0 --json").length; // next-issue --queue's second call
+		await fx.rounds("admit", 1); // the round the claim's list predates reads once more
+		const settled = reads();
+		await fx.rounds("admit", 3);
+		expect(reads()).toBe(settled);
+		setKata(fx, (s) => { s.issues.g3 = { short_id: "g3", title: "Issue three", status: "open", labels: [], owner: null, priority: 0, created_at: "2026-01-03T00:00:00Z", metadata: { "intake.done": "done" } }; });
+		const s = await until(fx, "g3 first", (s) => s.queue?.ready[0]?.id === "g3");
+		expect(s.queue.ready.map((i) => i.id)).toEqual(["g3", "g2"]);
+		expect(reads()).toBe(settled + 1);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("says free slots are idle because nothing is ready", async () => {
 		const fx = fixture();
 		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });

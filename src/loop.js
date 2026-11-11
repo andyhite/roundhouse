@@ -331,12 +331,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		round("admit");
 		try {
 			if (initializing) return; // recovery is still registering the earlier loop's records: don't start anything beside it
-			if (!draining && !checkPause()) await intake().catch((e) => say(red(`${clock()}  intake: ${e.message}`)));
+			// seen: the open issues intake read this round, null when it didn't. With what runs after the fill (a claim
+			// that list predates), refreshQueue skips its kata calls while it's what the last read saw.
+			const seen = !draining && !checkPause() ? await intake().catch((e) => { say(red(`${clock()}  intake: ${e.message}`)); return null; }) : null;
 			admitting++;
 			checkSlots();
 			clashes.clear(); // this fill says again what still waits
 			releaseHolds();
-			try { await fill(); if (!draining) await refreshQueue(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
+			try { await fill(); if (!draining) await refreshQueue(seen && `${seen} ${ids().join(" ")}`); } finally { admitting--; detachIfAsked(); finishIfDone(); }
 		} finally { round("admit done"); }
 	}
 
@@ -922,11 +924,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why, title, withTitle} from the latest fill
 	// What the loop would pick next, in order (next-issue --queue: the order its picks come in), after each fill, for
 	// board.json's queue and the block's Queue tab. null until read, or when the last read failed (said once per run of failures).
-	let queue = null, queueFailed = false;
-	async function refreshQueue() {
+	// queueSeen: the admission's key (see admit) the last good read followed; the same key means kata has shown no change since.
+	let queue = null, queueFailed = false, queueSeen = null;
+	async function refreshQueue(seen) {
+		if (seen && seen === queueSeen && queue) return;
 		try {
 			queue = JSON.parse(await must([join(tool, "libexec/next-issue"), "--queue"]));
 			queueFailed = false;
+			queueSeen = seen;
 		} catch (e) {
 			if (!queueFailed) say(red(`${clock()}  queue: ${e.message}`));
 			queue = null;
@@ -1066,14 +1071,17 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an admission that
 	// finds one running admits without waiting for it.
 	let intaking = false, intakeFailing = false;
+	// Returns what it listed (with which schedules have come due, the one change in readiness no edit makes), for
+	// refreshQueue; null when another pass is running.
 	async function intake() {
-		if (intaking) return;
+		if (intaking) return null;
 		intaking = true;
 		try {
 			const listed = await kata("list", "--status", "open", "--limit", "0");
+			const now = time.now(), seen = JSON.stringify([listed, (listed.issues ?? listed).filter((i) => i.scheduled_on && Date.parse(i.scheduled_on) <= now).map((i) => i.short_id)]);
 			let judgeDown = false;
 			for (const i of (listed.issues ?? listed).filter((i) => i.metadata?.["intake.done"] == null)) {
-				if (draining || gone()) return;
+				if (draining || gone()) return seen;
 				const id = i.short_id, kind = intakeKind(i, checks.state.repair?.issue);
 				if (kind === "wait") continue;
 				if (kind === "exempt") { await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); continue; }
@@ -1100,6 +1108,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 				await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
 				say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);
 			}
+			return seen;
 		} finally { intaking = false; }
 	}
 	// The judge's one request for an issue: its text and acceptance children, and up to 5 open, non-acceptance issues
