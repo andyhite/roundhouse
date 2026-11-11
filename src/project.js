@@ -24,9 +24,13 @@ const [sub, ...args] = process.argv.slice(3);
 const out = (v, code = 0) => { console.log(JSON.stringify(v)); process.exit(code); };
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 
+// The kata and git commands' deadlines; tests stretch them (ROUNDHOUSE_DEADLINE_SCALE, as for the tower's reads) so a
+// loaded machine, slow to start even the fake kata, can't turn a healthy read into a failure (roundhouse#n56t).
+const ms = (n) => n * (Number(process.env.ROUNDHOUSE_DEADLINE_SCALE) || 1);
+
 // The main checkout of the repo `dir` sits in, and whether `dir` is that checkout itself; null if none.
 async function checkout(dir) {
-	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd: dir, timeout: 3_000 });
+	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd: dir, timeout: ms(3_000) });
 	if (r.code) return null;
 	const [top, common] = r.out.split("\n");
 	const main = basename(common) === ".git" ? dirname(common) : null; // a bare repo has no main checkout
@@ -46,7 +50,7 @@ async function byRemote(parents) {
 	await Promise.all(dirs.map(async (dir) => {
 		const c = await checkout(dir);
 		if (!c?.isMain) return;
-		const r = await runCommand(["git", "config", "--get-regexp", "^remote\\..*\\.url$"], { cwd: dir, timeout: 3_000 });
+		const r = await runCommand(["git", "config", "--get-regexp", "^remote\\..*\\.url$"], { cwd: dir, timeout: ms(3_000) });
 		for (const url of r.out.split("\n").map((l) => l.split(" ")[1]).filter(Boolean)) {
 			const id = remoteId(url);
 			found.set(id, [...(found.get(id) ?? []), real(c.main)]);
@@ -63,11 +67,11 @@ if (sub === "candidates") {
 	const seen = new Set(listed), items = [];
 	const offer = (path, item) => { if (!seen.has(path)) { seen.add(path); items.push({ path, name: basename(path), ...item }); } };
 	let error = null;
-	const list = await runCommand(["kata", "projects", "list", "--json"], { timeout: 5_000 });
+	const list = await runCommand(["kata", "projects", "list", "--json"], { timeout: ms(5_000) });
 	let projects = [];
 	try { projects = JSON.parse(list.out).projects.filter((p) => p.active !== false); } catch { error = list.err || `kata projects list exited ${list.code}`; }
 	const shown = await Promise.all(projects.map(async (p) => {
-		const r = await runCommand(["kata", "projects", "show", p.name, "--json"], { timeout: 5_000 });
+		const r = await runCommand(["kata", "projects", "show", p.name, "--json"], { timeout: ms(5_000) });
 		try { return { name: p.name, aliases: JSON.parse(r.out).aliases ?? [] }; } catch { return { name: p.name, aliases: [] }; }
 	}));
 	const local = (a) => /^local:\/\/(\/.*)$/.exec(a.alias_identity ?? "")?.[1];

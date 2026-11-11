@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
-import { concurrent as test, onCleanup } from "./loop-fixture.js";
+import { concurrent as test, onCleanup, patient } from "./loop-fixture.js";
 
 const tool = join(import.meta.dir, "../bin/roundhouse");
 function fixture() {
@@ -14,7 +14,8 @@ function fixture() {
 	const home = join(root, "home"), bin = join(root, "bin"), temp = join(root, "tmp"), code = join(root, "code");
 	for (const d of [home, bin, temp, code]) mkdirSync(d);
 	symlinkSync(join(import.meta.dir, "fake-kata.js"), join(bin, "kata"));
-	const env = { ...process.env, HOME: home, TMPDIR: temp, TERN_PLUGIN_DATA: "", PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+	// ROUNDHOUSE_DEADLINE_SCALE: the commands' deadlines are harness deadlines, not contracts: patient() stretches them like the other tests' waits
+	const env = { ...process.env, ROUNDHOUSE_DEADLINE_SCALE: String(patient(1)), HOME: home, TMPDIR: temp, TERN_PLUGIN_DATA: "", PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 	const git = async (cwd, ...a) => expect((await runCommand(["git", ...a], { cwd, env })).code).toBe(0);
 	const repo = async (dir) => { mkdirSync(dir, { recursive: true }); await git(dir, "init", "-q", "-b", "main"); await git(dir, "commit", "--allow-empty", "-qm", "init"); return dir; };
 	const project = async (...args) => {
