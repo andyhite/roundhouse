@@ -9,14 +9,11 @@
 -- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
 -- - the routes the block opens for what only the window can do (host.luau says why):
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
---   - roundhouse://add/<seq>: the Add project picker, from the items in the block's hidden main.ask node, with
---     Other folder… for a typed path; the choice goes back to the block as an `add` action.
---   - roundhouse://setup/<seq>: asks for the check command of the project in main.ask, the block's
---     suggestion filled in; the answer goes back as a `setup-run` action.
---   - roundhouse://answer/<seq>: sends the answer in main.ask to the agent waiting in that session's
---     pane, and tells the block `answered` with the error, if any.
+--   - roundhouse://answer/<seq>: sends the answer in the block's hidden main.ask node to the agent waiting
+--     in that session's pane, and tells the block `answered` with the error, if any.
 --   main.ask is read off the block's surface, not kv: kv is per machine, and a remote host's block runs on
 --   another one than this window. It's taken only when its seq is the link's.
+--   Add project and Set up ask inside the block (an overlay in its layer): no route here.
 
 local TICK_MS = 2000
 local wrote: string? = nil -- the agents and asked texts this window last wrote
@@ -170,13 +167,13 @@ end
 
 -- seq is the ask the link names. The block renders it before opening the link, but over a remote host the link
 -- can arrive first: look again for up to 2 s before saying no block asked.
-local function claimAsk(req: any, cx: WindowCx, kind: string, seq: number?, tries: number)
+local function claimAnswer(req: any, cx: WindowCx, seq: number?, tries: number)
 	local a = askOf(cx, req.pane)
-	if type(a) ~= "table" or a.kind ~= kind or a.seq ~= seq then
+	if type(a) ~= "table" or a.kind ~= "answer" or a.seq ~= seq then
 		if tries > 0 then
 			tern.timer(100, function(cx2)
 				if cx2 then
-					claimAsk(req, cx2, kind, seq, tries - 1)
+					claimAnswer(req, cx2, seq, tries - 1)
 				end
 			end)
 		else
@@ -184,52 +181,18 @@ local function claimAsk(req: any, cx: WindowCx, kind: string, seq: number?, trie
 		end
 		return
 	end
-	-- The block that asked may be gone by now (closed, or its session replaced): nothing takes the answer
-	-- then, and a raise here would toast "timer failed" from Tern.
-	local function answer(cx2: WindowCx, act: string, value: string)
-		pcall(function()
-			cx2.session:event(req.pane, { ev = "action", act = act, value = value })
-		end)
-	end
-	if kind == "setup" then
-		cx:prompt({ value = a.check, placeholder = `Check command for {a.name}: exits 0 when it builds and its tests pass`, icon = "check", action = "set up" }):next(function(text, _, cx2)
-			if cx2 and text and string.find(text, "%S") then
-				answer(cx2, "setup-run", tern.json.encode({ dir = a.dir, check = text }))
-			end
-		end)
-		return
-	end
-	if kind == "answer" then
-		answer(cx, "answered", tern.json.encode({ key = a.key, error = answerAgent(cx, a) }))
-		return
-	end
-	if type(a.error) == "string" and a.error ~= "" then
-		cx:toast("error", "kata's projects aren't listed", a.error)
-	end
-	local items: { PickItem } = {}
-	for _, it in if type(a.items) == "table" then a.items else {} do
-		table.insert(items, { label = it.name, detail = it.detail, group = it.group, path = it.path })
-	end
-	table.insert(items, { label = "Other folder…", detail = "Type the path of a checkout", group = "Other", icon = "folder", typed = true })
-	cx:pick({ items = items, placeholder = "Add project…", icon = "repeat", action = "add" }):next(function(item, _, cx2)
-		if not item or not cx2 then
-			return
-		elseif item.typed then
-			cx2:prompt({ placeholder = "Full path of the project's checkout", icon = "folder", action = "add" }):next(function(text, _, cx3)
-				if cx3 and text and string.find(text, "%S") then
-					answer(cx3, "add", text)
-				end
-			end)
-		else
-			answer(cx2, "add", item.path)
-		end
+	local err = answerAgent(cx, a)
+	-- The block that asked may be gone by now (closed, or its session replaced): nothing takes the
+	-- answer then, and a raise here would toast "timer failed" from Tern.
+	pcall(function()
+		cx.session:event(req.pane, { ev = "action", act = "answered", value = tern.json.encode({ key = a.key, error = err }) })
 	end)
 end
 
 tern.route.link(function(req, cx)
-	local kind, seq = string.match(req.url, "^roundhouse://(%a+)/(%d+)$")
-	if kind == "add" or kind == "setup" or kind == "answer" then
-		claimAsk(req, cx, kind, tonumber(seq), 20)
+	local seq = string.match(req.url, "^roundhouse://answer/(%d+)$")
+	if seq then
+		claimAnswer(req, cx, tonumber(seq), 20)
 		return { handled = true }
 	end
 	local pane = tonumber(string.match(req.url, "^roundhouse://focus/(%d+)$"))

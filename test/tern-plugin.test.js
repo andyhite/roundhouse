@@ -884,8 +884,10 @@ const cardText = (name) => {
 };
 const press = (label, card = null) => click(button(label, card));
 const block = () => texts(MAIN), shown = () => block().join("\n");
-// The picker's rows: each one's label and detail.
-const picker = () => nodes().filter((n) => /\bck-(label|sub)\b/.test(n.class ?? "")).map((n) => n.text).filter(Boolean);
+// The focused block's open overlay (Add project, Set up): its text nodes, in its layer.
+const overlay = () => region(/\bsf-overlay\b/);
+// The Add project overlay's rows: each one's label and detail.
+const picker = () => overlay().filter((n) => /\bsf-item-(label|detail)\b/.test(n.class ?? "")).map((n) => n.text);
 // Presses Add project. A block just opened draws before its first poll, which can then move Add project
 // (other blocks' layout around it, the head row's meta): the click waits for it to stay put across a poll, or it
 // lands where the button was. A toast (Added …) shows over the bar at the window's bottom, and serve's clock runs
@@ -904,17 +906,13 @@ const pressAdd = async () => {
 		if (Date.now() > end) throw new Error("timed out waiting for Add project to stay put");
 	}
 	press("Add project");
+	await until("the Add project overlay", () => picker().includes("Other folder…"), 10_000);
 };
-// Add project, then the picker's row matching `typed` (Enter takes the first match).
-const pick = async (typed) => {
-	await pressAdd();
-	await until("the picker", () => texts().includes("Other folder…"), 10_000);
-	ctl("type", JSON.stringify(typed));
-	ctl("key", "Enter");
-};
+// Add project, Other folder… (a click on its row), then the typed path and ↵.
 const addTyped = async (dir) => {
-	await pick("Other folder");
-	await until("the path prompt", () => JSON.stringify(ctl("tree")).includes("Full path of the project's checkout"), 5_000);
+	await pressAdd();
+	click(overlay().find((n) => n.text === "Other folder…"));
+	await until("the path field", () => overlay().some((n) => n.text === "Full path of the project's checkout"), 5_000);
 	ctl("type", JSON.stringify(dir));
 	ctl("key", "Enter");
 };
@@ -943,27 +941,39 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the Add project button", () => button("Add project"), 10_000);
 	press("Add project");
-	await until("the picker", () => texts().includes("Other folder…"), 10_000);
+	await until("the Add project overlay", () => picker().includes("Other folder…"), 10_000);
 	const offered = picker().join("\n");
 	for (const t of ["omega", `omega · ${omega.dir}`, "sigma", `sigma · ${sigma.dir}`, "Other folder…"]) expect(offered).toContain(t);
-	expect(texts()).toContain("kata projects");
+	expect(overlay().map((n) => n.text)).toContain("kata projects"); // its group's heading
 	expect(offered).not.toContain(".worktrees/w");
 	expect(offered).not.toContain("bl-smoke-gone");
 	expect(offered).not.toContain("rho");
+	expect(texts().some((t) => /^Add project…$/.test(t))).toBe(false); // no window picker: it's the block's
 	shot("add-picker");
-	ctl("type", '"sigma"');
+	// typing filters the rows (Other folder… always stays); ↵ adds the first
+	ctl("type", '"SIG"');
+	await until("the rows filtered", () => !picker().includes("omega"), 5_000);
+	expect(picker().join("\n")).toContain(`sigma · ${sigma.dir}`);
+	expect(picker()).toContain("Other folder…");
+	shot("add-filtered");
 	ctl("key", "Enter");
 	await until("sigma listed", () => listed("sigma"), 10_000);
+	expect(overlay()).toEqual([]); // choosing closes it
 	await addTyped(rho.dir);
 	await until("rho listed", () => listed("rho"), 10_000);
 	expect(shown()).toContain("loop stopped");
 	shot("added");
 	// omega's checkout is offered until it's listed; listed ones aren't offered again
 	await pressAdd(); // past the Added rho toast
-	await until("the picker", () => texts().includes("Other folder…"), 10_000);
 	expect(picker()).toContain("omega");
 	expect(picker()).not.toContain("sigma");
+	// ↓ moves to Other folder…, ↵ takes it: the path field; Esc closes the overlay, adding nothing
+	ctl("key", "Down");
+	ctl("key", "Enter");
+	await until("the path field", () => overlay().some((n) => n.text === "Full path of the project's checkout"), 5_000);
+	shot("add-path");
 	ctl("key", "Escape");
+	await until("the overlay closed", () => overlay().length === 0, 5_000);
 
 	await restartTern();
 	ctl("plugins", "run", "plugin.roundhouse.loops");
@@ -1123,10 +1133,21 @@ test("Set up asks for the check, runs roundhouse init with it, lists what init w
 	expect(cardText("mu")).toContain("not set up");
 	shot("not-set-up");
 
+	// Esc closes the overlay and runs nothing
 	press("Set up", "lambda");
-	await until("the check prompt", () => JSON.stringify(ctl("tree")).includes("Check command for lambda"), 5_000);
+	await until("the check overlay", () => overlay().some((n) => n.text.startsWith("Check command for lambda")), 5_000);
+	ctl("key", "Escape");
+	await until("the overlay closed", () => overlay().length === 0, 5_000);
+	expect(existsSync(join(lambda.dir, ".roundhouse.json"))).toBe(false);
+
+	press("Set up", "lambda");
+	await until("the check overlay", () => overlay().some((n) => n.text.startsWith("Check command for lambda")), 5_000);
+	const asked = overlay().map((n) => n.text);
+	for (const t of ["Set up lambda", "scripts/check", "Cancel", "Set up"]) expect(asked).toContain(t); // the suggestion filled in
+	ctl("wait", "400"); // the overlay's pop-in, so the shot shows it
 	shot("check-prompt");
 	ctl("key", "Enter"); // the suggestion, scripts/check, as it stands
+	await until("the overlay closed", () => overlay().length === 0, 5_000);
 	await until("what init wrote", () => cardText("lambda").includes("roundhouse init wrote:"), 30_000);
 	for (const t of [".roundhouse.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)"]) expect(cardText("lambda")).toContain(t);
 	expect(JSON.parse(readFileSync(join(lambda.dir, ".roundhouse.json"), "utf8")).check).toBe("scripts/check");
@@ -1136,9 +1157,12 @@ test("Set up asks for the check, runs roundhouse init with it, lists what init w
 
 	writeFileSync(join(env.HOME, "fail-kata-init"), "");
 	press("Set up", "mu");
-	await until("the check prompt", () => JSON.stringify(ctl("tree")).includes("Check command for mu"), 5_000);
+	await until("the check overlay", () => overlay().some((n) => n.text.startsWith("Check command for mu")), 5_000);
 	ctl("type", '"make check"');
-	ctl("key", "Enter");
+	await until("the typed check", () => overlay().some((n) => n.text === "make check"), 5_000);
+	ctl("wait", "400");
+	shot("check-typed");
+	click(overlay().find((n) => n.text === "Set up" && /\bsf-btn-label\b/.test(n.class ?? "")));
 	await until("init's error", () => cardText("mu").includes("kata init failed: kata: init refused: no daemon"), 30_000);
 	expect(cardText("mu")).toContain("roundhouse init failed");
 	expect(existsSync(join(mu.dir, ".roundhouse.json"))).toBe(false);

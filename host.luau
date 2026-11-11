@@ -18,12 +18,12 @@
 -- answer stays with the error card.
 --
 -- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown
--- whether or not their loop runs. Add project offers `roundhouse project candidates` in the window's
--- picker, Add on a loop it doesn't list adds that repo, and either goes through `project resolve`. Set up
--- asks for the check in the window's prompt and runs `project setup` (roundhouse init), then lists what it
--- wrote and says to commit it; Remove only drops the entry. Pickers and prompts are window-only: the block
--- publishes what to ask as its hidden main.ask node and opens roundhouse://add or roundhouse://setup (see ask), which
--- window.luau claims and answers with an action event on this block.
+-- whether or not their loop runs. Add project opens an overlay in the block's layer: a filter over
+-- `roundhouse project candidates`, grouped, with Other folder… last, which swaps the filter for a path
+-- field; Add on a loop it doesn't list adds that repo, and either goes through `project resolve`. Set up
+-- opens one with the check (towerView's suggestion filled in) and runs `project setup` (roundhouse init),
+-- then lists what it wrote and says to commit it; Remove only drops the entry. An overlay never takes the
+-- keyboard: while one is open (state.dialog) every key goes to it, as typing goes to the drafts.
 --
 -- Start (a listed, set-up, stopped project) opens a panel in its section: the slot count (the project's
 -- kv entry keeps the last one used; else 8) in a stepper field, and `roundhouse --dry-run --json` for that
@@ -534,7 +534,7 @@ end
 
 -- Asks the window: what (a table) becomes the hidden node main.ask, which roundhouse://<kind>/<seq> claims. Not kv:
 -- each machine has its own, and the window runs on another one than this block when it shows a remote host. seq
--- names this ask, so the window never takes an older one still on screen.
+-- names this ask, so the window never takes an older one still on screen. Only `answer` needs this.
 local asks = 0
 local function ask(cx: BlockCx, kind: string, what: any)
 	asks += 1
@@ -542,6 +542,14 @@ local function ask(cx: BlockCx, kind: string, what: any)
 	blocks[cx].ask = tern.json.encode(what)
 	cx:render() -- on screen before the window is told to read it
 	cx:open(`roundhouse://{kind}/{asks}`)
+end
+
+-- The overlay's one text field; the caret shows in it once it's the surface's focus.
+local FIELD = "layer.ask.field"
+local function openDialog(state: any, cx: BlockCx, d: any)
+	state.dialog = d
+	cx:render()
+	cx:frame({ { "focus", FIELD } })
 end
 
 local function addProject(state: any, cx: BlockCx)
@@ -563,7 +571,8 @@ local function addProject(state: any, cx: BlockCx)
 	project(args, 20000, function(data, err)
 		state.adding = false
 		if blocks[cx] then
-			ask(cx, "add", { items = if data then data.items else {}, error = err or (data and data.error) })
+			local e = err or (data and data.error)
+			openDialog(state, cx, { kind = "add", items = if data and type(data.items) == "table" then data.items else {}, error = if type(e) == "string" and e ~= "" then e else nil, query = "", sel = 1 })
 		end
 	end)
 end
@@ -586,6 +595,34 @@ local function add(state: any, cx: BlockCx, path: string)
 		tern.kv.set(PROJECTS, list)
 		cx:toast("success", `Added {data.name}`, data.path)
 	end)
+end
+
+local OTHER = { name = "Other folder…", detail = "Type the path of a checkout", group = "Other", other = true }
+-- The candidates whose name or detail holds the filter (any case), then Other folder…, always.
+-- ponytail: substring filter in Luau, no process per keystroke; fuzzy matching if names get long.
+local function choices(d: any): { any }
+	local q, out = string.lower(trim(d.query)), {}
+	for _, it in d.items do
+		if q == "" or string.find(string.lower(`{it.name} {it.detail or ""}`), q, 1, true) then
+			table.insert(out, it)
+		end
+	end
+	table.insert(out, OTHER)
+	return out
+end
+
+-- The add overlay's row i: Other folder… swaps the filter for a path field; any other adds its checkout.
+local function choose(state: any, cx: BlockCx, i: number)
+	local d = state.dialog
+	local it = d and d.kind == "add" and not d.path and choices(d)[i]
+	if not it then
+		return
+	elseif it.other then
+		d.path = ""
+	else
+		state.dialog = nil
+		add(state, cx, it.path)
+	end
 end
 
 local function remove(state: any, cx: BlockCx, dir: string)
@@ -639,6 +676,94 @@ local function setupNotes(run: any, dir: string): { any }
 	end
 	table.insert(nodes, tern.ui.button("Dismiss", { key = "dismiss", size = "sm", variant = "quiet", actions = { click = "setup-done=" .. dir } }))
 	return nodes
+end
+
+-- ↵ or the overlay's primary button: Set up runs init with the check, the path field adds that folder,
+-- the filter takes its selected row.
+local function submit(state: any, cx: BlockCx)
+	local d = state.dialog
+	if not d then
+		return
+	elseif d.kind == "setup" then
+		if trim(d.text) ~= "" then
+			state.dialog = nil
+			setup(state, cx, d.dir, d.text)
+		end
+	elseif d.path then
+		if trim(d.path) ~= "" then
+			state.dialog = nil
+			add(state, cx, trim(d.path))
+		end
+	else
+		choose(state, cx, d.sel)
+	end
+end
+
+-- Keys while an overlay is open: Esc closes it, ↵ submits, ↑/↓ move the add list's selection, typing,
+-- paste and ⌫ edit its field at the end (newlines become spaces: every field is one line).
+local function dialogKey(state: any, key: Key, cx: BlockCx): boolean
+	local d = state.dialog
+	local f = if d.kind == "setup" then "text" elseif d.path then "path" else "query"
+	if key.name == "escape" then
+		state.dialog = nil
+	elseif key.name == "enter" then
+		submit(state, cx)
+	elseif key.name == "up" or key.name == "down" then
+		if f ~= "query" then
+			return false
+		end
+		d.sel = math.clamp(d.sel + (if key.name == "down" then 1 else -1), 1, #choices(d))
+	elseif key.name == "backspace" then
+		local s = d[f]
+		d[f], d.sel = if s == "" then s else string.sub(s, 1, (utf8.offset(s, -1) :: number) - 1), 1
+	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
+		d[f] ..= (string.gsub(key.text, "[\r\n]+", " "))
+		d.sel = 1
+	else
+		return false
+	end
+	return true
+end
+
+local function keyed(n: any, key: string): any
+	n.p = n.p or {}
+	n.p.key = key
+	return n
+end
+
+-- The overlay state.dialog asks with, in the block's layer.
+local function dialogOverlay(d: any): any
+	local body, head, icon, primary = {}, "Add project", "plus", nil
+	local function field(text: string, placeholder: string, fieldIcon: string?)
+		table.insert(body, tern.ui.node("input", { key = "field", text = text, cursor = u16(text), placeholder = placeholder, icon = fieldIcon }))
+	end
+	if d.kind == "setup" then
+		head, icon = `Set up {d.name}`, "check"
+		table.insert(body, keyed(tern.ui.text(tern.ui.span(`Check command for {d.name}: exits 0 when it builds and its tests pass.`, "muted")), "about"))
+		field(d.text, "Check command")
+		primary = tern.ui.button("Set up", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.text) == "" then "Type a check command first" else nil, actions = { click = "ask-ok" } })
+	elseif d.path then
+		field(d.path, "Full path of the project's checkout", "folder")
+		primary = tern.ui.button("Add", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.path) == "" then "Type a path first" else nil, actions = { click = "ask-ok" } })
+	else
+		field(d.query, "Filter projects", "search")
+		if d.error then
+			table.insert(body, keyed(tern.ui.text({ tern.ui.span("kata's projects aren't listed: ", "error"), tern.ui.span(d.error, "error") }), "error"))
+		end
+		local rows, group = {}, nil
+		for i, it in choices(d) do
+			if it.group ~= group then
+				group = it.group
+				table.insert(rows, keyed(tern.ui.text(tern.ui.span(group or "", "muted")), `g{i}`))
+			end
+			table.insert(rows, tern.ui.node("item", { key = `i{i}`, label = it.name, detail = it.detail, icon = if it.other then "folder" else "repeat", actions = { click = `pick={i}` } }))
+		end
+		table.insert(body, tern.ui.node("list", { key = "list", selected = `layer.ask.list.i{d.sel}`, filter = d.query, max = { lines = 12 } }, rows))
+	end
+	local foot = { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "Esc" }, actions = { click = "ask-cancel" } }) }
+	table.insert(foot, primary)
+	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, foot))
+	return tern.ui.node("overlay", { key = "ask", head = head, icon = icon, anchor = "top", size = "md", modal = true, foot = "layer.ask.foot" }, body)
 end
 
 -- The last slot count Start used for a project, else 8.
@@ -1230,10 +1355,11 @@ tern.block.define("loops", {
 		-- Ops queued here apply after this view's frame, which adds the field.
 		state.field = editorId(main, "main")
 		local want = state.field and `{state.sel} {state.field}`
-		if want and want ~= state.focused then
+		if want and want ~= state.focused and not state.dialog then
 			cx:frame({ { "focus", state.field } })
 		end
-		state.focused = want
+		-- while an overlay holds the focus, forget it so the field takes it back when the overlay closes
+		state.focused = if state.dialog then nil else want
 		-- a region's root isn't drawn, only its children: the row inside it lays the bar out
 		-- the confirm strip, while one is open, sits above the key legend
 		local strip, keys = confirmStrip(state), hint(state)
@@ -1244,7 +1370,7 @@ tern.block.define("loops", {
 		if keys then
 			table.insert(docked, tern.ui.row({ keys }))
 		end
-		return { main = main, dock = if #docked > 0 then tern.ui.col(docked) else nil }
+		return { main = main, dock = if #docked > 0 then tern.ui.col(docked) else nil, layer = if state.dialog then tern.ui.col({ dialogOverlay(state.dialog) }) else nil }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
 		if ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then
@@ -1277,22 +1403,24 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "cancel" then
 			state.confirm = nil
 			cx:render()
+		elseif ev.ev == "action" and ev.act == "pick" and type(ev.value) == "string" then
+			choose(state, cx, tonumber(ev.value) or 0)
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "ask-ok" then
+			submit(state, cx)
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "ask-cancel" then
+			state.dialog = nil
+			cx:render()
 		elseif ev.ev == "action" and ev.act == "add-project" then
 			addProject(state, cx)
-		elseif ev.ev == "action" and ev.act == "add" and type(ev.value) == "string" then
-			add(state, cx, ev.value)
 		elseif ev.ev == "action" and ev.act == "remove" and type(ev.value) == "string" then
 			remove(state, cx, ev.value)
 		elseif ev.ev == "action" and ev.act == "setup" and type(ev.value) == "string" then
 			for _, s in (if state.data then state.data.sections else {}) do
 				if s.dir == ev.value and s.setup then
-					ask(cx, "setup", { dir = s.dir, name = s.name, check = s.setup.check })
+					openDialog(state, cx, { kind = "setup", dir = s.dir, name = s.name, text = if type(s.setup.check) == "string" then s.setup.check else "" })
 				end
-			end
-		elseif ev.ev == "action" and ev.act == "setup-run" and type(ev.value) == "string" then
-			local ok, v = pcall(tern.json.decode, ev.value)
-			if ok and type(v) == "table" and type(v.dir) == "string" and type(v.check) == "string" then
-				setup(state, cx, v.dir, v.check)
 			end
 		elseif ev.ev == "action" and ev.act == "answered" and type(ev.value) == "string" then
 			local ok, v = pcall(tern.json.decode, ev.value)
@@ -1331,6 +1459,10 @@ tern.block.define("loops", {
 		end
 	end,
 	key = function(state: any, key: Key, cx: BlockCx): boolean?
+		-- An open Add project or Set up overlay takes every key; what it doesn't use does nothing.
+		if state.dialog then
+			return dialogKey(state, key, cx)
+		end
 		-- While Stop's strip asks, ↵ runs its ↵ choice and Esc cancels; other keys leave it asking.
 		if state.confirm then
 			if key.name == "enter" then
