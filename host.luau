@@ -1557,17 +1557,17 @@ end
 -- a session's agent with its live timer, what the loop's watch alerts about it, a blocked run's clear steps, a
 -- waiting agent's answer field, an issue waiting on you's question and reply field (Send stays in its editor),
 -- then its issue's history (detail.history: a rule and a kv per part, a table for Attempts, which hides its least
--- useful columns first in a narrow pane: ATTEMPT_COLS' priorities). With no row of the view selected there is none.
+-- useful columns first in a narrow pane: ATTEMPT_COLS' priorities).
 --
 -- The inspector: the card is the second pane of a split with the table, as tall as the view (styles.css), each pane
 -- scrolling on its own. The divider is the user's to drag: the shares it leaves (the split's `change`) are kept
--- in state.split for every view and across reloads; a double click on it goes back to SPLIT. With no card the
--- table is alone, at the view's width.
+-- in state.split for every view and across reloads; a double click on it goes back to SPLIT. With no row of the
+-- view selected the pane stays, holding an empty state that says what to select (NOTHING), so the view's frame
+-- and the table's width don't change with the selection.
 local SPLIT = { 0.62, 0.38 }
+local NOTHING = { sessions = "No session selected", needs = "Nothing selected", projects = "No project selected", recent = "No session selected" }
 local function beside(state: any, key: string, list: any, card: any): any
-	if not card then
-		return tern.ui.node("row", { key = key, align = "stretch", gap = "lg" }, { list })
-	end
+	card = card or tern.ui.node("empty", { key = "detail", grow = 1, icon = "info", title = NOTHING[key], text = "Select a row to see its details here." })
 	return tern.ui.node("split", { key = key, grow = 1, sizes = state.split or SPLIT, min = { "30ch", "40ch" } }, { list, card })
 end
 
