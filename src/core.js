@@ -352,9 +352,10 @@ export const routeRoles = (r) => { const v = r?.roles ?? "auto"; return typeof v
 export const TIERS = ["light", "standard", "heavy"];
 function routeProblem(r) {
 	if (r === null) return null;
-	if (typeof r !== "object" || Array.isArray(r)) return "route must be null or an object with judge, tiers and roles";
-	const extra = Object.keys(r).filter((k) => !["judge", "tiers", "roles"].includes(k));
-	if (extra.length) return `route has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only judge, tiers and roles`;
+	if (typeof r !== "object" || Array.isArray(r)) return "route must be null or an object with judge, tiers, roles and subagents";
+	const extra = Object.keys(r).filter((k) => !["judge", "tiers", "roles", "subagents"].includes(k));
+	if (extra.length) return `route has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only judge, tiers, roles and subagents`;
+	if (r.subagents !== undefined && !TIERS.includes(r.subagents)) return `route.subagents ${JSON.stringify(r.subagents)} must be ${TIERS.join(", ")}`;
 	const choices = ["auto", ...TIERS];
 	const v = r.roles;
 	if (v !== undefined) {

@@ -733,6 +733,13 @@ describe("loadConfig", () => {
 		};
 		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", route }))).toThrow(why);
 	});
+	test("route.subagents names a tier; a value that is no tier is refused, naming the key", () => {
+		const tiers = { light: "a/l", standard: "a/s", heavy: "a/h" };
+		expect(loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers, subagents: "light" } })).route.subagents).toBe("light");
+		expect(loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers } })).route.subagents).toBeUndefined();
+		for (const subagents of ["medium", "auto", "", 3, null, ["light"]])
+			expect(() => loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers, subagents } }))).toThrow("route.subagents " + JSON.stringify(subagents) + " must be light, standard, heavy");
+	});
 	describe("user config", () => {
 		const tiers = { light: "u/l", standard: "u/s", heavy: "u/h" };
 		test("its keys apply where the project doesn't set them; the project's own win; XDG_CONFIG_HOME is honoured", () => {

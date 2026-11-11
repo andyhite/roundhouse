@@ -1,6 +1,8 @@
 // Loaded by roundhouse (src/loop.js) through `omp -e`. Ends the session once the agent has finished
 // and stayed idle, so the shell records its exit and the loop can finalize it before admitting more work.
 // Writes {id, file} of this omp session to ROUNDHOUSE_OMP, so the loop logs its id and cost.
+// With ROUNDHOUSE_SUBAGENT_MODEL set (route.subagents: the loop resolved that tier's selector), every subagent this
+// session spawns runs on it, whatever omp's roles would pick; unset, subagents are left alone.
 // Writes the main session's state to ROUNDHOUSE_STATE (atomically, on every event below), which the loop's
 // watch reads instead of the screen: { state: working | idle | waiting_approval | waiting_input, since (when
 // state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
@@ -50,6 +52,8 @@ export default function oneShot(pi) {
 		const out = process.env.ROUNDHOUSE_OMP;
 		if (out && ctx.agent?.kind !== "sub") writeFileSync(out, JSON.stringify({ id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() }));
 	});
+	const subagentModel = process.env.ROUNDHOUSE_SUBAGENT_MODEL;
+	if (subagentModel) pi.on("before_subagent_spawn", () => ({ model: subagentModel, note: "roundhouse route.subagents" }));
 	let timer;
 	pi.on("agent_end", (_event, ctx) => {
 		// The pause lets a mechanical "Continue" nudge start its run before the check. A later

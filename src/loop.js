@@ -251,6 +251,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (r.code) throw new Error(firstLine(`${r.err}\n${r.out}`) ?? `omp exited ${r.code}`);
 	};
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
+	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/one-shot.js)
 	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
 	const routed = config.route ? routableRoles(args).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
 	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
@@ -287,7 +288,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	if (slotsAsked() === null) rmSync(slotsFile, { force: true }); // and so did its slot count
 	{
-		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel])) : {};
+		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel]))
+			: subagentTier ? { [`tier ${subagentTier}`]: config.route.tiers[subagentTier] } : {};
 		const warn = (line) => say(yellow(line));
 		// With route.judge set, one `omp auth-gateway stdio` child serves every judgment (routing's and intake's) and
 		// askModel's questions for the loop's life (it ends with the loop). Before anything is claimed, its omp has to
@@ -814,7 +816,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		try {
 			// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
 			// first on PATH so the session's `roundhouse next`/`merge` are this loop's, installed or not.
-			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} ROUNDHOUSE_STATE=${quote(rec.stateFile)} ROUNDHOUSE_ASK_TIMEOUT=${askTimeout} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} --config ${quote(askConfig)} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} ROUNDHOUSE_STATE=${quote(rec.stateFile)} ROUNDHOUSE_ASK_TIMEOUT=${askTimeout}${subagentTier ? ` ROUNDHOUSE_SUBAGENT_MODEL=${quote(config.route.tiers[subagentTier])}` : ""} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} --config ${quote(askConfig)} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
 		} catch (e) {
 			block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
 			infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);

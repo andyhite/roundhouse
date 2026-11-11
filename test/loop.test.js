@@ -592,6 +592,38 @@ describe("routing", () => {
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		}, 30_000);
 	}
+
+	const launchLines = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern run "));
+	test("route.subagents puts that tier's selector on every launch line; without it the line has no such variable", async () => {
+		for (const [route, has] of [[{ judge: "typesafe/j", tiers, roles: "light", subagents: "heavy" }, true], [{ judge: "typesafe/j", tiers, roles: "light" }, false]]) {
+			const fx = fixture({ route });
+			twoIssues(fx);
+			judgeServer(fx, byTitle);
+			try {
+				const loop = startLoop(fx, ["--slots", "2"]);
+				await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+				const lines = launchLines(fx);
+				expect(lines).toHaveLength(2);
+				for (const line of lines) {
+					expect(line).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 ");
+					if (has) expect(line).toContain(" ROUNDHOUSE_SUBAGENT_MODEL='p/heavy' omp --model 'p/light' ");
+					else expect(line).not.toContain("ROUNDHOUSE_SUBAGENT_MODEL");
+				}
+				loop.stop();
+				fx.release("g1"); fx.release("g2");
+				expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			} finally { fx.stopServer(); }
+		}
+	}, 60_000);
+
+	test("route.subagents that is no tier stops the loop at startup naming the key and file", async () => {
+		const fx = fixture({ route: { judge: "typesafe/j", tiers, subagents: "medium" } });
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain('route.subagents "medium" must be light, standard, heavy');
+		expect(loop.err + loop.out).toContain(".roundhouse.json");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
 });
 
 // ── intake: every open issue once, before admission ─────────────────────────────────────────
