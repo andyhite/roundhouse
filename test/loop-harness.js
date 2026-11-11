@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { startLoop as start } from "../src/loop.js";
+import { fakeGateway } from "./fake-gateway.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { fixture as base, patient } from "./loop-fixture.js";
 
@@ -177,6 +178,29 @@ function tern(fx, argv) {
 	}
 }
 
+// `omp auth-gateway stdio` as test/fake-gateway.js answers it, in this process: a child with Bun.spawn's shape
+// (pid, stdin.write/flush, stdout and stderr streams, exited, kill) for core.js's makeGateway. Each answer is a
+// command in flight (track), so no time passes on the clock while the judge is asked, as for the other fakes.
+let gatewayPids = 4_000_000; // above any real pid: nothing signals them
+function gateway(fx, env, track) {
+	const enc = new TextEncoder();
+	let out, err, done, code = null;
+	const exited = new Promise((r) => { done = r; });
+	const child = {
+		pid: ++gatewayPids,
+		stdout: new ReadableStream({ start(c) { out = c; } }),
+		stderr: new ReadableStream({ start(c) { err = c; } }),
+		exited,
+		kill: (signal = "SIGTERM") => end(128 + (signal === "SIGKILL" ? 9 : 15)),
+		stdin: { write(text) { for (const line of String(text).split("\n")) if (line.trim() && code === null) void track(gw.answer(line)); }, flush() {} },
+	};
+	const end = (c) => { if (code !== null) return; code = c; out.close(); err.close(); done(c); };
+	const gw = fakeGateway({ dir: env.FAKE_DIR, systemone: env.FAKE_SYSTEMONE, pid: child.pid, reply: (m) => { if (code === null) out.enqueue(enc.encode(`${JSON.stringify(m)}\n`)); } });
+	if (gw.down) { err.enqueue(enc.encode(`${gw.down}\n`)); end(1); }
+	fx.gateways.push(child);
+	return child;
+}
+
 // ── the fixture ─────────────────────────────────────────────────────────────────────────────
 export function fixture(config, opts) {
 	const fx = base(config, opts);
@@ -199,12 +223,15 @@ export function fixture(config, opts) {
 			default: return runCommand(cmd, opts);
 		}
 	})());
-	// The gateway (`omp auth-gateway stdio`, test/fake-gateway.js) lives as long as the loop: the clock can't wait for it.
+	// The gateway (`omp auth-gateway stdio`) is test/fake-gateway.js in-process (gateway()): a spawned bun can take
+	// longer than the loop's 30 s request timeout to start while other test processes start theirs (yk7r).
+	fx.gateways = []; // every gateway child started, the last one live: kill() ends it as a signal would
 	fx.loopSpawn = (cmd, opts = {}) => {
 		if (cmd[0] === "osascript") appendFileSync(fx.f("osascript.log"), `${cmd.slice(1).join(" ")}\n`);
 		if (cmd[0] === "osascript" || cmd[0] === "caffeinate") return { exited: Promise.resolve(0) };
+		if (cmd.join(" ") === "omp auth-gateway stdio") return gateway(fx, opts.env ?? fx.env, track);
 		const p = Bun.spawn(cmd, { env: fx.env, ...opts });
-		if (cmd[0] !== "omp") void track(p.exited);
+		void track(p.exited);
 		return p;
 	};
 	// A loop's lock names this process: nothing of it is killed, the in-process loops just end (cleanup() calls this

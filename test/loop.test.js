@@ -270,7 +270,7 @@ describe("user config", () => {
 // ── routing: a SystemOne judge, through omp's gateway, picks each session's model ──────────
 describe("routing", () => {
 	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
-	// A fake SystemOne provider behind the fake gateway (test/fake-gateway.js): answer(state) → { choice, p } or a
+	// A fake SystemOne provider behind the fake gateway (test/fake-gateway.js, in-process): answer(state) → { choice, p } or a
 	// Response for the tier question; nouls(questions) → { id: p } or a Response for askModel's noul questions
 	// (default: 503). Every request kept.
 	const judgeServer = (fx, answer, nouls = () => new Response("{}", { status: 503 })) => {
@@ -364,9 +364,8 @@ describe("routing", () => {
 			await waitFor(fx, "g1", () => existsSync(fx.f("omp-g1.argv")));
 			expect(modelOf(fx, "g1")).toBe("p/light");
 			fx.release("g1"); // sessions end as they come: the gateway's backoff moves the fake clock past a held agent's patience
-			const [pid] = gatewayLog(fx).filter((l) => l.startsWith("start ")).map((l) => Number(l.split(" ")[1]));
 			writeFileSync(fx.f("gateway-down"), "");
-			process.kill(pid, "SIGKILL");
+			fx.gateways.at(-1).kill("SIGKILL");
 			await waitFor(fx, "a failed restart", () => gatewayLog(fx).filter((l) => l.startsWith("start ")).length >= 2);
 			add("g2", "Issue two", "2026-01-02T00:00:00Z");
 			await waitFor(fx, "g2", () => existsSync(fx.f("omp-g2.argv")));
