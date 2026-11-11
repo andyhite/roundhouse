@@ -76,8 +76,12 @@ plugin, so it gets the checkout through `plugins fixtures` (`$STENCIL_FIXTURE_RO
 In `serve`, the window half's timers run only while something draws, so a status line that should follow
 a change made while the pane sits idle is checked after a command in that pane (the test retypes its `cd`).
 `$C plugins run status_bar` shows the status line; its plugin segments are the `.sl-plugins` elements.
-A real agent session is `omp` typed into a tab's shell, as the loop's `tern run` does: Tern lists it as an
-agent under that tab's pane, so the block's rows, the toast and the needs-you count can be watched live.
+A loop's session tab runs omp as its program (`tern new tab … --keep-open -- env … omp …`); Tern lists it as an agent
+under that tab's pane, so the block's rows, the toast and the needs-you count follow it. `tern serve`'s in-process
+session can't make such a tab (its `tern` CLI reaches no daemon) and lists only a typed `omp` as an agent, so the plugin
+test types a fake `omp` into a tab's shell to stand in for one. To watch the real thing, start a window on the temp
+daemon instead of `serve` (`tern --control $T/win.sock` with the env above, after `tern plugin link`) and make the tab
+with `tern new tab <session> --keep-open -- omp …`: the window's kv `agents` lists its pane.
 
 ## Conventions
 

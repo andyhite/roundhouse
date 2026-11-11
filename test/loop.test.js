@@ -29,7 +29,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: {} } } }));
 		const env = { FAKE_DIR: fake, PATH: "/nonexistent", HOME: dir }; // HOME: the person's user config must not route this loop
 		const sha = "a".repeat(40), calls = [], unknown = [];
-		let tab = null, typed = null;
+		let tab = null, command = null, finish = null;
 		const ok = (out = "", code = 0) => ({ code, out, err: "", signal: null, timedOut: false });
 		const git = (a, cwd) => {
 			const k = a.join(" ");
@@ -61,18 +61,24 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify") return ok("check passed");
 			if (name === "tern") {
 				const a = cmd.slice(1);
-				if (a[0] === "inspect") return ok(JSON.stringify({ sessions: [{ id: "7", name: "pane", tabs: [{ blocks: tab ? [{ id: Number(tab), exited: null, cwd: join(repo, ".worktrees/g1"), program: "/bin/zsh", args: [], command: null }] : [] }] }], clients: [{ kind: "window" }] }));
-				if (a[0] === "new") { tab = "101"; return ok(JSON.stringify({ block: 101 })); }
-				if (a[0] === "run") { typed = a[2]; return ok(); }
-				if (["wait", "rename", "close", "capture"].includes(a[0])) return ok();
+				if (a[0] === "inspect") return ok(JSON.stringify({ sessions: [{ id: "7", name: "pane", tabs: [{ blocks: tab ? [{ id: Number(tab), exited: null, cwd: join(repo, ".worktrees/g1"), program: "/bin/zsh" }] : [] }] }], clients: [{ kind: "window" }] }));
+				if (a[0] === "new") { tab = "101"; command = a.slice(a.indexOf("--") + 1); return ok(JSON.stringify({ block: 101 })); }
+				if (["rename", "close", "capture"].includes(a[0])) return ok();
 			}
 			unknown.push(cmd.join(" "));
 			return ok("", 1);
 		};
 		const spawned = [];
-		const spawn = (cmd) => { // tern events: a stream that stays open and says nothing
-			spawned.push(cmd[0]);
+		const spawn = (cmd) => {
+			spawned.push(cmd.slice(0, 2).join(" "));
+			// tern events: a stream that stays open and says nothing
 			if (cmd[1] === "events") return { stdout: new ReadableStream(), stderr: new ReadableStream({ start(c) { c.close(); } }), exited: new Promise(() => {}), kill() {} };
+			// tern wait: answers once the session ends (finish)
+			if (cmd[1] === "wait") {
+				let out, done;
+				finish = (status) => { out.enqueue(new TextEncoder().encode(JSON.stringify({ block: 101, status }))); out.close(); done(status); };
+				return { stdout: new ReadableStream({ start(c) { out = c; } }), exited: new Promise((r) => { done = r; }), kill() {} };
+			}
 			return { exited: Promise.resolve(0) };
 		};
 		const clock = fakeClock(Date.parse("2026-01-05T10:00:00Z"));
@@ -87,27 +93,27 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		const issue = () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1;
 		const started = clock.now();
 
-		await until("g1's launch", () => typed !== null);
+		await until("g1's launch", () => command !== null && finish !== null);
 		expect(issue()).toMatchObject({ owner: "generator", labels: ["generating"] });
-		expect(typed).toContain("'/roundhouse-next generator g1'");
+		expect(command.at(-1)).toBe("/roundhouse-next generator g1"); // omp's last argument, as the tab's program
+		expect(command[0]).toBe("env");
 		expect(handle.state().running).toMatchObject([{ id: "g1", role: "generator", state: "running", tab: "101" }]);
 
 		handle.stop(); // drain: the running session finishes and is finalized, nothing new starts
 		await until("the drain", () => handle.state().draining);
-		// The session ends: it hands g1 to review and its typed command writes its exit status.
+		// The session ends: it hands g1 to review and its omp exits 0, as tern wait reports.
 		await kataCall(["label", "add", "g1", "needs-review"], { ...env, KATA_AUTHOR: "generator" });
-		const status = typed.match(/&& mv '[^']+' '([^']+)'$/)[1];
-		writeFileSync(status, "0\n");
+		finish(0);
 
 		await until("the loop to exit", () => code !== undefined);
 		expect(code).toBe(0);
 		expect(issue()).toMatchObject({ owner: null, labels: ["needs-review"] }); // finalized: claim and lane label released
 		const log = readFileSync(join(common, "roundhouse/log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 		expect(log).toMatchObject([{ id: "g1", role: "generator", exit: 0, status: "open", labels: ["needs-review"], model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" }]);
-		expect(calls.filter((c) => c.startsWith("tern run"))).toHaveLength(1); // drained: no evaluator after it
+		expect(calls.filter((c) => c.startsWith("tern new"))).toHaveLength(1); // drained: no evaluator after it
 		expect(calls).toContain("tern close 101");
 		expect(unknown).toEqual([]);
-		expect(spawned.filter((c) => !["caffeinate", "osascript"].includes(c))).toEqual(["tern"]); // one tern events for the whole run
+		expect(spawned.filter((c) => !["caffeinate", "osascript"].includes(c.split(" ")[0]))).toEqual(["tern events", "tern wait"]); // one tern events for the whole run, one tern wait for its session
 		expect(clock.now() - started).toBeGreaterThan(0); // time passed on the fake clock alone
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -630,7 +636,7 @@ describe("routing", () => {
 		}, 30_000);
 	}
 
-	const launchLines = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern run "));
+	const launchLines = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern new "));
 	test("route.subagents puts that tier's selector on every launch line; without it the line has no such variable", async () => {
 		for (const [route, has] of [[{ judge: "typesafe/j", tiers, roles: "light", subagents: "heavy" }, true], [{ judge: "typesafe/j", tiers, roles: "light" }, false]]) {
 			const fx = fixture({ route });
@@ -643,7 +649,7 @@ describe("routing", () => {
 				expect(lines).toHaveLength(2);
 				for (const line of lines) {
 					expect(line).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 ");
-					if (has) expect(line).toContain(" ROUNDHOUSE_SUBAGENT_MODEL='p/heavy' omp --model 'p/light' ");
+					if (has) expect(line).toContain(" ROUNDHOUSE_SUBAGENT_MODEL=p/heavy omp --model p/light ");
 					else expect(line).not.toContain("ROUNDHOUSE_SUBAGENT_MODEL");
 				}
 				loop.stop();
@@ -1386,7 +1392,6 @@ describe("launch failures", () => {
 		await waitFor(fx, "the failed launch", () => loop.out.includes("can't start generator g1"));
 		await waitFor(fx, "the stray tab to close", () => existsSync(fx.f("closed-102")));
 		expect(existsSync(fx.f("closed-50"))).toBe(false);
-		expect(fx.count("tern.log", /^tern run /)).toBe(0);
 	}, 30_000);
 
 	test("a tab that won't close while abandoning a launch is reported with its id and the error", async () => {
@@ -1438,6 +1443,57 @@ describe("the tern event stream", () => {
 		expect(await exited(fx, loop, "the loop to end g2's run and exit")).toBe(0);
 		expect(fx.jsonl().map((r) => [r.id, r.exit])).toEqual([["g1", -1], ["g2", -1]]);
 		expect([inspects(fx), streams(fx)]).toEqual([2, 2]);
+	}, 30_000);
+});
+
+// ── a session's tab: omp is its program, and tern wait says how it ended ────────────────────
+describe("a session's tab", () => {
+	const statusFiles = (fx) => (existsSync(runsDir(fx)) ? readdirSync(runsDir(fx)).filter((n) => n.endsWith(".status")) : []);
+	test("is made running omp with the session's env, nothing typed into it and no status file; its run ends with tern wait's status, 0 or not", async () => {
+		for (const code of [0, 3]) {
+			const fx = fixture({ limits: { infra: 1 } }); // a failed session drains the loop rather than launch g1 again
+			writeFileSync(fx.f(code ? "exit-g1" : "linger-g1"), String(code));
+			const loop = startLoop(fx);
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+			const wt = join(fx.repo, ".worktrees/g1");
+			const launches = fx.lines("tern.log").filter((l) => l.startsWith("tern new "));
+			expect(launches).toHaveLength(1);
+			expect(launches[0]).toStartWith(`tern new tab pane --cwd ${wt} --keep-open --json -- env PATH=${join(fx.tool, "bin")}:`);
+			expect(launches[0]).toContain(" KATA_AUTHOR=generator ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=g1-");
+			expect(launches[0]).toEndWith(" /roundhouse-next generator g1");
+			expect(fx.lines("omp-g1.env")[0].split(" ").slice(0, 2)).toEqual([wt, "1"]); // it ran in the worktree, managed
+			expect(fx.lines("tern.log").filter((l) => /^tern (run|send) /.test(l))).toEqual([]); // nothing typed
+			if (!code) {
+				expect(fx.records().map((n) => readRecord(fx, n).statusFile)).toEqual([undefined]);
+				expect(statusFiles(fx)).toEqual([]);
+				loop.stop();
+				fx.release();
+			}
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.lines("tern.log")).toContain("tern wait 101 --until exit --json");
+			expect(statusFiles(fx)).toEqual([]);
+			expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: code }]);
+			// exit 0 closes its tab; a failed session's tab stays to read, named so
+			expect(fx.count("tern.log", /^tern close 101$/)).toBe(code ? 0 : 1);
+			expect(fx.count("tern.log", /^tern rename 101 Issue one · ✗ generator$/)).toBe(code ? 1 : 0);
+		}
+	}, 60_000);
+
+	test("a run an older loop typed into a shell tab is still finalized from the status file its command line writes", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
+		mkdirSync(runsDir(fx), { recursive: true });
+		writeFileSync(fx.f("tabs/101"), fx.repo); // its shell tab, still open
+		const statusFile = join(runsDir(fx), "t1.status");
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "running", tab: "101", wt: fx.repo, statusFile, launch: { typing: true } })));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the run picked up", () => loop.out.includes("picked up from the last run"));
+		loop.stop();
+		writeFileSync(statusFile, "0\n");
+		expect(await exited(fx, loop, "the loop to finalize it and exit")).toBe(0);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", runId: "t1", exit: 0 }]);
+		expect(fx.count("tern.log", /^tern wait /)).toBe(0);
+		expect(existsSync(statusFile)).toBe(false);
 	}, 30_000);
 });
 
@@ -1502,7 +1558,7 @@ describe("waiting and reply from another terminal", () => {
 		expect(r.out).toContain("Posted your reply on g1; removed needs-human. It's back in the queue: the running loop picks it up now.");
 		expect(fx.issue().comments.at(-1)).toMatchObject({ author: "human", body: "carry on" });
 		expect(fx.issue().labels).not.toContain("needs-human");
-		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern run /) === 2, 15_000); // well inside the loop's 60 s tick: the reply woke it
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000); // well inside the loop's 60 s tick: the reply woke it
 		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")).noProgress).toEqual({});
 		fx.release();
 		loop.stop();
@@ -1562,7 +1618,7 @@ describe("budget", () => {
 		await waitFor(fx, "the spend in the loop's output", () => loop.out.includes("g1's sessions spent $2.25 of its $2.00 budget")); // printed after the label lands
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(fx.count("tern.log", /^tern run /)).toBe(1); // no evaluator
+		expect(fx.count("tern.log", /^tern new /)).toBe(1); // no evaluator
 		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review", "needs-human"] });
 	}, 60_000);
 
@@ -1576,7 +1632,7 @@ describe("budget", () => {
 		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
 		expect(loop.out).toContain("This run's sessions spent $1.25 of its $1.00 budget (budget.run). Draining");
 		expect(fx.lines("osascript.log").some((l) => l.includes("draining: this run spent $1.25 of its $1.00 budget"))).toBe(true);
-		expect(fx.count("tern.log", /^tern run /)).toBe(1);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
 	}, 60_000);
 
@@ -1645,7 +1701,7 @@ describe("published", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.lines("kata.log").find((l) => l.startsWith("close g1"))).toStartWith(`close g1 --done --commit ${sha} -m roundhouse: roundhouse/g1 is in main`);
-		expect(fx.count("tern.log", /^tern run /)).toBe(0);
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 		expect(fx.issue().labels).toEqual(["needs-review"]);
 	}, 60_000);
 
@@ -1658,7 +1714,7 @@ describe("published", () => {
 		expect(fx.issue().comments.at(-1).body).toContain("but acceptance a2 is still open. No evaluator is launched to re-verify a commit main already has.");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(fx.count("tern.log", /^tern run /)).toBe(0);
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 		expect(fx.issue()).toMatchObject({ status: "open", labels: ["needs-review", "needs-human"] });
 	}, 60_000);
 });
@@ -1673,7 +1729,7 @@ describe("limits", () => {
 		expect(fx.lines("kata.log").find((l) => /^label add g1 needs-human/.test(l))).toContain("1 generator sessions in a row left g1 where it was");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(fx.count("tern.log", /^tern run /)).toBe(1);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 	}, 60_000);
 
 	test("needs-human taken off with kata label rm, not roundhouse reply, relaunches the issue in a running loop", async () => {
@@ -1684,7 +1740,7 @@ describe("limits", () => {
 		rmSync(fx.f("exit-g1")); // the next session waits for release
 		expect(Bun.spawnSync(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env }).exitCode).toBe(0);
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick, which would find it the same way
-		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern run /) === 2, 15_000);
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
 		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8"))).toMatchObject({ noProgress: {}, escalated: {} });
 		fx.release();
@@ -1702,7 +1758,7 @@ describe("limits", () => {
 		rmSync(fx.f("exit-g1"));
 		expect(Bun.spawnSync(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env }).exitCode).toBe(0);
 		loop = startLoop(fx);
-		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern run /) === 2, 15_000);
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
 		fx.release();
 		loop.stop();
@@ -1716,7 +1772,7 @@ describe("limits", () => {
 		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
 		expect(loop.out).toContain("1 infrastructure failures in a row");
 		expect(fx.lines("osascript.log").some((l) => l.includes("repeated infrastructure failures"))).toBe(true);
-		expect(fx.count("tern.log", /^tern run /)).toBe(1);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 	}, 60_000);
 
 	test("an invalid limits value stops the loop and --dry-run at startup, naming it", async () => {
@@ -1980,7 +2036,7 @@ describe("dry run", () => {
 		p = await previewOf(fx);
 		expect(p).toMatchObject({ slots: 3, launch: [{ id: "g2" }, { id: "g3" }] });
 		expect(others(p).map((s) => s.why)).toEqual(["no free slot (3 slots, 1 in use)", "no free slot (3 slots, 1 in use)"]);
-		expect(fx.count("tern.log", /^tern run /)).toBe(1); // still only g1: the others wait for it
+		expect(fx.count("tern.log", /^tern new /)).toBe(1); // still only g1: the others wait for it
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -1994,7 +2050,7 @@ describe("--slots on a running loop", () => {
 		setKata(fx, (s) => { for (const id of ids) s.issues[id] = { ...s.issues.g1, short_id: id, title: `Issue ${id}`, created_at: `2026-01-0${id.slice(1)}T00:00:00Z` }; });
 		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
 	};
-	const runs = (fx) => fx.count("tern.log", /^tern run /);
+	const runs = (fx) => fx.count("tern.log", /^tern new /);
 
 	test("more slots launch more sessions at once, well within the 60 s tick", async () => {
 		const fx = fixture();
@@ -2265,7 +2321,7 @@ describe("asking you", () => {
 		const s = await until(fx, "g1 waiting for your answer", (s) => s.active[0]?.reported?.state === "waiting_input");
 		return { loop, tab: s.active[0].tab, since: Date.parse(s.active[0].reported.since) };
 	};
-	const typed = (fx) => fx.lines("tern.log").find((l) => l.startsWith("tern run "));
+	const launched = (fx) => fx.lines("tern.log").find((l) => l.startsWith("tern new "));
 	const overlay = (fx) => { const argv = fx.lines("omp-g1.argv"); return JSON.parse(readFileSync(argv[argv.indexOf("--config") + 1], "utf8")); };
 	// the block's Needs you rows as [kind, issue cell's text (its title, then its id)], with Tern reporting agents (by pane) as given
 	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).needs.map((row) => [row.cells[0].text, [].concat(row.cells[2]).map((p) => p.t ?? p).join("")]);
@@ -2279,8 +2335,8 @@ describe("asking you", () => {
 		const fx = fixture({ ask: { timeoutSeconds: 1800 } });
 		const { loop, tab } = await asking(fx);
 		expect(overlay(fx)).toEqual({ ask: { timeout: 1800 }, compaction: { methodOrder: ["soft"] } });
-		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
-		expect(typed(fx)).toContain(" ROUNDHOUSE_ISSUE='g1' ROUNDHOUSE_OMP="); // the issue's id, for omp/one-shot.js's compaction context
+		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
+		expect(launched(fx)).toContain(" ROUNDHOUSE_ISSUE=g1 ROUNDHOUSE_OMP="); // the issue's id, for omp/one-shot.js's compaction context
 		untouched(fx);
 		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one  g1"]]);
 		const from = fx.clock.now();
@@ -2295,14 +2351,14 @@ describe("asking you", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.count("kata.log", /label add g1 needs-human/)).toBe(0);
 		expect(fx.issue().comments ?? []).toEqual([]);
-		expect(fx.count("tern.log", /^tern run /)).toBe(1); // one session, never relaunched
+		expect(fx.count("tern.log", /^tern new /)).toBe(1); // one session, never relaunched
 	}, 60_000);
 
 	test("no answer within the default 600 s: the session comments the question, adds needs-human and finishes; waiting and Needs you list it as a question", async () => {
 		const fx = fixture();
 		const { loop, tab, since } = await asking(fx);
 		expect(overlay(fx)).toEqual({ ask: { timeout: 600 }, compaction: { methodOrder: ["soft"] } });
-		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 omp ");
+		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 omp ");
 		untouched(fx);
 		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one  g1"]]);
 		await waitFor(fx, "the question to come to you", () => fx.issue().labels.includes("needs-human"));
@@ -2321,7 +2377,7 @@ describe("asking you", () => {
 		writeFileSync(fx.f("ask-g1"), question);
 		const loop = startLoop(fx);
 		await waitFor(fx, "the session to be finalized", () => fx.jsonl().length === 1);
-		expect(typed(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=0 omp ");
+		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=0 omp ");
 		expect(overlay(fx)).toEqual({ ask: { timeout: 0 }, compaction: { methodOrder: ["soft"] } });
 		expect(fx.issue().labels).toContain("needs-human");
 		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", question]]);

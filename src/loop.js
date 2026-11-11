@@ -1,6 +1,6 @@
 // Works through kata unattended, up to --slots N issues at once (default 8). Each session gets a
-// git worktree (<worktrees>/<id>, see .roundhouse.json) and a Tern tab named "<title> · <role>", with
-// `/roundhouse-next <role> <id>` typed into the tab's shell. Every start goes through
+// git worktree (<worktrees>/<id>, see .roundhouse.json) and a Tern tab named "<title> · <role>" whose program
+// is omp running `/roundhouse-next <role> <id>`; `tern wait` reports its exit status. Every start goes through
 // one admission (fill): roundhouse next picks (read-only), the run's token is saved, then next --claim claims it; the loop checks it won't collide
 // with work in flight, then launches. A finished session is finalized step by step (stash, check the
 // branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/roundhouse/runs/,
@@ -59,8 +59,8 @@ import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashRe
 //   env: its environment, which every command it runs gets;
 //   run(cmd, opts): every command it runs and waits for (git, kata, tern, omp, next-issue, roundhouse verify, the
 //     project lock, cache copies), with runCommand's options and result;
-//   spawn(cmd, opts): what it starts and doesn't wait for (notifications, the notify hook, caffeinate, the gateway,
-//     `tern events`), as Bun.spawn;
+//   spawn(cmd, opts): what it starts and doesn't wait for, or waits for as long as a session runs (notifications, the
+//     notify hook, caffeinate, the gateway, `tern events`, each session's `tern wait`), as Bun.spawn;
 //   clock: { now, setTimeout, clearTimeout, setInterval, clearInterval, sleep }; pid: the pid its lock names;
 //   exit(code): called once when it ends, after its cleanup (the script's process exits with that code);
 //   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default.
@@ -198,7 +198,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	};
 	const kataDo = (args, who) => must(["kata", ...args], as(who));
 	const escalate = (id, message) => kataDo(["label", "add", id, "needs-human", "--comment", message], "roundhouse");
-	const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 	// ── state ───────────────────────────────────────────────────────────────────────────────────
 	const statusDir = join(common, "roundhouse");
@@ -584,32 +583,20 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// `tern events` child ends, kept current by that child's lines in between. Made just before recovery.
 	let tern = null;
 	const wakers = new Map(); // tab → what wakes its exitCode wait when an event or a fresh read touched it
-	// A shell tab in the session, its block id. The first launch makes the session (as tern-kata's worker
-	// does); a new session that loses a race to another maker becomes a new tab after all, and a tab that
-	// tern refuses in a session the view still lists (gone since) makes the session again.
-	async function openTab(cwd) {
-		const make = async (what) => String(JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--json"])).block);
+	// A tab in the session whose program is command (argv: Tern runs it with $SHELL -c), its block id. --keep-open
+	// keeps it once omp exits: a session that exits 0 has it closed by finalize, a failed one leaves it to read. The
+	// first launch makes the session (as tern-kata's worker does). A new session that loses a race to another maker
+	// becomes a new tab after all, unless tern made ours before it failed (made(): the blocks it left for this launch),
+	// so omp never runs twice; a tab that tern refuses in a session the view still lists (gone since) makes the session again.
+	async function openTab(cwd, command, made) {
+		const make = async (what) => String(JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--keep-open", "--json", "--", ...command])).block);
 		const exists = async () => JSON.parse(await must(["tern", "inspect", "--json"])).sessions.some(inSession); // only once tern refused
 		let tab = null;
 		if (tern.hasSession(ternSession)) try { tab = await make("tab"); } catch (e) { if (await exists()) throw e; }
-		if (tab === null) try { tab = await make("session"); } catch (e) { if (!(await exists())) throw e; tab = await make("tab"); }
+		if (tab === null) try { tab = await make("session"); } catch (e) { if (!(await exists())) throw e; tab = (await made())[0] ?? await make("tab"); }
 		tern.add(tab, ternSession);
 		return tab;
 	}
-	// true / false, or null when tern couldn't say: that never means the tab is gone.
-	function tabAlive(tab) {
-		const block = tern.block(tab);
-		return block === null ? null : Boolean(block && block.exited == null);
-	}
-	// What a block runs, as tern inspect lists it (a block the loop knows only from an event has no program).
-	const shellOf = (b) => JSON.stringify([b.program ?? null, b.args ?? [], b.command ?? null]);
-	const runsIn = (b) => b.command ?? [b.program, ...(b.args ?? [])].filter(Boolean).join(" ");
-	// Tern relaunched the tab without the loop's command, as it restores an agent after a restart
-	// (`omp --restore <session>` in a plain shell): that agent runs without the loop's env and no status file
-	// will ever come from it. Only a restart relaunches, and a restart ends the events child, so the fresh read
-	// shows it. A block that runs omp itself is one; so is one whose program isn't the shell an older loop's
-	// record noted (rec.shell; this loop notes none, as it reads no tab's program at launch).
-	const relaunchedTab = (rec, b) => "program" in b && (rec.shell ? shellOf(b) !== rec.shell : /(^|\/)omp$/.test(b.program ?? "") || /^\S*omp\b/.test(b.command ?? ""));
 	// This session's blocks, as tern inspect lists them: only to clean up after a launch tern refused.
 	async function sessionBlocks() {
 		const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
@@ -620,43 +607,48 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const r = await run(["tern", "close", tab]);
 		if (r.code) alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
 	}
-	const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim(); return /^-?\d+$/.test(t) ? Number(t) : null; } catch { return null; } };
-	// The code the typed command wrote when omp exited; -1 once tern says the tab is gone (exited or closed) and no
-	// code came, or once the loop closed a relaunched tab (stopRestored; rec.interrupted). The status file is read
-	// every 2 s; an event or fresh read that touches the tab wakes it at once.
-	async function exitCode(rec) {
+	const waits = new Set(); // the running `tern wait` children: an exiting loop ends them
+	handle.cleanups.push(() => { for (const p of waits) p.kill(); });
+	// One `tern wait <tab> --until exit --json`: the status its JSON names (-1 when it names none), or null when it
+	// printed none, as a wait that failed does (the block closed or unknown, Tern gone or restarting).
+	async function ternWait(tab) {
+		if (gone()) return new Promise(() => {});
+		const p = spawn(["tern", "wait", tab, "--until", "exit", "--json"], { cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+		waits.add(p);
 		try {
-			for (let look = time.now() + ms(30_000); ;) {
+			const [out] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+			const r = JSON.parse(out);
+			return r && typeof r === "object" && "block" in r ? (Number.isInteger(r.status) ? r.status : -1) : null;
+		} catch { return null; } finally { waits.delete(p); }
+	}
+	// The status the session's omp exited with, as `tern wait` reports it (a tab kept open answers even after the fact,
+	// so a restarted loop asks the same way), or -1 once the view says the tab is gone with no status given. A wait
+	// that ends without one while the tab is still there (Tern restarted and is running its command again, or tern
+	// failed) asks again once an event or fresh read touches the tab, or in 2 s.
+	async function exitCode(rec) {
+		if (rec.statusFile) return typedExit(rec);
+		try {
+			for (;;) {
+				const status = await ternWait(rec.tab);
+				if (status !== null) return status;
+				if (tern.block(rec.tab) === undefined) return -1;
 				await Promise.race([time.sleep(ms(2000)), new Promise((r) => wakers.set(rec.tab, r))]);
-				round("status");
-				const code = readStatus(rec.statusFile);
-				round("status done");
-				if (code !== null) return code;
-				const b = tern.block(rec.tab);
-				if (b === null) continue; // tern couldn't say
-				if (!b || b.exited != null) {
-					await time.sleep(ms(2000));
-					return readStatus(rec.statusFile) ?? -1;
-				}
-				if (time.now() < look) continue;
-				look = time.now() + ms(30_000);
-				if ((rec.interrupted || rec.relaunched || relaunchedTab(rec, b)) && await stopRestored(rec, b)) return -1;
 			}
 		} finally { wakers.delete(rec.tab); }
 	}
-	// A relaunched tab's agent has none of the loop's env (KATA_AUTHOR, ROUNDHOUSE_SESSION, ROUNDHOUSE_OMP, its
-	// PATH) and never ends the run, so the loop stops it by closing its tab, and finalizes the run as interrupted:
-	// no human step, the claim is released and the issue launches again, managed, in the same worktree. A tab
-	// that won't close is tried again on the next look. (rec.relaunched: a record an older loop blocked for this.)
-	async function stopRestored(rec, b) {
-		if (!rec.interrupted) {
-			rec.interrupted = { runs: rec.relaunched?.runs ?? runsIn(b) };
-			records.save(rec);
-			say(yellow(`${clock()}  ${rec.id}: Tern relaunched its tab ${rec.tab} without the loop's command or env (it runs ${rec.interrupted.runs}): stopping that agent and closing the tab, then launching ${rec.id} again`));
-		}
-		const r = await run(["tern", "close", rec.tab]);
-		if (r.code) { say(red(`${clock()}  ${rec.id}: couldn't close its relaunched tab ${rec.tab} (${r.err || r.out || `status ${r.code}`}); trying again`)); return false; }
-		return true;
+	// A run an older loop typed into a shell tab: its command line wrote omp's status to rec.statusFile, read every
+	// 2 s (sooner when an event touches the tab), or -1 once the tab is gone and none came.
+	// ponytail: only for runs started before omp became the tab's program (sp08); drop once none can still be running.
+	async function typedExit(rec) {
+		const read = () => { try { const t = readFileSync(rec.statusFile, "utf8").trim(); return /^-?\d+$/.test(t) ? Number(t) : null; } catch { return null; } };
+		try {
+			for (;;) {
+				await Promise.race([time.sleep(ms(2000)), new Promise((r) => wakers.set(rec.tab, r))]);
+				const code = read(), b = tern.block(rec.tab);
+				if (code !== null) return code;
+				if (b !== null && (!b || b.exited != null)) { await time.sleep(ms(2000)); return read() ?? -1; }
+			}
+		} finally { wakers.delete(rec.tab); }
 	}
 	// Keeps observing until the exit is recorded: a failed save or tern hiccup schedules another look, never a silent stop.
 	function watchExit(rec) {
@@ -709,7 +701,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// conflict, a crash, a timeout) is settled by what the issue says about that token.
 	async function reserve(role, id) {
 		const token = randomUUID();
-		const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: time.now(), wt: join(wtDir, id), tab: null, statusFile: join(records.dir, `${token}.status`), done: {}, notes: [], launch: {} };
+		const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: time.now(), wt: join(wtDir, id), tab: null, done: {}, notes: [], launch: {} };
 		records.save(rec);
 		running.set(token, rec);
 		idle = false;
@@ -770,13 +762,15 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		rec.state = "launching";
 		records.save(rec);
 		let before = null; // the block ids just before tern new tab, while its answer is still owed
+		// The blocks tern may have made for this launch before it failed: new ones in this worktree.
+		const made = async () => {
+			const wt = [rec.wt, realpathSync(rec.wt)];
+			return (await sessionBlocks()).filter((b) => !before.has(String(b.id)) && wt.includes(b.cwd)).map((b) => String(b.id));
+		};
 		const clean = async (why) => {
 			if (rec.tab) await closeTab(rec.tab, id);
-			else if (before) { // tern may have made the tab and then failed: a new block in this worktree is it
-				try {
-					const wt = [rec.wt, realpathSync(rec.wt)];
-					for (const b of await sessionBlocks()) if (!before.has(String(b.id)) && wt.includes(b.cwd)) await closeTab(String(b.id), id);
-				} catch (e) {
+			else if (before) { // tern may have made the tab and then failed: closing it ends the omp it started
+				try { for (const b of await made()) await closeTab(b, id); } catch (e) {
 					why += `. tern may have left a tab open for it in session ${ternSession} at ${rec.wt} and couldn't be asked (${e.message}): close it if it's there`;
 				}
 			}
@@ -804,19 +798,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (!rec.tier) rec.model = models[role]; // unrouted or the judgment failed; null: omp's own default
 		const by = retryingOn(rec.model);
 		if (by) { hold(rec, by); return "held"; }
-		try {
-			before = new Set(tern.known() ? tern.ids() : (await sessionBlocks()).map((b) => String(b.id)));
-			const tab = await openTab(rec.wt);
-			rec.tab = String(tab);
-			before = null;
-			records.save(rec);
-			await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
-			await must(["tern", "rename", rec.tab, tabName(rec.title, role)]);
-		} catch (e) {
-			if (before && tern.windows() === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
-			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
-			return clean(e.message);
-		}
 		if (draining) return clean("the loop is draining");
 		if (checkPause()) return clean("the loop is paused");
 		// What the session will run: rec.model, the selector it is passed (null: omp's own default role), and the concrete model omp's
@@ -829,22 +810,38 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		// would drop it. JSON is YAML, which --config overlays are.
 		const askConfig = join(statusDir, "omp-ask.yml"), askTimeout = config.ask.timeoutSeconds;
 		atomicWrite(askConfig, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] } }));
-		// From here a failure is ambiguous: the command may have been typed. Never retried.
-		rec.launch.typing = true;
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
 		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/one-shot.js reports the session's state there
 		rec.inboxFile = join(records.dir, `${rec.runId}.inbox.jsonl`); // and delivers what the loop tells it from here (tell)
 		atomicWrite(rec.inboxFile, "");
+		// The tab's program: omp with the session's env, set through env (Tern relaunches the same command after a restart,
+		// env and all). PATH is the tool's bin, so the session's `roundhouse next`/`merge` are this loop's, installed or
+		// not, then the loop's own PATH, which already finds omp, kata and bun (its model probe ran omp from it).
+		const command = ["env", `PATH=${join(tool, "bin")}:${env.PATH ?? ""}`, `KATA_AUTHOR=${role}`, "ROUNDHOUSE_MANAGED=1", `ROUNDHOUSE_SESSION=${rec.session}`,
+			`ROUNDHOUSE_ISSUE=${id}`, `ROUNDHOUSE_OMP=${rec.ompFile}`, `ROUNDHOUSE_STATE=${rec.stateFile}`, `ROUNDHOUSE_INBOX=${rec.inboxFile}`, `ROUNDHOUSE_ASK_TIMEOUT=${askTimeout}`,
+			...(subagentTier ? [`ROUNDHOUSE_SUBAGENT_MODEL=${config.route.tiers[subagentTier]}`] : []),
+			"omp", ...(rec.model ? ["--model", rec.model] : []), "--config", askConfig, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), `/roundhouse-next ${role} ${id}`];
+		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
+		// recovery blocks, never one it frees.
+		rec.launch.started = true;
 		records.save(rec);
 		try {
-			// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
-			// first on PATH so the session's `roundhouse next`/`merge` are this loop's, installed or not.
-			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_ISSUE=${quote(id)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} ROUNDHOUSE_STATE=${quote(rec.stateFile)} ROUNDHOUSE_INBOX=${quote(rec.inboxFile)} ROUNDHOUSE_ASK_TIMEOUT=${askTimeout}${subagentTier ? ` ROUNDHOUSE_SUBAGENT_MODEL=${quote(config.route.tiers[subagentTier])}` : ""} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} --config ${quote(askConfig)} -e ${quote(join(tool, "omp/one-shot.js"))} -e ${quote(join(tool, "omp/verify.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+			before = new Set(tern.known() ? tern.ids() : (await sessionBlocks()).map((b) => String(b.id)));
+			rec.tab = String(await openTab(rec.wt, command, made));
+			before = null;
+			records.save(rec);
 		} catch (e) {
-			block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
-			infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
-			return "keep";
+			// A deadline means tern may still open the tab, with omp in it: only the human can say.
+			if (e.timedOut) {
+				block(rec, `tern new timed out and may still open ${id}'s tab in session ${ternSession}, with omp running in it: ${e.message}`);
+				infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
+				return "keep";
+			}
+			if (before && tern.windows() === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
+			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
+			return clean(e.message);
 		}
+		await run(["tern", "rename", rec.tab, tabName(rec.title, role)]); // a tab left unnamed still runs its session
 		rec.state = "running";
 		records.save(rec);
 		clashes.delete(id);
@@ -924,8 +921,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		finishIfDone();
 	}
 	function outcomeLines(r) {
-		const outcome = r.interrupted ? yellow("↻ interrupted")
-			: r.exit === -1 ? yellow("■ tab closed")
+		const outcome = r.exit === -1 ? yellow("■ tab closed")
 			: r.exit !== 0 ? red(`✗ exited ${r.exit}`)
 			: r.status === "closed" ? green("✓ closed")
 			: r.labels.includes("needs-human") ? yellow("⚑ needs you")
@@ -1212,7 +1208,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const counts = {};
 		for (const r of finished) counts[outcomeOf(r)] = (counts[outcomeOf(r)] ?? 0) + 1;
 		say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
-			...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.interrupted ? "interrupted" : r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
+			...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
 		listWaiting();
 		for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
 		notify("The loop stopped.");
@@ -1384,25 +1380,18 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		handle.cleanups.push(() => tern.close());
 		await tern.ready;
 		for (const rec of saved) {
-			if (rec.state === "blocked" || rec.state === "recovery") {
-				pending.set(rec.runId, rec);
-				// An older loop blocked it for its relaunched tab: stopped and relaunched now. Once it ended (exit set),
-				// a block came from finalizing and waits for the human: finalizing again could repeat what took effect.
-				if (rec.relaunched && rec.exit == null) watchExit(rec);
-				continue;
-			}
+			if (rec.state === "blocked" || rec.state === "recovery") { pending.set(rec.runId, rec); continue; }
 			// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.
 			if (rec.state === "claiming") { block(rec, `the loop stopped while next-issue was claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
-			if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.typing)) { // never reached the shell: nothing ran
+			if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.started)) { // its tab never opened: omp never ran
 				if (rec.tab) await closeTab(rec.tab, rec.id);
 				await unreserve(rec);
 				continue;
 			}
 			running.set(rec.runId, rec);
 			if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
-			const code = readStatus(rec.statusFile);
-			const alive = rec.tab ? tabAlive(rec.tab) : false;
-			if (rec.state === "launching" && code === null && alive !== true) { block(rec, "launch state unknown and its tab is gone"); continue; }
+			// A tab that's there, running or exited (kept open, its status still to be had), is the run's.
+			if (rec.state === "launching" && !(rec.tab && tern.block(rec.tab))) { block(rec, "launch state unknown and its tab is gone"); continue; }
 			if (rec.state === "launching") { rec.state = "running"; rec.notes.push("launch was interrupted: adopted its running tab"); records.save(rec); }
 			say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
 			watchExit(rec);

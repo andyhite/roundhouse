@@ -37,7 +37,7 @@ describe("graceful shutdown", () => {
 
 			await trigger(fx, loop);
 			await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
-			await fx.rounds("status", 3); // the loop's status polls go on: still waiting for the agent
+			await fx.rounds("pause", 3); // the loop's own rounds go on: still waiting for the agent
 			expect(loop.p.exitCode).toBeNull();
 			expect(existsSync(fx.lockDir)).toBe(true);
 			expect(fx.jsonl()).toHaveLength(0);
@@ -48,7 +48,7 @@ describe("graceful shutdown", () => {
 			expect(fx.jsonl()).toMatchObject([{ id: "g1", role: "generator", exit: 0, labels: ["needs-review"] }]);
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
 			expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
-			expect(fx.count("tern.log", /^tern run /)).toBe(1);
+			expect(fx.count("tern.log", /^tern new /)).toBe(1);
 			expect(existsSync(fx.f("omp-g1.started")) && !readdirSync(fx.f(".")).some((n) => /^omp-.*\.started$/.test(n) && n !== "omp-g1.started")).toBe(true);
 			expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
 			expect(fx.records()).toEqual([]);
@@ -140,7 +140,7 @@ describe("roundhouse run (no terminal)", () => {
 		const loop = headless(fx, ["--slots", "2"]);
 		await waitFor(fx, "both agents to start", () => existsSync(fx.f("omp-g1.started")) && existsSync(fx.f("omp-e1.started")));
 		expect(await status(fx)).toMatchObject({ running: true, slots: 2, session: "T", waitingForWindow: false });
-		expect(fx.lines("tern.log").filter((l) => /^tern new /.test(l))).toEqual([expect.stringMatching(/^tern new session T --cwd .*\/e1 --json$/), expect.stringMatching(/^tern new tab T --cwd .*\/g1 --json$/)]);
+		expect(fx.lines("tern.log").filter((l) => /^tern new /.test(l))).toEqual([expect.stringMatching(/^tern new session T --cwd .*\/e1 --keep-open --json -- env .* \/roundhouse-next evaluator e1$/), expect.stringMatching(/^tern new tab T --cwd .*\/g1 --keep-open --json -- env .* \/roundhouse-next generator g1$/)]);
 		expect(sessionOf(fx)).toEqual(["T", "T"]); // no other session got a tab
 		await waitFor(fx, "both launches in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("▶"))));
 		fx.release("g1");
@@ -267,7 +267,7 @@ describe("roundhouse run (no terminal)", () => {
 
 // ── control from another terminal: --stop [--now], --pause, --resume, --slots N ─────────────
 describe("--stop, --pause, --resume and --slots", () => {
-	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l));
+	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l));
 	const pauseFile = (fx) => join(fx.repo, ".git/roundhouse/paused");
 
 	test("say so when no loop runs; --now goes only with --stop", async () => {
@@ -530,7 +530,7 @@ describe("restart", () => {
 		expect(fx.jsonl()).toEqual([]);
 
 		fx.release();
-		await waitFor(fx, "the agent's status file", () => existsSync(rec.statusFile), 15_000);
+		await waitFor(fx, "the agent to exit", () => existsSync(fx.f(`exited-${rec.tab}`)), 15_000); // its tab, kept open, holds its status
 		// Hold finalization until the new loop is draining, so its next evaluator cannot race the stop.
 		writeFileSync(fx.f("hold-show-g1"), "");
 
@@ -544,10 +544,9 @@ describe("restart", () => {
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", runId: rec.runId, exit: 0, omp: { session: "s-g1" } }]); // the omp sidecar sat in runs/ across the restart
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
-		expect(fx.count("tern.log", /^tern run /)).toBe(1);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
 		expect(fx.records()).toEqual([]);
-		expect(existsSync(rec.statusFile)).toBe(false);
 	}, 90_000);
 });
 
@@ -556,7 +555,7 @@ describe("self-restart", () => {
 	const change = (fx, code = "") => { const f = join(fx.tool, "src/loop.js"); writeFileSync(f, `${readFileSync(f, "utf8")}\n${code}\n`); };
 	const noticed = (fx, loop) => waitFor(fx, "the change to be noticed", () => loop.out.includes("own files changed"));
 	const restarted = (fx, loop, pid) => waitFor(fx, "the loop to restart", () => loop.out.includes("↻ restarting") && fx.loopPid() && fx.loopPid() !== pid);
-	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l));
+	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l));
 	const issue = (id) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} });
 
 	test("a source change restarts onto the new code; running sessions, --slots and --model carry over", async () => {
@@ -585,7 +584,7 @@ describe("self-restart", () => {
 		expect(runs(fx)).toHaveLength(1); // --slots 1 kept: g2 waits for g1's slot
 		fx.release();
 		await waitFor(fx, "the next session", () => runs(fx).length >= 2); // more may follow at once: g1's evaluator needs no release
-		expect(runs(fx)[1]).toContain("--model 'cli/model'");
+		expect(runs(fx)[1]).toContain(" --model cli/model ");
 		loop.stop();
 		fx.release("g2");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -655,7 +654,7 @@ describe("self-restart", () => {
 		await waitFor(fx, "the next loop to drain", () => next.out.includes("Draining")); // stop() only sends SIGTERM
 		fx.release();
 		expect(await exited(fx, next, "the next loop to finalize g1 and exit")).toBe(0);
-		expect(fx.count("tern.log", /^tern run /)).toBe(1); // never launched twice
+		expect(fx.count("tern.log", /^tern new /)).toBe(1); // never launched twice
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
 	}, 60_000);
 
@@ -783,7 +782,7 @@ describe("claiming", () => {
 		const fx = fixture();
 		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
 		mkdirSync(runsDir(fx), { recursive: true });
-		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", launch: { typing: true } })));
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", launch: { started: true } })));
 		const loop = startLoop(fx);
 		await waitFor(fx, "the block alert", () => loop.out.includes("is blocked"));
 		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked" });
@@ -803,8 +802,8 @@ describe("startup recovery", () => {
 		for (const n of ["x1", "x2"]) writeFileSync(join(runsDir(fx), `${n}.json`), "{}");
 		const [firstName, secondName] = readdirSync(runsDir(fx)); // the order the loop will meet them in
 		const fin = firstName.replace(".json", ""), held = secondName.replace(".json", "");
-		writeFileSync(join(runsDir(fx), firstName), JSON.stringify(claimRecord(fx, { runId: fin, token: "tok1", session: "g1-tok1", state: "finalizing", exit: 0, tab: "55", wt: fx.repo, statusFile: join(runsDir(fx), `${fin}.status`), launch: { typing: true } })));
-		writeFileSync(join(runsDir(fx), secondName), JSON.stringify(claimRecord(fx, { runId: held, id: "g2", title: "Issue two", token: "tok2", session: "g2-tok2", state: "claimed", statusFile: join(runsDir(fx), `${held}.status`), wt: join(fx.repo, ".worktrees/g2") })));
+		writeFileSync(join(runsDir(fx), firstName), JSON.stringify(claimRecord(fx, { runId: fin, token: "tok1", session: "g1-tok1", state: "finalizing", exit: 0, tab: "55", wt: fx.repo, launch: { started: true } })));
+		writeFileSync(join(runsDir(fx), secondName), JSON.stringify(claimRecord(fx, { runId: held, id: "g2", title: "Issue two", token: "tok2", session: "g2-tok2", state: "claimed", wt: join(fx.repo, ".worktrees/g2") })));
 		writeFileSync(fx.f("hold-show-g2"), ""); // registering the second record stays stuck until released
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "the finalizing record to finish", () => fx.jsonl().some((r) => r.runId === fin));
@@ -835,145 +834,81 @@ test("bare roundhouse and its pane-era flags start no loop: they point at the Ro
 }, 30_000);
 
 
-// ── a tab Tern relaunched without the loop's command (as after a restart): no status file or env comes ──
-describe("a relaunched tab", () => {
-	const relaunch = (fx) => writeFileSync(fx.f("relaunched-101"), "/sessions/g1.jsonl");
+// ── a session across restarts: of the loop, and of Tern ─────────────────────────────────────
+// A restarted loop has no `tern wait` of the last one's: it adopts the session's tab and asks again. A Tern restart
+// runs a live tab's command again, env and all, in the same block (the fake tern's relaunch): the session goes on
+// there, managed, and the run's status is what that omp exits with.
+describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH
-	// The restored agent is stopped (its tab closed), the run logged as interrupted with no human steps, and the
-	// issue launched again in a new tab with the loop's env, in the same worktree; that session then finishes normally.
-	async function stoppedAndRelaunched(fx, loop, first) {
-		await waitFor(fx, "the relaunched tab to be closed and the run logged", () => existsSync(fx.f("closed-101")) && fx.jsonl().length === 1);
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", interrupted: true, notes: [expect.stringContaining("the loop stopped that agent and closed the tab")] }]);
-		expect(loop.out).toContain("g1: Tern relaunched its tab 101 without the loop's command or env (it runs omp --restore /sessions/g1.jsonl): stopping that agent and closing the tab, then launching g1 again");
-		await waitFor(fx, "the loop to print the interrupted run", () => loop.out.includes("↻ interrupted")); // printed after the record is written
-		await waitFor(fx, "g1 to launch again in a new tab", () => fx.count("tern.log", /^tern run 102 /) === 1 && existsSync(fx.f("omp-g1.env")) && envOf(fx)[2] !== first[2]);
-		const [cwd, managed, session] = envOf(fx);
-		expect([cwd, managed]).toEqual([first[0], "1"]);
-		expect(session).toMatch(/^g1-/);
-		expect(fx.lines("tern.log").find((l) => l.startsWith("tern run 102 "))).toContain("KATA_AUTHOR='generator' ROUNDHOUSE_MANAGED=1");
-		expect(loop.out).not.toContain("is blocked");
-		loop.stop(); // drain first: an undrained loop hands the needs-review issue straight to an evaluator
-		fx.release();
-		expect(await exited(fx, loop, "the loop to exit after the relaunched session ended")).toBe(0);
-		expect(fx.jsonl()).toHaveLength(2);
-		expect(fx.jsonl()[1]).toMatchObject({ id: "g1", exit: 0, labels: ["needs-review"] });
+	const relaunch = (fx) => expect(Bun.spawnSync(["tern", "relaunch", "101"], { env: fx.env }).exitCode).toBe(0);
+	// The first loop launches g1 and is killed (SIGKILL: nothing of it is cleaned up) while g1's omp runs.
+	async function killedMidSession(fx) {
+		const first = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const env = envOf(fx);
+		fx.kill9(first);
+		await exited(fx, first, "the first loop to die", 10_000);
+		return env;
+	}
+	const pickedUp = (fx, loop) => waitFor(fx, "the next loop to pick g1 up", () => loop.out.includes("picked up from the last run"));
+	// g1's run, finalized once with that status: launched once, its claim released, no record left.
+	function finalizedWith(fx, exit) {
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit }]);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.records()).toEqual([]);
-		expect(fx.issue()).toMatchObject({ owner: null });
+		// exit 0 closes its tab; a failed session's stays to read
+		expect(fx.count("tern.log", /^tern close 101$/)).toBe(exit ? 0 : 1);
 	}
 
-	test("its agent is stopped, the run ends interrupted and the issue launches again managed", async () => {
+	test("a loop killed while a session runs and started again adopts its tab and finalizes the run with its omp's status", async () => {
 		const fx = fixture();
-		writeFileSync(fx.f("vanish-g1"), ""); // the typed command line is gone: its status is never written
+		await killedMidSession(fx);
 		const loop = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		const first = envOf(fx);
-		rmSync(fx.f("vanish-g1"));
-		rmSync(fx.f("omp-g1.env"));
-		relaunch(fx);
-		writeFileSync(fx.f("restart-tern"), ""); // the restart that relaunched it ends the loop's tern events: it reads tern inspect again
-		await stoppedAndRelaunched(fx, loop, first);
+		await pickedUp(fx, loop);
+		loop.stop(); // drain: no evaluator after it
+		fx.release();
+		expect(await exited(fx, loop, "the loop to finalize g1 and exit")).toBe(0);
+		finalizedWith(fx, 0);
+		expect(fx.jsonl()[0].labels).toEqual(["needs-review"]);
+		expect(fx.count("tern.log", /^tern wait 101 --until exit --json$/)).toBe(2); // one per loop
 	}, 60_000);
 
-	test("a restarted loop adopts a run an older loop blocked for it, stops its agent and relaunches the issue", async () => {
-		const fx = fixture();
-		writeFileSync(fx.f("vanish-g1"), "");
-		const old = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		const first = envOf(fx);
-		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
-		expect(await exited(fx, old, "the first loop to detach", 10_000)).toBe(0);
-		// as an older loop left it: blocked for the relaunch, from before records noted the tab's shell
-		const [name] = fx.records();
-		const rec = readRecord(fx, name);
-		delete rec.shell;
-		Object.assign(rec, { state: "blocked", reason: "Tern relaunched its tab 101 without the loop's command", relaunched: { runs: "omp --restore /sessions/g1.jsonl", handoff: null } });
-		writeFileSync(join(runsDir(fx), name), JSON.stringify(rec));
-		rmSync(fx.f("vanish-g1"));
+	test("a tab Tern relaunched while no loop ran: the session goes on in it, managed, and the next loop finalizes it with that run's status", async () => {
+		const fx = fixture({ limits: { infra: 1 } }); // the failed session drains the loop
+		const first = await killedMidSession(fx);
 		rmSync(fx.f("omp-g1.env"));
 		relaunch(fx);
+		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(envOf(fx)).toEqual(first); // the same worktree, managed, the same session, this tool's roundhouse first on PATH
 		const loop = startLoop(fx);
-		await stoppedAndRelaunched(fx, loop, first);
-	}, 90_000);
+		await pickedUp(fx, loop);
+		writeFileSync(fx.f("exit-g1"), "5");
+		expect(await exited(fx, loop, "the loop to finalize g1 and drain")).toBe(0);
+		finalizedWith(fx, 5);
+	}, 60_000);
 
-	// finalizeRun blocks a run whose command timed out and may have taken effect. That block is the human's,
-	// even on a record an older loop marked relaunched: a restart neither finalizes it again nor closes its tab.
-	test("a relaunched run blocked while finalizing stays blocked across a restart with the human-only steps", async () => {
-		const fx = fixture();
-		writeFileSync(fx.f("vanish-g1"), "");
-		const old = startLoop(fx);
+	test("a tab Tern relaunches under a running loop: the wait that ended with the old omp is asked again, and the run ends with the new omp's status", async () => {
+		const fx = fixture({ limits: { infra: 1 } });
+		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
-		expect(await exited(fx, old, "the first loop to detach", 10_000)).toBe(0);
-		// as finalizeRun's catch left it, after the run ended and a kata command timed out
-		const [name] = fx.records();
-		const rec = readRecord(fx, name);
-		const reason = "a command timed out and may have taken effect, so finalizing stopped instead of repeating it: kata label add: timed out";
-		Object.assign(rec, { state: "blocked", exit: 0, reason, failures: 1, relaunched: { runs: "omp --restore /sessions/g1.jsonl", handoff: null } });
-		writeFileSync(join(runsDir(fx), name), JSON.stringify(rec));
-		relaunch(fx);
-		const calls = fx.lines("kata.log").length;
-
-		const loop = startLoop(fx);
-		await waitFor(fx, "the next loop to start", () => loop.out.includes("loop "));
-		await Bun.sleep(4000); // past the first look at the tab (every 1.5 s under the fixture's time scale)
-		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "blocked", exit: 0, reason }]);
+		const first = envOf(fx);
+		rmSync(fx.f("omp-g1.env"));
+		relaunch(fx); // its old omp is killed: no status from it reaches the run
+		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(envOf(fx)).toEqual(first);
+		await waitFor(fx, "the loop to wait on the relaunched tab", () => fx.count("tern.log", /^tern wait 101 /) === 2);
 		expect(fx.jsonl()).toEqual([]);
-		expect(existsSync(fx.f("closed-101"))).toBe(false);
-		expect(loop.out).not.toContain("finalizing g1");
-		expect(fx.lines("kata.log").slice(calls).filter((l) => !/^(show|ready|list|whoami)\b/.test(l))).toEqual([]);
-		const clear = stepLines((await status(fx)).pending.find((p) => p.id === "g1").clear).join("\n");
-		expect(clear).toContain("1) Stop the loop now");
-		expect(clear).toContain(`Confirm nothing for run ${rec.runId}`);
-		loop.stop();
-		expect(await exited(fx, loop, "the loop to drain")).toBe(1);
+		writeFileSync(fx.f("exit-g1"), "5");
+		expect(await exited(fx, loop, "the loop to finalize g1 and drain")).toBe(0);
+		finalizedWith(fx, 5);
 	}, 60_000);
 
-	// Main's loop stops a relaunched agent itself; a run an older loop blocked for its relaunch could also have its
-	// tab closed by the human, as that loop's clear steps said, before this loop's first look at it.
-	test("closing the tabs of 3 relaunched runs at the default infra limit finalizes each as a closed tab and the loop keeps running", async () => {
-		const fx = fixture(); // limits.infra defaults to 3
-		const ids = ["g1", "g2", "g3"];
-		setKata(fx, (s) => { for (const id of ids.slice(1)) s.issues[id] = { ...s.issues.g1, short_id: id, title: `Issue ${id}` }; });
-		for (const id of ids) writeFileSync(fx.f(`vanish-${id}`), "");
-		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // the three may run side by side
-		const old = startLoop(fx, ["--slots", "3"]);
-		await waitFor(fx, "the fake agents to start", () => ids.every((id) => existsSync(fx.f(`omp-${id}.started`))));
-		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
-		expect(await exited(fx, old, "the first loop to detach", 10_000)).toBe(0);
-		const tabs = readdirSync(fx.f("tabs")).sort();
-		expect(tabs).toEqual(["101", "102", "103"]);
-		for (const name of fx.records()) { // as an older loop left them: blocked for the relaunch
-			const rec = readRecord(fx, name);
-			delete rec.shell;
-			Object.assign(rec, { state: "blocked", reason: `Tern relaunched its tab ${rec.tab} without the loop's command`, relaunched: { runs: "omp --restore /sessions/x.jsonl", handoff: null } });
-			writeFileSync(join(runsDir(fx), name), JSON.stringify(rec));
-		}
-		setKata(fx, (s) => { for (const id of ids) s.issues[id].labels.push("needs-human"); }); // so the freed issues aren't launched again
-		for (const b of tabs) writeFileSync(fx.f(`closed-${b}`), ""); // the human quit each agent and closed its tab
-		const loop = startLoop(fx, ["--slots", "3"]);
-		// finalize logs before it removes the record and releases the claim: wait for all of it
-		const released = () => { const is = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues; return ids.every((id) => is[id].owner == null); };
-		await waitFor(fx, "all three to be finalized", () => fx.jsonl().length === 3 && fx.records().length === 0 && released());
-		expect(fx.jsonl().map((r) => [r.id, r.exit, Boolean(r.interrupted)]).sort()).toEqual(ids.map((id) => [id, -1, false])); // tab closed, not interrupted
-		expect(fx.records()).toEqual([]);
-		const issues = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
-		for (const id of ids) expect(issues[id].owner).toBeNull();
-		const counters = join(fx.repo, ".git/roundhouse/counters.json");
-		expect(existsSync(counters) ? JSON.parse(readFileSync(counters, "utf8")).infra : 0).toBe(0);
-		const s = await status(fx);
-		expect(s).toMatchObject({ running: true, draining: false, infra: 0 });
-		expect(loop.out).not.toContain("infrastructure failures in a row");
-		expect(fx.lines("osascript.log").some((l) => l.includes("repeated infrastructure failures"))).toBe(false);
-		loop.stop();
-		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-	}, 90_000);
-
-	test("a closed tab of a run that was never relaunched still counts as an infrastructure failure", async () => {
+	test("a closed tab ends its run as -1 and counts as an infrastructure failure", async () => {
 		const fx = fixture({ limits: { infra: 1 } }); // one counted failure drains it
-		writeFileSync(fx.f("vanish-g1"), ""); // no status file ever comes
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		writeFileSync(fx.f("closed-101"), "");
+		writeFileSync(fx.f("closed-101"), ""); // you closed it in Tern
 		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
 		expect(loop.out).toContain("1 infrastructure failures in a row");

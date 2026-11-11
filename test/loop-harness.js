@@ -3,12 +3,13 @@
 // commands on PATH, which `roundhouse status`, `reply` and the main check's `roundhouse verify` still run as
 // processes), plus: fx.clock, the loop's fake clock; fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
 // test/fake-loop-kata.js on the fixture's files; tern, omp, next-issue, pgrep, ioreg, osascript and caffeinate
-// are answered here as the fixture's fake commands answer them, a tab's typed command running its fake agent
-// in-process on the fake clock; `tern events` is a stream fx.event(e) writes to (the fake tern's new and close write
-// theirs) and fx.breakEvents() ends; anything else (git, roundhouse verify, a project's lock or notify hook) is
-// the real command. No real time passes for the loop: waitFor and exited move the clock to its next timer
-// whenever the loop isn't waiting on a command, until what they wait for is true.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+// are answered here as the fixture's fake commands answer them, a tab's command running its fake agent in-process
+// on the fake clock; `tern events` is a stream fx.event(e) writes to (the fake tern's new and close write theirs, and
+// a pane_closed written there closes that tab) and fx.breakEvents() ends; each `tern wait` is a child that answers
+// once the tab's agent has exited or the tab is closed; anything else (git, roundhouse verify, a project's lock or
+// notify hook) is the real command. No real time passes for the loop: waitFor and exited move the clock to its next
+// timer whenever the loop isn't waiting on a command, until what they wait for is true.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { runCommand } from "../src/command.js";
@@ -47,13 +48,6 @@ export function fakeClock(now = Date.now()) {
 
 // ── the fake commands, in-process ───────────────────────────────────────────────────────────
 const result = (code = 0, out = "", err = "") => ({ code, out: out.trim(), err: err.trim(), signal: null, timedOut: false });
-
-// The words of a command line as sh splits a loop's typed command: single-quoted words (with '\'' inside) and bare ones.
-function words(line) {
-	const out = [];
-	for (const m of line.matchAll(/(?:'[^']*'|\\'|[^\s'\\]+)+/g)) out.push(m[0].replace(/'([^']*)'|\\(')/g, "$1$2"));
-	return out;
-}
 
 // next-issue (libexec/next-issue) on the fake kata: the same calls, in the same order, so kata.log reads the same.
 async function nextIssue(argv, env) {
@@ -108,23 +102,20 @@ function ompPrint(argv, dir) {
 	return existsSync(join(dir, "judge.answer")) ? result(0, readFileSync(join(dir, "judge.answer"), "utf8")) : result(1, "", "fake judge is down");
 }
 
-// The agent a tab's typed command starts (cd <wt> && PATH=… KATA_AUTHOR=… … omp … '/roundhouse-next <role> <id>';
-// echo $? > <status>.tmp && mv …), as the fixture's fake omp: records itself, waits (at most 60 s of the clock) for
-// release-<id>, hands the issue to review and exits 0. linger-<id>: it waits for release-<id> without that bound,
-// a minute of the clock at a time. cost-<id>: its transcript costs that many USD. exit-<id>: it
-// exits with that file's code at once, leaving the issue. vanish-<id>: the shell is killed, so no status is written.
+// The agent a tab's command starts (env PATH=… KATA_AUTHOR=… … omp … '/roundhouse-next <role> <id>', in cwd), as the
+// fixture's fake omp: records itself, waits (at most 60 s of the clock) for release-<id>, hands the issue to review and
+// exits 0. linger-<id>: it waits for release-<id> without that bound, a minute of the clock at a time. cost-<id>: its
+// transcript costs that many USD. exit-<id>: it exits with that file's code at once, leaving the issue.
 // ask-<id>: first it asks you that file's text, as prompts/roundhouse-next.md's decision rule says: with ROUNDHOUSE_ASK_TIMEOUT
 // above 0 it reports waiting_input (omp/one-shot.js's state file, its ask tool running) and waits up to its --config overlay's
 // ask.timeout seconds of the clock for answer-<id>. Answered, it saves the answer in omp-<id>.answer and goes on as above;
 // unanswered, or at 0, it comments the question, adds needs-human and exits 0.
-async function agent(fx, typed) {
-	const [cmdline] = typed.split("; echo $? > ");
-	const w = words(cmdline), dir = fx.f("."), env = { ...fx.env };
-	const cwd = w[w.indexOf("cd") + 1];
-	let i = w.indexOf("&&") + 1;
-	for (; /^[A-Z_]+=/.test(w[i]); i++) { const [k, ...v] = w[i].split("="); env[k] = v.join("=").replace(':"$PATH"', `:${fx.env.PATH}`); }
-	const argv = w.slice(i + 1), last = argv.at(-1), id = last.split(" ").at(-1);
-	const status = words(typed.split(" && mv ")[1])[1];
+// Its exit is the tab's: exited-<block> holds the status, and tern events says pane_exited.
+async function agent(fx, block, cwd, command) {
+	const dir = fx.f("."), env = { ...fx.env };
+	let i = command[0] === "env" ? 1 : 0;
+	for (; /^[A-Z_]+=/.test(command[i]); i++) { const [k, ...v] = command[i].split("="); env[k] = v.join("="); }
+	const argv = command.slice(i + 1), last = argv.at(-1), id = last.split(" ").at(-1);
 	writeFileSync(join(dir, `omp-${id}.started`), `in-process ${last}\n`); // no pid: nothing for cleanup() to kill
 	writeFileSync(join(dir, `omp-${id}.env`), `${cwd} ${env.ROUNDHOUSE_MANAGED} ${env.ROUNDHOUSE_SESSION} ${join(env.PATH.split(":")[0], "roundhouse")}\n`);
 	writeFileSync(join(dir, `omp-${id}.argv`), argv.map((a) => `${a}\n`).join(""));
@@ -134,9 +125,12 @@ async function agent(fx, typed) {
 		writeFileSync(t, `{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":${readFileSync(join(dir, `cost-${id}`), "utf8").trim()}}}}}\n`);
 	}
 	writeFileSync(env.ROUNDHOUSE_OMP, JSON.stringify({ id: `s-${id}`, file: t }));
-	const exit = (code) => { writeFileSync(`${status}.tmp`, `${code}\n`); renameSync(`${status}.tmp`, status); };
+	const exit = (code) => {
+		if (!existsSync(dir)) return;
+		writeFileSync(join(dir, `exited-${block}`), `${code}\n`);
+		fx.event({ event: "pane_exited", pane: Number(block), status: code });
+	};
 	if (existsSync(join(dir, `exit-${id}`))) return exit(Number(readFileSync(join(dir, `exit-${id}`), "utf8")));
-	if (existsSync(join(dir, `vanish-${id}`))) return;
 	if (existsSync(join(dir, `ask-${id}`))) {
 		const answer = join(dir, `answer-${id}`);
 		let answered = false;
@@ -164,7 +158,8 @@ async function agent(fx, typed) {
 	exit(0);
 }
 
-// tern: the fixture's fake tern (see test/loop-fixture.js) on the same files, its `run` starting agent().
+// tern: the fixture's fake tern (see test/loop-fixture.js) on the same files, its `new` starting agent() as the tab's
+// program.
 function tern(fx, argv) {
 	const f = (n) => fx.f(n), ls = (d) => (existsSync(f(d)) ? readdirSync(f(d)) : []);
 	appendFileSync(f("tern.log"), `tern ${argv.join(" ")}\n`);
@@ -175,10 +170,9 @@ function tern(fx, argv) {
 				for (const b of ls("tabs").sort((x, y) => x - y)) {
 					let w = existsSync(f(`where/${b}`)) ? readFileSync(f(`where/${b}`), "utf8") : "7";
 					if (w === "pane") w = "7";
-					if (w !== s) continue;
-					const restored = existsSync(f(`relaunched-${b}`)) ? readFileSync(f(`relaunched-${b}`), "utf8") : null;
-					blocks.push({ id: Number(b), exited: existsSync(f(`closed-${b}`)) ? 1 : null, cwd: readFileSync(f(`tabs/${b}`), "utf8"),
-						...(restored ? { program: "omp", args: ["--restore", restored], command: null } : { program: "/bin/zsh", args: [], command: null }) });
+					if (w !== s || existsSync(f(`closed-${b}`))) continue;
+					const exited = existsSync(f(`exited-${b}`)) ? Number(readFileSync(f(`exited-${b}`), "utf8")) : null;
+					blocks.push({ id: Number(b), exited, cwd: readFileSync(f(`tabs/${b}`), "utf8"), program: "/bin/zsh" });
 				}
 				return { id: s, name: s === "7" ? "pane" : s, tabs: [{ blocks }] };
 			});
@@ -191,24 +185,46 @@ function tern(fx, argv) {
 				mkdirSync(f("named"), { recursive: true });
 				writeFileSync(f(`named/${argv[2]}`), "");
 			}
-			const n = ls("tabs").length + 101;
-			writeFileSync(f(`tabs/${n}`), argv[4]);
+			const n = ls("tabs").length + 101, cwd = argv[argv.indexOf("--cwd") + 1], dash = argv.indexOf("--");
+			writeFileSync(f(`tabs/${n}`), cwd);
 			mkdirSync(f("where"), { recursive: true });
 			writeFileSync(f(`where/${n}`), argv[2]);
+			if (dash >= 0) void agent(fx, n, cwd, argv.slice(dash + 1)).catch((e) => fx.errors.push(e));
 			if (existsSync(f("fail-new"))) return result(1, "", "timed out");
 			fx.event({ event: "pane_spawned", pane: n, by: 3 });
 			return result(0, JSON.stringify({ block: n }));
 		}
 		case "close":
 			if (existsSync(f("fail-close"))) return result(1, "", "no such block");
-			writeFileSync(f(`closed-${argv[1]}`), "");
 			fx.event({ event: "pane_closed", pane: Number(argv[1]), by: 3 });
-			return result();
-		case "run":
-			void agent(fx, argv[2]).catch((e) => fx.errors.push(e));
 			return result();
 		default: return result();
 	}
+}
+
+// `tern wait <block> --until exit --json` for a loop in this process: a child with Bun.spawn's shape whose stdout
+// says {"block","status"} and which exits with that status once exited-<block> exists, or exits 1 saying nothing once
+// the block is closed or unknown. fx.step() looks at each one before it moves the clock: never a command in flight.
+function ternWait(fx, cmd) {
+	appendFileSync(fx.f("tern.log"), `${cmd.join(" ")}\n`);
+	const b = cmd[2], enc = new TextEncoder(), has = (n) => existsSync(fx.f(n));
+	let out, done, code = null;
+	const end = (c, text) => {
+		if (code !== null) return;
+		code = c;
+		fx.waits.delete(look);
+		if (text) out.enqueue(enc.encode(text));
+		out.close();
+		done(c);
+	};
+	const look = () => {
+		if (!has(`tabs/${b}`) || has(`closed-${b}`)) return end(1);
+		if (has(`exited-${b}`)) { const s = Number(readFileSync(fx.f(`exited-${b}`), "utf8")); end(s, `{"block":${b},"status":${s}}\n`); }
+	};
+	const child = { pid: ++gatewayPids, stdout: new ReadableStream({ start(c) { out = c; } }), exited: new Promise((r) => { done = r; }), kill: () => end(143) };
+	fx.waits.add(look);
+	look();
+	return child;
 }
 
 // `tern events` for a loop in this process: a child with Bun.spawn's shape that writes each fx.event(e) as a line
@@ -284,13 +300,19 @@ export function fixture(config, opts) {
 	// longer than the loop's 30 s request timeout to start while other test processes start theirs (yk7r).
 	fx.gateways = []; // every gateway child started, the last one live: kill() ends it as a signal would
 	fx.ternEvents = []; // every `tern events` child started (ternEvents())
-	fx.event = (e) => { for (const c of fx.ternEvents) c.write(e); };
+	// A pane_closed closes its tab, whoever writes it (the fake's close, or a test as if you closed it in Tern).
+	fx.event = (e) => {
+		if (e.event === "pane_closed" && existsSync(fx.f("."))) writeFileSync(fx.f(`closed-${e.pane}`), "");
+		for (const c of fx.ternEvents) c.write(e);
+	};
 	fx.breakEvents = (code = 1) => { for (const c of fx.ternEvents) c.end(code); };
+	fx.waits = new Set(); // each running `tern wait`'s look (ternWait())
 	fx.loopSpawn = (cmd, opts = {}) => {
 		if (cmd[0] === "osascript") appendFileSync(fx.f("osascript.log"), `${cmd.slice(1).join(" ")}\n`);
 		if (cmd[0] === "osascript" || cmd[0] === "caffeinate") return { exited: Promise.resolve(0) };
 		if (cmd.join(" ") === "omp auth-gateway stdio") return gateway(fx, opts.env ?? fx.env, track);
 		if (cmd[0] === "tern" && cmd[1] === "events") return ternEvents(fx, cmd);
+		if (cmd[0] === "tern" && cmd[1] === "wait") return ternWait(fx, cmd);
 		const p = Bun.spawn(cmd, { env: fx.env, ...opts });
 		void track(p.exited);
 		return p;
@@ -304,8 +326,10 @@ export function fixture(config, opts) {
 		for (const l of fx.lines("rounds.log").slice(from)) if (l === name) started++; else if (l === `${name} done` && done < started) done++;
 		return done >= n;
 	});
-	// One move: what's already due settles; then, unless a command is still running, the clock goes to its next timer.
+	// One move: what's already due settles, each `tern wait` looks at its tab; then, unless a command is still running,
+	// the clock goes to its next timer.
 	fx.step = async () => {
+		for (const look of [...fx.waits]) look();
 		await new Promise((r) => setImmediate(r));
 		if (fx.inflight || !fx.clock.next()) await Bun.sleep(1);
 	};

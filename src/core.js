@@ -105,7 +105,7 @@ export function clearSteps(rec, file) {
 	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
 	return { lead: "Nothing is released or deleted for you. To clear it, in order:", steps: [
 		["Stop the loop now (Stop now in the Roundhouse block, or ", code("roundhouse --stop --now"), ")."],
-		[`Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"} and status file ${rec.statusFile}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (`, code("ps"), ")."],
+		[`Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"}${rec.statusFile ? ` and status file ${rec.statusFile}` : ""}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (`, code("ps"), ")."],
 		[code(`kata show ${rec.id}`), `. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`],
 		["Release only a claim you have proven is this run's: ", code(`kata label rm ${rec.id} ${lane}`), "; ", code(`kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`)],
 		[code(`rm '${file.replaceAll("'", `'\\''`)}'`), ` only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`],
@@ -1062,7 +1062,6 @@ export async function finalize(ctx, rec) {
 	// push is reconciled by looking for the stash, never by pushing again blind or by skipping the handoff.
 	const hasStash = async (label) => (await R(() => ctx.must(["git", "stash", "list", "--format=%gs"], { cwd: rec.wt }))).split("\n").some((subject) => subject.endsWith(`: ${label}`)); // git's subject is "On <branch>: <label>"
 	await once("stash", async () => {
-		if (rec.interrupted) return; // its changes stay in the worktree for the session that relaunches the issue
 		if (!rec.stashIntent) {
 			let dirty = "";
 			try { dirty = await R(() => ctx.must(["git", "status", "--porcelain"], { cwd: rec.wt })); } catch (e) { rec.preserve = `couldn't read git status: ${e.message}`; }
@@ -1128,9 +1127,6 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("counted", () => {
-		// Tern's restart ended it, or a relaunched run's tab was closed (the human ended it, as an older loop's
-		// clear steps said): neither an infrastructure failure nor a session's work.
-		if (rec.interrupted || (code !== 0 && rec.relaunched)) return;
 		if (code !== 0) return void ctx.counters.infraFail(rec.runId);
 		ctx.counters.session(rec.runId, { role: rec.role, id: rec.id, progressed: !rec.pre || sigOf(rec.pre) !== sigOf(after), sentBack: after.labels.includes("needs-work") && after.status !== "closed" });
 	});
@@ -1146,7 +1142,6 @@ export async function finalize(ctx, rec) {
 	// A worktree goes only when its issue is closed and every commit is provably in main; any
 	// doubt (no local branch, needs-human, a failed session, a git error) keeps it. Never --force.
 	await once("cleanup", async () => {
-		if (rec.interrupted) return void rec.notes.push(`Tern relaunched its tab without the loop's command or env (${rec.interrupted.runs}): the loop stopped that agent and closed the tab; ${rec.wt} stays for the session it launches next`);
 		if (code !== 0) {
 			if (code > 0) await ctx.tern.rename(rec.tab, `${rec.title} · ✗ ${rec.role}`).catch(() => {});
 			return void rec.notes.push(`its tab and ${rec.wt} stay for you to read`);
@@ -1172,7 +1167,7 @@ export async function finalize(ctx, rec) {
 	await once("log", () => {
 		// fallback: the model omp switched to on a provider failure, so what ran isn't only `model`
 		const fallback = rec.fallback ?? readReported(rec.stateFile)?.fallback?.to;
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);

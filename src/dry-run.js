@@ -6,7 +6,7 @@
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
 // still wait for a running one. With a route, neither is each launch's model tier: that needs its judge.
 // With no loop running, leftover run records count as the next loop's startup recovery will leave them
-// (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching-before-typing as
+// (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
 // main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked },
@@ -43,7 +43,7 @@ try {
 	const slots = !args.slotsGiven && live && Number.isSafeInteger(owner.slots) && owner.slots >= 1 ? owner.slots : args.slots;
 	const loaded = loadRecords(join(dir, "runs"));
 	if (loaded.unreadable.length) throw new Error(`Unreadable run records (the loop would refuse to start):\n  ${loaded.unreadable.join("\n  ")}`);
-	const freed = (r) => !live && (r.state === "claimed" || (r.state === "launching" && !r.launch?.typing)); // never reached the shell
+	const freed = (r) => !live && (r.state === "claimed" || (r.state === "launching" && !r.launch?.started)); // its tab never opened
 	const records = loaded.records.filter((r) => !freed(r)).map((r) => (!live && r.state === "claiming" ? { ...r, state: "blocked" } : r));
 	const active = records.filter((r) => !["blocked", "recovery"].includes(r.state)); // what holds a slot
 

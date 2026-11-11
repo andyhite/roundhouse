@@ -4,8 +4,8 @@
 --   asking for Add project (its init starts it); Answer waiting agent… and Next waiting agent
 --   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input, answer it from a pick and
 --   prompt, or show its tab, cycling through the waiting ones;
--- - each agent's live state (`cx.agents:list()`: a session's omp, typed into its tab's shell, is listed
---   by that tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
+-- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
+--   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for host.luau to hand to `roundhouse tower`; written on
 --   every agent_state and agent_finished event and every 10 s (a backstop), when they changed, and then
 --   the Roundhouse blocks in the window's session told (an `agents` action), so the host polls at once;

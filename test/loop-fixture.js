@@ -52,12 +52,26 @@ process.exit(r.code);
 // Sessions: 7 is named "pane" (the session fixture loops open their tabs in) and holds block $TERN_PANE (1
 // when unset) beside its tabs; `new session NAME` makes one more (named/NAME), and where/<block> says which
 // session a tab is in. inspect lists a window among its clients unless no-window exists; refuse-new makes
-// tern new fail before it makes anything. A tab is a zsh block until relaunched-<block> exists: then it runs
-// `omp --restore <that file's text>`, as Tern relaunches an agent's tab after a restart. events writes, from
-// the same files, a pane_closed line for each closed-<block> and a window's client_connected or client_left as
-// no-window goes or comes, until restart-tern exists (it removes it and exits, as a Tern restart ends the stream).
+// tern new fail before it makes anything. `new … --cwd DIR … -- COMMAND…` runs COMMAND in DIR as the tab's
+// program (cmd-<block> keeps its words, pid-<block> its pid) and leaves its exit status in exited-<block>, which
+// inspect shows and `wait <block> --until exit` prints as {"block","status"} and exits with; a wait on a closed or
+// unknown block, or one relaunched while it waited, prints no JSON and exits 1, as tern's does. close ends the
+// program. `relaunch <block>` is the fixture's own (tern has none): a Tern restart as it meets a running block, which
+// runs its command again in the same block and ends the events stream. events writes, from the same files, a
+// pane_closed line for each closed-<block> and a window's client_connected or client_left as no-window goes or
+// comes, until restart-tern exists (it removes it and exits, as a Tern restart ends the stream).
 const fakeTern = `#!/bin/sh
 echo "tern $*" >> "$FAKE_DIR/tern.log"
+# start BLOCK DIR COMMAND…: COMMAND in DIR as BLOCK's program; its status goes to exited-BLOCK unless the block was
+# relaunched meanwhile (gen-BLOCK moved on). No stdio of this process's: the loop waits for those to close.
+start() {
+	b=$1 dir=$2; shift 2
+	g=$(cat "$FAKE_DIR/gen-$b" 2>/dev/null)
+	( cd "$dir" || exit
+	  "$@" & echo $! > "$FAKE_DIR/pid-$b"; wait $!; s=$?
+	  [ "$(cat "$FAKE_DIR/gen-$b" 2>/dev/null)" = "$g" ] && echo $s > "$FAKE_DIR/exited-$b.tmp" && mv "$FAKE_DIR/exited-$b.tmp" "$FAKE_DIR/exited-$b"
+	) </dev/null >/dev/null 2>&1 &
+}
 case $1 in
 inspect)
 	out=
@@ -66,11 +80,9 @@ inspect)
 		for f in "$FAKE_DIR"/tabs/*; do
 			[ -e "$f" ] || continue
 			b=\${f##*/}; w=7; [ -e "$FAKE_DIR/where/$b" ] && w=$(cat "$FAKE_DIR/where/$b"); [ "$w" = pane ] && w=7
-			[ "$w" = "$s" ] || continue
-			gone=null; [ -e "$FAKE_DIR/closed-$b" ] && gone=1
-			run='"program":"/bin/zsh","args":[],"command":null'
-			[ -e "$FAKE_DIR/relaunched-$b" ] && run="\\"program\\":\\"omp\\",\\"args\\":[\\"--restore\\",\\"$(cat "$FAKE_DIR/relaunched-$b")\\"],\\"command\\":null"
-			blocks="$blocks\${blocks:+,}{\\"id\\":$b,\\"exited\\":$gone,\\"cwd\\":\\"$(cat "$f")\\",$run}"
+			[ "$w" = "$s" ] && [ ! -e "$FAKE_DIR/closed-$b" ] || continue
+			exited=null; [ -e "$FAKE_DIR/exited-$b" ] && exited=$(cat "$FAKE_DIR/exited-$b")
+			blocks="$blocks\${blocks:+,}{\\"id\\":$b,\\"exited\\":$exited,\\"cwd\\":\\"$(cat "$f")\\",\\"program\\":\\"/bin/zsh\\"}"
 		done
 		name=pane; [ "$s" = 7 ] || name=$s
 		out="$out\${out:+,}{\\"id\\":\\"$s\\",\\"name\\":\\"$name\\",\\"tabs\\":[{\\"blocks\\":[$blocks]}]}"
@@ -96,17 +108,38 @@ events)
 	done ;;
 new)
 	[ -e "$FAKE_DIR/refuse-new" ] && { echo "no window to open a tab in" >&2; exit 1; }
-	if [ "$2" = session ]; then
-		[ -e "$FAKE_DIR/named/$3" ] && { echo "a session is already called $3" >&2; exit 1; }
-		mkdir -p "$FAKE_DIR/named" && : > "$FAKE_DIR/named/$3"
+	what=$2 name=$3; shift 3
+	if [ "$what" = session ]; then
+		[ -e "$FAKE_DIR/named/$name" ] && { echo "a session is already called $name" >&2; exit 1; }
+		mkdir -p "$FAKE_DIR/named" && : > "$FAKE_DIR/named/$name"
 	fi
+	dir=; while [ $# -gt 0 ]; do case $1 in --cwd) dir=$2; shift 2 ;; --) shift; break ;; *) shift ;; esac; done
+	n=$(( $(ls "$FAKE_DIR/tabs" | wc -l) + 101 )); printf '%s' "$dir" > "$FAKE_DIR/tabs/$n"
+	mkdir -p "$FAKE_DIR/where" && printf '%s' "$name" > "$FAKE_DIR/where/$n"
+	printf '%s\\n' "$@" > "$FAKE_DIR/cmd-$n"
+	[ $# -gt 0 ] && start $n "$dir" "$@"
 	# fail-new: tern makes the tab, then fails before answering (as a timeout would)
-	n=$(( $(ls "$FAKE_DIR/tabs" | wc -l) + 101 )); printf '%s' "$5" > "$FAKE_DIR/tabs/$n"
-	mkdir -p "$FAKE_DIR/where" && printf '%s' "$3" > "$FAKE_DIR/where/$n"
 	[ -e "$FAKE_DIR/fail-new" ] && { echo "timed out" >&2; exit 1; }
 	echo "{\\"block\\":$n}" ;;
-close) [ -e "$FAKE_DIR/fail-close" ] && { echo "no such block" >&2; exit 1; }; : > "$FAKE_DIR/closed-$2" ;;
-run) shift 2; nohup sh -c "$1" >/dev/null 2>&1 </dev/null & ;;
+wait)
+	b=$2 g=$(cat "$FAKE_DIR/gen-$2" 2>/dev/null)
+	while [ -d "$FAKE_DIR" ]; do
+		[ -e "$FAKE_DIR/tabs/$b" ] || { echo "tern wait: no block is called \\\`$b\\\`" >&2; exit 1; }
+		[ -e "$FAKE_DIR/closed-$b" ] && { echo "tern wait: the pane was closed" >&2; exit 1; }
+		[ "$(cat "$FAKE_DIR/gen-$b" 2>/dev/null)" = "$g" ] || { echo "tern wait: the session daemon went away" >&2; exit 1; }
+		[ -e "$FAKE_DIR/exited-$b" ] && { s=$(cat "$FAKE_DIR/exited-$b"); echo "{\\"block\\":$b,\\"status\\":$s}"; exit $s; }
+		sleep 0.1
+	done
+	exit 1 ;;
+close)
+	[ -e "$FAKE_DIR/fail-close" ] && { echo "no such block" >&2; exit 1; }
+	: > "$FAKE_DIR/closed-$2"; [ -e "$FAKE_DIR/pid-$2" ] && kill "$(cat "$FAKE_DIR/pid-$2")" 2>/dev/null ;;
+relaunch)
+	b=$2; echo $(( $(cat "$FAKE_DIR/gen-$b" 2>/dev/null || echo 0) + 1 )) > "$FAKE_DIR/gen-$b"
+	kill "$(cat "$FAKE_DIR/pid-$b")" 2>/dev/null; rm -f "$FAKE_DIR/exited-$b"
+	set --; while IFS= read -r a; do set -- "$@" "$a"; done < "$FAKE_DIR/cmd-$b"
+	start "$b" "$(cat "$FAKE_DIR/tabs/$b")" "$@"
+	: > "$FAKE_DIR/restart-tern" ;;
 esac
 exit 0
 `;
@@ -116,9 +149,8 @@ exit 0
 // selectors the way omp does. A judge call (any other omp -p) records its --model in judge.models, then
 // prints judge.answer if it exists; otherwise it fails with a stderr line, so askModel answers null and the loop warns once.
 // Otherwise: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
-// With cost-<id>, its transcript costs that many USD. With exit-<id>, it exits with that file's code
-// at once and leaves the issue as it was. With vanish-<id>, it kills the shell that typed it, so the loop's
-// command never writes its status (as when a restart ends it), and exits.
+// With cost-<id>, its transcript costs that many USD. With exit-<id>, there as it starts or written while it waits,
+// it exits with that file's code at once and leaves the issue as it was.
 const fakeOmp = `#!/bin/sh
 [ "$1 $2" = "auth-gateway stdio" ] && exec ${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-gateway.js"))}
 if [ "$1 $2 $3" = "config get modelRoles" ]; then
@@ -151,9 +183,8 @@ if [ -e "$FAKE_DIR/cost-$id" ]; then
 fi
 printf '{"id":"s-%s","file":"%s"}' "$id" "$t" > "$ROUNDHOUSE_OMP"
 [ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"
-[ -e "$FAKE_DIR/vanish-$id" ] && { kill -9 $PPID; exit 0; }
 i=0
-while [ ! -e "$FAKE_DIR/release-$id" ] && [ -d "$FAKE_DIR" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+while [ ! -e "$FAKE_DIR/release-$id" ] && [ -d "$FAKE_DIR" ] && [ $i -lt 600 ]; do [ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"; sleep 0.1; i=$((i + 1)); done
 [ -e "$FAKE_DIR/release-$id" ] || exit 99
 kata label add "$id" needs-review >/dev/null
 exit 0
@@ -284,7 +315,7 @@ export const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx)
 export const gitIn = async (fx, ...args) => { const r = await runCommand(["git", ...args], { cwd: fx.repo, env: fx.env }); if (r.code) throw new Error(`git ${args}: ${r.err}`); return r.out; };
 export const checksFile = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/checks.json"), "utf8")); } catch { return null; } };
 export const owned = (token, labels = ["generating"]) => ({ owner: "generator", labels, metadata: { "work.run": token } });
-export const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue one", role: "generator", token: "t1", session: "g1-t1", state: "claiming", start: Date.now(), wt: join(fx.repo, ".worktrees/g1"), tab: null, statusFile: join(runsDir(fx), "t1.status"), done: {}, notes: [], launch: {}, ...over });
+export const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue one", role: "generator", token: "t1", session: "g1-t1", state: "claiming", start: Date.now(), wt: join(fx.repo, ".worktrees/g1"), tab: null, done: {}, notes: [], launch: {}, ...over });
 
 // SIGKILLs roots and everything under them, from one ps snapshot taken before any dies (an orphan is reparented
 // and lost to the tree): a killed loop's kata, tern or check children would otherwise run on, and once the

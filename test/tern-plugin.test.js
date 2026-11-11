@@ -927,7 +927,8 @@ test("with 60 finished sessions Recent shows 20 and its pager moves through all 
 }, 60_000);
 
 // Eta runs two sessions, e1 and e2, each in a tab of the Tern session "agents" where a fake omp (a shell
-// command named omp, as the loop types it) waits for input: paused progress (OSC 9;4;4) is waiting_input
+// command named omp, typed into the tab's shell: serve lists only a typed omp as an agent, where Tern lists the
+// loop's, its tab's program) waits for input: paused progress (OSC 9;4;4) is waiting_input
 // to Tern. It logs each line it's given, and INT for the Ctrl-C that closes an open question.
 test("palette: Answer waiting agent and Next waiting agent show only while a loop session's agent waits; Answer reaches it, Next cycles through their tabs, Add project opens the block's picker; the two keys run their commands", async () => {
 	const eta = repo("eta");
@@ -1325,7 +1326,7 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await shows(alpha.dir, alphaLine);
 }, 60_000);
 
-// Eta's sessions run a stand-in omp each: three in a tab's shell (typed, as the loop's `tern run` does) and
+// Eta's sessions run a stand-in omp each: three in a tab's shell (typed: serve can't make a tab whose program is omp, as the loop's are) and
 // one in an agent block, which is what reports an exit; a fifth runs in a tab no loop session names. Only a
 // loop session's agent reporting its turn failed toasts, once, as an error naming project, issue and role
 // with the title below; a session's agent that exits or whose tab closes (Tern reports both), a turn that
@@ -1516,7 +1517,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 	const section = (name) => cardText(name).split("\n");
 	const took = {};
 	const lf = fixture({}, { name: "aardvark" }), lf2 = fixture({}, { name: "aardvark2" });
-	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l)).map((l) => /roundhouse-next (\w+ \w+)/.exec(l)[1]);
+	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l)).map((l) => /roundhouse-next (\w+ \w+)/.exec(l)[1]);
 	const kata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
 	try {
 		const loop = startLoop(lf, ["--slots", "2"]);
@@ -1639,7 +1640,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		ctl("key", "Escape");
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
 		await showView("Projects");
-		await lf.rounds("status", 3); // the loop's status polls go on: still draining
+		await lf.rounds("pause", 3); // the loop's own rounds go on: still draining
 		expect(loop.p.exitCode).toBeNull(); // its sessions finish first
 		expect(A()).toContain("draining");
 		lf.release("g1");
