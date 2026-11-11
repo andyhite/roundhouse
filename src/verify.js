@@ -19,7 +19,10 @@
 //
 // Every check queues: it takes a ticket, verify/wait-<arrival ms>-<pid>.json, and only the first live ticket in
 // line asks for the lock, so checks get it in the order they asked (flock alone would let a newcomer, such as the
-// holder's own next call, take it first; a dead waiter's ticket is skipped). A free lock with nobody in line is
+// holder's own next call, take it first; a dead waiter's ticket is skipped), except that a waiting merge's check
+// (--main, or --for "merge <branch>": roundhouse merge's) goes ahead of waiting session checks, merges among
+// themselves in arrival order. So the first in line only polls the lock (lockf -t 0, every 200 ms) and, having
+// got it, lets it go again if a merge got ahead meanwhile. A free lock with nobody in line is
 // taken silently. A wait says its place in line and the holder on stderr (again when its place changes) and in
 // feed.jsonl; while it holds, verify/holder.json ({pid, guard, for, session, issue, since, cwd}). status --json
 // reports the live ones, in line order with their positions, through verifyState in src/core.js, and the
@@ -127,8 +130,9 @@ for (const n of readdirSync(dir)) {
 }
 const since = Date.now();
 const lockFile = join(dir, "lock"), waitFile = join(dir, `wait-${since}-${process.pid}.json`), holderFile = join(dir, "holder.json");
-const fd = openSync(lockFile, "a");
-const me = (since, extra) => JSON.stringify({ pid: process.pid, for: label, session, issue, since, cwd, ...extra });
+let fd = openSync(lockFile, "a");
+const merge = fromMain || /^merge /.test(label);
+const me = (since, extra) => JSON.stringify({ pid: process.pid, for: label, session, issue, since, cwd, ...(merge ? { merge } : {}), ...extra });
 const feed = (level, text) => { try { appendFileSync(join(common, "roundhouse/feed.jsonl"), `${JSON.stringify({ time: new Date().toISOString(), level, issue, text })}\n`); } catch {} };
 process.on("exit", () => {
 	rmSync(waitFile, { force: true });
@@ -155,22 +159,25 @@ const lock = (secs) => new Promise((resolve) => {
 // place. A ticket never grants the lock: it only decides who may ask for it.
 atomicWrite(waitFile, me(since));
 const deadline = since + Number(timeout) * 1000;
+const position = () => verifyState(dir).waiting.find((w) => w.pid === process.pid)?.position;
 let got = null;
 while (got === null) {
-	const place = verifyState(dir).waiting.find((w) => w.pid === process.pid)?.position;
+	const place = position();
 	if (!place) { atomicWrite(waitFile, me(since)); continue; } // someone deleted our ticket: it keeps its place
-	if (place === 1 && said === null && (got = await lock(0)) === 0) break; // nobody ahead and the lock free: taken silently
-	got = null;
-	if (place !== said) {
-		const text = `waiting for verification: ${inLine(place)}, held by ${verifyHolder(verifyState(dir).holder)}`;
-		feed("info", `${label}: ${text}`);
-		if (said === null) console.error(`roundhouse verify: ${text}; giving up after ${timeout}s.`);
-		else console.error(`roundhouse verify: ${text}.`);
-		said = place;
+	if (place === 1) {
+		const r = await lock(0);
+		if (r === 0 && position() === 1) { got = 0; break; } // silent when nobody was ahead and the lock was free
+		if (r === 0) { closeSync(fd); fd = openSync(lockFile, "a"); } // a merge got ahead while we asked: its turn
+		else if (r !== 75) { got = r; break; }
 	}
-	const left = deadline - Date.now();
-	if (place === 1) got = await lock(Math.max(0, Math.ceil(left / 1000)));
-	else if (left <= 0) got = 75;
+	const now = position() ?? place;
+	if (now !== said) {
+		const text = `waiting for verification: ${inLine(now)}, held by ${verifyHolder(verifyState(dir).holder)}`;
+		feed("info", `${label}: ${text}`);
+		console.error(`roundhouse verify: ${text}${said === null ? `; giving up after ${timeout}s` : ""}.`);
+		said = now;
+	}
+	if (deadline - Date.now() <= 0) got = 75;
 	else await new Promise((r) => setTimeout(r, 200));
 }
 if (got === 75) {

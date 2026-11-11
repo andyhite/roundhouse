@@ -114,9 +114,10 @@ export function pidAlive(pid) {
 // The repo's verification lock as `roundhouse verify` (src/verify.js) leaves it in dir (<git common dir>/roundhouse/verify):
 // { holder: who runs a check now, waiting: the queue for it }, each { pid, for, session, issue, since, cwd, elapsedMs }, and
 // only live processes: a killed one's files stay behind, but the kernel already released its lock. A wait is a ticket,
-// wait-<arrival ms>-<pid>.json: the queue is the live tickets in arrival order (pid breaks a tie), each with its
-// 1-based position. The holder also names its guard, which keeps the lock while the command of a killed verify still
-// runs: it counts as live while either does.
+// wait-<arrival ms>-<pid>.json: the queue is the live tickets, waiting merges (merge: true, roundhouse merge's check)
+// first, since landing is what finishes work, then the rest; arrival order within each (pid breaks a tie), each with
+// its 1-based position. The holder is never in the queue, so a running check is never overtaken. The holder also
+// names its guard, which keeps the lock while the command of a killed verify still runs: it counts as live while either does.
 // ponytail: liveness is kill(pid, 0), so a reused pid shows a stale record (and holds a dead waiter's place) until
 // the next verify prunes it or the waits behind time out; record process start times if that ever misleads.
 export function verifyState(dir, now = Date.now()) {
@@ -126,6 +127,7 @@ export function verifyState(dir, now = Date.now()) {
 	const waiting = names.map((n) => /^wait-(\d+)-(\d+)\.json$/.exec(n)).filter(Boolean)
 		.sort((a, b) => a[1] - b[1] || a[2] - b[2])
 		.map((m) => live(readJsonSafe(join(dir, m[0]), null))).filter(Boolean)
+		.sort((a, b) => (b.merge === true) - (a.merge === true)) // stable: arrival order stays within each group
 		.map((w, i) => ({ ...w, position: i + 1 }));
 	return { holder: live(readJsonSafe(join(dir, "holder.json"), null)), waiting };
 }

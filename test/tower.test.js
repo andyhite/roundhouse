@@ -100,6 +100,26 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 	} finally { for (const p of live) p.kill(); }
 });
 
+test("the block lists a waiting merge 1st in line, ahead of session checks that asked before it", async () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha");
+	const live = [0, 1].map(() => Bun.spawn(["sleep", "30"]));
+	try {
+		a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+		a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
+		a.put("runs/r1.json", { runId: "r1", id: "a1", role: "evaluator", title: "First", state: "running", session: "a1-r1", start: now - 5 * 60_000 });
+		a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Second", state: "running", session: "a2-r2", start: now - 5 * 60_000 });
+		a.put("verify/holder.json", { pid: process.pid, for: "a3", since: now - 4 * 60_000, cwd: a.dir });
+		const rec = (p, over) => ({ pid: p.pid, issue: null, cwd: a.dir, ...over });
+		a.put(`verify/wait-${now - 9}-${live[0].pid}.json`, rec(live[0], { for: "a2", session: "a2-r2", issue: "a2", since: now - 9 }));
+		a.put(`verify/wait-${now - 5}-${live[1].pid}.json`, rec(live[1], { for: "merge feat", session: "a1-r1", issue: "a1", since: now - 5, merge: true }));
+		const [alpha] = tower(a.dir).sections;
+		const row = (id) => cell(alpha.rows.find((x) => x.cells.some((c) => cell(c).includes(id))).cells[3]);
+		expect(row("a1")).toContain("waits for the check, 1st in line");
+		expect(row("a2")).toContain("waits for the check, 2nd in line");
+	} finally { for (const p of live) p.kill(); }
+});
+
 test("check holders, waits and heading show their own ages, warn only over 15 minutes, and clear when absent", () => {
 	const now = 2_000_000, minute = 60_000;
 	const holder = { pid: 1, for: "a2", issue: "a2", session: "a2-run", since: now - 4 * minute };

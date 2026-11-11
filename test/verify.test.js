@@ -137,6 +137,46 @@ test("a waiter that dies leaves the line without holding it up", async () => {
 	expect(r.order()).toEqual(["h", "w1", "w3", "w4"].flatMap((n) => [`enter-${n}`, `exit-${n}`]));
 }, backstop(60_000));
 
+// roundhouse merge's check (merge-to-main runs `verify --main --for "merge <branch>"`) lands work: it goes ahead of
+// waiting session checks, never ahead of the holder.
+const mergeCheck = (r, branch) => verify(r, `merge-${branch}`, { args: ["--main", "--for", `merge ${branch}`] });
+
+test("a merge that asks after two session checks runs before them, as the holder exits; status shows it 1st in line", async () => {
+	const r = repo();
+	verify(r, "h");
+	await until("h to hold", () => r.order().includes("enter-h"));
+	const ws = await queue(r, ["sa", "sb"]);
+	const m = mergeCheck(r, "feat");
+	await until("the merge to queue", () => r.status().verify.waiting.length === 3);
+	expect(r.status().verify.waiting.map((w) => [w.for, w.position, w.merge ?? false])).toEqual([["merge feat", 1, true], ["sa", 2, false], ["sb", 3, false]]);
+	const text = Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString();
+	expect(text.indexOf(`merge feat (pid ${m.p.pid}) waits for the check, 1st in line`)).toBeLessThan(text.indexOf("sa (pid "));
+	expect(text).toContain("waits for the check, 2nd in line");
+	await until("sa to be told it moved back", () => r.feed().some((e) => e.text.startsWith("sa: waiting for verification: 2nd in line")));
+	await Bun.sleep(300);
+	expect(r.order()).toEqual(["enter-h"]); // the holder is never interrupted
+	for (const n of ["h", "merge-feat", "sa", "sb"]) r.go(n); // every gate open at once: the queue alone decides
+	for (const w of [m, ws.sa, ws.sb]) expect(await w.done).toBe(0);
+	expect(r.order()).toEqual(["h", "merge-feat", "sa", "sb"].flatMap((n) => [`enter-${n}`, `exit-${n}`]));
+	expect(m.err).toContain("waiting for verification: 1st in line, held by h (pid ");
+}, backstop(60_000));
+
+test("merges keep arrival order among themselves, both ahead of waiting session checks", async () => {
+	const r = repo();
+	verify(r, "h");
+	await until("h to hold", () => r.order().includes("enter-h"));
+	const ws = await queue(r, ["s1"]);
+	const m1 = mergeCheck(r, "one");
+	await until("merge one to queue", () => r.status().verify.waiting.length === 2);
+	await Bun.sleep(200);
+	const m2 = mergeCheck(r, "two");
+	await until("merge two to queue", () => r.status().verify.waiting.length === 3);
+	expect(r.status().verify.waiting.map((w) => [w.for, w.position])).toEqual([["merge one", 1], ["merge two", 2], ["s1", 3]]);
+	for (const n of ["h", "merge-one", "merge-two", "s1"]) r.go(n);
+	for (const w of [m1, m2, ws.s1]) expect(await w.done).toBe(0);
+	expect(r.order()).toEqual(["h", "merge-one", "merge-two", "s1"].flatMap((n) => [`enter-${n}`, `exit-${n}`]));
+}, backstop(60_000));
+
 test("status reports distinct hold and wait durations in text and JSON", () => {
 	const r = repo(), now = Date.now();
 	mkdirSync(r.vdir, { recursive: true });
