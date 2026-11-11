@@ -1744,15 +1744,15 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// not held back `next`; then what isn't ready yet, muted
 		const q = s.running ? s.queue : null;
 		const titleOf = (id) => s.active.find((r) => r.id === id)?.title ?? id;
-		const issueCell = (i, tone) => [{ t: i.title ?? i.id, ...(tone ? { s: tone } : {}) }, { t: `  ${i.id}`, s: "muted" }];
+		const queueIssue = (i, tone) => [{ t: i.title ?? i.id, ...(tone ? { s: tone } : {}) }, { t: `  ${i.id}`, s: "muted" }]; // not issueCell: that one (below) has no tone, and shadowing it here would hide it from this whole callback
 		const prio = (p) => (p == null ? "" : `P${p}`);
 		let next = true;
 		const queued = (q?.ready ?? []).map((i, n) => {
 			const st = i.held ? { dot: "warning", text: `held back: waits for ${titleOf(i.held.with)} (${i.held.why})` }
 				: next ? (next = false, { dot: "success", text: "next" }) : { dot: "muted", text: "queued" };
-			return { id: `queue ${dir} ${i.id}`, dir, cells: [String(n + 1), projectTag(name), issueCell(i), role(i.role), prio(i.priority), stale || partialRepo ? { ...st, dot: "muted" } : st] };
+			return { id: `queue ${dir} ${i.id}`, dir, cells: [String(n + 1), projectTag(name), queueIssue(i), role(i.role), prio(i.priority), stale || partialRepo ? { ...st, dot: "muted" } : st] };
 		});
-		const notReady = (q?.notReady ?? []).map((i) => ({ id: `later ${dir} ${i.id}`, dir, cells: [projectTag(name), issueCell(i, "muted"), [{ t: prio(i.priority), s: "muted" }], [{ t: i.why, s: "muted" }]] }));
+		const notReady = (q?.notReady ?? []).map((i) => ({ id: `later ${dir} ${i.id}`, dir, cells: [projectTag(name), queueIssue(i, "muted"), [{ t: prio(i.priority), s: "muted" }], [{ t: i.why, s: "muted" }]] }));
 		return { dir, path: homePath(dir), name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live };
 	});
