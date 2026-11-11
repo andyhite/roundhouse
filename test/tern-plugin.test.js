@@ -458,9 +458,9 @@ return table.concat(out, "; ")`));
 	await until("Tab wraps to Sessions", () => activeView() === "Sessions", 5_000);
 	await showView("Projects");
 
-	// each change shows within 5 s, in the block already open: the block's update bound (a 2 s poll, then
-	// `roundhouse tower` and the redraw), a contract, not a harness deadline. It stretches only by the CPU share
-	// (slack()) when other work oversubscribes the machine.
+	// each change shows within 5 s, in the block already open: none is one Tern reports, so the bound is the
+	// backstop poll (10 s, 1 s at this scale), then `roundhouse tower` and the redraw, a contract, not a harness
+	// deadline. It stretches only by the CPU share (slack()) when other work oversubscribes the machine.
 	const within5s = async (what, change, ok) => {
 		change();
 		const start = Date.now();
@@ -1068,7 +1068,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		expect(kata().h1.labels).toEqual([]);
 		expect(existsSync(eps.state("replied/h1"))).toBe(true); // the loop clears its counters from this
 		await until("the loop woken", () => existsSync(woke) && readFileSync(woke, "utf8").includes("usr2"));
-		// a poll since the reply turns the title to one; under load that can take well past the 2 s poll
+		// a poll since the reply (one starts as it's sent) turns the title to one; under load that can take a while
 		await until("the title to count one", () => ctl("state").focused.label.includes("1 waiting on you"));
 		await until("h1's card gone with it", () => !block().includes("Name the h1 thing"), 10_000); // and that poll left it gone
 
@@ -2594,7 +2594,7 @@ test("a loop that exits at startup shows its error on the stopped project and is
 }, 120_000);
 
 // kappa runs a loop the plugin didn't start (none is marked to run) and, after a fresh Tern, no block is
-// open: the host polls every idle period (10 s, scaled to 5 s here), which the kv `tower` it sets shows (kappa's busy count follows its runs).
+// open: the host polls every backstop period (10 s, scaled to 5 s here), which the kv `tower` it sets shows (kappa's busy count follows its runs).
 // Opening the block polls at once. Then a listed path too long for an argument list (E2BIG) makes the
 // poll's process fail to start: the block shows why, and the polls go on once the path is gone.
 test("with nothing open or kept running the host polls every 10 s; opening the block shows fresh data within 2 s; a poll that can't start shows its error and polling goes on", async () => {
@@ -2602,7 +2602,7 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	owner(kappa, 2);
 	board(kappa, {});
 	setProjects(kappa.dir);
-	const idle = 5_000; // the idle period at this scale; busy polls come every 1 s
+	const idle = 5_000; // the backstop at this scale; polls come every 1 s for 5 s after a block opens
 	await restartTern({ ROUNDHOUSE_TIME_SCALE: "0.5" });
 	// serve's clock runs only while something draws: a shell ticking once a second keeps it going, as a
 	// real Tern's daemon clock always does
@@ -2649,6 +2649,80 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	expect(JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir)).segments.some((s) => /stale|unavailable/.test(s.text))).toBe(false);
 	shot("poll-recovered");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "poll.json"), JSON.stringify({ idleGapsMs: gaps, openToFreshMs: fresh }, null, 2));
+}, 120_000);
+
+// xi1's session runs a stand-in omp, exec'd in its tab's shell (so its exit ends the pane), which Tern lists as an
+// agent from the progress it prints every 0.1 s (the state file's "1": working; Tern can miss a report sent as the
+// command starts). At this scale the polls come a minute apart even while hot (the window's agent backstop five):
+// the row changes only on what Tern reports. The agent waiting for input (the window's agent_state, then its
+// `agents` action to the block) shows as needs you, and the pane's exit (the host's pane_exited: Tern reports no
+// agent_finished for an agent typed into a shell) turns the row from working to running, each within 1 s: the
+// contract, stretched by slack() alone.
+test("a session whose pane exits updates its row within a second, without waiting for the poll", async () => {
+	const ex = repo("exits"), bin = join(tmp, "exit-bin"), file = join(bin, "state");
+	owner(ex, 2);
+	board(ex, {});
+	setProjects(ex.dir);
+	await restartTern({ ROUNDHOUSE_TIME_SCALE: "30" });
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "omp"), `#!/bin/sh\nwhile :; do s=$(cat "$1" 2>/dev/null); [ "$s" = exit ] && printf '\\033]9;4;0;0\\007' && exit 0; printf '\\033]9;4;%s;50\\007' "$s"; sleep 0.1; done\n`, { mode: 0o755 });
+	writeFileSync(file, "1");
+	const pane = await shellIn(ex.dir);
+	ctl("type", JSON.stringify(`PATH=${bin}:$PATH; exec omp ${file}`));
+	ctl("key", "Enter");
+	running(ex, { runId: "x1", id: "xi1", title: "Exits soon", tab: String(pane) });
+	const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8"));
+	await until("xi1's agent working in kv", () => (ctl("wait", "100"), kv().agents?.[pane] === "working"), 10_000);
+	ctl("plugins", "run", "plugin.roundhouse.loops"); // polls at once, with the agent working
+	const rowOf = () => focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.text === "Exits soon")) ?? null;
+	const rowState = () => { const r = rowOf(); return r ? textsIn(r).map((t) => t.trim()).find((t) => t === "working" || t === "running") ?? null : null; };
+	await until("xi1's row working", () => rowState() === "working", 10_000);
+	shot("exit-before");
+	// the agent waiting for input: the window's agent_state, and its `agents` action to the block
+	writeFileSync(file, "4");
+	await poll("xi1's row needing you", () => (ctl("wait", "20"), textsIn(rowOf()).some((t) => t.trim() === "needs you")), 1_000 * slack());
+	writeFileSync(file, "1");
+	await poll("xi1's row working again", () => (ctl("wait", "20"), rowState() === "working"), 1_000 * slack());
+	writeFileSync(file, "exit");
+	const at = Date.now();
+	await poll("xi1's row running", () => (ctl("wait", "20"), rowState() === "running"), 1_000 * slack());
+	const took = Date.now() - at;
+	shot("exit-after");
+	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "exit-took.json"), JSON.stringify({ paneExitToRowMs: took, pollMs: 60_000 }, null, 2));
+}, 120_000);
+
+// One project, its loop kept running (adopted: its lock's owner is this test process), and an open block, with no
+// change. A bun ahead of the real one on the host's PATH logs each `roundhouse tower` and `roundhouse supervise` it
+// starts. Once the block's opening has cooled (2 s polls for 10 s), a minute (scaled) starts at most a quarter of
+// what the 2 s timers this replaced started: one tower and one supervise every 2 s.
+test("an idle block starts at most a quarter of the tower and supervise processes the 2 s timers did", async () => {
+	const quiet = repo("quiet"), scale = 0.25;
+	owner(quiet, 2);
+	board(quiet, {});
+	setKv({ projects: [{ path: quiet.dir, run: true }] });
+	const shim = join(env.HOME, ".bun/bin/bun"), log = join(tmp, "bun-starts.log");
+	writeFileSync(shim, `#!/bin/sh\necho "$2" >> '${log}'\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+	try {
+		await restartTern({ ROUNDHOUSE_TIME_SCALE: String(scale) });
+		await shellIn(quiet.dir);
+		ctl("type", JSON.stringify("while :; do date; sleep 1; done")); // serve's clock runs only while something draws
+		ctl("key", "Enter");
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		await until("quiet's session count", () => block().includes("0/2"), 10_000);
+		await Bun.sleep(10_000 * scale + 1_000);
+		const starts = () => { try { return readFileSync(log, "utf8").split("\n"); } catch { return []; } };
+		const from = starts().length, minute = 60_000 * scale;
+		await Bun.sleep(minute);
+		const seen = starts().slice(from - 1);
+		const counts = { tower: seen.filter((l) => l === "tower").length, supervise: seen.filter((l) => l === "supervise").length };
+		const before = { tower: minute / (2_000 * scale), supervise: minute / (2_000 * scale) };
+		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "idle-starts.json"), JSON.stringify({ scale, windowMs: minute, counts, timers2s: before }, null, 2));
+		expect(counts.supervise).toBeGreaterThan(0); // the loop is kept running: supervise rounds go on
+		expect(counts.tower + counts.supervise).toBeLessThanOrEqual((before.tower + before.supervise) / 4);
+	} finally {
+		rmSync(shim, { force: true });
+		setProjects();
+	}
 }, 120_000);
 
 // No earlier data: tower.json is a directory, so nothing is kept to draw stale (nor saved), and the only listed path
