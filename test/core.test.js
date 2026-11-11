@@ -1048,9 +1048,12 @@ describe("omp usage", () => {
 	test("the extension's running cost, subagents included, matches ompUsage over the transcripts", async () => {
 		const d = tmp(), file = join(d, "s.jsonl"), rec = { ompFile: join(d, "omp.json"), stateFile: join(d, "state.json") };
 		const handlers = {};
+		const saved = process.env.ROUNDHOUSE_MANAGED; // a managed session's guard needs omp's zod, which this fake lacks
+		delete process.env.ROUNDHOUSE_MANAGED;
 		process.env.ROUNDHOUSE_STATE = rec.stateFile;
 		(await import("../omp/one-shot.js")).default({ on: (name, fn) => (handlers[name] ??= []).push(fn) });
 		delete process.env.ROUNDHOUSE_STATE;
+		if (saved !== undefined) process.env.ROUNDHOUSE_MANAGED = saved;
 		const main = { agent: { kind: "main" } }, sub = { agent: { kind: "sub" } };
 		const say = (ctx, cost, role = "assistant") => { for (const h of handlers.message_end) h({ message: { role, usage: { cost: { total: cost } } } }, ctx); };
 		const said = (cost) => JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: cost } } } });
