@@ -7,8 +7,10 @@
 -- - each agent's live state (`cx.agents:list()`: a session's omp, typed into its tab's shell, is listed
 --   by that tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for host.luau to hand to `roundhouse tower`; written on
---   every agent_state event and every 2 s, when they changed;
--- - one toast when a loop session's agent starts waiting for input, named from host.luau's tern.kv `tower`;
+--   every agent_state and agent_finished event and every 2 s, when they changed;
+-- - one toast when a loop session's agent starts waiting for input, and one error toast when its agent
+--   fails (agent_finished `failed`; other results stay quiet: the loop's notices report outcomes), named
+--   from host.luau's tern.kv `tower`;
 -- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
 -- - Carly's context line and her `loops` export, both towerView's `carly` as host.luau left it in kv `tower`;
 -- - a tab title: a loop session's tab (its name is a kv `tower` session's `tab`, so one the user renamed
@@ -92,6 +94,16 @@ tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
 		local s = ((get("tower") or {}).sessions or {})[tostring(ev.pane)]
 		if s then
 			cx:toast("info", `{s.project}: {s.issue} ({s.role}) needs you`, s.title)
+		end
+	end
+end)
+
+tern.on("agent_finished", function(ev: AgentFinishedEvent, cx: WindowCx)
+	sync(cx) -- an agent that exits or closes leaves kv `agents` now, not at the next tick
+	if ev.result == "failed" then
+		local s = ((get("tower") or {}).sessions or {})[tostring(ev.pane)]
+		if s then
+			cx:toast("error", `{s.project}: {s.issue} ({s.role}) agent failed`, s.title)
 		end
 	end
 end)

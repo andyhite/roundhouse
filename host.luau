@@ -14,9 +14,9 @@
 --   every loop's feed entries newest first with a Project filter (towerView's feed: segmented tabs, or a quiet
 --   select past a few projects) and a range pager. ←/→ page Recent and Feed. A bar pinned under the view (the
 --   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
--- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast),
+-- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toasts),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
---   (towerView's context line and loops export for Carly), set only when it changes.
+--   (towerView's context line and loops export for Carly), set only when kv holds something else.
 -- What to show, in what order, what each row's actions act on and what deserves a toast are decided
 -- there, where `bun test` covers it. A poll whose `roundhouse tower` fails runs it again with --outage: its
 -- kept snapshot drawn stale (towerView's head, rows and status-line segments). If that fails too the old
@@ -228,13 +228,14 @@ local TOASTED = "toasted"
 local latest: any = {} -- { data, error } from the last poll; every block draws it
 local blocks: { [BlockCx]: any } = {} -- each open block and its state (selection, drafts, replies)
 local gen = 0 -- polls started; a sent reply hides its issue until a later one answers
-local written: string? = nil
--- tern.kv `tower` for the window, set only when it changes (a stale answer carries towerView's stale segments).
+-- tern.kv `tower` for the window, set only when kv holds something else (a stale answer carries towerView's
+-- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
+-- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
 local function writeTower(data: any)
 	local tower = { sessions = data.sessions, status = data.status, carly = data.carly }
 	local text = tern.json.encode(tower)
-	if text ~= written then
-		written = text
+	local ok, held = pcall(tern.kv.get, "tower")
+	if not ok or tern.json.encode(held) ~= text then
 		tern.kv.set("tower", tower)
 	end
 end

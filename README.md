@@ -119,7 +119,7 @@ A plugin reload or Tern restart keeps the block's unsent drafts with their curso
 The plugin also adds the following, which work whether or not the block is open:
 
 - a status-line segment, such as `myapp 3/8 busy`, in panes inside a loop's repo or worktrees
-- a toast when a session's agent starts waiting for input
+- a toast when a session's agent starts waiting for input, and an error toast when it reports its turn failed
 - `· needs you` at the end of a session's tab title while its agent waits for input (a tab you renamed keeps your name)
 - a toast when work reaches `main` (with its push outcome), a push fails, an issue needs you, or the loop raises an alert
 - Carly's context, a line such as `2 loops running; 1 needs you: myapp a2`, and her `loops` export: each listed project's loop state, busy and slots, and what needs you

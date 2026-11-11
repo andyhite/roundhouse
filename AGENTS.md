@@ -6,7 +6,7 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 - `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
 - `host.luau`, `window.luau`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
-  toast and tab title when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
+  toasts and tab title when a session's agent waits for input or fails). Keep its Luau thin; logic with branches belongs in
   `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower.js`,
   `towerView` in `src/core.js`) returns.
 

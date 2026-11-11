@@ -1206,6 +1206,112 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await shows(alpha.dir, alphaLine);
 }, 60_000);
 
+// Eta's sessions run a stand-in omp each: three in a tab's shell (typed, as the loop's `tern run` does) and
+// one in an agent block, which is what reports an exit; a fifth runs in a tab no loop session names. Only a
+// loop session's agent reporting its turn failed toasts, once, as an error naming project, issue and role
+// with the title below; a session's agent that exits or whose tab closes (Tern reports both), a turn that
+// ends (progress cleared: Tern reports no `done` for it) and the outside agent failing toast nothing.
+test("a loop session's agent failing toasts once, naming its project, issue and role; other results and other agents don't", async () => {
+	const eta = repo("eta");
+	owner(eta, 4);
+	board(eta, {});
+	setProjects(eta.dir);
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
+	const bin = join(tmp, "eta-bin");
+	mkdirSync(bin, { recursive: true });
+	// omp <name> works, as omp shows it in Tern (OSC 9;4 progress), then takes commands on the FIFO
+	// $bin/<name>: d ends its turn (progress cleared), f ends it failed (progress error), x exits. It says it
+	// works every 0.3 s until the first command: Tern can miss a report sent as the command starts.
+	writeFileSync(join(bin, "omp"), `#!/bin/sh\n(while :; do printf '\\033]9;4;3\\007'; sleep 0.3; done) & t=$!\ntrap 'kill $t 2>/dev/null' EXIT\n` +
+		`while read c < "${bin}/$1"; do kill $t 2>/dev/null && wait $t 2>/dev/null; case $c in\n` +
+		`d) printf '\\033]9;4;0\\007';;\nf) printf '\\033]9;4;2\\007';;\n*) exit 0;;\nesac; done\n`, { mode: 0o755 });
+	const send = (name, c) => expect(Bun.spawnSync(["sh", "-c", `echo ${c} > "${join(bin, name)}"`]).exitCode).toBe(0);
+	const fifo = (name) => expect(Bun.spawnSync(["mkfifo", join(bin, name)]).exitCode).toBe(0);
+	const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8"));
+	const agent = (pane) => (kv().agents ?? {})[pane];
+	// serve's window ticks only while something draws: each look draws a frame first, so a missed event
+	// still reaches kv `agents` at the window's next tick.
+	const drawn = (ok) => () => { ctl("wait", "100"); return ok(); };
+	const settles = async (what, pane, state) => {
+		try { await until(what, drawn(() => agent(pane) === state), 10_000); }
+		catch (err) { throw new Error(`${err.message}: pane ${pane} reads ${agent(pane)}; kv agents ${JSON.stringify(kv().agents)}; focused ${JSON.stringify(ctl("state").focused)}`); }
+	};
+	const agentIn = async (name) => {
+		fifo(name);
+		const pane = await shellIn(eta.dir);
+		ctl("type", JSON.stringify(`export PATH=${bin}:$PATH`));
+		ctl("key", "Enter");
+		await Bun.sleep(300);
+		ctl("type", JSON.stringify(`exec omp ${name}`));
+		ctl("key", "Enter");
+		await settles(`omp ${name} working`, pane, "working");
+		return pane;
+	};
+	const g = await agentIn("g"), d = await agentIn("d"), out = await agentIn("o"), c = await agentIn("c");
+	// Some commands take effect but answer only on a frame serve doesn't draw while idle: they time out.
+	const unanswered = (...args) => { try { ctl(...args); } catch (err) { if (!/timed out/.test(err.message)) throw err; } };
+	// The agent block runs omp x beside c's shell.
+	fifo("x");
+	unanswered("agent-command", JSON.stringify(`${join(bin, "omp")} x`));
+	ctl("plugins", "run", "new_agent_block");
+	await until("the agent block", () => ctl("state").focused.id !== c, 10_000);
+	const x = ctl("state").focused.id;
+	await settles("the block's omp x working", x, "working");
+	running(eta, { runId: "e1", id: "e1", title: "Eta builds", tab: String(g) });
+	running(eta, { runId: "e2", id: "e2", role: "evaluator", title: "Eta checks", tab: String(d) });
+	running(eta, { runId: "e3", id: "e3", title: "Eta closes", tab: String(c) });
+	running(eta, { runId: "e4", id: "e4", title: "Eta exits", tab: String(x) });
+	await until("eta's sessions in kv tower", () => [g, d, c, x].every((p) => kv().tower?.sessions?.[p]), 30_000);
+	const toast = () => {
+		const out = [];
+		const walk = (n, keep) => {
+			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
+			else if (n && typeof n === "object") {
+				keep ||= /\btoast\b/.test(n.class ?? "");
+				if (keep && n.text) out.push(n.text);
+				walk(n.children, keep);
+			}
+		};
+		walk(ctl("tree").tree, false);
+		return out.join(" | ");
+	};
+	// The toasts that show within 4.5 s: well past the window's next look at its agents (250 ms).
+	const shownWithin = async () => {
+		const seen = [];
+		for (const end = Date.now() + 4_500; Date.now() < end; await Bun.sleep(150)) {
+			const t = toast();
+			if (t && t !== seen.at(-1)) seen.push(t);
+		}
+		return seen;
+	};
+
+	send("x", "x"); // exited
+	await settles("the block's agent gone", x, undefined);
+	expect(await shownWithin()).toEqual([]);
+	ctl("plugins", "run", "close_pane"); // the exited block
+	await until("the block closed", () => ctl("state").focused.id === c, 10_000);
+	unanswered("confirm-close", "never"); // no "Close block?" over the shots below
+	unanswered("tab", "close"); // closed: c's tab, with omp running in its shell
+	await settles("c's agent gone", c, undefined);
+	unanswered("key", "Escape"); // the "Close block?" serve still draws for c's closed tab
+	expect(await shownWithin()).toEqual([]);
+	send("d", "d"); // the turn ends
+	await settles("d's turn over", d, "idle");
+	expect(await shownWithin()).toEqual([]);
+	send("o", "f"); // failed, outside any loop session
+	await settles("the outside agent's turn over", out, "idle");
+	expect(await shownWithin()).toEqual([]);
+
+	send("g", "f");
+	await until("g's failure toast", () => toast() === "eta: e1 (generator) agent failed | Eta builds", 10_000);
+	ctl("wait", "200"); // a frame with the toast, for the shot
+	ctl("shot", "agent-failed");
+	// serve's clock runs only while something draws: waiting lets app time pass until the toast goes
+	await until("the toast to go", () => { ctl("wait", "500"); return toast() === ""; }, 30_000);
+	expect(await shownWithin()).toEqual([]);
+	for (const name of ["g", "d", "o"]) send(name, "x"); // each omp was exec'd: its exit ends its tab's shell
+}, 180_000);
+
 // Tab titles: a loop session's tab (named as the loop names it, and listed by tabs' run records) whose agent
 // waits for input reads "<name> · needs you", and goes back when the agent works again. A session's tab the
 // user renamed, and a tab that is no session's, keep their titles while their agents wait. The agents are a
