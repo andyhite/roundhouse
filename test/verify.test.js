@@ -686,3 +686,79 @@ test("a bad committed checks runs nothing, naming each bad part", () => {
 	expect(p.stderr.toString()).toContain('roundhouse verify: .roundhouse.json: checks.concurrent 0 must be a positive integer; checks.scope "galaxy" must be repo or machine; nothing ran.');
 	expect(r.order()).toEqual([]);
 }, backstop(30_000));
+
+// omp/verify.js, the sessions' verify tool, driven as omp drives it: its factory gets a stand-in pi, its execute an
+// AbortSignal and onUpdate. It runs the real roundhouse verify with this process's env, so the env is set per test.
+async function verifyTool(env) {
+	const saved = { ...process.env };
+	for (const k of ["ROUNDHOUSE_SESSION", "ROUNDHOUSE_VERIFY_TIMEOUT", "KATA_AUTHOR"]) delete process.env[k];
+	Object.assign(process.env, env);
+	const chain = () => ({ optional: chain, describe: chain });
+	let tool = null;
+	try { (await import("../omp/verify.js")).default({ zod: { object: (o) => o, boolean: chain }, registerTool: (t) => { tool = t; } }); }
+	finally { if (!tool) restore(saved); }
+	return tool && { tool, restore: () => restore(saved) };
+}
+function restore(saved) {
+	for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+	Object.assign(process.env, saved);
+}
+const call = (tool, r, params = {}) => {
+	const updates = [], abort = new AbortController();
+	const res = tool.execute("t1", params, abort.signal, (u) => updates.push(u.content[0].text), { cwd: r.dir });
+	res.catch(() => {}); // awaited by the test
+	return { res, updates, abort };
+};
+const wait = (body) => `${body ?? ""} echo enter-t >> order.log; until [ -e go-t ]; do sleep 0.02; done; echo exit-t >> order.log`;
+
+test("the verify tool waits its turn saying its place, then returns the check's result; a failing check is a tool error; an evaluator has no tool", async () => {
+	expect(await verifyTool({ KATA_AUTHOR: "evaluator" })).toBe(null);
+	const r = repo();
+	verify(r, "h");
+	await until("h to hold", () => r.order().includes("enter-h"));
+	const t = await verifyTool({ KATA_AUTHOR: "generator", ROUNDHOUSE_SESSION: session("i7"), VERIFY_BODY: wait() });
+	try {
+		expect(t.tool).toMatchObject({ name: "verify", loadMode: "essential" });
+		const c = call(t.tool, r);
+		await until("the tool to wait", () => r.status().verify.waiting.some((w) => w.session === session("i7"))); // the watch's waiting-in-line test
+		await until("its place to show", () => c.updates.length > 0);
+		expect(c.updates[0]).toStartWith("roundhouse verify: waiting for verification: 1st in line, held by h (pid ");
+		r.go("h");
+		await until("its check to run", () => r.order().includes("enter-t"));
+		expect(r.status().verify.holders).toMatchObject([{ issue: "i7", session: session("i7") }]);
+		r.go("t");
+		const ok = await c.res;
+		expect(ok.details).toEqual({ exit: 0 });
+		expect(ok.content[0].text).toStartWith("the check passed: roundhouse verify exited 0\n");
+		process.env.VERIFY_BODY = "echo the-failure-says-this; exit 3";
+		const failed = call(t.tool, r, { fresh: true });
+		await expect(failed.res).rejects.toThrow("the check failed: roundhouse verify exited 3\nthe-failure-says-this");
+	} finally { t.restore(); }
+}, backstop(30_000));
+
+test("aborting the verify tool ends its wait, or its check's process group, and the next waiter goes on", async () => {
+	const r = repo();
+	verify(r, "h");
+	await until("h to hold", () => r.order().includes("enter-h"));
+	const t = await verifyTool({ KATA_AUTHOR: "generator", ROUNDHOUSE_SESSION: session("i8"), VERIFY_BODY: wait("echo $$ > t.pid;") });
+	try {
+		const queued = call(t.tool, r);
+		await until("the tool to wait", () => r.status().verify.waiting.length === 1);
+		queued.abort.abort();
+		await expect(queued.res).rejects.toThrow("cancelled: roundhouse verify ended");
+		expect(readdirSync(r.vdir).filter((n) => n.startsWith("wait-"))).toEqual([]); // its ticket went with it
+		r.go("h");
+		await until("h to finish", () => r.order().includes("exit-h"));
+		const running = call(t.tool, r);
+		await until("its check to run", () => r.order().includes("enter-t"));
+		const w = verify(r, "w", { body: "echo enter-w >> order.log" });
+		await until("w to wait", () => r.status().verify.waiting.length === 1);
+		const cmdPid = Number(readFileSync(join(r.dir, "t.pid"), "utf8"));
+		running.abort.abort();
+		await expect(running.res).rejects.toThrow("cancelled: roundhouse verify ended (exit 143)");
+		expect(pidAlive(cmdPid)).toBe(false);
+		expect(await w.done).toBe(0); // the next waiter proceeds
+		expect(r.order()).toEqual(["enter-h", "exit-h", "enter-t", "enter-w"]);
+		expect(readdirSync(r.vdir).filter((n) => /^(wait-|holder\.)/.test(n))).toEqual([]);
+	} finally { t.restore(); }
+}, backstop(30_000));
