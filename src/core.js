@@ -1472,8 +1472,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const filters = [filter("all", "All", fed.map((f) => f.row)), ...sections.map((s) => filter(s.dir, s.name, fed.filter((f) => f.dir === s.dir).map((f) => f.row)))];
 	const feed = { size: FEED_PAGE, control: filters.length > 5 ? "select" : "tabs", filters };
 	const recent = { size: DOCK_PAGE, total: dock.length, pages: paged(dock, DOCK_PAGE) };
-	const views = [{ id: "sessions", label: "Sessions", count: rows.filter((r) => targets[r.id]).length }, { id: "needs", label: "Needs you", count: needList.length },
-		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length }, { id: "feed", label: "Feed", count: fed.length }];
+	// each table view's `empty`: the line its table shows with no rows
+	const views = [{ id: "sessions", label: "Sessions", count: rows.filter((r) => targets[r.id]).length, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: needList.length, empty: "Nothing needs you" },
+		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: fed.length, empty: "No loop events yet" }];
 	return { title, head, stats, views, rows, needs: needList, sections, dock, recent, feed, targets, ids, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
 }
 

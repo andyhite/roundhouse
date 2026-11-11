@@ -94,7 +94,7 @@ Under its buttons, the card has the issue's history in that project, read from i
 
 **Feed** is one table of every project's loop events (the latest 200 of each loop's `feed.jsonl`), newest first: time, project, level, issue and text, 50 a page with a pager under them. A filter in the toolbar above it shows All or one project: segmented tabs for up to four projects, a Project menu past that.
 
-A bar pinned to the block's bottom holds hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, `p`, `s` and ⇧S only while they would act on a loop, ⇥ views, and ←→ pages while Recent or Feed has more than one page. With no project listed, the block says how to add one.
+A bar pinned to the block's bottom holds hints for the keys that act on what's selected: ↑↓ select while nothing is, ↵ only on a running session with a tab, `e` and `o` on a session or blocked run, ⌘↵ send and Esc while a reply or answer field is open, `p`, `s` and ⇧S only while they would act on a loop, ⇥ views, and ←→ pages while Recent or Feed has more than one page. Until the first refresh answers, the view's place shows a loading skeleton. With no project listed, it shows `No projects yet` with an Add project button. A refresh that fails with nothing read before shows an error card with the error and Retry. A view's table with no rows says what's missing: `Nothing is running`, `Nothing needs you`, `No finished sessions yet`, `No loop events yet`.
 
 | Key or button | Does |
 |---|---|
@@ -110,6 +110,7 @@ A bar pinned to the block's bottom holds hints for the keys that act on what's s
 | `s` | Open Stop's strip with Let them finish on ↵: running sessions finish, then the loop exits |
 | ⇧S | Open Stop's strip with Stop now on ↵: the loop exits at once; running sessions keep going and the next loop picks them up |
 | Remove | Drop the project from the block; nothing else changes |
+| `r`, Retry | While a refresh has failed: refresh again at once |
 
 Select an issue waiting on you in Needs you to open a reply field in its card, focused and ready to type. A click places the caret, and with Tern's Native composer editing on (Settings › Terminal), selecting part of the draft and typing replaces just that part. Send it with ⌘↵ or the Send button; Esc closes it. The reply is posted as your kata comment, `needs-human` is removed, and the issue goes back into the queue and off the list. Select a session whose agent is waiting for input (in Sessions or Needs you) to see its question and an answer field that edits the same way; your answer goes to the agent as its next message.
 

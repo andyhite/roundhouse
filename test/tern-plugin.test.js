@@ -204,22 +204,43 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 	expect(run(["tern", "plugin", "remove", "roundhouse"]).code).toBe(0);
 }, 30_000);
 
-test("the Roundhouse command opens the block, which says no project is listed and how to add one, with Add project in its head row, no stats strip and an empty bar", async () => {
+// tower.json, which every `roundhouse tower` reads as it starts, is a FIFO here: the first poll waits on it until
+// the test writes it, so the block is seen before any answer.
+test("the Roundhouse command opens the block on a skeleton until the first poll answers, never No projects yet; then an empty state says no project is listed and its Add project opens the picker, with Add project in its head row too, no stats strip and an empty bar", async () => {
+	const towerFile = join(tmp, "config/plugin-data/roundhouse/tower.json");
+	mkdirSync(dirname(towerFile), { recursive: true });
+	rmSync(towerFile, { force: true });
+	expect(Bun.spawnSync(["mkfifo", towerFile]).exitCode).toBe(0);
 	ctl("plugins", "fixtures");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	// Waits until the focused pane (the block just opened) shows the text.
-	ctl("plugins", "expect", '"No projects yet"');
+	const skeleton = () => ctl("tree", ".sf-skeleton").nodes.length > 0;
+	await until("the loading skeleton", () => { expect(shown()).not.toContain("No projects yet"); return skeleton(); }, 10_000);
 	expect(ctl("state").focused.label).toBe("Roundhouse");
+	for (let i = 0; i < 5; i++, await Bun.sleep(100)) expect([skeleton(), shown().includes("No projects yet")]).toEqual([true, false]);
+	shot("loading");
+	// the poll's answer: nothing kept, no project listed
+	const answer = Bun.spawn(["sh", "-c", 'printf "{}" > "$0"', towerFile]);
+	await until("the empty state", () => shown().includes("No projects yet"), 10_000);
+	await answer.exited;
+	expect(skeleton()).toBe(false);
 	// the head row's meta comes with the first poll
 	await until("the head row's meta", () => region(/\bsf-main\b/).some((n) => n.text.trim() === "0 projects · 0 loops running"), 10_000);
-	const shown = texts();
-	expect(shown).toContain("Add project, at the top right, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane.");
-	// the head row holds Add project, the only button; with no project listed there are no stats tiles,
-	// and the bar has no key hints: there's nothing to select or act on
-	expect(shown).not.toContain("Busy");
+	const all = texts();
+	expect(all).toContain("Add project lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane.");
+	// Add project in the head row and as the empty state's one action; with no project listed there are no
+	// stats tiles, and the bar has no key hints: there's nothing to select or act on
+	expect(all).not.toContain("Busy");
 	expect(bar()).toEqual([]);
-	expect(buttonLabels()).toEqual(["Add project"]);
+	expect(buttonLabels()).toEqual(["Add project", "Add project"]);
 	expect(shot("loops").png).toBe(join(shots, "serve/loops.png"));
+	const emptyState = node((n) => /\bsf-empty\b/.test(n.class ?? ""));
+	let add = null;
+	has(emptyState, (n) => isButton("Add project")(n) && (add = n));
+	click(add);
+	await until("the Add project picker", () => picker().includes("Other folder…"), 10_000);
+	shot("empty-add-project");
+	ctl("key", "Escape");
+	await until("the picker closed", () => overlay().length === 0, 5_000);
 }, 60_000);
 
 // Fake loop state in temp repos: each repo's .git/roundhouse/ written as the loop writes it.
@@ -390,7 +411,7 @@ return table.concat(out, "; ")`));
 	await until("] to Projects", () => activeView() === "Projects", 5_000);
 	ctl("key", "Tab");
 	ctl("key", "Tab");
-	await until("Tab to Feed", () => activeView() === "Feed" && block().includes("Nothing in the feed yet"), 5_000);
+	await until("Tab to Feed", () => activeView() === "Feed" && block().includes("No loop events yet"), 5_000);
 	ctl("key", "Tab");
 	await until("Tab wraps to Sessions", () => activeView() === "Sessions", 5_000);
 	await showView("Projects");
@@ -2081,4 +2102,40 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	expect(JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir)).segments.some((s) => /stale|unavailable/.test(s.text))).toBe(false);
 	shot("poll-recovered");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "poll.json"), JSON.stringify({ idleGapsMs: gaps, openToFreshMs: fresh }, null, 2));
+}, 120_000);
+
+// No earlier data: tower.json is a directory, so nothing is kept to draw stale (nor saved), and the only listed path
+// is too long for an argument list, so every poll fails to start. Polls come every 60 s at this scale: the one `r`
+// starts is the only one within them.
+test("a failing tower with no earlier data shows its error in code with Retry, and r polls again at once", async () => {
+	const towerFile = join(tmp, "config/plugin-data/roundhouse/tower.json");
+	setProjects(join(tmp, "x".repeat(2 * 1024 * 1024)));
+	await until("tower.json a directory", () => { rmSync(towerFile, { recursive: true, force: true }); try { mkdirSync(towerFile); return true; } catch { return false; } }, 5_000);
+	try {
+		await restartTern({ ROUNDHOUSE_TIME_SCALE: "30" });
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		await until("the error card", () => cardOf("Can't read the loops") !== null, 10_000);
+		const card = cardOf("Can't read the loops");
+		expect(ctl("tree", ".sf-card[data-tone='error'] .sf-head").nodes.map((n) => n.text)).toContain("Can't read the loops");
+		// the tool's error in a code block in the card
+		const code = [];
+		has(card, (n) => { if ((n.class ?? "").split(/\s+/).includes("sf-code")) code.push(n); return false; });
+		expect(code.length).toBe(1);
+		expect(cardText("Can't read the loops")).toMatch(/roundhouse tower couldn't start: .*Argument list too long/);
+		expect(button("Retry", "Can't read the loops")).not.toBe(null);
+		expect(shown()).not.toContain("No projects yet");
+		expect(ctl("tree", ".sf-skeleton").nodes.length).toBe(0);
+		shot("tower-error");
+		// fixed, then `r`: the next poll is at once, not a minute later
+		setProjects();
+		const pressed = Date.now();
+		ctl("key", "r");
+		await poll("the poll r started", () => shown().includes("No projects yet"), 10_000 * slack());
+		const took = Date.now() - pressed;
+		expect(cardOf("Can't read the loops")).toBe(null);
+		shot("tower-retried");
+		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "retry.json"), JSON.stringify({ retryToFreshMs: took, pollMs: 60_000 }, null, 2));
+	} finally {
+		rmSync(towerFile, { recursive: true, force: true });
+	}
 }, 120_000);

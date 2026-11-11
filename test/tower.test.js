@@ -93,7 +93,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"recovery alpha generator a3 tab vanished 0m",
 		"running beta generator b1 Left over no recorded activity 0m ?",
 	]);
-	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4 }, { id: "needs", label: "Needs you", count: 2 }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0 }, { id: "feed", label: "Feed", count: 0 }]);
+	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, empty: "Nothing needs you" }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, empty: "No loop events yet" }]);
 	// Needs you: the stuck session's alert and the run in recovery; nothing else waits on you
 	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
 		"alert alpha a2 looks stuck: no activity from its agent for a while 2m",
@@ -822,7 +822,7 @@ test("feed entries from two projects show in one table, and each project's filte
 	b.put("feed.jsonl", feed([20, "b1", "beta first"], [5, "b2", "beta second"]));
 
 	const v = tower(a.dir, b.dir);
-	expect(v.views.at(-1)).toEqual({ id: "feed", label: "Feed", count: 4 });
+	expect(v.views.at(-1)).toEqual({ id: "feed", label: "Feed", count: 4, empty: "No loop events yet" });
 	expect(v.feed.size).toBe(50);
 	expect(v.feed.control).toBe("tabs");
 	expect(v.feed.filters.map((f) => [f.id, f.label, f.count])).toEqual([["all", "All", 4], [a.dir, "alpha", 2], [b.dir, "beta", 2]]);

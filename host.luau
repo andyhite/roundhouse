@@ -20,7 +20,9 @@
 -- What to show, in what order, what each row's actions act on and what deserves a toast are decided
 -- there, where `bun test` covers it. A poll whose `roundhouse tower` fails runs it again with --outage: its
 -- kept snapshot drawn stale (towerView's head, rows and status-line segments). If that fails too the old
--- answer stays with the error card.
+-- answer stays with the error card (Retry or `r` polls at once). With nothing to draw the view's place is a
+-- skeleton until the first answer, an empty state with Add project while no project is listed, or that error
+-- card; each view's table says what's missing with no rows (towerView's views' `empty`).
 --
 -- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown
 -- whether or not their loop runs. Add project opens an overlay in the block's layer: a filter over
@@ -1341,13 +1343,24 @@ local function pager(page: number, total: number, size: number, label: string): 
 	return tern.ui.node("pager", { key = "pager", page = page, total = total, size = size, label = label })
 end
 
+-- The `empty` line towerView gives view id's table.
+local function emptyLine(state: any, id: string): string?
+	for _, v in state.data.views do
+		if v.id == id then
+			return v.empty
+		end
+	end
+	return nil
+end
+
 -- A view's table at full width beside the selected row's card; key names the view's root. A paged view
 -- (Recent) draws its page with the pager under it.
 local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any, empty: { string }): any
 	local pages, p = pagesOf(state)
+	local opts = { selectable = true, selected = state.sel, empty = emptyLine(state, key) }
 	local list = if pages
-		then { tern.ui.table(cols, pages[p], { selectable = true, selected = state.sel }), pager(p, state.data.recent.total, state.data.recent.size, "sessions") }
-		else { tern.ui.table(cols, rows, { selectable = true, selected = state.sel }) }
+		then { tern.ui.table(cols, pages[p], opts), pager(p, state.data.recent.total, state.data.recent.size, "sessions") }
+		else { tern.ui.table(cols, rows, opts) }
 	return tern.ui.node("row", { key = key, align = "stretch", gap = "lg" }, {
 		tern.ui.node("col", { key = "list", grow = 1, basis = 0 }, list),
 		detailCard(state, asking, empty),
@@ -1378,7 +1391,7 @@ local function feedView(state: any): any
 			tern.ui.text(tern.ui.span(`{f.count} {if f.count == 1 then "entry" else "entries"}, newest first`, "muted")),
 			control,
 		}),
-		if f.count > 0 then keyed(tern.ui.table(FEED_COLS, f.pages[p]), "entries") else keyed(tern.ui.text(tern.ui.span("Nothing in the feed yet", "muted")), "entries"),
+		keyed(tern.ui.table(FEED_COLS, f.pages[p], { empty = emptyLine(state, "feed") }), "entries"),
 		pager(p, f.count, feed.size, "entries"),
 	})
 end
@@ -1531,10 +1544,14 @@ tern.block.define("loops", {
 		if any then
 			table.insert(nodes, nav(state))
 		end
+		-- the four states: a failed poll with nothing to draw is an error card in the view's place (with data, it
+		-- sits above the view drawn stale); before the first answer a skeleton; no project listed, an empty state
 		if state.error then
-			table.insert(nodes, tern.ui.card({ tern.ui.span("Can't read the loops", "error") }, {
-				tern.ui.text(tern.ui.span(state.error, "muted")),
-			}, { key = "error" }))
+			local key = if any then "error" else state.view
+			table.insert(nodes, tern.ui.card({ tern.ui.span("Can't read the loops") }, {
+				tern.ui.button("Retry", { key = "end", icon = "repeat", keys = { "r" }, actions = { click = "retry" } }),
+				tern.ui.code(state.error),
+			}, { key = key, tone = "error", ["end"] = `main.{key}.end` }))
 		end
 		if any then
 			local asking = answering(state)
@@ -1543,12 +1560,17 @@ tern.block.define("loops", {
 				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, needRows(state), asking, { "Nothing selected", "Select what needs you" })
 				elseif state.view == "feed" then feedView(state)
 				else tableView(state, "sessions", COLS, data.rows, asking, NO_SESSION))
+		elseif not data and not state.error then
+			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
 		elseif not state.error then
-			table.insert(nodes, tern.ui.card({ tern.ui.span("No projects yet") }, {
-				tern.ui.text({
-					tern.ui.span("Add project, at the top right, lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane."),
-				}),
-			}, { key = "none" }))
+			table.insert(nodes, tern.ui.node("empty", {
+				key = state.view,
+				icon = "inbox",
+				title = "No projects yet",
+				text = "Add project lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane.",
+			}, {
+				tern.ui.button("Add project", { key = "add", variant = "primary", icon = "plus", busy = state.adding, actions = { click = "add-project" } }),
+			}))
 		end
 		if state.ask then
 			table.insert(nodes, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
@@ -1623,6 +1645,8 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "ask-cancel" then
 			state.dialog = nil
 			cx:render()
+		elseif ev.ev == "action" and ev.act == "retry" then
+			pollNow()
 		elseif ev.ev == "action" and ev.act == "add-project" then
 			addProject(state, cx)
 		elseif ev.ev == "action" and ev.act == "remove" and type(ev.value) == "string" then
@@ -1762,6 +1786,9 @@ tern.block.define("loops", {
 			return reveal(state, cx)
 		elseif key.text == "e" then
 			return evidence(state, cx)
+		elseif key.text == "r" and state.error then
+			pollNow() -- Retry on the error card
+			return true
 		elseif key.text == "o" then
 			return resume(state, cx)
 		elseif key.text == "p" or key.text == "s" or key.text == "S" then
