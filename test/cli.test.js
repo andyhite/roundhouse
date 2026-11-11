@@ -1666,9 +1666,12 @@ describe("a relaunched tab", () => {
 		expect(session).toMatch(/^g1-/);
 		expect(fx.lines("tern.log").find((l) => l.startsWith("tern run 102 "))).toContain("KATA_AUTHOR='generator' ROUNDHOUSE_MANAGED=1");
 		expect(loop.out).not.toContain("is blocked");
+		loop.stop(); // drain first: an undrained loop hands the needs-review issue straight to an evaluator
 		fx.release();
-		await waitFor(fx, "the relaunched session to finish", () => fx.jsonl().length === 2 && !fx.records().length);
+		expect(await exited(fx, loop, "the loop to exit after the relaunched session ended")).toBe(0);
+		expect(fx.jsonl()).toHaveLength(2);
 		expect(fx.jsonl()[1]).toMatchObject({ id: "g1", exit: 0, labels: ["needs-review"] });
+		expect(fx.records()).toEqual([]);
 		expect(fx.issue()).toMatchObject({ owner: null });
 	}
 
@@ -1682,8 +1685,6 @@ describe("a relaunched tab", () => {
 		rmSync(fx.f("omp-g1.env"));
 		relaunch(fx);
 		await stoppedAndRelaunched(fx, loop, first);
-		loop.stop();
-		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
 	test("a restarted loop adopts a run an older loop blocked for it, stops its agent and relaunches the issue", async () => {
@@ -1705,7 +1706,5 @@ describe("a relaunched tab", () => {
 		relaunch(fx);
 		const loop = startLoop(fx);
 		await stoppedAndRelaunched(fx, loop, first);
-		loop.stop();
-		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 90_000);
 });
