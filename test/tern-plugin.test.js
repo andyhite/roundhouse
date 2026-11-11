@@ -286,16 +286,17 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		"Project", "Title",
 		"wants approval", "evaluator", "a2", "Check the parser", "3m",
 		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
-		"free", "nothing is ready", "waiting", "a4", "waits for a1: both touch the parser",
+		"1 idle", "free", "2 idle", "nothing is ready", "waiting", "a4", "waits for a1: both touch the parser",
 		"blocked", "a3", "claim intent left by a crashed loop",
 		"No session selected", "Select a session",
 	]) expect(s).toContain(t);
 	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
 	expect(tabs).toEqual(["Sessions 3", "Projects 4", "Recent 0"]);
 	// sessions that need you come first, alpha's rows then beta's, each naming its project
+	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
 	const projectCells = nodes(MAIN).filter((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && ["alpha", "beta"].includes(n.text)).map((n) => n.text);
-	expect(projectCells).toEqual(["alpha", "alpha", "alpha", "alpha", "alpha", "beta", "beta"]);
+	expect(projectCells).toEqual(["alpha", "alpha", "alpha", "alpha", "alpha", "beta"]);
 	// only the active view is drawn: no project card and none of their errors; no card holds a table
 	for (const t of ["Unreadable state:", "main failing · repair fix1", "Pause"]) expect(s).not.toContain(t);
 	expect(cardsWithTables()).toBe(0);
@@ -311,7 +312,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	const cellNode = (text) => nodes(MAIN).find((n) => n.role === "cell" && has(n.children, (c) => c.text === text)) ?? null;
 	expect(rowNode("free")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot" });
 	expect(rowNode("waits for a1: both touch the parser")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "a4 waits for a1: both touch the parser" });
-	expect(rowNode("nothing is ready")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "A free slot: nothing is ready" });
+	expect(rowNode("nothing is ready")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "2 free slots: nothing is ready" });
 	expect(rowNode("Parse the config").class).not.toMatch(/\bdis\b/);
 	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", "waits for a1: both touch the parser"]) expect(cellNode(t).title).toBe(t);
 
@@ -569,11 +570,40 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	await showView("Recent");
 	await until("the finished sessions", () => block().includes("z0") && !shown().includes("Zeta at work"), 5_000);
 	const s = shown();
-	for (const t of ["20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "No session selected", "Model", "claude-opus-5-5:high · heavy"]) expect(s).toContain(t);
+	for (const t of ["20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "No session selected", "Model", "claude-opus-5-5:high · heavy", "Title", "Merged", "Older"]) expect(s).toContain(t);
 	expect(block().filter((t) => t.includes("omp default") || t.includes("anthropic/"))).toEqual([]); // z8 predates models: an empty cell
 	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
 	expect(cardsWithTables()).toBe(0);
 	shot("dock");
+	// The focused block's laid-out text nodes: each table also draws a hidden probe (sf-tbl-probe) of every column at
+	// its intrinsic width, which these leave out.
+	const laid = () => {
+		const out = [];
+		const walk = (n, on, keep) => {
+			if (Array.isArray(n)) return n.forEach((c) => walk(c, on, keep));
+			if (!n || typeof n !== "object" || /\bsf-tbl-probe\b/.test(n.class ?? "")) return;
+			on ||= /\btn-pane\b/.test(n.class ?? "") && /\bon\b/.test(n.class);
+			keep ||= on && MAIN.test(n.class ?? "");
+			if (keep && n.text) out.push(n);
+			walk(n.children, on, keep);
+		};
+		walk(ctl("tree").tree, false, false);
+		return out;
+	};
+	const mine = () => laid().map((n) => n.text.trim());
+	// Title takes the spare width; Project only what "zeta" and its head need
+	const head = (t) => laid().filter((n) => n.text.trim() === t && /\bsf-tbl-h\b/.test(n.class)).at(-1).rect;
+	const [project, title] = ["Project", "Title"].map(head);
+	expect(project[2]).toBeLessThan(60);
+	expect(title[2]).toBeGreaterThan(project[2] * 2);
+	// a narrow block hides Criteria and Commit before Title
+	ctl("resize", "2000", "900"); // the block is the window's right half, with the card beside the table
+	await until("Criteria and Commit hidden", () => !mine().includes("Criteria") && !mine().includes("Commit"), 5_000);
+	expect(mine()).toContain("Title");
+	expect(mine()).toContain("Merged");
+	shot("dock-narrow");
+	ctl("resize", "3200", "900");
+	await until("Commit back", () => mine().includes("Commit"), 5_000);
 	click(at("z0"));
 	await until("a Recent row's keys: no ↵", () => hints() === `E evidence O copy omp --resume ${loopKeys}`, 5_000);
 	await until("z0's card", () => cardWith("Outcome"), 5_000);
@@ -660,6 +690,7 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the reopened block", () => block().includes("Zeta at work"), 10_000);
 	expect(await noticesWithinTwoPolls()).toEqual([]);
+	ctl("resize", "2200", "900");
 }, 120_000);
 
 // Eta runs two sessions, e1 and e2, each in a tab of the Tern session "agents" where a fake omp (a shell

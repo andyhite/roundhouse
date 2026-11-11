@@ -38,7 +38,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha"), b = repo(r, "beta"), quiet = repo(r, "quiet"), bare = repo(r, "bare");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
-	a.put("loop.lock/board.json", { draining: false, idle: { slots: 1, reason: "nothing is ready" }, waits: [{ id: "a4", with: "a1", why: "same files" }], checking: null, waitingOnYou: [], alerts: { r2: "stuck" } });
+	a.put("loop.lock/board.json", { draining: false, idle: { slots: 2, reason: "nothing is ready" }, waits: [{ id: "a4", with: "a1", why: "same files" }], checking: null, waitingOnYou: [], alerts: { r2: "stuck" } });
 	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "t.jsonl") });
 	writeFileSync(join(a.dir, "t.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 1.5 } } } }) + "\n");
@@ -59,7 +59,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(texts(alpha)).toEqual([
 		"looks stuck evaluator a2 Second no recorded activity 2m",
 		"running generator a1 First no recorded activity 5m $1.50",
-		"idle nothing is ready",
+		"2 idle nothing is ready", // two free slots, one row
 		"waiting a4 waits for a1: same files",
 		"recovery generator a3 tab vanished 0m",
 	]);
@@ -68,10 +68,10 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	const rowOf = (id) => alpha.rows.find((x) => x.id === id);
 	expect(alpha.rows[0].cells[0]).toEqual({ dot: "error", text: "looks stuck" });
 	expect(rowOf("run r1").cells[4]).toEqual({ text: "First", title: "First" });
-	expect(rowOf(`idle ${a.dir} 0`)).toMatchObject({ disabled: "A free slot: nothing is ready", cells: [{ dot: "muted", text: "idle" }, "", "", "", { text: "nothing is ready", title: "nothing is ready" }, "", "", ""] });
+	expect(rowOf(`idle ${a.dir}`)).toMatchObject({ disabled: "2 free slots: nothing is ready", cells: [{ dot: "muted", text: "2 idle" }, "", "", "", { text: "nothing is ready", title: "nothing is ready" }, "", "", ""] });
 	expect(rowOf(`wait ${a.dir} a4`).disabled).toBe("a4 waits for a1: same files");
 	expect(rowOf("run r3").cells[4]).toEqual({ text: "tab vanished", title: "tab vanished" });
-	expect(alpha.rows.filter((x) => x.disabled).map((x) => x.id)).toEqual([`idle ${a.dir} 0`, `wait ${a.dir} a4`]);
+	expect(alpha.rows.filter((x) => x.disabled).map((x) => x.id)).toEqual([`idle ${a.dir}`, `wait ${a.dir} a4`]);
 	expect(Object.keys(v.ids).sort()).toEqual(["run r1", "run r2", "run r3", "run r9"]);
 	expect(Object.keys(v.keys.rows).sort()).toEqual(["run r1", "run r2", "run r3", "run r9"]);
 	expect(err(alpha)).toBe("");
@@ -81,7 +81,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(v.rows.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
 		"looks stuck alpha evaluator a2 Second no recorded activity 2m",
 		"running alpha generator a1 First no recorded activity 5m $1.50",
-		"idle alpha nothing is ready",
+		"2 idle alpha nothing is ready",
 		"waiting alpha a4 waits for a1: same files",
 		"recovery alpha generator a3 tab vanished 0m",
 		"running beta generator b1 Left over no recorded activity 0m",
@@ -384,7 +384,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	b.put("log.jsonl", [ // logged before roundhouse logged models: no model key, an empty cell
 		logged("g1", "b1", 10, { labels: ["needs-work"], handoff: { reported: null, commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
 		logged("g2", "b2", 20, { handoff: { reported: { blocker: "no API key" }, commit: "e".repeat(40), acceptance: { closed: 0, total: 1 } } }),
-		logged("g3", "b3", 40, { status: "closed", landed: undefined, notes: ["roundhouse/b3 is in main"] }), // logged before `landed`
+		logged("g3", "b3", 40, { status: "closed", landed: undefined, notes: ["roundhouse/b3 is in main"], title: undefined }), // logged before `landed`; no title: its id stands in
 	].map((x) => JSON.stringify(x)).join("\n") + "\n");
 	// roundhouse merge's record of a2's publication: on main, push failed; b3 has none (logged before them)
 	const a2 = "abcdef0123456789".repeat(2) + "abcdef01";
@@ -393,14 +393,14 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const v = tower(a.dir, b.dir);
 	const cell = (c) => (typeof c === "string" ? c : c.text ?? c.badge.text);
 	expect(v.dock.map((row) => row.cells.map(cell).join(" "))).toEqual([
-		"5m ago alpha a3 generator omp default needs-human   ",
-		"10m ago beta b1 generator  sent back 1/2  ",
-		"20m ago beta b2 generator  blocked 0/1  ",
-		"30m ago alpha a2 evaluator claude-sonnet-5-5:low · light closed 3/3 abcdef01 push failed $1.25",
-		"40m ago beta b3 generator  closed  cccccccc push unknown ",
-		"50m ago alpha a4 generator  failed   ",
+		"5m ago alpha a3 Title a3 generator omp default needs-human   ",
+		"10m ago beta b1 Title b1 generator  sent back 1/2  ",
+		"20m ago beta b2 Title b2 generator  blocked 0/1  ",
+		"30m ago alpha a2 Title a2 evaluator claude-sonnet-5-5:low · light closed 3/3 abcdef01 push failed $1.25",
+		"40m ago beta b3 b3 generator  closed  cccccccc push unknown ",
+		"50m ago alpha a4 Title a4 generator  failed   ",
 	]);
-	expect(v.dock[3].cells[7].dot).toBe("error");
+	expect(v.dock[3].cells[8].dot).toBe("error");
 	// a running session's model cell: selector without its provider, its tier when routed; omp's default; a pinned one
 	const modelOf = (s, id) => s.rows.find((row) => row.cells[3] === id).cells[2];
 	expect([modelOf(v.sections[0], "a1"), modelOf(v.sections[1], "b9"), modelOf(v.sections[1], "b8")]).toEqual(["claude-opus-5-5:high · heavy", "omp default", "model"]);
@@ -428,7 +428,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main, push failed", "Title a2"],
 		[`push ${a.dir} ${a2}`, a.dir, "alpha: abcdef01 is on main but its push to origin failed", "Retry: git push origin main"],
 		[`human ${a.dir} a9`, a.dir, "alpha: a9 needs you", "which name?"],
-		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main, push unknown", "Title b3"],
+		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main, push unknown", ""],
 	]);
 });
 
@@ -484,7 +484,8 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", "e evidence", "o copy omp --resume", ...loop, tab]);
 	expect(keys(v.keys.rows["run r3"])).toEqual(["e evidence", "o copy omp --resume", ...loop, tab]); // blocked: no tab
 	expect(keys(v.keys.rows["done f1"])).toEqual(["e evidence", "o copy omp --resume", ...loop, tab]); // the only running loop
-	expect(v.keys.rows[`idle ${a.dir} 0`]).toBeUndefined(); // a placeholder: nothing selects it
+	expect(texts(v.sections[0]).find((t) => t.startsWith("1 idle"))).toBe("1 idle free"); // one free slot, no reason given
+	expect(v.keys.rows[`idle ${a.dir}`]).toBeUndefined(); // a placeholder: nothing selects it
 	expect(keys(v.keys.field)).toEqual(["⌘↵ send", "Esc closes"]);
 
 	// two running loops: a row outside them and nothing selected name no loop; a draining loop has only ⇧S

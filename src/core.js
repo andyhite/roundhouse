@@ -1031,7 +1031,7 @@ function problem(prefix, msg, dir, path = null) {
 // - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
 //   activity, time, cost.
 // - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
-//   role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
+//   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - targets: per session row id (unique across sections and dock), what its row actions act on:
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
@@ -1225,7 +1225,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
 				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText}`, s: tone(sessionWait(r) ?? holder) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
 			] })),
-			...Array.from({ length: s.idle?.slots ?? 0 }, (_, i) => ({ id: `idle ${dir} ${i}`, disabled: s.idle.reason ? `A free slot: ${s.idle.reason}` : "A free slot", cells: [{ dot: "muted", text: "idle" }, "", "", "", full(s.idle.reason ?? "free"), "", "", ""] })),
+			// a loop's free slots fold into one row, so ↑/↓ steps over them once
+			...(s.idle?.slots ? [{ id: `idle ${dir}`, disabled: `${s.idle.slots === 1 ? "A free slot" : `${s.idle.slots} free slots`}${s.idle.reason ? `: ${s.idle.reason}` : ""}`, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(s.idle.reason ?? "free"), "", "", ""] }] : []),
 			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, disabled: `${w.id} waits for ${w.with}: ${w.why}`, cells: [{ dot: "muted", text: "waiting" }, "", "", w.id, full(`waits for ${w.with}: ${w.why}`), "", "", ""] })),
 			...(otherHold ? [{ id: `verify ${dir} ${holder.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(holder), text: "checking" }, "", "", holder.issue ?? "", [{ t: `${holder.for} · ${holdText}`, s: tone(holder) }], "", verifyTime(holder, now), ""] }] : []),
 			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", w.issue ?? "", [{ t: `${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
@@ -1243,7 +1244,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
 		return { id, cells: [
-			when, repo.name, r.id, role(r.role), modelCell(r),
+			when, repo.name, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
 		] };
