@@ -35,6 +35,9 @@ for (let a = process.argv.slice(3), i = 0; i < a.length; i++) {
 	else { console.error("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]"); process.exit(2); }
 }
 const evidenceOf = (dir) => (id) => existsSync(join(dir, ".evidence", id));
+// The block's refresh deadlines; tests stretch them (ROUNDHOUSE_DEADLINE_SCALE) so a loaded machine can't turn a
+// slow but healthy `status --json` into a missing section.
+const deadline = (ms) => ms * (Number(process.env.ROUNDHOUSE_DEADLINE_SCALE) || 1);
 const print = (rs) => console.log(JSON.stringify(towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Date.now(), agents, asked, outage)));
 // a kept entry as a repo whose read failed: its last clean status, stale, with the error
 const fromSnapshot = (e, error) => ({
@@ -78,7 +81,7 @@ const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]
 	if (!existsSync(join(common, "roundhouse"))) return { ...base, status: null, error: null, waiting: [] }; // listed, never run
 	// Both reads are independent; don't add the waiting-list latency to every status refresh.
 	const [r, w] = await Promise.all([
-		runCommand([process.execPath, bin, "status", "--json"], { cwd, timeout: 3_000 }),
+		runCommand([process.execPath, bin, "status", "--json"], { cwd, timeout: deadline(3_000) }),
 		waiting(cwd),
 	]);
 	let s = null;
@@ -93,14 +96,14 @@ const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]
 		if (!partial) return { ...base, status: null, error, ...w };
 	}
 	// a running loop's status line shows in its repo and every worktree of it wherever those are, in the spellings panes report
-	const wt = s.running ? await runCommand(["git", "worktree", "list", "--porcelain"], { cwd, timeout: 2_000 }) : { out: "" };
+	const wt = s.running ? await runCommand(["git", "worktree", "list", "--porcelain"], { cwd, timeout: deadline(2_000) }) : { out: "" };
 	const resolved = [dir, ...wt.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))];
 	const dirs = s.running ? [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])] : [];
 	if (!partial) next[dir] = { at: Date.now(), common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
 	return { ...base, dirs, status: s, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
 }));
 async function waiting(cwd) {
-	const r = await runCommand([process.execPath, bin, "waiting"], { cwd, timeout: 5_000 });
+	const r = await runCommand([process.execPath, bin, "waiting"], { cwd, timeout: deadline(5_000) });
 	try { if (!r.code) return { waiting: JSON.parse(r.out), waitingError: null }; } catch {}
 	return { waiting: null, waitingError: r.err || `roundhouse waiting exited ${r.code}` };
 }

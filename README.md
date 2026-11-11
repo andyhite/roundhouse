@@ -186,7 +186,7 @@ The check takes no lock of its own: `roundhouse verify` queues it behind this re
 
 Tests that show something didn't happen wait on a positive signal, not a fixed sleep: `fx.rounds(name, n)` waits for n of the loop's rounds (an admission, a status read, a pause, window or restart check; the loop logs them to `$ROUNDHOUSE_ROUNDS`), and the plugin test's `polls(n)` for n of the host half's polls (each rewrites `tower.json` in the plugin's data dir).
 
-Test waits are harness deadlines, not latency contracts: `patient()` in `test/loop-fixture.js` gives each 3x what it names, times `slack()`, the machine's 1-minute load per core; a test's own timeout (`backstop()`) is 4x what it names. The block's update bounds (5 s for a change, 2 s for a newly opened block) are contracts: they stretch by `slack()` alone.
+Test waits are harness deadlines, not latency contracts: `patient()` in `test/loop-fixture.js` gives each 3x what it names, times `slack()`, the machine's 1-minute load per core; a test's own timeout (`backstop()`) is 4x what it names. The block's update bounds (5 s for a change, 2 s for a newly opened block) are contracts: they stretch by `slack()` alone. `roundhouse tower`'s own deadlines on each repo's reads (3 s for `status --json`) are multiplied by `ROUNDHOUSE_DEADLINE_SCALE`, which `test/tower.test.js` sets to 10: it checks what the tower shows, and a parallel check can make a healthy read late.
 
 CLI integration tests reuse `test/loop-fixture.js`'s `cli` helper for completed commands and `spawn` for live processes. Tern tests share scoped tree selectors; add assertions without copying subprocess or tree-walking plumbing.
 
