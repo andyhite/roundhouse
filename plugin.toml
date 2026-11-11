@@ -6,6 +6,7 @@ description = "A control tower for the loops running on this machine."
 icon = "repeat"
 host = "host.luau"
 window = "window.luau"
+styles = ["styles.css"]
 
 [[blocks]]
 id = "loops"

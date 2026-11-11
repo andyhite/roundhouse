@@ -1,0 +1,32 @@
+/* The Roundhouse block (plugin.toml `styles`). tern.ui has no prop for height: Tern's layout keeps a node at
+   least as tall as its content unless it clips (overflow), and grow/basis size only across a row. So the active
+   view takes the height left under the head, stats and tabs, its table column and inspector (`scroll` nodes,
+   host.luau) fill it and scroll on their own, and the block's own page never scrolls. */
+.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.projects'], [data-id='main.recent'], [data-id='main.feed']) {
+	flex: 1 1 0px !important;
+	min-height: 0;
+	overflow: hidden;
+}
+/* the Feed's entries under its toolbar */
+.sf-main[data-surface='plugin.roundhouse.loops'] > [data-id='main.feed'] > .sf-scroll {
+	flex: 1 1 0px !important;
+	overflow: hidden;
+}
+/* the inspector reaches the dock whatever its content */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view {
+	flex: 1 1 auto;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card {
+	flex: 1 0 auto;
+}
+/* even padding: the card's head sits 6px under its edge and its body ends 10px over it, its sides 12px in */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card > .sf-card-head {
+	padding-top: 12px;
+}
+/* the Projects card's head buttons reach 2px above its padding (Tern's card end slot): 2px more keeps them 12px in */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id='main.projects.side'] > .sf-scroll-view > .sf-card > .sf-card-head {
+	padding-top: 14px;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card > .sf-card-body {
+	padding-bottom: 12px;
+}

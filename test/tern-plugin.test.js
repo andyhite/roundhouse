@@ -307,8 +307,8 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	ctl("resize", "3200", "900"); // the block opens beside, at half the width: room for every column, the model's too, beside the card
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const block = () => texts(MAIN), shown = () => block().join("\n");
-	// the block opens on Sessions: one table of every project's sessions, with a Project column, beside the
-	// selected session's card (none selected yet), and the tabs counting each view
+	// the block opens on Sessions: one table of every project's sessions, with a Project column, and no card
+	// beside it (none selected yet), and the tabs counting each view
 	await until("the sessions", () => activeView() === "Sessions" && ["alpha", "beta"].every((n) => block().includes(n)), 10_000);
 	expect(ctl("state").focused.label).toBe("Roundhouse · 2/5 busy · 1 needs you");
 	let s = shown();
@@ -318,8 +318,8 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
 		"1 idle", "free", "2 idle", "nothing is ready", "waiting", "a4", "waits for a1: both touch the parser",
 		"blocked", "a3", "claim intent left by a crashed loop",
-		"No session selected", "Select a session",
 	]) expect(s).toContain(t);
+	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 1]);
 	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
 	expect(tabs).toEqual(["Sessions 3", "Needs you 4", "Projects 4", "Recent 0", "Feed 0"]);
 	// sessions that need you come first, alpha's rows then beta's, each naming its project
@@ -348,17 +348,18 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	// Needs you: a2's alert and a3's blocked run, then gamma (a torn record) and delta (no status) as unknown, never all clear
 	await showView("Needs you");
 	s = shown();
-	for (const t of ["alert", "a2", "wants approval for a tool in its tab", "blocked", "a3", "unknown", "gamma", "delta", "Select what needs you"]) expect(s).toContain(t);
+	for (const t of ["alert", "a2", "wants approval for a tool in its tab", "blocked", "a3", "unknown", "gamma", "delta"]) expect(s).toContain(t);
+	expect(cardsIn(/\bsf-main\b/)).toBe(0);
 	for (const p of ["gamma", "delta"]) expect(rowNode(p).class).toMatch(/\bdis\b/); // nothing to act on: its reason is its tooltip
 	shot("needs-you-unknown");
-	// Projects: one table of the four projects beside one card, the selected project's (none yet): no project
-	// cards, and no sessions table
+	// Projects: one table of the four projects and no card (none selected yet): no project cards, and no
+	// sessions table
 	await showView("Projects");
 	await until("the projects table", () => projectRow("delta") !== null, 5_000);
 	s = shown();
-	for (const t of ["Project", "State", "Busy", "Main", "Needs you", "No project selected", "Select a project"]) expect(s).toContain(t);
-	for (const t of ["Parse the config", "No session selected"]) expect(s).not.toContain(t);
-	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([1, 1]);
+	for (const t of ["Project", "State", "Busy", "Main", "Needs you"]) expect(s).toContain(t);
+	for (const t of ["Parse the config", "No project selected", "Select a project"]) expect(s).not.toContain(t);
+	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 1]);
 	const rowTexts = (name) => textsIn(projectRow(name)).map((t) => t.trim()).filter(Boolean);
 	expect(rowTexts("alpha")).toEqual(["alpha", "running", "2/3", "failing", "1"]);
 	expect(rowTexts("beta")).toEqual(["beta", "running", "0/2", "ok"]);
@@ -674,7 +675,8 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	await showView("Recent");
 	await until("the finished sessions", () => block().includes("z0") && !shown().includes("Zeta at work"), 5_000);
 	const s = shown();
-	for (const t of ["20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "No session selected", "Model", "claude-opus-5-5:high · heavy", "Title", "Merged", "Older"]) expect(s).toContain(t);
+	for (const t of ["20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "Model", "claude-opus-5-5:high · heavy", "Title", "Merged", "Older"]) expect(s).toContain(t);
+	expect(shown()).not.toContain("No session selected");
 	expect(block().filter((t) => t.includes("omp default") || t.includes("anthropic/"))).toEqual([]); // z8 predates models: an empty cell
 	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
 	expect(cardsWithTables()).toBe(0);
@@ -701,7 +703,7 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	expect(project[2]).toBeLessThan(80);
 	expect(title[2]).toBeGreaterThan(project[2] * 2);
 	// a narrow block hides Criteria and Commit before Title
-	ctl("resize", "2000", "900"); // the block is the window's right half, with the card beside the table
+	ctl("resize", "1300", "900"); // the block is the window's right half, its table at full width (nothing selected)
 	await until("Criteria and Commit hidden", () => !mine().includes("Criteria") && !mine().includes("Commit"), 5_000);
 	expect(mine()).toContain("Title");
 	expect(mine()).toContain("Merged");
@@ -962,7 +964,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		await showView("Needs you");
 		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);
 		expect(ctl("state").focused.label).toContain("2 waiting on you");
-		for (const t of ["question", "epsilon", "h1", "Which name should the parser use?", "7m", "h2", "Keep the old flag?", "3m", "Select what needs you"]) expect(shown()).toContain(t);
+		for (const t of ["question", "epsilon", "h1", "Which name should the parser use?", "7m", "h2", "Keep the old flag?", "3m"]) expect(shown()).toContain(t);
 		shot("waiting");
 
 		const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
@@ -1610,6 +1612,20 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 // The projects the block lists (its tern.kv). Buttons are found by label, in the focused block's card headed by a
 // project's name when one is given; the open blocks pile up, and any of them acts on the same list.
 const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n && typeof n === "object" && (ok(n) || has(n.children, ok))));
+// The texts under root that show: inside root's box and the box of every scroll view they sit in (a scrolled
+// table's rows above or below its view don't, though they're still inside the block's).
+const shownIn = (root) => {
+	const out = [];
+	const walk = (n, [top, end]) => {
+		if (Array.isArray(n)) return n.forEach((c) => walk(c, [top, end]));
+		if (!n || typeof n !== "object") return;
+		const clip = /\bsf-scroll-view\b/.test(n.class ?? "") ? [Math.max(top, n.rect[1]), Math.min(end, n.rect[1] + n.rect[3])] : [top, end];
+		if (n.text && n.rect[1] >= clip[0] - 1 && n.rect[1] + n.rect[3] <= clip[1] + 1) out.push(n.text);
+		walk(n.children, clip);
+	};
+	walk(root, [root.rect[1], root.rect[1] + root.rect[3]]);
+	return out;
+};
 const isButton = (label) => (n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label;
 const focusedNodes = () => region(MAIN, true);
 const headed = (name) => focusedNodes().find((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (h) => /\bsf-card-head\b/.test(h.class ?? "") && has(h, (t) => t.text === name))) ?? null;
@@ -1869,11 +1885,11 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 	}
 }, 60_000);
 
-// Twenty-four listed projects, more rows than the block's height holds: its main region scrolls under the bar,
-// which keeps the key hints in view at the block's bottom. Add project heads the page, at the head row's
-// right, with the stats strip under the row and above the table, in no card. The first runs a loop, so the
-// bar has keys to name.
-test("the head row shows the title, its meta and Add project at its right, the stats strip under it in no card; the key hints and an open confirm strip stay at the block's bottom while the table scrolls; Add project opens the picker", async () => {
+// Twenty-four listed projects, more rows than the block's height holds: the table scrolls on its own between the
+// tabs and the bar, and the head row, stats strip, tabs and bar (the key hints at the block's bottom) stay put.
+// Add project heads the page, at the head row's right, with the stats strip under the row and above the table,
+// in no card. The first runs a loop, so the bar has keys to name.
+test("the head row shows the title, its meta and Add project at its right, the stats strip under it in no card; the head, stats, key hints and an open confirm strip stay put while the table scrolls; Add project opens the picker", async () => {
 	const many = Array.from({ length: 24 }, (_, i) => repo(`many${String(i).padStart(2, "0")}`));
 	owner(many[0], 1);
 	board(many[0], {});
@@ -1890,11 +1906,6 @@ test("the head row shows the title, its meta and Add project at its right, the s
 		const pane = find(ctl("tree").tree, (n) => cls("tn-pane")(n) && cls("on")(n));
 		const main = find(pane, cls("sf-main")), dock = find(pane, cls("sf-dock"));
 		if (!main || !dock) return null;
-		const shownIn = (region) => {
-			const out = [], [, top, , h] = region.rect;
-			has(region, (n) => { if (n.text && n.rect[1] >= top - 1 && n.rect[1] + n.rect[3] <= top + h + 1) out.push(n.text); return false; });
-			return out;
-		};
 		const at = (text) => find(main, (n) => n.text?.trim() === text)?.rect;
 		return { main: main.rect, dock: dock.rect, cards: shownIn(main), bar: shownIn(dock).join(" ").replace(/\s+/g, " ").trim(),
 			add: find(main, isButton("Add project"))?.rect, inBar: Boolean(find(dock, isButton("Add project"))), title: at("Roundhouse"), busy: at("Busy"), first: at("many00"),
@@ -1920,24 +1931,24 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	ctl("move", String(v.main[0] + v.main[2] / 2), String(v.main[1] + v.main[3] / 2));
 	await until("the last row scrolled into view", () => { ctl("wheel", "0", "400"); return view().cards.includes("many23"); }, 10_000);
 	const after = view();
-	expect(after.cards).not.toContain("Blocked"); // the stats strip scrolled out
-	expect([after.dock, after.bar]).toEqual([v.dock, hints]); // the bar didn't move
+	expect(after.cards).not.toContain("many00"); // the table's first rows scrolled out
+	for (const t of ["Blocked", "Roundhouse"]) expect(after.cards).toContain(t);
+	expect([after.title, after.busy, after.dock, after.bar]).toEqual([v.title, v.busy, v.dock, hints]); // the head, stats and bar didn't move
 	shot("bar-scrolled");
-	// s opens many00's Stop strip in the dock while the page is scrolled down; scrolling back leaves
+	// s opens many00's Stop strip in the dock while the table is scrolled down; scrolling back leaves
 	// the strip where it is, above the key legend; Esc closes it
 	ctl("type", '"s"');
 	await until("the strip in the dock", () => view().bar.startsWith("Stop many00's loop?"), 5_000);
 	const asking = view();
-	expect(asking.cards).not.toContain("Blocked");
+	expect(asking.cards).not.toContain("many00");
 	expect(asking.bar).toContain("Let them finish");
 	expect(asking.bar.endsWith(hints)).toBe(true); // the key legend under it
 	shot("strip-scrolled");
-	await until("the stats back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("Blocked"); }, 10_000);
+	await until("the first rows back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000);
 	expect([view().dock, view().bar]).toEqual([asking.dock, asking.bar]);
 	shot("strip-top");
 	ctl("key", "Escape");
 	await until("the strip gone", () => view().bar === hints, 5_000);
-	await until("the head row scrolled back", () => { ctl("wheel", "0", "-400"); return view().cards.includes("Roundhouse"); }, 10_000);
 	click({ rect: view().add });
 	await until("the picker", () => texts().includes("Other folder…"), 10_000);
 	shot("head-add-picker");
@@ -1960,6 +1971,115 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	setProjects();
 	ctl("resize", "2200", "900");
 }, 60_000);
+
+// One project with thirty sessions, more rows than the block's height holds, the first wanting approval so Needs
+// you lists it, and twelve finished attempts at the first one's issue in its log: Recent lists them and the
+// first session's card lists each, taller than the block. In each view with an inspector (Sessions, Needs you,
+// Projects, Recent), nothing selected shows no card and the table takes the width; selecting a row shows the
+// card from under the tabs to the bar, its content as far from its top edge as from its left. The table and
+// the card each scroll on their own; the head row, stats, tabs and bar never move, and the block doesn't scroll.
+test("the inspector: none while nothing is selected, the table at full width; full height with even padding once a row is; only the table and the inspector scroll", async () => {
+	const ins = repo("inspect"), now = Date.now();
+	const two = (i) => String(i).padStart(2, "0");
+	owner(ins, 30);
+	board(ins, { alerts: { s00: "approval" } });
+	for (let i = 0; i < 30; i++) running(ins, { runId: `s${two(i)}`, id: `i${two(i)}`, title: `Inspect ${two(i)}` });
+	ins.put("log.jsonl", Array.from({ length: 12 }, (_, i) => JSON.stringify({
+		runId: `f${two(i)}`, id: "i00", title: "Inspect 00", role: i % 2 ? "evaluator" : "generator", start: now - (130 - 10 * i) * 60_000,
+		end: new Date(now - (125 - 10 * i) * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-work"], landed: false, notes: [],
+		handoff: { reported: { commit: "e".repeat(40), acceptance: ["c1", "c2"], evidence: [`.evidence/i00/run${i}.txt`], blocker: null }, acceptance: { changed: [], closed: 0, total: 2 } },
+		omp: { session: `sess-${i}`, cost: 0.25 },
+	}) + "\n").join(""));
+	setProjects(ins.dir);
+	ctl("resize", "2400", "800");
+	await reopenBlock();
+	await until("the sessions", () => activeView() === "Sessions" && block().includes("Inspect 00"), 10_000);
+	// the focused block's boxes: its main region and bar, the view's table column and inspector, the card's
+	// head (its title, and its buttons when it has them), and where a text shows
+	const box = () => {
+		const all = focusedNodes(), cls = (c) => (n) => new RegExp(`\\b${c}\\b`).test(n.class ?? "");
+		const main = all.find(cls("sf-main")), dock = all.find(cls("sf-dock")), card = all.find(cls("sf-card"));
+		const scrolls = all.filter(cls("sf-scroll"));
+		const head = card && card.children.find(cls("sf-card-head"));
+		const inHead = head ? [...head.children].filter((n) => (cls("sf-head")(n) || cls("sf-card-end")(n)) && !cls("sf-hidden")(n) && n.rect[3] > 0) : [];
+		const tabsBottom = Math.max(...all.filter(isTab).map((n) => n.rect[1] + n.rect[3]));
+		return {
+			main: main.rect, dock: dock.rect, tabsBottom, card: card?.rect ?? null,
+			list: scrolls.find((n) => has(n, cls("sf-table")))?.rect, side: scrolls.find((n) => has(n, cls("sf-card")))?.rect ?? null,
+			content: inHead.length ? [Math.min(...inHead.map((n) => n.rect[0])), Math.min(...inHead.map((n) => n.rect[1]))] : null,
+			shown: shownIn(main), at: (t) => all.find((n) => n.text === t)?.rect ?? null,
+		};
+	};
+	const pick = (t) => click(focusedNodes().find((n) => n.text === t));
+	const variants = [["Sessions", "Inspect 01", "sessions"], ["Needs you", "i00", "needs-you"], ["Projects", "inspect", "projects"], ["Recent", "Inspect 00", "recent"]];
+	const bottoms = [];
+	for (const [view, row, name] of variants) {
+		await showView(view);
+		await until(`${view}'s rows`, () => box().shown.includes(row), 10_000);
+		// nothing selected: no card, no placeholder, the table as wide as the view
+		let b = box();
+		expect(b.card).toBe(null);
+		expect(b.side).toBe(null);
+		for (const t of ["No session selected", "Select a session", "Nothing selected", "Select what needs you", "No project selected", "Select a project"]) expect(b.shown).not.toContain(t);
+		expect(Math.abs(b.list[2] - b.main[2])).toBeLessThanOrEqual(1);
+		shot(`inspector-none-${name}`);
+		// a row selected: its card beside the narrower table, from under the tabs to the bar whatever its
+		// content (the inspector's box; a card longer than it scrolls inside it), its head's content as far below
+		// its top edge as right of its left one
+		pick(row);
+		await until(`${view}'s card`, () => box().card !== null, 5_000);
+		await Bun.sleep(300); // a poll can redraw the card's content; its box stays
+		b = box();
+		const end = (r) => r[1] + r[3];
+		expect(b.list[2]).toBeLessThan(b.main[2] - b.side[2]);
+		expect([b.side[1], end(b.side)]).toEqual([b.list[1], end(b.list)]);
+		expect(b.card[1]).toBe(b.side[1]);
+		expect(b.card[3]).toBeGreaterThanOrEqual(b.side[3]);
+		expect(b.side[1]).toBeGreaterThanOrEqual(b.tabsBottom);
+		expect(b.side[1] - b.tabsBottom).toBeLessThan(24);
+		expect(b.dock[1]).toBeGreaterThanOrEqual(end(b.side));
+		expect(b.dock[1] - end(b.side)).toBeLessThan(24);
+		expect(Math.abs((b.content[1] - b.card[1]) - (b.content[0] - b.card[0]))).toBeLessThanOrEqual(1);
+		bottoms.push(end(b.side));
+		shot(`inspector-${name}`);
+	}
+	expect(new Set(bottoms).size).toBe(1); // every variant reaches the same bar, long or short
+
+	// Sessions with the first session selected: its card (twelve attempts) is taller than the view, and so is the
+	// table (thirty rows). The wheel over the table moves only its rows; over the card, only the card; over the
+	// head row, nothing.
+	await showView("Sessions");
+	pick("Inspect 00");
+	const selectedRow = () => focusedNodes().find((n) => n.role === "row" && n["aria-selected"] === "true");
+	await until("i00's row selected", () => selectedRow() && has(selectedRow(), (n) => n.text === "Inspect 00") && box().card !== null, 5_000);
+	await Bun.sleep(300); // its card drawn
+	const still = (b) => [b.at("Roundhouse"), b.at("Busy"), b.tabsBottom, b.dock, b.main];
+	const before = box();
+	const head = (b) => b.content[1];
+	expect(before.shown).not.toContain("Inspect 29");
+	ctl("move", String(before.list[0] + before.list[2] / 2), String(before.list[1] + before.list[3] / 2));
+	await until("the table's last rows", () => { ctl("wheel", "0", "400"); return box().shown.includes("Inspect 29"); }, 10_000);
+	const listed = box();
+	expect(listed.shown).not.toContain("Inspect 01");
+	expect(head(listed)).toBe(head(before)); // the card stayed
+	expect(still(listed)).toEqual(still(before));
+	shot("inspector-table-scrolled");
+	ctl("move", String(before.side[0] + before.side[2] / 2), String(before.side[1] + before.side[3] / 2));
+	await until("the card scrolled", () => { ctl("wheel", "0", "400"); return head(box()) < before.side[1]; }, 10_000);
+	const carded = box();
+	expect(carded.at("Inspect 29")).toEqual(listed.at("Inspect 29")); // the table stayed
+	expect(still(carded)).toEqual(still(before));
+	shot("inspector-card-scrolled");
+	const top = before.at("Roundhouse");
+	ctl("move", String(top[0] + top[2] / 2), String(top[1] + top[3] / 2));
+	ctl("wheel", "0", "400");
+	await Bun.sleep(300);
+	const atHead = box();
+	expect([still(atHead), head(atHead), atHead.at("Inspect 29")]).toEqual([still(before), head(carded), carded.at("Inspect 29")]);
+	ctl("close");
+	setProjects();
+	ctl("resize", "2200", "900");
+}, 90_000);
 
 // lambda has scripts/check and mu doesn't; neither has .roundhouse.json. mu's init fails (kata refuses).
 test("Set up asks for the check, runs roundhouse init with it, lists what init wrote and says to commit it; a failing init shows its error", async () => {

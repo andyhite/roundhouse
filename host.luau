@@ -55,7 +55,7 @@
 --
 -- A running loop's card head has its controls (towerView's `controls`, among its `buttons`): Pause or Resume, and
 -- Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
--- first in a confirm strip in the dock, above the key legend, so it stays in sight while the page scrolls: Let
+-- first in a confirm strip in the dock, above the key legend, so it stays in sight while the table scrolls: Let
 -- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
 -- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it. A loop
 -- stopped from here stays shown, as stopped, until it runs again (`--keep`).
@@ -1423,16 +1423,19 @@ end
 -- The selected row's card beside the Sessions, Needs you and Recent tables (towerView's target detail): its facts,
 -- a session's agent with its live timer, what the loop's watch alerts about it, a blocked run's clear steps, a
 -- waiting agent's answer field, an issue waiting on you's question and reply field, the buttons for ↵, e and o,
--- then its issue's history (detail.history: a rule and a kv per part). With no row of the view selected it stays,
--- so the layout doesn't jump.
+-- then its issue's history (detail.history: a rule and a kv per part). With no row of the view selected there is
+-- none: the table takes the width.
 local SIDE = { w = "44ch" }
 local SIDE_MAX = { w = "56ch" }
--- empty: the card's head and text while nothing is selected
-local function detailCard(state: any, asking: any, empty: { string }): any
+-- The inspector: a card in a scroll beside the table, as tall as the view (styles.css) and scrolling on its own.
+local function side(card: any): any
+	return tern.ui.node("scroll", { key = "side" }, { card })
+end
+local function detailCard(state: any, asking: any): any
 	local t = target(state)
 	local d = t and t.detail
 	if not d then
-		return tern.ui.card(empty[1], { tern.ui.text(tern.ui.span(empty[2], "muted")) }, { key = "detail", min = SIDE, max = SIDE_MAX })
+		return nil
 	end
 	local question = string.find(state.sel, "#", 1, true) ~= nil
 	local body = { tern.ui.kv(d.facts) }
@@ -1468,10 +1471,9 @@ local function detailCard(state: any, asking: any, empty: { string }): any
 		table.insert(body, keyed(tern.ui.rule(h.title), "rule " .. h.title))
 		table.insert(body, keyed(tern.ui.kv(h.facts), "history " .. h.title))
 	end
-	return tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = SIDE, max = SIDE_MAX })
+	return side(tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = SIDE, max = SIDE_MAX }))
 end
 
-local NO_SESSION = { "No session selected", "Select a session" }
 -- A range pager under a paged table: page of total items, size a page.
 local function pager(page: number, total: number, size: number, label: string): any
 	return tern.ui.node("pager", { key = "pager", page = page, total = total, size = size, label = label })
@@ -1487,22 +1489,23 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A view's table at full width beside the selected row's card; key names the view's root. A paged view
--- (Recent) draws its page with the pager under it.
-local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any, empty: { string }): any
+-- A view's table at full width beside the selected row's card; key names the view's root. The table (with a
+-- paged view's pager under it: Recent) scrolls on its own beside the card (styles.css).
+local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
 	local pages, p = pagesOf(state)
 	local opts = { selectable = true, selected = state.sel, empty = emptyLine(state, key) }
 	local list = if pages
 		then { tern.ui.table(cols, pages[p], opts), pager(p, state.data.recent.total, state.data.recent.size, "sessions") }
 		else { tern.ui.table(cols, rows, opts) }
 	return tern.ui.node("row", { key = key, align = "stretch", gap = "lg" }, {
-		tern.ui.node("col", { key = "list", grow = 1, basis = 0 }, list),
-		detailCard(state, asking, empty),
+		tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, list),
+		detailCard(state, asking),
 	})
 end
 
 -- The Feed view: a toolbar row (how many entries, muted, at the left; the Project filter at the right:
--- segmented tabs, or a quiet select past a few projects) over the filter's page of entries and its pager.
+-- segmented tabs, or a quiet select past a few projects) over the filter's page of entries and its pager, which
+-- scroll under it (styles.css).
 local function feedView(state: any): any
 	local feed, f = state.data.feed, feedFilter(state)
 	local _, p = pagesOf(state)
@@ -1525,12 +1528,15 @@ local function feedView(state: any): any
 			tern.ui.text(tern.ui.span(`{f.count} {if f.count == 1 then "entry" else "entries"}, newest first`, "muted")),
 			control,
 		}),
-		keyed(tern.ui.table(FEED_COLS, f.pages[p], { empty = emptyLine(state, "feed") }), "entries"),
-		pager(p, f.count, feed.size, "entries"),
+		tern.ui.node("scroll", { key = "entries" }, {
+			tern.ui.table(FEED_COLS, f.pages[p], { empty = emptyLine(state, "feed") }),
+			pager(p, f.count, feed.size, "entries"),
+		}),
 	})
 end
 
--- The Projects view: one table of the projects (towerView's sections' rows) beside the selected one's card:
+-- The Projects view: one table of the projects (towerView's sections' rows) beside the selected one's card (none
+-- while none is selected):
 -- head its name, meta its path, `end` its buttons (towerView's buttons: the one primary, its loop controls, Add
 -- or Cancel start), then its facts, errors, Start panel, Set up's notes and Remove. What's waiting on you is the
 -- Needs you view's; the feed is the Feed view's.
@@ -1543,9 +1549,7 @@ local function projectsView(state: any): any
 		end
 	end
 	local card
-	if not s then
-		card = tern.ui.card("No project selected", { tern.ui.text(tern.ui.span("Select a project", "muted")) }, { key = "detail", min = SIDE, max = SIDE_MAX })
-	else
+	if s then
 		-- the head's primary stays the screen's only one: it yields to an open confirm strip or Start panel
 		local other = primary(state)
 		local buttons = {}
@@ -1584,10 +1588,10 @@ local function projectsView(state: any): any
 		if s.listed then
 			table.insert(body, tern.ui.button("Remove", { key = "remove", size = "sm", variant = "quiet", actions = { click = "remove=" .. s.dir } }))
 		end
-		card = tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.dir, "path") }, ["end"] = "main.projects.detail.end", min = SIDE, max = SIDE_MAX })
+		card = side(tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.dir, "path") }, ["end"] = "main.projects.side.detail.end", min = SIDE, max = SIDE_MAX }))
 	end
 	return tern.ui.node("row", { key = "projects", align = "stretch", gap = "lg" }, {
-		tern.ui.node("col", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }),
+		tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }),
 		card,
 	})
 end
@@ -1693,10 +1697,10 @@ tern.block.define("loops", {
 		if any then
 			local asking = answering(state)
 			table.insert(nodes, if state.view == "projects" then projectsView(state)
-				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, data.dock, nil, NO_SESSION)
-				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, needRows(state), asking, { "Nothing selected", "Select what needs you" })
+				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, data.dock, nil)
+				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, needRows(state), asking)
 				elseif state.view == "feed" then feedView(state)
-				else tableView(state, "sessions", COLS, data.rows, asking, NO_SESSION))
+				else tableView(state, "sessions", COLS, data.rows, asking))
 		elseif not data and not state.error then
 			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
 		elseif not state.error then
