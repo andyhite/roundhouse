@@ -51,6 +51,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (name === "kata") { const r = await kataCall(cmd.slice(1), opts.env ?? env); return ok(r.out.trim(), r.code); }
 			if (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify") return ok("check passed");
 			if (name === "omp" && cmd.at(-1) === "Reply with OK.") return ok("OK");
+			if (name === "omp" && cmd.slice(1).join(" ") === "config get modelRoles --json") return ok(JSON.stringify({ key: "modelRoles", value: { default: "anthropic/claude-opus-5-5:medium" } }));
 			if (name === "next-issue") {
 				if (!cmd.includes("--claim")) return ok("generator g1");
 				const token = cmd[cmd.indexOf("--run") + 1];
@@ -98,7 +99,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		expect(code).toBe(0);
 		expect(issue()).toMatchObject({ owner: null, labels: ["needs-review"] }); // finalized: claim and lane label released
 		const log = readFileSync(join(common, "roundhouse/log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-		expect(log).toMatchObject([{ id: "g1", role: "generator", exit: 0, status: "open", labels: ["needs-review"] }]);
+		expect(log).toMatchObject([{ id: "g1", role: "generator", exit: 0, status: "open", labels: ["needs-review"], model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" }]);
 		expect(calls.filter((c) => c.startsWith("tern run"))).toHaveLength(1); // drained: no evaluator after it
 		expect(calls).toContain("tern close 101");
 		expect(unknown).toEqual([]);
