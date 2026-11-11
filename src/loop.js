@@ -804,9 +804,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (draining) return clean("the loop is draining");
 		if (checkPause()) return clean("the loop is paused");
 		// omp's ask.timeout bounds the session's question to you (prompts/roundhouse-next.md, Rule 2); the prompt reads
-		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. JSON is YAML, which --config overlays are.
+		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
+		// omp/one-shot.js's session.compacting adds (the issue, criteria, handoff rule); remote and snapcompact archives
+		// would drop it. JSON is YAML, which --config overlays are.
 		const askConfig = join(statusDir, "omp-ask.yml"), askTimeout = config.ask.timeoutSeconds;
-		atomicWrite(askConfig, JSON.stringify({ ask: { timeout: askTimeout } }));
+		atomicWrite(askConfig, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] } }));
 		// From here a failure is ambiguous: the command may have been typed. Never retried.
 		rec.launch.typing = true;
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
