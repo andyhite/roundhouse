@@ -416,11 +416,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		// narrowed to an issue that no longer exists admits nothing. Any other read failure is left to retry.
 		// A closed one on the same SHA (a flaky check the repair session couldn't reproduce, or a hand close)
 		// first has the check rerun there: a pass clears broken; a fresh failure (detail given) reopens it.
+		// A rerun that ended unknown keeps its result, so needs()'s backoff spaces the next one. Returns the
+		// closed issue's id then: admission stays narrowed to it until a rerun decides.
 		const prev = checks.state.repair?.issue;
 		let status = prev && (await showIssue(prev).then((s) => s.issue.status, (e) => { if (/issue_not_found/.test(e.message)) return "deleted"; throw e; }));
 		const same = checks.state.repair?.sha === b.sha;
 		if (same && status === "closed") {
-			if (detail === undefined) return checks.forget(b.sha);
+			if (detail === undefined) {
+				if (checks.state.results[b.sha]?.status !== "unknown") checks.forget(b.sha);
+				return prev;
+			}
 			await kataDo(["reopen", prev], "roundhouse");
 			alert(`main still fails the check at ${b.sha.slice(0, 8)}: ${prev} is reopened and the only work admitted.`);
 			status = "open";
@@ -508,10 +513,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		movedTo = null;
 		let again = false; // main moved on: check its new tip at once
 		try {
-			await ensureRepair();
+			const closedRepair = await ensureRepair();
 			const sha = await must(["git", "rev-parse", "main"]);
 			if (!checks.needs(sha)) return;
-			let status = "unknown", detail, check = null;
+			let status = "unknown", detail, check = null, why = "it couldn't run";
 			try {
 				check = await committedCheck(sha); // missing or invalid is never a pass
 				// roundhouse merge just ran this check on this exact commit (verified.json): don't run it again.
@@ -532,13 +537,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 					if (stopCheck.signal.aborted) return void (again = true, say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped because main is now ${movedTo.slice(0, 8)}`)));
 					if (!r.code) {
 						const drift = await mainCheckDrift(sha);
-						if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
+						if (drift) { why = `it passed but ${drift}`; say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`)); }
 						else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
-					} else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
-					else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${r.err.split("\n").at(-1).replace(/^roundhouse verify: /, "")} It runs again.`));
+					} else if (r.signal) { why = `it was interrupted (${r.signal})`; say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`)); }
+					else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) { why = r.err.split("\n").at(-1).replace(/^roundhouse verify: /, ""); say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${why} It runs again.`)); }
 					else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
 				}
 			} catch (e) {
+				why = e.message;
 				say(red(`${clock()}  checking main: ${e.message}`));
 			}
 			// A result for a SHA main has left says nothing about main: nothing is recorded, filed or narrowed.
@@ -547,6 +553,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			const wasBroken = !!checks.state.broken, repair = checks.state.repair;
 			checks.record(sha, status, check);
 			if (status === "fail") await ensureRepair(detail);
+			else if (status === "unknown" && closedRepair) alert(`the check couldn't be rerun at ${sha.slice(0, 8)} (${why}); ${closedRepair} is closed, so no work is admitted until it reruns in 5 minutes.`);
 			else {
 				if (status === "ok" && repair?.issue && repair.sha !== sha) await settleRepair(repair, sha).catch((e) => say(red(`${clock()}  settling repair issue ${repair.issue}: ${e.message}`)));
 				if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick

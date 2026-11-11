@@ -1193,6 +1193,22 @@ describe("main check", () => {
 		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
 	}, 60_000);
 
+	test("a closed repair issue whose rerun ends unknown keeps the 5-minute backoff and alerts that admission is held", async () => {
+		const { fx, sha } = await closedRepair("touch litter"); // passes but dirties the checkout: unknown (a killed check now exits 137 through roundhouse verify: a fail)
+		const loop = startLoop(fx);
+		const ran = () => loop.out.split(`checking main at ${sha.slice(0, 8)}…`).length - 1;
+		const alerted = `the check couldn't be rerun at ${sha.slice(0, 8)} (it passed but it has uncommitted or untracked files); fix0 is closed`;
+		await waitFor(fx, "the held-admission alert", () => loop.out.includes(alerted));
+		const first = fx.clock.now();
+		expect(checksFile(fx).results[sha].status).toBe("unknown");
+		await waitFor(fx, "4 minutes of ticks", () => fx.clock.now() - first > 4 * 60_000);
+		expect(ran()).toBe(1);
+		await waitFor(fx, "the rerun's alert after the backoff", () => loop.out.split(alerted).length - 1 === 2);
+		expect(ran()).toBe(2);
+		expect(fx.clock.now() - first).toBeGreaterThan(5 * 60_000);
+		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
+	}, 60_000);
+
 	// Main moves on while its check runs at X: X's check is killed and nothing is recorded for it.
 	const supersededCheck = async (verified) => {
 		const fx = fixture();
