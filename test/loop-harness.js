@@ -86,11 +86,10 @@ async function nextIssue(argv, env) {
 	return result();
 }
 
-// omp token <provider>: key-<provider>, or fails while no-token exists. omp -p: a model probe logs its --model in
+// omp -p: a model probe logs its --model in
 // probe.log and fails bad/* selectors the way omp does; a judge call records its --model in judge.models and prints
 // judge.answer if it exists, else fails with a stderr line.
 function ompPrint(argv, dir) {
-	if (argv[0] === "token") return existsSync(join(dir, "no-token")) ? result(1, "", `No credentials for ${argv[1]}`) : result(0, `key-${argv[1]}`);
 	const model = argv[argv.indexOf("--model") + 1], prompt = argv.at(-1);
 	if (prompt === "Reply with OK.") {
 		appendFileSync(join(dir, "probe.log"), `${model}\n`);
@@ -196,11 +195,12 @@ export function fixture(config, opts) {
 			default: return runCommand(cmd, opts);
 		}
 	})());
+	// The gateway (`omp auth-gateway stdio`, test/fake-gateway.js) lives as long as the loop: the clock can't wait for it.
 	fx.loopSpawn = (cmd, opts = {}) => {
 		if (cmd[0] === "osascript") appendFileSync(fx.f("osascript.log"), `${cmd.slice(1).join(" ")}\n`);
 		if (cmd[0] === "osascript" || cmd[0] === "caffeinate") return { exited: Promise.resolve(0) };
 		const p = Bun.spawn(cmd, { env: fx.env, ...opts });
-		void track(p.exited);
+		if (cmd[0] !== "omp") void track(p.exited);
 		return p;
 	};
 	// A loop's lock names this process: nothing of it is killed, the in-process loops just end (cleanup() calls this

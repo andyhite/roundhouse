@@ -210,28 +210,31 @@ describe("worker model", () => {
 	}, 30_000);
 });
 
-// ── routing: a hosted SystemOne judge picks each session's model ───────────────────────────
+// ── routing: a SystemOne judge, through omp's gateway, picks each session's model ──────────
 describe("routing", () => {
 	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
-	// A fake SystemOne provider: answer(state) → { choice, p } or a Response; every request kept.
+	// A fake SystemOne provider behind the fake gateway (test/fake-gateway.js): answer(state) → { choice, p } or a
+	// Response; every request kept.
 	const judgeServer = (fx, answer) => {
 		const seen = [];
 		const server = Bun.serve({ port: 0, async fetch(req) {
 			const body = await req.json();
-			seen.push({ path: new URL(req.url).pathname, auth: req.headers.get("authorization"), model: body.model, state: body.state });
+			seen.push({ path: new URL(req.url).pathname, model: body.model, state: body.state });
 			const a = await answer(body.state);
 			return a instanceof Response ? a : Response.json({ answers: { tier: { type: "choice", choice: a.choice, confidence: a.p, probabilities: { [a.choice]: a.p } } } });
 		} });
-		fx.env.ROUNDHOUSE_ROUTE_URL = `http://127.0.0.1:${server.port}`;
+		fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${server.port}`;
 		fx.stopServer = () => server.stop(true);
 		return seen;
 	};
+	const gatewayLog = (fx) => fx.lines("gateway.log");
+	const requests = (fx, path) => gatewayLog(fx).filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)).filter((r) => r.path === path);
 	const byTitle = (s) => ({ choice: s.title === "Issue two" ? "heavy" : "light", p: s.title === "Issue two" ? 0.99 : 1 });
 	const modelOf = (fx, id) => { const argv = fx.lines(`omp-${id}.argv`); return argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : null; };
 	// g1 waits for a generator, g2 for an evaluator: only generators clash, so both launch at once.
 	const twoIssues = (fx) => setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", labels: ["needs-review"], created_at: "2026-01-02T00:00:00Z" }; });
 
-	test("each launch runs the tier the judge picks; the key goes only to the provider; status, history and log.jsonl show the tier", async () => {
+	test("each launch runs the tier the judge picks, every judgment a line to one omp gateway; status, history and log.jsonl show the tier", async () => {
 		const fx = fixture({ model: "cfg/fallback", route: { judge: "typesafe/jev-1.14.0", tiers } });
 		twoIssues(fx);
 		setKata(fx, (s) => { s.issues.g2.metadata = { "work.branch": "g2-branch" }; });
@@ -241,11 +244,21 @@ describe("routing", () => {
 		await gitIn(fx, "commit", "-qm", "feature");
 		await gitIn(fx, "checkout", "-q", "main");
 		const seen = judgeServer(fx, byTitle);
+		const ran = [], run = fx.loopRun;
+		fx.loopRun = (cmd, opts) => { ran.push(cmd); return run(cmd, opts); };
 		try {
 			const loop = startLoop(fx, ["--slots", "2"]);
 			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
 			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/heavy"]);
-			expect(new Set(seen.map((r) => `${r.path} ${r.auth} ${r.model}`))).toEqual(new Set(["/v1/systemone Bearer key-typesafe jev-1.14.0"]));
+			// One child, started once; the startup judgment and both launches' are its lines, each with its own id,
+			// and every request the provider saw came through it.
+			expect(gatewayLog(fx).filter((l) => l.startsWith("start "))).toHaveLength(1);
+			const judged = requests(fx, "/v1/systemone");
+			expect(judged.map((r) => r.body.state.title).sort()).toEqual(["Issue one", "Issue two", "Rename a variable"].sort());
+			expect(new Set(judged.map((r) => r.id)).size).toBe(3);
+			expect(new Set(judged.map((r) => `${r.method} ${r.body.model}`))).toEqual(new Set(["POST typesafe/jev-1.14.0"]));
+			expect(seen).toHaveLength(judged.length);
+			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p")).toEqual([]); // never `omp token`
 			const g2 = seen.find((r) => r.state.title === "Issue two").state;
 			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
 			expect(fx.lines("probe.log").sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std", "pi/smol"]);
@@ -259,23 +272,55 @@ describe("routing", () => {
 			const history = (await cli(fx, ["history"])).out;
 			expect(history).toMatch(/generator g1 .*model p\/light  tier light 1\.00/);
 			expect(history).toMatch(/evaluator g2 .*model p\/heavy  tier heavy 0\.99/);
-			const state = join(fx.repo, ".git/roundhouse");
-			const written = readdirSync(state, { recursive: true }).map((f) => join(state, f)).filter((f) => statSync(f).isFile()).map((f) => readFileSync(f, "utf8")).join("\n") + loop.out + loop.err;
-			expect(written).not.toContain("key-typesafe");
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("openrouter/<id> goes to OpenRouter's decisions path with its own key", async () => {
-		const fx = fixture({ route: { judge: "openrouter/typesafe/jev-1.14", tiers } });
+	test("route.judge goes to the gateway as the model unchanged: omp resolves any selector", async () => {
+		const judge = "@judge,openrouter/typesafe/jev-1.14";
+		const fx = fixture({ route: { judge, tiers } });
 		const seen = judgeServer(fx, () => ({ choice: "standard", p: 0.7 }));
 		try {
 			const loop = startLoop(fx);
 			await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
 			expect(modelOf(fx, "g1")).toBe("p/std");
-			expect(new Set(seen.map((r) => `${r.path} ${r.auth} ${r.model}`))).toEqual(new Set(["/api/alpha/decisions Bearer key-openrouter typesafe/jev-1.14"]));
+			expect(new Set(seen.map((r) => `${r.path} ${r.model}`))).toEqual(new Set([`/v1/systemone ${judge}`]));
 			loop.stop();
 			fx.release();
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("a gateway that dies is started again: judgments fall back meanwhile with one warning, then route through it again", async () => {
+		const fx = fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // generators side by side
+		let issue;
+		setKata(fx, (s) => { issue = structuredClone(s.issues.g1); });
+		const add = (id, title, at) => setKata(fx, (s) => { s.issues[id] = { ...structuredClone(issue), short_id: id, title, created_at: at }; });
+		judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await waitFor(fx, "g1", () => existsSync(fx.f("omp-g1.argv")));
+			expect(modelOf(fx, "g1")).toBe("p/light");
+			fx.release("g1"); // sessions end as they come: the gateway's backoff moves the fake clock past a held agent's patience
+			const [pid] = gatewayLog(fx).filter((l) => l.startsWith("start ")).map((l) => Number(l.split(" ")[1]));
+			writeFileSync(fx.f("gateway-down"), "");
+			process.kill(pid, "SIGKILL");
+			await waitFor(fx, "a failed restart", () => gatewayLog(fx).filter((l) => l.startsWith("start ")).length >= 2);
+			add("g2", "Issue two", "2026-01-02T00:00:00Z");
+			await waitFor(fx, "g2", () => existsSync(fx.f("omp-g2.argv")));
+			expect(modelOf(fx, "g2")).toBe("cfg/gen");
+			fx.release("g2");
+			await waitFor(fx, "the warning", () => loop.out.includes("The routing judge typesafe/j failed (omp auth-gateway exited"));
+			rmSync(fx.f("gateway-down"));
+			await waitFor(fx, "the gateway to start again", () => gatewayLog(fx).filter((l) => l.startsWith("ready ")).length === 2);
+			add("g3", "Issue three", "2026-01-03T00:00:00Z");
+			await waitFor(fx, "g3", () => existsSync(fx.f("omp-g3.argv")));
+			expect(modelOf(fx, "g3")).toBe("p/light");
+			expect(requests(fx, "/v1/systemone").map((r) => r.body.state.title)).toContain("Issue three");
+			loop.stop();
+			for (const id of ["g1", "g2", "g3"]) fx.release(id);
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(loop.out.split("The routing judge typesafe/j failed").length - 1).toBe(1);
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
@@ -332,9 +377,10 @@ describe("routing", () => {
 
 	// [what breaks, setup, what the error names]
 	const refused = {
-		"no key": [(fx) => writeFileSync(fx.f("no-token"), ""), "Routing judge typesafe/j failed its startup judgment: omp token typesafe gave no key: No credentials for typesafe"],
+		"a gateway that won't start": [(fx) => writeFileSync(fx.f("gateway-down"), ""), "Routing judge typesafe/j failed its startup judgment: omp auth-gateway exited 1: fake gateway is down"],
+		"an omp without judge models": [(fx) => writeFileSync(fx.f("gateway-no-judges"), ""), "Routing judge typesafe/j failed its startup judgment: omp 0.0.0-fake serves no judge models: routing needs omp 18.18.8 or newer"],
 		"a refused key": [(fx) => judgeServer(fx, () => Response.json({ error: { message: "invalid API key" } }, { status: 401 })), "Routing judge typesafe/j failed its startup judgment: HTTP 401: invalid API key"],
-		"an unreachable judge": [(fx) => { fx.env.ROUNDHOUSE_ROUTE_URL = "http://127.0.0.1:9"; }, "Routing judge typesafe/j failed its startup judgment: "],
+		"an unreachable judge": [(fx) => { fx.env.FAKE_SYSTEMONE = "http://127.0.0.1:9"; }, "Routing judge typesafe/j failed its startup judgment: HTTP 502"],
 		"a bad tier selector": [(fx) => judgeServer(fx, () => ({ choice: "light", p: 1 })), "Model bad/typo (tier heavy) failed its startup probe"],
 	};
 	for (const [name, [setup, why]] of Object.entries(refused)) {
@@ -354,10 +400,10 @@ describe("routing", () => {
 	}
 
 	test("a bad route shape stops the loop at startup, naming it", async () => {
-		const fx = fixture({ route: { judge: "anthropic/x", tiers } });
+		const fx = fixture({ route: { judge: " ", tiers } });
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
-		expect(loop.err + loop.out).toContain("route.judge must be typesafe/<model> or openrouter/<model>");
+		expect(loop.err + loop.out).toContain("route.judge must be a non-blank omp selector");
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
 

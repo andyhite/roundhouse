@@ -210,12 +210,9 @@ export const routableRoles = (args) => ["generator", "evaluator"].filter((role) 
 export const routeRoles = (r) => { const v = r?.roles ?? "auto"; return typeof v === "string" ? { generator: v, evaluator: v } : { generator: "auto", evaluator: "auto", ...v }; };
 
 // ── routing ─────────────────────────────────────────────────────────────────────────────────
-// route.judge is a hosted SystemOne model: typesafe/<model> on TypeSafe, openrouter/<model> through
-// OpenRouter (whose model ids carry their own provider, so the judge is split at its first /).
-// judgeTier's origin replaces the providers' origin, path kept: the loop passes its env's ROUNDHOUSE_ROUTE_URL (the tests' fake server).
+// route.judge is any omp selector for a SystemOne judge model (typesafe/jev-1.14.0, openrouter/typesafe/jev-1.14,
+// @judge, a comma list): it goes to omp's gateway as the request's model, and omp resolves it (makeGateway).
 export const TIERS = ["light", "standard", "heavy"];
-const JUDGE = /^(typesafe|openrouter)\/(\S+)$/;
-const ROUTE_URL = { typesafe: "https://api.typesafe.ai/v1/systemone", openrouter: "https://openrouter.ai/api/alpha/decisions" };
 function routeProblem(r) {
 	if (r === null) return null;
 	if (typeof r !== "object" || Array.isArray(r)) return "route must be null or an object with judge, tiers and roles";
@@ -235,8 +232,8 @@ function routeProblem(r) {
 		}
 	}
 	const pinned = Object.values(routeRoles(r)).every((t) => t !== "auto");
-	if (!(pinned && r.judge === undefined) && (typeof r.judge !== "string" || !JUDGE.test(r.judge)))
-		return "route.judge must be typesafe/<model> or openrouter/<model>" + (pinned ? " or left out" : "");
+	if (!(pinned && r.judge === undefined) && (typeof r.judge !== "string" || !r.judge.trim()))
+		return "route.judge must be a non-blank omp selector for a judge model" + (pinned ? " or left out" : "");
 	const t = r.tiers;
 	if (!t || typeof t !== "object" || Array.isArray(t) || Object.keys(t).length !== TIERS.length || !TIERS.every((k) => typeof t[k] === "string" && t[k].trim()))
 		return "route.tiers must have exactly light, standard and heavy, each a non-blank omp model selector";
@@ -249,43 +246,91 @@ const ROUTE_QUESTION = { tier: { type: "choice", instructions: "How capable a co
 	standard: "An ordinary feature or bug fix",
 	heavy: "The cause or design is open, or it spans subsystems",
 } } };
-// One judgment: { tier, p } (p: the judge's probability for it, null if it gave none), or throws why.
-// The key goes only into the Authorization header; no error message carries it.
-export async function judgeTier(judge, key, state, { timeoutMs = 30_000, origin } = {}) {
-	const [, provider, model] = JUDGE.exec(judge);
-	const url = origin ? `${origin.replace(/\/$/, "")}${new URL(ROUTE_URL[provider]).pathname}` : ROUTE_URL[provider];
-	let res;
-	try {
-		res = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-			body: JSON.stringify({ model, state, questions: ROUTE_QUESTION }), signal: AbortSignal.timeout(timeoutMs) });
-	} catch (e) {
-		throw new Error(e.name === "TimeoutError" ? `no answer within ${timeoutMs / 1000} s` : e.message);
+// The SystemOne gateway: one `omp auth-gateway stdio` child serves every judgment, so omp resolves the
+// selector and holds the credentials and roundhouse never reads a key. It prints {"ready":true,"version"}
+// once, then reads one JSON line per request, {id, method, path, body}, and writes one {id, status, body} per
+// reply, in any order. When it exits, requests fail at once (their callers fall back) until it is started
+// again, after a backoff that doubles from 1 s to 60 s and resets once one is ready. spawn has Bun.spawn's
+// shape; after(fn, ms) schedules the restart (the loop's timers, so none outlives it). request() times out
+// on real time, as the fetch it replaced did.
+export const OMP_JUDGE_MIN = "18.18.8"; // the first omp whose stdio gateway serves judge models (can1357/oh-my-pi#18740)
+export function makeGateway({ spawn, env, cwd, after = setTimeout }) {
+	const pending = new Map(); // id → settle(reply | Error)
+	let child = null, ready = null, down = null, seq = 0, backoff = 1000, closed = false;
+	const gw = { version: null };
+	const retry = () => { if (!closed) { after(start, backoff); backoff = Math.min(backoff * 2, 60_000); } };
+	function start() {
+		if (closed) return;
+		let p;
+		try { p = child = spawn(["omp", "auth-gateway", "stdio"], { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" }); }
+		catch (e) { down = `omp auth-gateway didn't start: ${e.message}`; return retry(); }
+		let up;
+		ready = new Promise((resolve, reject) => { up = { resolve, reject }; });
+		ready.catch(() => {});
+		const stderr = new Response(p.stderr).text().catch(() => "");
+		(async () => {
+			const dec = new TextDecoder();
+			let buf = "";
+			for await (const chunk of p.stdout) {
+				buf += dec.decode(chunk, { stream: true });
+				for (let nl; (nl = buf.indexOf("\n")) >= 0; buf = buf.slice(nl + 1)) {
+					let m;
+					try { m = JSON.parse(buf.slice(0, nl)); } catch { continue; }
+					if (m?.ready) { gw.version = m.version ?? null; backoff = 1000; up.resolve(); }
+					else pending.get(m?.id)?.(m);
+				}
+			}
+		})().catch(() => {});
+		p.exited.then(async (code) => {
+			const said = (await stderr).split("\n").map((l) => l.trim()).find(Boolean);
+			down = `omp auth-gateway exited ${code}${said ? `: ${said}` : ""}`;
+			if (child === p) child = null;
+			up.reject(new Error(down));
+			for (const settle of [...pending.values()]) settle(new Error(down));
+			retry();
+		});
 	}
-	const text = await res.text();
-	let body = null;
-	try { body = JSON.parse(text); } catch {}
-	if (!res.ok) throw new Error(`HTTP ${res.status}${body?.error?.message ?? body?.detail ? `: ${body.error?.message ?? JSON.stringify(body.detail)}` : ""}`);
-	const a = body?.answers?.tier;
+	gw.request = (path, body, { method = "POST", timeoutMs = 30_000 } = {}) => {
+		if (!child) return Promise.reject(new Error(`${down}; it is being started again`));
+		const p = child, id = ++seq;
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => settle(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
+			const settle = (m) => { clearTimeout(timer); pending.delete(id); (m instanceof Error ? reject : resolve)(m); };
+			pending.set(id, settle);
+			ready.then(() => {
+				try { p.stdin.write(`${JSON.stringify({ id, method, path, body })}\n`); p.stdin.flush(); } catch (e) { settle(e); }
+			}, settle);
+		});
+	};
+	gw.close = () => { closed = true; child?.kill(); };
+	start();
+	return gw;
+}
+const failure = (r) => `HTTP ${r.status}${r.body?.error?.message ?? r.body?.detail ? `: ${r.body.error?.message ?? JSON.stringify(r.body.detail)}` : ""}`;
+// Throws, saying why, unless the gateway's omp serves judge models (/v1/models lists one of kind "judge").
+export async function checkJudges(gateway, opts) {
+	const r = await gateway.request("/v1/models", undefined, { ...opts, method: "GET" });
+	if (r.status !== 200) throw new Error(`/v1/models: ${failure(r)}`);
+	if (!r.body?.data?.some((m) => m.kind === "judge"))
+		throw new Error(`omp ${gateway.version ?? "(version unknown)"} serves no judge models: routing needs omp ${OMP_JUDGE_MIN} or newer`);
+}
+// One judgment through the gateway: { tier, p } (p: the judge's probability for it, null if it gave none), or throws why.
+export async function judgeTier(gateway, judge, state, opts) {
+	const r = await gateway.request("/v1/systemone", { model: judge, state, questions: ROUTE_QUESTION }, opts);
+	if (r.status < 200 || r.status > 299) throw new Error(failure(r));
+	const a = r.body?.answers?.tier;
 	if (!TIERS.includes(a?.choice)) throw new Error(`answered out of shape: no answers.tier.choice in ${TIERS.join(", ")}`);
 	const p = a.probabilities?.[a.choice];
 	return { tier: a.choice, p: typeof p === "number" ? p : null };
 }
-// The judge's key, from omp's credential store (`omp token <provider>`), read once at startup through run
-// (the loop's commands: runCommand's options and result).
-export async function routeKey(judge, run) {
-	const provider = JUDGE.exec(judge)[1];
-	const r = await run(["omp", "token", provider], { timeout: 30_000 });
-	if (r.code || !r.out.trim()) throw new Error(`omp token ${provider} gave no key${r.err?.trim() ? `: ${r.err.trim().split("\n")[0]}` : ""}`);
-	return r.out.trim();
-}
 // The loop's router: (state, rounds) → { tier, tierP, model } for a launch, or null when the judgment
 // failed and the role's fallback model runs it. Warns once when judgments start failing and again only
 // after one has succeeded in between, as makeJudge does.
-export function makeRouter(route, key, warn, opts) {
+export function makeRouter(route, gateway, warn, opts) {
 	let failing = false;
 	return async (state, rounds) => {
 		try {
-			const { tier, p } = await judgeTier(route.judge, key, state, opts);
+			const { tier, p } = await judgeTier(gateway, route.judge, state, opts);
 			failing = false;
 			const raised = raiseTier(tier, rounds);
 			return { tier: raised, tierP: p, model: route.tiers[raised] };

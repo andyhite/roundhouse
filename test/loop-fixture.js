@@ -91,7 +91,7 @@ run) shift 2; nohup sh -c "$1" >/dev/null 2>&1 </dev/null & ;;
 esac
 exit 0
 `;
-// omp: `omp token <provider>` prints key-<provider>, or fails while no-token exists.
+// omp: `omp auth-gateway stdio` runs test/fake-gateway.js.
 // A model probe (omp -p ... "Reply with OK.") logs its --model in probe.log and fails bad/*
 // selectors the way omp does. A judge call (any other omp -p) records its --model in judge.models, then
 // prints judge.answer if it exists; otherwise it fails with a stderr line, so askModel answers null and the loop warns once.
@@ -100,10 +100,7 @@ exit 0
 // at once and leaves the issue as it was. With vanish-<id>, it kills the shell that typed it, so the loop's
 // command never writes its status (as when a restart ends it), and exits.
 const fakeOmp = `#!/bin/sh
-if [ "$1" = token ]; then
-	[ -e "$FAKE_DIR/no-token" ] && { echo "No credentials for $2" >&2; exit 1; }
-	echo "key-$2"; exit 0
-fi
+[ "$1 $2" = "auth-gateway stdio" ] && exec ${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-gateway.js"))}
 if [ "$1" = -p ]; then
 	prev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done
 	if [ "$prev" = "Reply with OK." ]; then

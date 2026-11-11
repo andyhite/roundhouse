@@ -23,9 +23,9 @@
 // hand-offs or repair launch; running ones finish and are finalized) until `--resume`. When its own files
 // change it restarts onto them at a safe moment (see self-restart below); bin/roundhouse runs it and starts
 // it again. Each start first probes every distinct omp model selector it will use (with a route, every tier's
-// too) and, with a route, asks its judge one tiny judgment; it exits 1, claiming nothing, if one fails.
-// With a route, each launch of a role no flag pins asks the judge how hard the issue is and runs that tier's
-// selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
+// too) and, with a route, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
+// if one fails. With a route, each launch of a role no flag pins asks the judge, through that gateway, how hard the
+// issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
 // to a tier runs that tier's selector with no judgment.
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. A closed issue whose
@@ -42,7 +42,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, routableRoles, routeKey, routeRoles, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, routableRoles, routeRoles, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -247,8 +247,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
 	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
 	const routed = config.route ? routableRoles(args).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
-	const routeOpts = { origin: env.ROUNDHOUSE_ROUTE_URL };
-	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has the judge's key
+	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
 	const wtDir = resolve(root, config.worktrees);
 	const runStart = Number(env.ROUNDHOUSE_RUN_START) || time.now(); // bin/roundhouse keeps it across self-restarts
 	const usd = (n) => `$${n.toFixed(2)}`;
@@ -277,12 +276,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	{
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel])) : {};
-		// One tiny judgment proves the key, the URL and the model before anything is claimed.
+		// With a judged role, one `omp auth-gateway stdio` child serves every judgment for the loop's life (it
+		// ends with the loop). Before anything is claimed, its omp has to serve judge models and the judge has to
+		// answer one tiny judgment.
 		const judged = !routed.length ? null : (async () => {
+			const gateway = makeGateway({ spawn, env, cwd: tmpdir(), after });
+			handle.cleanups.push(() => gateway.close());
 			try {
-				const key = await routeKey(config.route.judge, run);
-				await judgeTier(config.route.judge, key, { role: "generator", title: "Rename a variable", body: "Rename x to count in one file." }, routeOpts);
-				router = makeRouter(config.route, key, (line) => say(yellow(line)), routeOpts);
+				await checkJudges(gateway);
+				await judgeTier(gateway, config.route.judge, { role: "generator", title: "Rename a variable", body: "Rename x to count in one file." });
+				router = makeRouter(config.route, gateway, (line) => say(yellow(line)));
 				return null;
 			} catch (e) { return e.message; }
 		})();
