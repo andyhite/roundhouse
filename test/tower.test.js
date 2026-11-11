@@ -350,11 +350,13 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	const a = repo(r, "alpha"), b = repo(r, "beta"), c = repo(r, "gamma"), clone = repo(r, "alpha-clone");
 	for (const x of [a, b, c, clone]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	const board = (alerts) => ({ draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts });
-	const asked = { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "generator", body: "Which name?", created_at: new Date(now - 4 * 60_000).toISOString() }] };
+	// ages round to the minute: 25 s short of it, each stays its minute for 55 s of this test's tower calls (they take over 30 s on a loaded machine)
+	const ago = (m) => now - m * 60_000 + 25_000;
+	const asked = { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "generator", body: "Which name?", created_at: new Date(ago(4)).toISOString() }] };
 	// alpha and its clone share a kata project: the same question twice
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: asked } }));
-	b.put("runs/r1.json", { runId: "r1", id: "b1", role: "generator", title: "Claimed", state: "blocked", reason: "claim intent left by a crashed loop", start: now - 9 * 60_000 });
-	c.put("runs/r2.json", { runId: "r2", id: "c1", role: "evaluator", title: "Checking", state: "running", start: now - 20 * 60_000, tab: "5" });
+	b.put("runs/r1.json", { runId: "r1", id: "b1", role: "generator", title: "Claimed", state: "blocked", reason: "claim intent left by a crashed loop", start: ago(9) });
+	c.put("runs/r2.json", { runId: "r2", id: "c1", role: "evaluator", title: "Checking", state: "running", start: ago(20), tab: "5" });
 	c.put("loop.lock/board.json", board({ r2: "approval" }));
 	const rowText = (v) => v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "));
 
