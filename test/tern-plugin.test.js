@@ -2084,6 +2084,8 @@ test("a running loop's card has a Slots stepper and a read-only preview at the l
 	const fakeLoop = Bun.spawn(["sh", "-c", `while [ -d "$0" ]; do sleep 0.1; done`, omicron.dir]); // ends with its repo
 	const lock = (slots) => omicron.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots, run: 1 });
 	const kataLog = join(omicron.dir, "fake-kata.log"), writes = () => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => /^(claim|assign|unassign|label|meta|comment|edit|close|create)\b/.test(l)) : []);
+	const kvFile = join(tmp, "config/plugin-data/roundhouse/kv.json");
+	const listedBefore = (() => { try { return JSON.parse(readFileSync(kvFile, "utf8")).projects ?? []; } catch { return []; } })();
 	try {
 		lock(2);
 		board(omicron, { paused: false });
@@ -2150,6 +2152,7 @@ test("a running loop's card has a Slots stepper and a read-only preview at the l
 		expect(existsSync(omicron.state("runs/r1.json")) && readdirSync(omicron.state("runs"))).toEqual(["r1.json"]);
 	} finally {
 		fakeLoop.kill();
+		setKv({ projects: listedBefore }); // the tests after list their own projects beside the earlier ones, not omicron
 	}
 }, 180_000);
 
