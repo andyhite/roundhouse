@@ -301,15 +301,17 @@ test("live lock owner times out; dead owner refused with manual recovery", () =>
 }, backstop(15_000)); // three merges, each starting roundhouse verify (a bun process) for its check, plus the 2 s lock wait
 
 // The merge's main-owned check runs through roundhouse verify: the same boundary as sessions' and the loop's checks.
+// verify runs only a committed check, so the holder runs main's from the root checkout, which waits for go when HOLD is set.
+const holdCheck = 'if [ -n "$HOLD" ]; then until [ -e "$HOLD" ]; do sleep 0.02; done; fi';
 const holdVerify = (root, go) => {
   const { ROUNDHOUSE_SESSION: _, ...env } = process.env;
-  const p = spawnTracked([toolBin, "verify", "--for", "session check", "--", "sh", "-c", `until [ -e ${go} ]; do sleep 0.02; done`], { cwd: root, env, stdout: "ignore", stderr: "ignore" });
+  const p = spawnTracked([toolBin, "verify", "--fresh", "--for", "session check"], { cwd: root, env: { ...env, HOLD: go }, stdout: "ignore", stderr: "ignore" });
   const holder = join(root, ".git/roundhouse/verify/holder.json");
   return { p, held: () => until("the holder to hold", () => existsSync(holder)) };
 };
 
 test("the merge's check waits for the verification lock another check holds, then runs and publishes", async () => {
-  const f = fixture();
+  const f = fixture(holdCheck);
   f.setCheck(f.wt, `echo ran >> "${join(f.root, "..", "check.log")}"`);
   git(f.wt, "commit", "-qam", "logging check");
   const sha = git(f.wt, "rev-parse", "HEAD");
@@ -331,7 +333,7 @@ test("the merge's check waits for the verification lock another check holds, the
 }, backstop(15_000));
 
 test("a merge whose check gives up waiting for the verification lock publishes nothing", async () => {
-  const f = fixture();
+  const f = fixture(holdCheck);
   const go = join(f.root, "../go");
   const h = holdVerify(f.root, go);
   await h.held();

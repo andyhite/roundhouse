@@ -26,7 +26,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse waiting       JSON: the issues waiting on you, each with its question
        roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
-       roundhouse verify [--fresh] [--for <label>] [--timeout <seconds>] [-- <command>...]   reuse a clean commit's recorded check pass, or run holding the repo's verification lock; --fresh forces a run; 75 when waiting timed out
+       roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]   run the configured check once under the repo's verification lock (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; 75 when waiting timed out
        roundhouse --help`;
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
 export const paneless = `roundhouse no longer runs a loop in a terminal pane. Loops are started from the Roundhouse block in Tern: open it from the palette (Roundhouse), Add project, then Start. With no block, run one headless: roundhouse run --session <name> [--slots N].`;

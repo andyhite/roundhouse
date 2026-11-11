@@ -1102,10 +1102,11 @@ describe("main check", () => {
 	test("the main check waits its turn at the verification lock, says so in status and the feed, and runs once it's free", async () => {
 		const fx = fixture();
 		const log = fx.f("order.log");
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `echo main-check >> ${log}` }));
+		// the committed check runs $VERIFY_BODY when set: the holder's own command, through the only check verify runs
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else echo main-check >> ${log}; fi` }));
 		const sha = await commit(fx, "check that logs");
 		const go = fx.f("go");
-		const holder = fx.spawn(["verify", "--for", "merge feat", "--", "sh", "-c", `echo enter-holder >> ${log}; until [ -e ${go} ]; do sleep 0.05; done; echo exit-holder >> ${log}`]);
+		const holder = fx.spawn(["verify", "--fresh", "--for", "merge feat"], "ignore", { VERIFY_BODY: `echo enter-holder >> ${log}; until [ -e ${go} ]; do sleep 0.05; done; echo exit-holder >> ${log}` });
 		await waitFor(fx, "the holder to run", () => fx.lines("order.log").includes("enter-holder"));
 		const loop = startLoop(fx);
 		const status = () => JSON.parse(Bun.spawnSync([join(fx.tool, "bin/roundhouse"), "status", "--json"], { cwd: fx.repo, env: fx.env }).stdout.toString());
@@ -1124,11 +1125,11 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a main check that gives up waiting for the verification lock records nothing failed and files no repair", async () => {
-		const fx = fixture({ check: "exit 1" });
+		const fx = fixture({ check: 'if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else exit 1; fi' });
 		fx.env.ROUNDHOUSE_VERIFY_TIMEOUT = "1";
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const go = fx.f("go");
-		fx.spawn(["verify", "--for", "someone", "--", "sh", "-c", `until [ -e ${go} ]; do sleep 0.05; done`]);
+		fx.spawn(["verify", "--fresh", "--for", "someone"], "ignore", { VERIFY_BODY: `until [ -e ${go} ]; do sleep 0.05; done` });
 		await waitFor(fx, "the holder", () => existsSync(join(fx.repo, ".git/roundhouse/verify/holder.json")));
 		const loop = startLoop(fx);
 		const state = await verdict(fx, sha);

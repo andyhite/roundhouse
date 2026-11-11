@@ -922,13 +922,16 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 // who holds the lock, and drops each wait when its check starts or is cancelled.
 test("a check waiting for the verification lock shows in the block with its holder, and the wait clears when its check starts or is cancelled", async () => {
 	const om = repo("omicron");
+	// verify runs only the committed check: this one runs the command each test process passes in VERIFY_BODY
+	writeFileSync(join(om.dir, ".roundhouse.json"), JSON.stringify({ check: 'eval "$VERIFY_BODY"' }));
+	for (const args of [["add", ".roundhouse.json"], ["commit", "-qm", "check"]]) expect(Bun.spawnSync(["git", ...args], { cwd: om.dir, env: gitEnv }).exitCode).toBe(0);
 	owner(om, 2);
 	board(om, {});
 	running(om, { runId: "o1", id: "o1", role: "evaluator", title: "Publish omicron", session: "o1-run" });
 	const { ROUNDHOUSE_SESSION: _, ...vEnv } = { ...gitEnv };
 	const rh = join(plugin, "bin/roundhouse"), procs = [];
 	const verify = (args, cmd, extra = {}) => {
-		const p = Bun.spawn([rh, "verify", ...args, "--", "sh", "-c", cmd], { cwd: om.dir, env: { ...vEnv, ...extra }, stdout: "ignore", stderr: "ignore" });
+		const p = Bun.spawn([rh, "verify", "--fresh", ...args], { cwd: om.dir, env: { ...vEnv, VERIFY_BODY: cmd, ...extra }, stdout: "ignore", stderr: "ignore" });
 		procs.push(p);
 		return p;
 	};

@@ -378,7 +378,7 @@ async function checkMain() {
 				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
 				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
 				const { ROUNDHOUSE_SESSION: _, ...env } = process.env;
-				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK, "--", "sh", "-c", check], { cwd: mainCheck, env, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline
+				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK], { cwd: mainCheck, env, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
 				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
 				if (stopCheck.signal.aborted) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
 				if (!r.code) {

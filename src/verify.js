@@ -1,8 +1,10 @@
-// roundhouse verify [--fresh] [--for <label>] [--timeout <seconds>] [-- <command>...]: runs one verification
+// roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]: runs the configured check once,
 // holding the repo's verification lock, so the expensive checks that compete for this machine run one at a
 // time per repo. Every check roundhouse runs or asks for goes through here: a session's check (the session
-// prompt says to run it this way), roundhouse merge's main-owned check and the loop's main check. With no
-// command it runs HEAD's committed .roundhouse.json check (`sh -c`, at the checkout's root).
+// prompt says to run it this way), roundhouse merge's main-owned check (--main: the check committed on main,
+// not HEAD's) and the loop's main check. It runs that committed .roundhouse.json check (`sh -c`, at the
+// checkout's root) and nothing else: it takes no command, so a hold is exactly one run of the check. Another
+// run (a retry, a benchmark's next sample) is another call, which queues again.
 //
 // The lock is flock(2) on <git common dir>/roundhouse/verify/lock, taken by lockf(1) on a descriptor this
 // process keeps open and its command never inherits. A guard (a small sh, in a process group of its own)
@@ -15,32 +17,36 @@
 // ponytail: a SIGKILL in the instant between spawning the command and telling the guard its pid leaves
 // that command running outside the lock; spawn the command from the guard if that ever matters.
 //
-// A free lock is taken silently. Otherwise it writes verify/wait-<pid>.json while it waits and
-// verify/holder.json while it holds ({pid, guard, for, session, issue, since, cwd}; status --json reports the live
+// A free lock with nobody waiting is taken silently. Otherwise it writes verify/wait-<pid>.json while it waits
+// and verify/holder.json while it holds ({pid, guard, for, session, issue, since, cwd}; status --json reports the live
 // ones through verifyState in src/core.js, and the Roundhouse block shows them); a wait's start and end
-// also go to feed.jsonl. --for names it (default: the issue of $ROUNDHOUSE_SESSION, else the checkout's
+// also go to feed.jsonl. Waits are served oldest first: a request never tries the lock while an older live
+// wait exists, and only the oldest wait blocks on it (flock alone would let a newcomer, such as the holder's
+// own next call, take it first). The hold ends as the check exits: holder.json goes and the lock is released
+// before the result is recorded. --for names it (default: the issue of $ROUNDHOUSE_SESSION, else the checkout's
 // folder). The wait is bounded: --timeout, else $ROUNDHOUSE_VERIFY_TIMEOUT, else 1800 s; giving up runs
 // nothing and exits 75 naming the holder. SIGINT, SIGTERM or SIGHUP cancel: a wait ends at once; a running
 // command is sent the signal and the lock is kept until it exits. Every exit removes this process's own wait
-// and holder files. Exit: the command's status (128+n for a signal), 75 on timeout, 2 on a usage error.
-// Clean, successful configured checks are signed and shared by SHA across this repo's worktrees.
+// and holder files. Exit: the check's status (128+n for a signal), 75 on timeout, 2 on a usage error or a command.
+// Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees.
 // --fresh skips reuse. The signing key is initialized only under the lock; lookup is repeated after waiting.
 import { spawn } from "node:child_process";
-import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "./command.js";
 import { atomicWrite, pidAlive, readJson, verifyHolder, verifyState } from "./core.js";
 
-const usage = "usage: roundhouse verify [--fresh] [--for <label>] [--timeout <seconds>] [-- <command>...]";
+const usage = "usage: roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]";
 const die = (text, code = 1) => { console.error(text); process.exit(code); };
-let label = null, timeout = process.env.ROUNDHOUSE_VERIFY_TIMEOUT || "1800", cmd = null, fresh = false;
+let label = null, timeout = process.env.ROUNDHOUSE_VERIFY_TIMEOUT || "1800", fresh = false, fromMain = false, command = false;
 for (let a = process.argv.slice(3), i = 0; i < a.length; i++) {
 	if (a[i] === "--for" && i + 1 < a.length) label = a[++i];
 	else if (a[i] === "--timeout" && i + 1 < a.length) timeout = a[++i];
 	else if (a[i] === "--fresh") fresh = true;
-	else if (a[i] === "--" && i + 1 < a.length) { cmd = a.slice(i + 1); break; }
+	else if (a[i] === "--main") fromMain = true;
+	else if (a[i] === "--") { command = true; break; }
 	else if (a[i] === "--help" || a[i] === "-h") { console.log(usage); process.exit(0); }
 	else die(usage, 2);
 }
@@ -52,8 +58,7 @@ const git = async (...a) => {
 	return r.out;
 };
 const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
-const root = await git("rev-parse", "--show-toplevel"), explicit = cmd !== null;
-const cwd = explicit ? process.cwd() : root;
+const root = await git("rev-parse", "--show-toplevel"), cwd = root;
 const snapshot = async () => {
 	const head = await runCommand(["git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
 	const status = await runCommand(["git", "status", "--porcelain=v1", "--untracked-files=all"]);
@@ -61,25 +66,28 @@ const snapshot = async () => {
 	const sha = !head.code && !end.code && head.out === end.out && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head.out) ? head.out : null;
 	return { sha, clean: !!sha && !status.code && !status.out };
 };
+// The check committed at rev (a SHA, or main), or why there is none.
+const committed = async (rev, name) => {
+	if (!rev) return { check: null, problem: "HEAD has no committed .roundhouse.json check" };
+	const config = await runCommand(["git", "show", `${rev}:.roundhouse.json`]);
+	if (config.code) return { check: null, problem: `can't read .roundhouse.json at ${name}: ${config.err}` };
+	let check;
+	try { check = JSON.parse(config.out)?.check; } catch { return { check: null, problem: `.roundhouse.json at ${name} isn't valid JSON` }; }
+	return typeof check === "string" && check.trim() ? { check, problem: null } : { check: null, problem: `.roundhouse.json at ${name} has no check` };
+};
+let cmd = null;
 const prepare = async () => {
 	const state = await snapshot();
-	let check = null, problem = "HEAD has no committed .roundhouse.json check";
-	if (state.sha) {
-		const config = await runCommand(["git", "show", `${state.sha}:.roundhouse.json`]);
-		problem = `.roundhouse.json at ${state.sha.slice(0, 8)} has no check`;
-		if (config.code) problem = `can't read .roundhouse.json at ${state.sha.slice(0, 8)}: ${config.err}`;
-		else {
-			try { check = JSON.parse(config.out)?.check; } catch { problem = `.roundhouse.json at ${state.sha.slice(0, 8)} isn't valid JSON`; }
-		}
-	}
-	if (typeof check !== "string" || !check.trim()) {
-		if (!explicit) die(`roundhouse verify: ${problem}; pass the command after --.`);
-		check = null;
-	}
-	if (!explicit) cmd = ["sh", "-c", check];
-	const shell = cmd.length === 3 && cmd[0] === "sh" && cmd[1] === "-c";
-	return { ...state, check: shell ? cmd[2] : JSON.stringify(cmd), configured: shell && cmd[2] === check && realpathSync(cwd) === realpathSync(root) };
+	const head = await committed(state.sha, state.sha?.slice(0, 8));
+	const own = fromMain ? await committed("refs/heads/main", "main") : head;
+	if (!own.check) die(`roundhouse verify: ${own.problem}; nothing ran.`);
+	cmd = ["sh", "-c", own.check];
+	return { ...state, check: own.check, configured: own.check === head.check };
 };
+if (command) {
+	const own = fromMain ? await committed("refs/heads/main", "main") : await committed((await snapshot()).sha, "HEAD");
+	die(`roundhouse verify runs only the configured check, ${own.check ? `\`${own.check}\`` : "`check`"} in .roundhouse.json${fromMain ? " on main" : ""}, and takes no command; nothing ran. Run other commands outside it; another run of the check is another roundhouse verify call.`, 2);
+}
 const session = process.env.ROUNDHOUSE_SESSION || null;
 const issue = session?.replace(/-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "") ?? null; // <issue>-<run uuid>
 label ??= issue ?? basename(cwd);
@@ -124,14 +132,12 @@ process.on("exit", () => {
 	try { if (readJson(holderFile)?.pid === process.pid) rmSync(holderFile, { force: true }); } catch {}
 });
 
-let child = null, locking = null;
+let child = null, locking = null, waiting = false;
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => {
 	if (child) { try { process.kill(-child.pid, sig); } catch {} return; } // the command decides when it's done; the lock stays ours until then
-	if (locking) {
-		locking.kill("SIGKILL");
-		feed("warn", `${label}: verification cancelled (${sig}) while waiting; nothing ran`);
-	}
+	if (locking) locking.kill("SIGKILL");
+	if (waiting) feed("warn", `${label}: verification cancelled (${sig}) while waiting; nothing ran`);
 	process.exit(exitFor(sig));
 });
 // lockf on our descriptor (its fd 3): 0 once the lock is ours, 75 when it isn't within secs.
@@ -141,15 +147,26 @@ const lock = (secs) => new Promise((resolve) => {
 	locking.on("close", (code) => { locking = null; resolve(code); });
 });
 
-let got = await lock(0);
+// Oldest first: any live wait older than ours goes before us (a tie goes to the lower pid).
+const arrived = Date.now();
+const ahead = () => verifyState(dir).waiting.some((w) => w.pid !== process.pid && (w.since < arrived || (w.since === arrived && w.pid < process.pid)));
+let got = ahead() ? 75 : await lock(0);
 if (got === 75) {
-	const since = Date.now(), who = verifyHolder(verifyState(dir).holder);
-	atomicWrite(waitFile, me(since));
+	const who = verifyHolder(verifyState(dir).holder);
+	atomicWrite(waitFile, me(arrived));
+	waiting = true;
 	console.error(`roundhouse verify: waiting for the verification lock, held by ${who}; giving up after ${timeout}s.`);
 	feed("info", `${label}: waiting for verification, held by ${who}`);
-	got = await lock(timeout);
+	// Only the oldest wait blocks on the lock; the others watch the wait files until they are the oldest.
+	const deadline = arrived + Number(timeout) * 1000;
+	for (;;) {
+		if (!ahead()) { got = await lock(Math.max(0, Math.ceil((deadline - Date.now()) / 1000))); break; }
+		if (Date.now() >= deadline) break;
+		await Bun.sleep(100);
+	}
 	rmSync(waitFile, { force: true });
-	const waited = `${Math.round((Date.now() - since) / 1000)}s`;
+	waiting = false;
+	const waited = `${Math.round((Date.now() - arrived) / 1000)}s`;
 	if (got === 75) {
 		const text = `${label}: gave up after ${timeout}s waiting for verification, held by ${verifyHolder(verifyState(dir).holder)}; nothing ran. The holder is alive and keeps its lock: retry later, or raise ROUNDHOUSE_VERIFY_TIMEOUT.`;
 		feed("warn", text);
@@ -191,6 +208,10 @@ child.on("error", (e) => die(`roundhouse verify: can't run ${cmd[0]}: ${e.messag
 child.on("exit", async (code, sig) => { // not close: a background process of its own may keep our stdio open
 	const exit = code ?? exitFor(sig);
 	child = null; // later signals must not target the exited command's process group while we record
+	// The hold is the run: end it now (holder.json, the guard's and our descriptor), then record.
+	try { if (readJson(holderFile)?.pid === process.pid) rmSync(holderFile, { force: true }); } catch {}
+	try { guard.kill("SIGKILL"); } catch {}
+	closeSync(fd);
 	if (before.sha) {
 		try {
 			const after = await snapshot();
