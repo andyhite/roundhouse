@@ -2135,9 +2135,9 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	expect(new Set(bottoms).size).toBe(1); // every variant reaches the same bar, long or short
 	// one action row in every variant: directly under the head, at the same offsets and button height; its
 	// buttons in the same order, the danger ones (Stop, Remove) last and alike
-	expect(rows.sessions.row).toEqual(["Evidence"]);
-	expect(rows["needs-you"].row).toEqual(["Evidence"]);
-	expect(rows.recent.row).toEqual(["Evidence"]);
+	expect(rows.sessions.row).toEqual(["Evidence", "Open issue"]);
+	expect(rows["needs-you"].row).toEqual(["Evidence", "Open issue"]);
+	expect(rows.recent.row).toEqual(["Evidence", "Open issue"]);
 	// inspect has no .roundhouse.json: Set up is the primary and comes first, then Pause, then the danger pair
 	expect(rows.projects.row).toEqual(["Set up", "Pause", "Stop", "Remove"]);
 	expect(variantsShown.primary).toEqual([expect.stringContaining("Set up")]);

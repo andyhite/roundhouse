@@ -400,7 +400,7 @@ test("a session omp is retrying shows retrying with its provider's error, then p
 		"retrying generator claude-x a1 First retrying anthropic/claude-x (429 Rate limit exceeded) · 3 min 1m ?",
 	]);
 	expect(alpha.rows.map((r) => r.cells[0].dot)).toEqual(["error", "warning"]); // failing: an alert; retrying: omp handles it, no alert yet
-	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual(["alert alpha a2 its model provider keeps failing: omp has retried it for a while 0m"]);
+	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual(["alert alpha Second  a2 its model provider keeps failing: omp has retried it for a while 0m"]);
 });
 
 test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", () => {
@@ -956,18 +956,18 @@ test("the Project filter lists All then each project; every row of Sessions, Nee
 	expect(mine(v.needs, b.dir)).toEqual(["run r2"]);
 	// Recent's and the Feed's pages per filter
 	expect(v.feed.size).toBe(50);
-	expect(texts({ rows: v.feed.pages.all[0] })).toEqual([
-		"5m ago beta info b2 beta second",
-		"10m ago alpha info a2 alpha second",
-		"20m ago beta info b1 beta first",
-		"30m ago alpha info a1 alpha first",
+	expect(texts({ rows: v.feed.pages.all[0] })).toEqual([ // each issue by the title its project's reads give it, its id after
+		"5m ago beta info Title b2  b2 beta second",
+		"10m ago alpha info Title a2  a2 alpha second",
+		"20m ago beta info Beta work  b1 beta first",
+		"30m ago alpha info Alpha work  a1 alpha first",
 	]);
 	// each project's tag keeps one tone on all its rows, alpha's and beta's differ
 	const [b2, a2, b1, a1] = v.feed.pages.all[0].map((row) => row.cells[1].badge);
 	expect([b2, a2]).toEqual([b1, a1]);
 	expect(a1.tone).not.toBe(b1.tone);
-	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual(["10m ago alpha info a2 alpha second", "30m ago alpha info a1 alpha first"]);
-	expect(texts({ rows: v.feed.pages[b.dir][0] })).toEqual(["5m ago beta info b2 beta second", "20m ago beta info b1 beta first"]);
+	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual(["10m ago alpha info Title a2  a2 alpha second", "30m ago alpha info Alpha work  a1 alpha first"]);
+	expect(texts({ rows: v.feed.pages[b.dir][0] })).toEqual(["5m ago beta info Title b2  b2 beta second", "20m ago beta info Beta work  b1 beta first"]);
 	expect(v.feed.pages[c.dir]).toEqual([[]]);
 	expect(v.recent.pages.all.flat().map((row) => row.cells[2])).toEqual(["b2", "b3", "a2"]);
 	expect(v.recent.pages[b.dir].flat().map((row) => row.cells[2])).toEqual(["b2", "b3"]);
