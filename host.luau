@@ -137,6 +137,8 @@ local function roundhouse(args: { string }, cwd: string, timeout: number, done: 
 end
 -- The Sessions view's table, towerView's rows. When narrow, the role hides first, then the model and the last
 -- event, then time and cost, the project, state and issue; Title, its one grow column, last.
+-- Each table's cells come cut and padded to its columns' widths (core.js fitCell, SESSION_W and its siblings, in
+-- these columns' order), so which columns show depends only on the block's width and the inspector.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
 	{ id = "project", head = "Project", priority = 3 },
@@ -206,7 +208,7 @@ local function editorId(n: any, id: string): string?
 	end
 	return nil
 end
--- The Recent view's table, towerView's dock. Title takes the spare width; Project only what its names need, and hides last.
+-- The Recent view's table, towerView's dock. Title takes the spare width; Project hides last.
 -- Narrow: role, then model, criteria and commit hide first.
 local DOCK_COLS = {
 	{ id = "ended", head = "Ended", mono = true, priority = 3 },
@@ -1568,6 +1570,7 @@ local function beside(state: any, key: string, list: any, card: any): any
 	end
 	return tern.ui.node("split", { key = key, grow = 1, sizes = state.split or SPLIT, min = { "30ch", "40ch" } }, { list, card })
 end
+
 local function detailCard(state: any, asking: any): any
 	local t = target(state)
 	local d = t and t.detail

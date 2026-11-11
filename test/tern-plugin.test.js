@@ -405,7 +405,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	const rowTexts = (name) => textsIn(projectRow(name)).map((t) => t.trim()).filter(Boolean);
 	expect(rowTexts("alpha")).toEqual(["alpha", "running", "2/3", "failing", "1"]);
 	expect(rowTexts("beta")).toEqual(["beta", "running", "0/2", "ok"]);
-	expect(rowTexts("gamma")).toEqual(["gamma", "not set up (partial)", "not verified"]);
+	expect(rowTexts("gamma")).toEqual(["gamma", "not set up (par…", "not verified"]); // cut at State's width, whole on hover
 	expect(rowTexts("delta")).toEqual(["delta", "error"]);
 	shot("projects-table");
 	for (const b of ["Feed", "Hide feed"]) expect(buttonLabels()).not.toContain(b); // the feed is its own view
@@ -541,6 +541,8 @@ return table.concat(out, "; ")`));
 	shot("long-title-hover");
 	unlinkSync(alpha.state("runs/r9.json"));
 	// each active row: its issue's last recorded event since it started, with its age; none is no recorded activity
+	// (from here a wider block: beside the card, the columns' fixed widths leave Activity out at 3200)
+	ctl("resize", "4400", "900");
 	alpha.put("feed.jsonl", JSON.stringify({ time: new Date(Date.now() - 4 * 60_000).toISOString(), level: "info", issue: "a1", text: "14:06  a1: handoff written" }) + "\n");
 	await until("a1's last event", () => shown().includes("a1: handoff written") && shown().includes("no recorded activity"), 5_000);
 	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4m ago ·", "Activity"]));
@@ -615,7 +617,7 @@ return table.concat(out, "; ")`));
 // polling.
 test("rows act: selecting a session shows its card beside the table with its action row (Show tab, Evidence, Open issue), its facts and a live timer; ↵, double-click and Show tab show its tab, e opens evidence, o does nothing, i opens the issue in kata's web UI; Recent lists finished sessions beside their card; Needs you and Feed name issues by title; merges, needs-human and alerts toast once, with the issue's title", async () => {
 	const zeta = repo("zeta", { parent: env.HOME }), now = Date.now(); // under HOME: the block shows its paths with ~
-	ctl("resize", "3600", "900"); // room for the tables' columns, the model's too, beside a card wide enough for its Attempts table
+	ctl("resize", "4400", "900"); // room for the tables' fixed-width columns, the model's too, beside a card wide enough for its Attempts table
 	owner(zeta, 1);
 	board(zeta, {});
 	const ended = (ago) => new Date(now - ago * 60_000).toISOString();
@@ -757,18 +759,18 @@ test("rows act: selecting a session shows its card beside the table with its act
 		return out;
 	};
 	const mine = () => laid().map((n) => n.text.trim());
-	// Title takes the spare width; Project only what "zeta"'s tag (a badge, with its padding) and its head need
+	// Title takes the spare width; Project a fixed twelve characters of tag whatever its names (core.js DOCK_W)
 	const head = (t) => laid().filter((n) => n.text.trim() === t && /\bsf-tbl-h\b/.test(n.class)).at(-1).rect;
 	const [project, title] = ["Project", "Title"].map(head);
-	expect(project[2]).toBeLessThan(80);
+	expect(project[2]).toBeLessThan(140);
 	expect(title[2]).toBeGreaterThan(project[2] * 2);
 	// a narrow block hides Criteria and Commit before Title
-	ctl("resize", "1300", "900"); // the block is the window's right half, its table at full width (nothing selected)
+	ctl("resize", "1500", "900"); // the block is the window's right half, its table at full width (nothing selected)
 	await until("Criteria and Commit hidden", () => !mine().includes("Criteria") && !mine().includes("Commit"), 5_000);
 	expect(mine()).toContain("Title");
 	expect(mine()).toContain("Merged");
 	shot("dock-narrow");
-	ctl("resize", "3600", "900");
+	ctl("resize", "4400", "900");
 	await until("Commit back", () => mine().includes("Commit"), 5_000);
 	click(at("z0"));
 	await until("a Recent row's keys: no ↵", () => hints() === `E evidence I open issue ${loopKeys}`, 5_000);
@@ -1789,6 +1791,7 @@ const restartTern = async (more = {}) => {
 	serve = ternProc([Bun.which("tern"), "serve", "--control", control, "--out", shots], more);
 	await until("tern serve again", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
 	ctl("plugins", "fixtures");
+	ctl("resize", "2400", "900"); // room for the tables' fixed-width columns beside a card
 };
 
 // omega and sigma are kata projects with checkouts here; omega's aliases also name its worktree and a temp
@@ -2073,7 +2076,7 @@ test("the inspector: none while nothing is selected, the table at full width; a 
 		omp: { session: `sess-${i}`, cost: 0.25 },
 	}) + "\n").join(""));
 	setProjects(ins.dir);
-	ctl("resize", "2400", "800");
+	ctl("resize", "3600", "800"); // room for the tables' fixed-width columns: earlier tests' blocks stay open beside this one
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the sessions", () => activeView() === "Sessions" && block().includes("Inspect 00"), 10_000);
 	// the focused block's boxes: its main region and bar, the view's table (its scroll; the split's pane once a card
@@ -2185,6 +2188,139 @@ test("the inspector: none while nothing is selected, the table at full width; a 
 	ctl("resize", "2200", "900");
 }, 90_000);
 
+// roundhouse#a9s9: Tern hides a table's lowest-priority columns until its estimates of their widths fit, and reads
+// those from the cells' text. One loop with a running session, a blocked run, a finished one and a feed entry, every
+// text of a poll as long as that poll says: at one width each table keeps its columns, and their widths, poll after
+// poll; only the block's width and the inspector change which show.
+test("columns stay put while the data changes: each table keeps its columns at one width as texts grow and shrink; narrowing hides them in priority order, widening brings them back, the inspector too; a cut cell shows its whole text on hover", async () => {
+	const col = repo("columns"), now = Date.now();
+	owner(col, 3);
+	board(col, {});
+	// one poll's data: each text starts with tag and is n characters long; returns the model and event texts
+	const write = (tag, n) => {
+		const t = (what) => `${tag} ${what} ${"lorem ipsum dolor sit amet ".repeat(8)}`.slice(0, Math.max(n, tag.length + what.length + 1)).trim();
+		const model = t("model").replaceAll(" ", "-");
+		running(col, { runId: "c1", id: "c1", title: t("title"), model: `anthropic/${model}`, start: now - 5 * 60_000 });
+		running(col, { runId: "c2", id: "c2", title: t("blocked"), state: "blocked", reason: t("reason"), start: now - 60_000 });
+		col.put("feed.jsonl", JSON.stringify({ time: new Date(now - 60_000).toISOString(), level: "info", issue: "c1", text: t("event") }) + "\n");
+		col.put("log.jsonl", JSON.stringify({ runId: "d1", id: "d1", title: t("done"), role: "generator", model: `anthropic/${model}`, start: now - 40 * 60_000, end: new Date(now - 30 * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null }) + "\n");
+		return { model, event: t("event") };
+	};
+	// the focused block's table: [head, width] of each column it shows (a table's hidden probe left out)
+	const columns = () => {
+		const tbl = focusedNodes().find((n) => classed(n, "sf-tbl") && !classed(n, "sf-tbl-probe"));
+		return tbl ? within(tbl, "sf-tbl-h").filter((n) => n.rect[2] > 0).map((n) => [n.text?.trim() || within(n, "sf-tbl-t")[0]?.text?.trim() || "", Math.round(n.rect[2])]) : [];
+	};
+	const heads = () => columns().map(([h]) => h);
+	// a read that holds across two reads 300 ms apart: the view drawn after a poll or a resize
+	const settled = async (what, read) => {
+		const end = Date.now() + patient(10_000);
+		for (let last = JSON.stringify(read()); ;) {
+			await Bun.sleep(300);
+			const next = JSON.stringify(read());
+			if (next === last && next !== "[]") return JSON.parse(next);
+			if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+			last = next;
+		}
+	};
+	const shows = (tag) => shown().split("\n").some((t) => t.trim().startsWith(`${tag} `));
+	const VIEWS = ["Sessions", "Needs you", "Recent", "Feed"];
+	// each view's columns once a poll has read what wrote tag (Sessions' Title, which hides last, shows it; in the other
+	// views the column holding it may be hidden)
+	const read = async (tag) => {
+		await showView("Sessions");
+		await until(`Sessions with ${tag}`, () => shows(tag), 10_000);
+		await polls(1);
+		const out = {};
+		for (const view of VIEWS) {
+			await showView(view);
+			out[view] = await settled(`${view}'s columns`, columns);
+		}
+		return out;
+	};
+	write("p0", 5);
+	setProjects(col.dir);
+	ctl("resize", "1800", "900");
+	const opened = () => ctl("state").focused.label.startsWith("Roundhouse");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	if (!(await until("the block", opened, 3_000).then(() => true, () => false))) {
+		ctl("plugins", "fixtures"); // this test runs alone (-t): the plugin isn't loaded yet
+		for (const end = Date.now() + patient(10_000); !opened(); await Bun.sleep(500)) {
+			if (Date.now() > end) throw new Error("timed out waiting for the block");
+			ctl("plugins", "run", "plugin.roundhouse.loops"); // until the load has the command
+		}
+	}
+	// s1b2: texts of 5, 90, 5 and 40 characters, the same columns at the same widths every poll
+	const first = await read("p0");
+	expect(first.Sessions.length).toBeLessThan(9); // a width that hides some: one where they could flap
+	shot("columns-short");
+	let texts40;
+	for (const [tag, n] of [["p1", 90], ["p2", 5], ["p3", 40]]) {
+		texts40 = write(tag, n);
+		expect(await read(tag)).toEqual(first);
+		if (tag === "p1") shot("columns-long");
+	}
+
+	// yed9: narrowing hides Sessions' columns in priority order (host.luau's COLS: the lowest first, the later of a
+	// tie first), widening brings them back as they went
+	await showView("Sessions");
+	const order = ["Role", "Activity", "Model", "Cost", "Time", "Project", "Issue", "State", "Title"];
+	const all = ["State", "Project", "Role", "Model", "Issue", "Title", "Activity", "Time", "Cost"];
+	const mainWidth = () => focusedNodes().find((n) => classed(n, "sf-main"))?.rect[2];
+	const at = async (w) => {
+		const was = mainWidth();
+		ctl("resize", String(w), "900");
+		await until(`the block at ${w}`, () => mainWidth() !== was, 5_000);
+		const seen = await settled(`Sessions at ${w}`, heads);
+		const hidden = all.filter((h) => !seen.includes(h));
+		expect([w, hidden.sort()]).toEqual([w, order.slice(0, hidden.length).sort()]);
+		return seen;
+	};
+	// (earlier tests' blocks may share the window: 6000 leaves this one room for every column)
+	const down = [];
+	for (const w of [6000, 3600, 2400, 1800, 1400]) {
+		down.push(await at(w));
+		if (w !== 6000) continue;
+		expect(down[0]).toEqual(all);
+		// every column shows: the 40-character Activity and Model are cut at their columns' widths, … at the cut,
+		// their whole text on hover
+		for (const whole of [texts40.model, texts40.event]) {
+			const cut = nodes(MAIN).find((n) => n.role === "cell" && n.title?.endsWith(whole));
+			expect([whole, textsIn(cut).some((t) => t.trim().endsWith("…"))]).toEqual([whole, true]);
+		}
+		shot("columns-wide");
+	}
+	expect(new Set(down.map((s) => s.length)).size).toBeGreaterThan(2); // the widths did hide columns
+	shot("columns-narrow");
+	const up = [];
+	for (const w of [1800, 2400, 3600, 6000]) up.push(await at(w));
+	expect(up).toEqual(down.slice(0, -1).reverse());
+
+	// yed9: the inspector takes room, so selecting a row hides columns and clearing it brings them back; while it's
+	// open, polls with longer and shorter texts leave them as they are
+	await at(2400);
+	const open = await settled("Sessions at 2400", columns);
+	click(focusedNodes().find((n) => n.text?.trim().startsWith("p3 title")));
+	await until("c1's card", () => focusedNodes().some((n) => classed(n, "sf-card")), 5_000);
+	const inspected = await settled("Sessions beside the inspector", columns);
+	expect(inspected.length).toBeLessThan(open.length);
+	expect(all.filter((h) => !inspected.map(([x]) => x).includes(h)).sort()).toEqual(order.slice(0, all.length - inspected.length).sort());
+	for (const [tag, n] of [["p4", 90], ["p5", 5]]) {
+		write(tag, n);
+		await until(`Sessions with ${tag}`, () => shows(tag), 10_000);
+		expect(await settled("Sessions beside the inspector", columns)).toEqual(inspected);
+	}
+	shot("columns-inspector");
+	// c1 ends: its row goes and the inspector with it; the table keeps the columns it showed with no inspector, though
+	// its rows changed
+	rmSync(col.state("runs/c1.json"));
+	await until("no card", () => !focusedNodes().some((n) => classed(n, "sf-card")), 5_000);
+	expect(await settled("Sessions without the inspector", columns)).toEqual(open);
+	ctl("close");
+	setProjects();
+	ctl("resize", "2200", "900");
+}, 120_000);
+
 // Two projects with a running session, a finished one and a feed entry each, each session alerting (approval in the
 // first, stuck in the second): Sessions, Needs you, Recent and Feed each carry the one Project select; its choice leaves only that
 // project's rows and counts in each of them, holds when the view changes, and Projects has no select.
@@ -2200,7 +2336,7 @@ test("the Project filter: one select in Sessions, Needs you, Recent and Feed lea
 	board(pa, { alerts: { pa1: "approval" } });
 	board(pb, { alerts: { pb1: "stuck" } });
 	setProjects(pa.dir, pb.dir);
-	ctl("resize", "2400", "800");
+	ctl("resize", "3600", "800"); // room for the tables' fixed-width columns: earlier tests' blocks stay open beside this one
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const block = () => texts(MAIN), shown = () => block().join("\n");
 	const tags = () => projectTags(["pfa", "pfb"]);

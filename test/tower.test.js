@@ -29,7 +29,13 @@ const tower = (...args) => {
 	expect(p.exitCode).toBe(0);
 	return JSON.parse(p.stdout.toString());
 };
-const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t).join("") : c.text ?? c.badge.text);
+// a cell's text as it reads: its whole text where its column cuts it (its hover title), without the padding that
+// keeps the column's width (fitCell)
+const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => (typeof s === "string" ? s : s.t)).join("") : c.badge ? c.badge.title ?? c.badge.text : c.title ?? cell(c.text)).trim();
+// a cell as built, without the padding fitCell adds: its shape and tones as they were; a row with its cells so
+const unpad = (c) => (typeof c === "string" ? c.trimEnd() : Array.isArray(c) ? c.filter((s) => (typeof s === "string" ? s : s.t).trim()).map(unpad)
+	: c?.badge ? { badge: { ...c.badge, text: c.badge.text.trimEnd() } } : c && "text" in c ? { ...c, text: unpad(c.text) } : c);
+const unpadRow = (row) => ({ ...row, cells: row.cells.map(unpad) });
 // a project's cell: its tag, a badge in its tone
 const tag = (name) => ({ badge: { text: name, tone: expect.any(String) } });
 const texts = (section) => section.rows.map((r) => r.cells.map(cell).filter(Boolean).join(" "));
@@ -287,7 +293,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 		"needs you generator ar3 Tr3 no recorded activity", "wants approval generator ar4 Tr4 no recorded activity", "running generator ar1 Tr1 no recorded activity", "working generator ar2 Tr2 no recorded activity",
 	]);
 	expect(projectRow(v.sections[0])).toBe("alpha running 4/4 ok 2");
-	expect(v.sections[0].row.cells.slice(1, 4)).toEqual([{ dot: "success", text: "running" }, "4/4", [{ t: "ok", s: "success" }]]);
+	expect(v.sections[0].row.cells.slice(1, 4).map(unpad)).toEqual([{ dot: "success", text: "running" }, "4/4", [{ t: "ok", s: "success" }]]);
 	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m ?"]);
 	expect(v.sections[1].rows[0].cells[0]).toEqual({ dot: "muted", text: "idle" }); // idle: nothing to act on
 	expect(v.sections[0].rows[1].cells[0]).toEqual({ dot: "warning", text: "wants approval" });
@@ -331,7 +337,7 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 waiting on you");
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
-	expect(v.needs).toEqual([
+	expect(v.needs.map(unpadRow)).toEqual([
 		{ id: `${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, tag("alpha"), [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "open-issue"] },
 		{ id: `${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, tag("alpha"), [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "open-issue"] },
 		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, tag("broken"), "", expect.anything(), ""] },
@@ -391,11 +397,11 @@ test("a project whose data can't be read is one unknown row in Needs you, never 
 	mkdirSync(gone); // listed, but not a repo any more
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	let v = tower(a.dir, gone);
-	expect(v.needs).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, tag("gone"), "", expect.anything(), ""] }]);
+	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, tag("gone"), "", expect.anything(), ""] }]);
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
 	v = tower(a.dir, gone, "--outage", "tower timed out");
-	expect(v.needs.map((row) => [row.cells[1].badge.text, row.cells[3].text])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
+	expect(v.needs.map((row) => [cell(row.cells[1]), cell(row.cells[3])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
 });
 
 test("a stale project shows only its unknown row in Needs you, not what it last held", () => {
@@ -403,10 +409,45 @@ test("a stale project shows only its unknown row in Needs you, not what it last 
 	const s = { running: true, slots: 1, active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now, alert: "stuck" }], pending: [{ runId: "r2", id: "a2", role: "generator", state: "blocked", reason: "why", start: now }], main: { status: "ok" } };
 	const waiting = [{ id: "q1", title: "T", question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } }];
 	const repo = { dir: "/x/alpha", name: "alpha", listed: true, status: null, last: { at: now - 60_000, status: s }, error: "status timed out", waiting };
-	expect(towerView([repo], now).needs.map((row) => [row.cells[0].text, row.cells[3].text])).toEqual([["unknown", "status timed out"]]);
+	expect(towerView([repo], now).needs.map((row) => [cell(row.cells[0]), cell(row.cells[3])])).toEqual([["unknown", "status timed out"]]);
 	// read fresh: the stuck session, the blocked run, the question; the question twice is one row
 	const v = towerView([{ ...repo, status: s, last: null, error: null, waiting: [...waiting, ...waiting] }], now);
-	expect(v.needs.map((row) => row.cells[0].text)).toEqual(["question", "alert", "blocked"]);
+	expect(v.needs.map((row) => cell(row.cells[0]))).toEqual(["question", "alert", "blocked"]);
+});
+
+// Tern sizes a column by its cells' text (characters; a status dot 3 more, a badge 2 more) and hides columns until
+// those fit, so a cell's text length must never move a column (roundhouse#a9s9).
+test("every table's cells keep their column's width whatever their text, the grow column's past Tern's cap; a cut cell ends in … and carries its whole text", () => {
+	const now = Date.now(), at = (min) => new Date(now - min * 60_000).toISOString();
+	const view = (text, model, name) => towerView([{ dir: "/x/p", name, listed: true, last: null, error: null, waiting: [{ id: "q1", title: text, question: { author: "generator", at: at(2), body: text } }],
+		feed: [{ time: at(1), level: "warn", issue: "a1", text }, { time: at(1), level: "info", issue: null, text }],
+		status: { running: true, slots: 4, main: { status: "ok" }, idle: { slots: 1, reason: text }, waits: [{ id: "a3", with: "a1", why: text }],
+			active: [{ runId: "r1", id: "a1", role: "generator", title: text, model: `p/${model}`, state: "running", start: now - 5 * 60_000, alert: "stuck", omp: { cost: 12.5 } }],
+			pending: [{ runId: "r2", id: "a2", role: "evaluator", state: "blocked", reason: text, start: now - 60_000 }],
+			recent: [{ runId: "r0", id: "a0", role: "evaluator", title: text, model: `p/${model}`, start: at(30), end: at(20), exit: 0, status: "closed", landed: true, handoff: { commit: "c".repeat(40), acceptance: { closed: 1, total: 2 } }, publish: { push: "failed" } },
+				{ runId: "r9", id: "a9", role: "generator", title: text, start: at(3000), end: at(2900), exit: 1, status: "open" }] } }], now);
+	const width = (c) => (typeof c === "string" ? [...c].length : Array.isArray(c) ? c.reduce((n, s) => n + [...(typeof s === "string" ? s : s.t)].length, 0)
+		: c.badge ? [...c.badge.text].length + 2 : width(c.text) + (c.dot ? 3 : 0));
+	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name");
+	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: v.feed.pages.all[0], projects: v.sections.map((s) => s.row) });
+	const grow = { sessions: 5, needs: 3, recent: 3, feed: 4 };
+	for (const [name, rows] of Object.entries(tables(short))) {
+		const all = [...rows, ...tables(long)[name]];
+		expect(all.length).toBeGreaterThan(1);
+		all[0].cells.forEach((_, i) => {
+			if (name === "projects" && i === 0) return; // the project's name: it changes only as projects are added or removed
+			const widths = new Set(all.map((r) => width(r.cells[i])));
+			if (i === grow[name]) expect(Math.min(...widths)).toBeGreaterThanOrEqual(40); // Tern counts a grow column's to about 24
+			else expect([name, i, widths.size]).toEqual([name, i, 1]);
+		});
+	}
+	// long text cut at its column's width: … at the cut, the whole text its title; a grow column's isn't cut
+	const [stuck] = long.rows;
+	expect(stuck.cells[3]).toEqual({ text: `${"m".repeat(21)}…`, title: "m".repeat(60) });
+	expect(stuck.cells[1].badge).toMatchObject({ text: "a-long-proj…", title: "a-long-project-name" });
+	expect(stuck.cells[6].title).toBe(`1m ago · ${"x ".repeat(120)}`);
+	expect([stuck.cells[6].text[0], stuck.cells[6].text.map((s) => (typeof s === "string" ? s : s.t)).join("")]).toEqual([{ t: "1m ago · ", s: "muted" }, expect.stringMatching(/^1m ago · x x .*x… *$/)]);
+	expect(stuck.cells[5]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) });
 });
 
 test("a session omp is retrying shows retrying with its provider's error, then provider failing once the watch alerts; a fallback shows in its model", () => {
@@ -526,7 +567,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	a.put(`published/${a2}.json`, { sha: a2, branch: "roundhouse/a2", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" });
 
 	const v = tower(a.dir, b.dir);
-	const cell = (c) => (typeof c === "string" ? c : c.text ?? c.badge.text);
+	const cell = (c) => (typeof c === "string" ? c : c.text ?? c.badge.text).trim();
 	expect(v.dock.map((row) => row.cells.map(cell).join(" "))).toEqual([
 		"5m ago alpha a3 Title a3 generator @default needs-human   ?",
 		"10m ago beta b1 Title b1 generator  sent back 1/2  ?",
@@ -810,9 +851,9 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	expect(Object.keys(by)).toEqual(["fresh", "gone", "loose", "ran", "ready"]);
 	const acts = (s) => s.buttons.map((b) => `${b.label}${b.variant === "primary" ? " (primary)" : ""}`);
 	expect([projectRow(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["fresh not set up", true, { check: "scripts/check" }, ["Set up (primary)"]]);
-	expect(by.fresh.row.cells[1]).toEqual({ dot: "warning", text: "not set up" });
+	expect(unpad(by.fresh.row.cells[1])).toEqual({ dot: "warning", text: "not set up" });
 	expect([projectRow(by.ready), by.ready.setup, acts(by.ready), by.ready.rows, by.ready.facts]).toEqual(["ready stopped", null, ["Start (primary)"], [], []]);
-	expect(by.ready.row).toEqual({ id: `project ${ready.dir}`, cells: ["ready", { dot: "muted", text: "stopped" }, "", "", ""] });
+	expect(unpadRow(by.ready.row)).toEqual({ id: `project ${ready.dir}`, cells: ["ready", { dot: "muted", text: "stopped" }, "", "", ""] });
 	expect([projectRow(by.ran), acts(by.ran)]).toEqual(["ran stopped not verified", ["Start (primary)"]]);
 	expect([by.gone.listed, projectRow(by.gone), acts(by.gone)]).toEqual([true, "gone error", []]);
 	expect(err(by.gone)).toContain(`${gone} isn't a git checkout`);
@@ -867,7 +908,7 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	let [s] = tower(x.dir).sections;
 	expect(facts(s)).toStartWith("Slots: 6/4 busy  shrinking · ");
 	expect(s.facts[0][1]).toEqual([{ t: "6/4 busy", s: "mono" }, { t: "  shrinking", s: "muted" }]);
-	expect(s.row.cells[2]).toEqual([{ t: "6/4" }, { t: "  shrinking", s: "muted" }]);
+	expect(unpad(s.row.cells[2])).toEqual([{ t: "6/4" }, { t: "  shrinking", s: "muted" }]);
 	expect(texts(s).filter((t) => /idle/.test(t))).toEqual([]);
 	expect(s.live).toEqual({ slots: 4, paused: false, key: "4 false r1 r2 r3 r4 r5 r6" });
 
@@ -875,7 +916,7 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
 	board({ paused: true });
 	[s] = tower(x.dir).sections;
-	expect([facts(s).split(" · ")[0], s.row.cells[2]]).toEqual(["Slots: 6/6 busy", "6/6"]);
+	expect([facts(s).split(" · ")[0], cell(s.row.cells[2])]).toEqual(["Slots: 6/6 busy", "6/6"]);
 	expect(s.live).toMatchObject({ slots: 6, paused: true, key: "6 true r1 r2 r3 r4 r5 r6" });
 	board({ draining: true });
 	expect(tower(x.dir).sections[0].live).toBeNull();
@@ -923,7 +964,7 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	const [warn, , alert, , info] = v.feed.pages.all[0].map((row) => row.cells);
 	expect(warn[0][0].s).toBe("muted");
 	expect([warn[2].badge.tone, alert[2].badge.tone, info[2].badge.tone]).toEqual(["warning", "error", "info"]);
-	expect([warn[4][0].s, alert[4][0].s, info[4]]).toEqual(["warning", "error", "launched generator a1"]);
+	expect([warn[4][0].s, alert[4][0].s, unpad(info[4])]).toEqual(["warning", "error", "launched generator a1"]);
 	expect(v.notices.map((n) => [n.level, n.text, n.sub])).toEqual([
 		["error", "alpha: a3's tab is gone", "Third"],
 		["error", "alpha: a1 (First) hasn't changed for 20 min: it looks stuck.", ""],
@@ -992,8 +1033,8 @@ test("the Project filter lists All then each project; every row of Sessions, Nee
 	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual(["10m ago alpha info Title a2  a2 alpha second", "30m ago alpha info Alpha work  a1 alpha first"]);
 	expect(texts({ rows: v.feed.pages[b.dir][0] })).toEqual(["5m ago beta info Title b2  b2 beta second", "20m ago beta info Beta work  b1 beta first"]);
 	expect(v.feed.pages[c.dir]).toEqual([[]]);
-	expect(v.recent.pages.all.flat().map((row) => row.cells[2])).toEqual(["b2", "b3", "a2"]);
-	expect(v.recent.pages[b.dir].flat().map((row) => row.cells[2])).toEqual(["b2", "b3"]);
+	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[2]))).toEqual(["b2", "b3", "a2"]);
+	expect(v.recent.pages[b.dir].flat().map((row) => cell(row.cells[2]))).toEqual(["b2", "b3"]);
 	expect(v.recent.pages[c.dir]).toEqual([[]]);
 
 	// 120 of alpha's entries: pages of 50 under All and under alpha, beta's own page unchanged
@@ -1014,11 +1055,11 @@ test("with 60 finished sessions Recent holds all 60 in three pages of 20; past 1
 	const v = tower(a.dir);
 	expect(v.views.find((x) => x.id === "recent").count).toBe(60);
 	expect([v.recent.size, v.recent.pages.all.map((p) => p.length)]).toEqual([20, [20, 20, 20]]);
-	expect(v.recent.pages.all.flat().map((row) => row.cells[2])).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
+	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[2]))).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
 	expect(v.recent.pages.all.flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
 	log(130);
 	const w = tower(a.dir);
-	expect([w.views.find((x) => x.id === "recent").count, w.recent.pages.all.length, w.recent.pages.all[0][0].cells[2], w.recent.pages.all[4][19].cells[2]]).toEqual([100, 5, "i129", "i30"]);
+	expect([w.views.find((x) => x.id === "recent").count, w.recent.pages.all.length, cell(w.recent.pages.all[0][0].cells[2]), cell(w.recent.pages.all[4][19].cells[2])]).toEqual([100, 5, "i129", "i30"]);
 });
 
 // A session's activity is its issue's newest feed entry since it started: the feed is sparse, so it's the

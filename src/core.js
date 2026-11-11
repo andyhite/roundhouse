@@ -1516,7 +1516,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
 	const need = (key, rank, id, [kind, dot], project, dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
-		id, dir, ...(disabled ? { disabled } : {}), cells: [{ dot, text: kind }, projectTag(project), issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""],
+		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, projectTag(project), issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""], NEED_W),
 	} });
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
@@ -1585,11 +1585,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "" });
 		}
 		// time muted, project its tag, level a badge in its tone; warn, alert and error text tinted that tone
-		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { id: `feed ${dir} ${i}`, dir, cells: [
+		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { id: `feed ${dir} ${i}`, dir, cells: fitRow([
 			[{ t: now - Date.parse(e.time) < 86_400_000 ? `${mins(Math.max(0, now - Date.parse(e.time)))} ago` : String(e.time).slice(0, 10), s: "muted" }],
 			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, issueCell(e.issue, titles.get(e.issue)),
 			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
-		] } }));
+		], FEED_W) } }));
 		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: i.why ?? "waiting on you", question: i.question?.body ?? null }));
 		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
 		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
@@ -1607,7 +1607,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		};
 		// the Projects view's row: Project, State, Busy, Main, Needs you. Its name stays plain text: every row there is a
 		// project, and a tag's padding would hide State in a narrow block.
-		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: [name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""] });
+		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
 			return { dir, path: homePath(dir), name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [], live: null };
@@ -1741,11 +1741,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
-		return { id, dir: repo.dir, cells: [
+		return { id, dir: repo.dir, cells: fitRow([
 			when, projectTag(repo.name), r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
-		] };
+		], DOCK_W) };
 	});
 	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
 	const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
@@ -1777,7 +1777,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	};
 	const withMenu = (r, menu) => (r.disabled || !menu.length ? r : { ...r, menu });
 	// the Sessions view's one table: every section's rows, its project's name after the state
-	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, dir: s.dir, cells: [r.cells[0], projectTag(s.name), ...r.cells.slice(1)] },
+	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, dir: s.dir, cells: fitRow([r.cells[0], projectTag(s.name), ...r.cells.slice(1)], SESSION_W) },
 		[...showTab(targets[r.id]), ...targetActs(targets[r.id]), ...loopActs(loopFor(r.id))])));
 	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read. Reply is
 	// for a question or an agent waiting for input (its answer field).
@@ -1873,6 +1873,58 @@ const modelCell = (r) => modelShown(r);
 const full = (t) => (t ? { text: t, title: t } : "");
 // An issue cell: its title, its id muted after it; the id alone while no read names its title.
 const issueCell = (id, title) => (!id ? "" : title && title !== id ? [{ t: title }, { t: `  ${id}`, s: "muted" }] : id);
+// Tern hides a table's lowest-priority columns until its estimate of their widths fits, and estimates a column from
+// its header and cells: characters × 8.7 px + 14 px, a status dot 26 px (3 characters) more, a badge 18 px (2) more,
+// trailing spaces included though it trims them when drawing, in a span of their own too; a grow column counts at most
+// about 24 characters (Tern 0.9, measured: .evidence/a9s9). Its Col has no width. So which columns show depends only
+// on the room a table has, never on what's in it, every cell is cut to its column's width (… at the cut, its whole
+// text on hover) and padded to it with a span of spaces, styled so Tern draws it apart from the text (whose node stays
+// as it was); a grow column's cells only padded, past that cap.
+// ponytail: leans on Tern's undocumented estimate; a Col width (or min/max) would replace it.
+const DOT = 3, BADGE = 2, GROW = 40;
+// Each table's column widths in characters, in host.luau's column order: [n, DOT | BADGE] for a column whose cells
+// carry one (a cell without it gets that many more spaces), GROW for its grow column, null for one left as it is:
+// Projects' names, which change only as projects are added or removed, not from poll to poll.
+const SESSION_W = [[24, DOT], [12, BADGE], [9, BADGE], 22, 5, GROW, 28, 7, 7];
+const NEED_W = [[10, DOT], [12, BADGE], GROW, GROW, 7];
+const DOCK_W = [10, [12, BADGE], 5, GROW, [9, BADGE], 22, [11, DOT], 5, [22, DOT], 7];
+const PROJECT_W = [null, [16, DOT], 14, 12, 4];
+const FEED_W = [10, [12, BADGE], [5, BADGE], GROW, GROW];
+const spanText = (s) => (typeof s === "string" ? s : s.t);
+const chars = (s) => [...s].length;
+// spans cut to n characters, the last of them "…"
+function cutSpans(spans, n) {
+	const out = [];
+	let left = n - 1;
+	for (const s of spans) {
+		const cs = [...spanText(s)];
+		if (cs.length <= left) { out.push(s); left -= cs.length; continue; }
+		const t = `${cs.slice(0, left).join("").trimEnd()}…`;
+		out.push(typeof s === "string" ? t : { ...s, t });
+		break;
+	}
+	return out;
+}
+// A cell (a string, spans, a text cell or a badge) cut and padded to its column's width w (above).
+function fitCell(cell, w) {
+	if (w === null) return cell;
+	const [n, mark = 0] = Array.isArray(w) ? w : [w];
+	if (cell?.badge) {
+		const t = cell.badge.text, over = chars(t) > n, kept = over ? cutSpans([t], n)[0] : t;
+		return { badge: { ...cell.badge, text: kept + " ".repeat(Math.max(0, n - chars(kept))), ...(over && !cell.badge.title ? { title: t } : {}) } };
+	}
+	const isText = cell !== null && typeof cell === "object" && "text" in cell;
+	const spans = [isText ? cell.text ?? "" : cell ?? ""].flat().filter((s) => s != null && spanText(s) !== "");
+	const plain = spans.map(spanText).join("");
+	const width = n === GROW ? GROW : n + mark - (isText && cell.dot ? DOT : 0);
+	const over = n !== GROW && chars(plain) > width;
+	const kept = over ? cutSpans(spans, width) : spans;
+	const padding = " ".repeat(Math.max(0, width - chars(kept.map(spanText).join(""))));
+	const text = padding ? [...kept, { t: padding, s: "muted" }] : kept.length === 1 && typeof kept[0] === "string" ? kept[0] : kept;
+	if (!isText && !over) return text;
+	return { ...(isText ? cell : {}), text, ...(over && !cell?.title ? { title: plain } : {}) };
+}
+const fitRow = (cells, widths) => cells.map((c, i) => fitCell(c, widths[i]));
 // A feed level's tone (its badge, and the text of the levels in FEED_TINT).
 const FEED_TONE = { alert: "error", error: "error", warn: "warning", ok: "success", info: "info" };
 const FEED_TINT = new Set(["alert", "error", "warn"]);

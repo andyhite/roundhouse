@@ -206,7 +206,7 @@ describe("roundhouse run (no terminal)", () => {
 
 		v = tower(false);
 		expect(row(v)[0]).toBe("running");
-		expect([v.head.updated, v.head.stale, v.sections[0].errors, v.sections[0].row.cells[2]]).toEqual(["updated just now", false, [], "1/8"]);
+		expect([v.head.updated, v.head.stale, v.sections[0].errors, [v.sections[0].row.cells[2]].flat().map((s) => s.t ?? s).join("").trim()]).toEqual(["updated just now", false, [], "1/8"]);
 		expect(v.status[0].segments[1].tone).not.toBe("warning");
 		fx.release("g1");
 		expect((await cli(fx, ["--stop"])).code).toBe(0);
