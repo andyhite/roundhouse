@@ -341,6 +341,38 @@ export function resolveModels(args, configModel) {
 	const worker = (role) => args[`${role}Model`] ?? args.model ?? c[role] ?? c.default ?? null;
 	return { generator: worker("generator"), evaluator: worker("evaluator"), judge: args.judgeModel ?? c.judge ?? "pi/smol" };
 }
+// omp's own model roles for a directory (a project .omp layer counts): { default: "provider/model:effort", smol: ... },
+// or null when omp can't say (not installed, older, unreadable). exec is a runCommand-shaped function.
+export async function readModelRoles(exec, cwd) {
+	try {
+		const r = await exec(["omp", "config", "get", "modelRoles", "--json"], { cwd, timeout: 15_000 });
+		const v = r.code ? null : JSON.parse(r.out)?.value;
+		return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+	} catch { return null; }
+}
+// The omp role a selector names: none passed is the `default` role, `pi/smol` and `@smol` name smol; null for a concrete model.
+export const selectorRole = (selector) => selector == null ? "default" : /^(?:pi\/|@)([\w-]+)$/.exec(selector)?.[1] ?? null;
+// What a launch records beside its requested selector: { modelRole, resolved }, the role it ran as (null: a concrete
+// selector) and the concrete model:effort (null: roles unreadable, or the role unmapped).
+export function resolveModel(selector, roles) {
+	const role = selectorRole(selector);
+	return { modelRole: role, resolved: role === null ? selector : roles?.[role] ?? null };
+}
+// The model a person reads for a run or log record: the resolved model:effort, else the role name (@default, @smol),
+// never "omp default". Records from before roles were logged (model null, no modelRole) read as @default; absent
+// model (not launched yet, or logged before models were) is "". bare drops a concrete selector's provider prefix.
+// A session omp switched to a fallback model on a failure shows both, "m1 → m2" (fallback: the run record's or
+// log.jsonl's; reported.fallback: what a running session's state file says).
+const unprefixed = (m) => m.slice(m.indexOf("/") + 1);
+export function modelShown(r, { bare = true } = {}) {
+	const to = r.fallback ?? r.reported?.fallback?.to;
+	let base = "";
+	if (r.model !== undefined) {
+		const role = r.modelRole === undefined ? selectorRole(r.model) : r.modelRole;
+		base = role === null ? (bare ? unprefixed(r.model) : r.model) : r.resolved ? unprefixed(r.resolved) : `@${role}`;
+	}
+	return to ? `${base || "@default"} → ${bare ? unprefixed(to) : to}` : base;
+}
 // The roles a configured route picks models for: those no role flag or --model pins.
 export const routableRoles = (args) => ["generator", "evaluator"].filter((role) => !(args[`${role}Model`] ?? args.model));
 // route.roles as { generator, evaluator }, each "auto" (the judge picks) or the tier it is pinned to.
@@ -1055,7 +1087,7 @@ export async function finalize(ctx, rec) {
 	await once("log", () => {
 		// fallback: the model omp switched to on a provider failure, so what ran isn't only `model`
 		const fallback = rec.fallback ?? readReported(rec.stateFile)?.fallback?.to;
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -1745,15 +1777,8 @@ function endedWorktree(wt) {
 	return existsSync(wt) ? [{ t: homePath(wt), s: "path" }] : [{ t: homePath(wt), s: "path" }, { t: " · removed", s: "muted" }];
 }
 const BUDGET_TONE = { "no limit": "muted", ok: "muted", "running past": "warning", reached: "warning", over: "error" };
-// The model a session runs with: its selector without the provider prefix (the routing tier is for records, not people); null
-// ran on omp's default; absent: a session not launched yet, or logged before roundhouse logged models.
-// A session omp switched to a fallback model on a failure shows both: "m1 → m2" (fallback: the run record's or
-// log.jsonl's; reported.fallback: what a running session's state file says).
-const shortModel = (m) => m.slice(m.indexOf("/") + 1);
-const modelCell = (r) => {
-	const base = r.model === undefined ? "" : r.model === null ? "omp default" : shortModel(r.model), to = r.fallback ?? r.reported?.fallback?.to;
-	return to ? `${base || "omp default"} → ${shortModel(to)}` : base;
-};
+// The model a session runs with, for people (the routing tier is for records): modelShown.
+const modelCell = (r) => modelShown(r);
 // A cell a narrow column may cut: hovering it shows the whole text.
 const full = (t) => (t ? { text: t, title: t } : "");
 // A feed level's tone (its badge, and the text of the levels in FEED_TINT).

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, releaseLock, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, skipReason, snapshot, supervision, tell } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, skipReason, snapshot, supervision, tell } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -60,6 +60,38 @@ describe("resolveModels", () => {
 		expect(routableRoles({ generatorModel: "x" })).toEqual(["evaluator"]);
 		expect(routableRoles({ evaluatorModel: "x", judgeModel: "j" })).toEqual(["generator"]);
 		expect(routableRoles({ model: "x" })).toEqual([]);
+	});
+});
+
+describe("the model a session ran", () => {
+	const roles = { default: "anthropic/claude-opus-5-5:medium", smol: "anthropic/claude-haiku-5-5:low" };
+	test("no selector is omp's default role, pi/<role> and @<role> name that role, a concrete selector is itself", () => {
+		expect(resolveModel(null, roles)).toEqual({ modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" });
+		expect(resolveModel("pi/smol", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" });
+		expect(resolveModel("@smol", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" });
+		expect(resolveModel("openai/gpt-6:high", roles)).toEqual({ modelRole: null, resolved: "openai/gpt-6:high" });
+		expect(resolveModel("@judge", roles)).toEqual({ modelRole: "judge", resolved: null }); // no such role in omp's map
+		expect(resolveModel(null, null)).toEqual({ modelRole: "default", resolved: null });
+	});
+	test("shown as the resolved model without its provider, else @role; old null records read @default; unlaunched is empty", () => {
+		expect(modelShown({ model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" })).toBe("claude-opus-5-5:medium");
+		expect(modelShown({ model: null, modelRole: "default", resolved: null })).toBe("@default");
+		expect(modelShown({ model: "pi/smol", modelRole: "smol", resolved: null })).toBe("@smol");
+		expect(modelShown({ model: null })).toBe("@default"); // logged before roles were recorded
+		expect(modelShown({ model: "pi/smol" })).toBe("@smol");
+		expect(modelShown({ model: "a/b:high", modelRole: null, resolved: "a/b:high" })).toBe("b:high");
+		expect(modelShown({ model: "a/b:high", modelRole: null, resolved: "a/b:high" }, { bare: false })).toBe("a/b:high");
+		expect(modelShown({ model: "a/b:high" }, { bare: false })).toBe("a/b:high");
+		expect(modelShown({})).toBe("");
+	});
+	test("omp's roles come from `omp config get modelRoles --json` in the given directory; anything else reads as unknown", async () => {
+		const calls = [];
+		const answer = (r) => async (cmd, opts) => { calls.push([cmd.join(" "), opts.cwd]); return r; };
+		expect(await readModelRoles(answer({ code: 0, out: JSON.stringify({ key: "modelRoles", value: roles }) }), "/wt")).toEqual(roles);
+		expect(calls).toEqual([["omp config get modelRoles --json", "/wt"]]);
+		for (const r of [{ code: 1, out: "" }, { code: 0, out: "not json" }, { code: 0, out: "{}" }, { code: 0, out: JSON.stringify({ value: [] }) }])
+			expect(await readModelRoles(answer(r), "/wt")).toBeNull();
+		expect(await readModelRoles(async () => { throw new Error("no omp"); }, "/wt")).toBeNull();
 	});
 });
 

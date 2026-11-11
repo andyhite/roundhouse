@@ -9,7 +9,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSy
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, ownerAlive, readJson, resolveModels, stepLines } from "./core.js";
+import { CONFIG, KATA_EXT, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, readJson, readModelRoles, resolveModel, resolveModels, stepLines } from "./core.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
@@ -74,17 +74,21 @@ if (root) {
 		}
 	});
 
-	await check("models", () => {
+	await check("models", async () => {
 		if (!config) return add("models", "unknown", `the role models can't be resolved until ${CONFIG} is valid.`);
 		const c = typeof config.model === "string" ? { default: config.model } : config.model ?? {};
 		const models = resolveModels({}, config.model);
 		const source = (role) => role === "judge" ? (c.judge ? "model.judge" : null)
 			: c[role] ? `model.${role}` : c.default ? (typeof config.model === "string" ? "model" : "model.default") : null;
+		// The one omp call doctor makes (read-only: it reads omp's config, no model or provider). null: omp can't say.
+		const roles = await readModelRoles(runCommand, root);
 		for (const [role, selector] of Object.entries(models)) {
 			const from = source(role);
-			// null: omp picks; which model that is (and whether its credentials work) isn't known here.
-			const fallback = role === "judge" ? "roundhouse's default" : "omp default";
-			add("models", "ok", `${role}: ${selector ?? "omp's default, which model that is isn't known here"}${from ? ` (${from} in ${CONFIG})` : selector ? ` (${fallback})` : ""}`, null, { role, selector, source: from ? `${CONFIG} ${from}` : fallback });
+			const { modelRole, resolved } = resolveModel(selector, roles);
+			const fallback = role === "judge" ? "roundhouse's default" : "omp's default role";
+			// no selector: omp runs its default role; a role selector (pi/smol) names that role; either way the model is what omp maps it to
+			const shown = modelRole === null ? selector : resolved ? `${selector ?? `@${modelRole}`} → ${resolved}` : `@${modelRole}${selector ? ` (${selector})` : ""}, which model that is can't be read from omp's modelRoles`;
+			add("models", "ok", `${role}: ${shown}${from ? ` (${from} in ${CONFIG})` : selector ? ` (${fallback})` : ""}`, null, { role, selector, modelRole, resolved, source: from ? `${CONFIG} ${from}` : fallback });
 		}
 		add("models", "unknown", "selectors are as configured; --model flags to roundhouse run override them, and the loop probes each one when it starts. Provider credentials aren't tested here.");
 	});
@@ -179,10 +183,10 @@ if (root) {
 		const { records, unreadable } = loadRecords(runs);
 		for (const file of unreadable) add("runs", "fail", `unreadable run record ${file}: the loop refuses to start (it can't tell which issue or process is live).`, "Left untouched: check it, then fix or delete it and start again.", { file });
 		for (const r of records) {
-			const data = { runId: r.runId, id: r.id, role: r.role, state: r.state, model: r.model ?? null };
+			const data = { runId: r.runId, id: r.id, role: r.role, state: r.state, model: r.model ?? null, ...(r.modelRole !== undefined && { modelRole: r.modelRole, resolved: r.resolved ?? null }) };
 			if (r.state === "blocked") add("runs", "fail", `${r.role} ${r.id} (run ${r.runId}) is blocked${r.reason ? `: ${r.reason}` : ""}`, stepLines(clearSteps(r, join(runs, `${r.runId}.json`))).join("\n"), data);
 			else if (r.state === "recovery") add("runs", "unknown", `${r.role} ${r.id} (run ${r.runId}) waits on lock recovery (${r.lockPending}); a running loop retries it.`, null, data);
-			else add("runs", "ok", `${r.state} ${r.role} ${r.id}${r.model === undefined ? "" : `, model ${r.model ?? "omp's default"} (recorded at launch)`}`, null, data);
+			else add("runs", "ok", `${r.state} ${r.role} ${r.id}${r.model === undefined ? "" : `, model ${modelShown(r, { bare: false })} (recorded at launch)`}`, null, data);
 		}
 		if (!records.length && !unreadable.length) add("runs", "ok", "no saved runs");
 	});

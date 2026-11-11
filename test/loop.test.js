@@ -203,6 +203,37 @@ describe("worker model", () => {
 		expect(loop.out.split("The judge model cfg/judge failed").length - 1).toBe(1);
 	}, 60_000);
 
+	test("with no model configured a session records the selector (null), omp's role and the model the role maps to; status and history show that model", async () => {
+		const fx = fixture({});
+		writeFileSync(fx.f("model-roles.json"), JSON.stringify({ default: "anthropic/claude-opus-5-5:medium", smol: "anthropic/claude-haiku-5-5:low" }));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.argv")));
+		expect(fx.lines("omp-g1.argv")).not.toContain("--model"); // omp is still passed nothing: its default role runs
+		expect((await status(fx)).active[0]).toMatchObject({ model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" });
+		expect((await cli(fx, ["status"])).out).toMatch(/generator g1 .*model claude-opus-5-5:medium/);
+		fx.release();
+		await waitFor(fx, "both sessions to finish", () => fx.jsonl().filter((r) => r.id === "g1").length >= 2);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.jsonl()[0]).toMatchObject({ role: "generator", model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" });
+		const out = (await cli(fx, ["history"])).out;
+		expect(out).toMatch(/generator g1 .*model claude-opus-5-5:medium/);
+		expect(out).not.toContain("omp default");
+	}, 60_000);
+
+	test("when omp's roles can't be read the session still launches, recorded with its role and no model, shown as @default", async () => {
+		const fx = fixture({}); // no model-roles.json: the fake omp's `config get` fails
+		const loop = startLoop(fx);
+		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.argv")));
+		expect((await status(fx)).active[0]).toMatchObject({ model: null, modelRole: "default", resolved: null });
+		const out = (await cli(fx, ["status"])).out;
+		expect(out).toMatch(/generator g1 .*model @default/);
+		expect(out).not.toContain("omp default");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a bad model shape stops the loop at startup", async () => {
 		const fx = fixture({ model: { generator: "a/b", planner: "c/d" } });
 		const loop = startLoop(fx, ["--slots", "1"]);

@@ -47,7 +47,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, retryLabel, routableRoles, routeRoles, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -814,6 +814,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		}
 		if (draining) return clean("the loop is draining");
 		if (checkPause()) return clean("the loop is paused");
+		// What the session will run: the selector it is passed (null: omp's own default role) and the concrete model omp's
+		// roles map it to in the worktree, once now so the record (and log.jsonl) keep what ran if the roles change later.
+		if (!rec.tier) rec.model = models[role]; // unrouted or the judgment failed; null: omp's own default
+		Object.assign(rec, resolveModel(rec.model, await readModelRoles(run, rec.wt)));
+		if (draining) return clean("the loop is draining");
 		// omp's ask.timeout bounds the session's question to you (prompts/roundhouse-next.md, Rule 2); the prompt reads
 		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
 		// omp/one-shot.js's session.compacting adds (the issue, criteria, handoff rule); remote and snapcompact archives

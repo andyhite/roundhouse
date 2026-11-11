@@ -91,7 +91,8 @@ run) shift 2; nohup sh -c "$1" >/dev/null 2>&1 </dev/null & ;;
 esac
 exit 0
 `;
-// omp: `omp auth-gateway stdio` runs test/fake-gateway.js.
+// omp: `omp auth-gateway stdio` runs test/fake-gateway.js. `omp config get modelRoles --json` prints the roles in
+// FAKE_DIR/model-roles.json (an object) as omp does, and fails when there is no such file.
 // A model probe (omp -p ... "Reply with OK.") logs its --model in probe.log and fails bad/*
 // selectors the way omp does. A judge call (any other omp -p) records its --model in judge.models, then
 // prints judge.answer if it exists; otherwise it fails with a stderr line, so askModel answers null and the loop warns once.
@@ -101,6 +102,11 @@ exit 0
 // command never writes its status (as when a restart ends it), and exits.
 const fakeOmp = `#!/bin/sh
 [ "$1 $2" = "auth-gateway stdio" ] && exec ${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-gateway.js"))}
+if [ "$1 $2 $3" = "config get modelRoles" ]; then
+	[ -e "$FAKE_DIR/model-roles.json" ] || { echo "omp config is down" >&2; exit 1; }
+	roles=$(while IFS= read -r l || [ -n "$l" ]; do printf %s "$l"; done < "$FAKE_DIR/model-roles.json") # no cat: doctor's tests leave only git and jq on PATH
+	printf '{"key":"modelRoles","value":%s,"type":"record"}\\n' "$roles"; exit 0
+fi
 if [ "$1" = -p ]; then
 	prev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done
 	if [ "$prev" = "Reply with OK." ]; then

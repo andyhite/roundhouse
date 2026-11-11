@@ -87,6 +87,12 @@ async function nextIssue(argv, env) {
 	return result();
 }
 
+// omp config get modelRoles --json: the roles in model-roles.json, else a failure (as the fixture's fake omp does).
+function ompConfig(argv, dir) {
+	const file = join(dir, "model-roles.json");
+	if (argv.join(" ") !== "config get modelRoles --json" || !existsSync(file)) return result(1, "", "omp config is down");
+	return result(0, `{"key":"modelRoles","value":${readFileSync(file, "utf8")},"type":"record"}`);
+}
 // omp -p: a model probe logs its --model in
 // probe.log and fails bad/* selectors the way omp does; a judge call records its --model in judge.models and prints
 // judge.answer if it exists, else fails with a stderr line.
@@ -239,7 +245,7 @@ export function fixture(config, opts) {
 			case "kata": return kataCall(cmd.slice(1), env).then((r) => result(r.code, r.out, r.err));
 			case "next-issue": return nextIssue(cmd.slice(1), env);
 			case "tern": return tern(fx, cmd.slice(1));
-			case "omp": return ompPrint(cmd.slice(1), fx.f("."));
+			case "omp": return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), fx.f("."));
 			case "pgrep": return result(1);
 			case "ioreg": // each watch reads it once (ioreg.log counts them); screen-locked: the screen is locked
 				appendFileSync(fx.f("ioreg.log"), "ioreg\n");

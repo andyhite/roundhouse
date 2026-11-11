@@ -39,6 +39,7 @@ function healthy() {
 	for (const name of ["git", "jq"]) symlinkSync(Bun.which(name), join(sys, name));
 	fx.env.PATH = `${join(fx.dir, "bin")}:${sys}`;
 	fx.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"; // bun's own cache under HOME isn't doctor's write, but would hide one
+	writeFileSync(fx.f("model-roles.json"), JSON.stringify({ default: "anthropic/claude-opus-5-5:medium", smol: "anthropic/claude-haiku-5-5:low" })); // what the fake omp's `config get modelRoles` answers
 	return { fx, sha, state };
 }
 
@@ -84,11 +85,11 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	expect(find("links", /kata\.js/)[0]).toMatchObject({ status: "ok", data: { thisTool: true } });
 	expect(find("links", /roundhouse-next\.md/)[0]).toMatchObject({ status: "ok", data: { thisTool: true } });
 	expect(report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data)).toEqual([
-		{ role: "generator", selector: "g/model", source: ".roundhouse.json model.generator" },
-		{ role: "evaluator", selector: null, source: "omp default" },
-		{ role: "judge", selector: "j/model", source: ".roundhouse.json model.judge" },
+		{ role: "generator", selector: "g/model", modelRole: null, resolved: "g/model", source: ".roundhouse.json model.generator" },
+		{ role: "evaluator", selector: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium", source: "omp's default role" },
+		{ role: "judge", selector: "j/model", modelRole: null, resolved: "j/model", source: ".roundhouse.json model.judge" },
 	]);
-	expect(find("models", /isn't known here/)[0].status).toBe("ok"); // the evaluator's omp default is named, not guessed
+	expect(find("models", /^evaluator: @default → anthropic\/claude-opus-5-5:medium/)[0].status).toBe("ok"); // the role omp maps it to, not "omp default"
 	expect(find("config", /committed check/)[0].data.committedCheck).toBe(`touch "$FAKE_DIR/check-ran"`);
 	expect(find("config", /differs/)[0].data).toEqual({ checkout: fx.repo, workingCheck: "exit 1", committedCheck: `touch "$FAKE_DIR/check-ran"` });
 	expect(find("publish", /^main pushes to origin/)[0].status).toBe("ok");
@@ -98,6 +99,19 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	expect(find("runs", /g1/)[0]).toMatchObject({ status: "ok", data: { model: "g/model", state: "running" } });
 	expect(find("main check", /passes/)[0].data.sha).toBe(sha);
 	expect(find("tool", /installed copy isn't checked/)[0].status).toBe("unknown");
+});
+
+concurrent("doctor shows a role selector's resolved model, or the role name when omp's roles can't be read", async () => {
+	const { fx } = healthy();
+	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "pi/smol" } }));
+	const resolved = await doctor(fx);
+	expect(resolved.find("models", /^generator: pi\/smol/)[0]).toMatchObject({ text: "generator: pi/smol → anthropic/claude-haiku-5-5:low (model.generator in .roundhouse.json)", data: { modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" } });
+	expect(resolved.find("models", /^judge: pi\/smol/)[0].data).toMatchObject({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low", source: "roundhouse's default" });
+	rmSync(fx.f("model-roles.json"));
+	const unresolved = await doctor(fx);
+	expect(unresolved.find("models", /^generator:/)[0]).toMatchObject({ status: "ok", text: "generator: @smol (pi/smol), which model that is can't be read from omp's modelRoles (model.generator in .roundhouse.json)", data: { selector: "pi/smol", modelRole: "smol", resolved: null } });
+	expect(unresolved.find("models", /^evaluator:/)[0].text).toStartWith("evaluator: @default, which model that is can't be read");
+	expect(unresolved.report.findings.filter((f) => f.area === "models").some((f) => f.text.includes("omp default") || f.text.includes("omp's default,"))).toBe(false);
 });
 
 concurrent("doctor isolates each broken prerequisite with its own next step, read-only", async () => {

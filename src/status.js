@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, ownerAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, modelShown, ownerAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -59,13 +59,10 @@ function history(dir, count, ids = null) {
 	return { records, unreadable, issues };
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
-// model: null ran on omp's default; absent: recorded before roundhouse logged models. The routing tier stays in
-// the run record, log.jsonl and --json, not in what a person reads here. fallback: the model omp switched to when
-// the provider failed (a running session's from its reported state).
-const model = (r) => {
-	const to = r.fallback ?? r.reported?.fallback?.to;
-	return r.model === undefined && !to ? "" : `  model ${r.model ?? "omp default"}${to ? ` → ${to}` : ""}`;
-};
+// model: the resolved model:effort an omp role ran as, else @role (modelShown); absent: recorded before roundhouse logged
+// models. The routing tier stays in the run record, log.jsonl and --json, not in what a person reads here. A session omp
+// switched to a fallback model on a provider failure shows both (modelShown).
+const model = (r) => { const s = modelShown(r, { bare: false }); return s ? `  model ${s}` : ""; };
 // A running session omp is retrying: its provider is failing, not the agent.
 const retrying = (r) => (r.reported?.state === "retrying" ? `  retrying ${retryLabel(r.reported.retry)} since ${r.reported.since}` : "");
 const retryOf = (p) => p.retry ?? `git push ${p.remote} main`;
