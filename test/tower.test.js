@@ -244,7 +244,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	// a worktree outside the repo's folder, and no pane in it: the status line still covers it
 	expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "w1", join(r, "alpha-w1")], { cwd: a.dir, env }).exitCode).toBe(0);
 	const view = (agents, asked = {}) => {
-		const p = Bun.spawnSync([process.execPath, tool, "tower", "--agents", JSON.stringify(agents), "--asked", JSON.stringify(asked), ...towerArgs([a.dir, b.dir])], { env });
+		const p = Bun.spawnSync([process.execPath, tool, "tower", "--agents", JSON.stringify(agents), "--asked", JSON.stringify(asked), ...towerArgs([a.dir, b.dir])], { env: { ...env, ROUNDHOUSE_NOW: String(now) } });
 		expect(p.exitCode).toBe(0);
 		return JSON.parse(p.stdout.toString());
 	};

@@ -36,9 +36,10 @@ for (let a = process.argv.slice(3), i = 0; i < a.length; i++) {
 }
 const evidenceOf = (dir) => (id) => existsSync(join(dir, ".evidence", id));
 // The block's refresh deadlines; tests stretch them (ROUNDHOUSE_DEADLINE_SCALE) so a loaded machine can't turn a
-// slow but healthy `status --json` into a missing section.
+// slow but healthy git or `status --json` read into a missing section. ROUNDHOUSE_NOW (ms) pins the clock the view's
+// ages are drawn against, so a test's expected ages don't depend on how long it ran.
 const deadline = (ms) => ms * (Number(process.env.ROUNDHOUSE_DEADLINE_SCALE) || 1);
-const print = (rs) => console.log(JSON.stringify(towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Date.now(), agents, asked, outage)));
+const print = (rs) => console.log(JSON.stringify(towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(process.env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage)));
 // a kept entry as a repo whose read failed: its last clean status, stale, with the error
 const fromSnapshot = (e, error) => ({
 	dir: e.dir, name: e.name, evidence: evidenceOf(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
@@ -58,7 +59,7 @@ if (outage !== null) {
 const repos = new Map(); // git common dir -> { cwds: the dirs inside it, a listed one first; listed }
 const lost = []; // listed dirs that aren't in a repo
 await Promise.all([...new Set([...listed, ...keep])].map(async (cwd) => {
-	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, timeout: 2_000 });
+	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, timeout: deadline(2_000) });
 	if (r.code) {
 		if (!listed.has(cwd)) return;
 		const old = kept[cwd]; // a git failure keeps the last clean read and its snapshot entry
