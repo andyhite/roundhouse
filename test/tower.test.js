@@ -86,7 +86,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"recovery alpha generator a3 tab vanished 0m",
 		"running beta generator b1 Left over no recorded activity 0m",
 	]);
-	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4 }, { id: "needs", label: "Needs you", count: 2 }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0 }]);
+	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4 }, { id: "needs", label: "Needs you", count: 2 }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0 }, { id: "feed", label: "Feed", count: 0 }]);
 	// Needs you: the stuck session's alert and the run in recovery; nothing else waits on you
 	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
 		"alert alpha a2 looks stuck: no activity from its agent for a while 2m",
@@ -738,7 +738,7 @@ test("a loop restarting onto new code shows as running between its loops", () =>
 
 // A headless loop's feed.jsonl: its latest entries newest first (a torn line skipped), its alerts as
 // error notices naming the project, ahead of the others; a blocked run's row carries its reason and steps.
-test("each section carries its loop's feed newest first; an alert in it is an error notice; a blocked run's target has the steps to clear it", () => {
+test("the feed lists the loop's entries newest first; an alert in it is an error notice; a blocked run's target has the steps to clear it", () => {
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
@@ -751,11 +751,11 @@ test("each section carries its loop's feed newest first; an alert in it is an er
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "evaluator", title: "Third", state: "blocked", reason: "tab vanished", session: "s3", token: "tok3", start: now });
 
 	const v = tower(a.dir);
-	const [alpha] = v.sections;
-	expect(texts({ rows: alpha.feed })).toEqual([
-		"5m ago warn Draining: no new sessions",
-		"20m ago alert a1 a1 (First) hasn't changed for 20 min: it looks stuck.",
-		"30m ago info a1 launched generator a1",
+	expect(v.sections[0].feed).toBeUndefined(); // no project section holds a feed
+	expect(texts({ rows: v.feed.filters[0].pages[0] })).toEqual([
+		"5m ago alpha warn Draining: no new sessions",
+		"20m ago alpha alert a1 a1 (First) hasn't changed for 20 min: it looks stuck.",
+		"30m ago alpha info a1 launched generator a1",
 	]);
 	expect(v.notices.map((n) => [n.level, n.text])).toEqual([
 		["error", "alpha: a1 (First) hasn't changed for 20 min: it looks stuck."],
@@ -769,6 +769,56 @@ test("each section carries its loop's feed newest first; an alert in it is an er
 	expect(t.clear.steps.map(code)).toEqual([["roundhouse --stop --now"], ["ps"], ["kata show a3"],
 		["kata label rm a3 evaluating", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`]]);
 	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
+});
+
+// The Feed view: every project's entries in one table, newest first across projects, filtered to one project
+// by its filter; segmented tabs for All and up to 4 projects, a select past that; pages of 50.
+test("feed entries from two projects show in one table, and each project's filter holds only its own", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta");
+	const at = (ago) => new Date(now - ago * 60_000).toISOString();
+	const feed = (...es) => es.map(([ago, issue, text]) => JSON.stringify({ time: at(ago), level: "info", issue, text })).join("\n") + "\n";
+	a.put("feed.jsonl", feed([30, "a1", "alpha first"], [10, "a2", "alpha second"]));
+	b.put("feed.jsonl", feed([20, "b1", "beta first"], [5, "b2", "beta second"]));
+
+	const v = tower(a.dir, b.dir);
+	expect(v.views.at(-1)).toEqual({ id: "feed", label: "Feed", count: 4 });
+	expect(v.feed.size).toBe(50);
+	expect(v.feed.control).toBe("tabs");
+	expect(v.feed.filters.map((f) => [f.id, f.label, f.count])).toEqual([["all", "All", 4], [a.dir, "alpha", 2], [b.dir, "beta", 2]]);
+	expect(texts({ rows: v.feed.filters[0].pages[0] })).toEqual([
+		"5m ago beta info b2 beta second",
+		"10m ago alpha info a2 alpha second",
+		"20m ago beta info b1 beta first",
+		"30m ago alpha info a1 alpha first",
+	]);
+	expect(texts({ rows: v.feed.filters[1].pages[0] })).toEqual(["10m ago alpha info a2 alpha second", "30m ago alpha info a1 alpha first"]);
+	expect(texts({ rows: v.feed.filters[2].pages[0] })).toEqual(["5m ago beta info b2 beta second", "20m ago beta info b1 beta first"]);
+
+	// 120 of alpha's entries: pages of 50; past 4 projects the filter is a select
+	a.put("feed.jsonl", feed(...Array.from({ length: 120 }, (_, i) => [200 - i, "a1", `entry ${i}`])));
+	const more = ["c", "d", "e"].map((n) => repo(r, n).dir);
+	const w = tower(a.dir, b.dir, ...more);
+	expect(w.feed.control).toBe("select");
+	const all = w.feed.filters[0];
+	expect([all.count, all.pages.map((p) => p.length)]).toEqual([122, [50, 50, 22]]);
+	expect(w.feed.filters.find((f) => f.label === "c")).toEqual({ id: more[0], label: "c", count: 0, pages: [[]] });
+});
+
+// Recent keeps up to 100 finished sessions, newest first, 20 a page.
+test("with 60 finished sessions Recent holds all 60 in three pages of 20; past 100 it keeps the newest 100", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha");
+	const log = (n) => a.put("log.jsonl", Array.from({ length: n }, (_, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "generator", title: `T${i}`, start: now - (n - i + 1) * 60_000, end: new Date(now - (n - i) * 60_000).toISOString(), exit: 0, status: "open" })).join("\n") + "\n");
+	log(60);
+	const v = tower(a.dir);
+	expect(v.views.find((x) => x.id === "recent").count).toBe(60);
+	expect([v.recent.size, v.recent.total, v.recent.pages.map((p) => p.length)]).toEqual([20, 60, [20, 20, 20]]);
+	expect(v.recent.pages.flat().map((row) => row.cells[2])).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
+	expect(v.recent.pages.flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
+	log(130);
+	const w = tower(a.dir);
+	expect([w.recent.total, w.recent.pages.length, w.recent.pages[0][0].cells[2], w.recent.pages[4][19].cells[2]]).toEqual([100, 5, "i129", "i30"]);
 });
 
 // A session's activity is its issue's newest feed entry since it started: the feed is sparse, so it's the

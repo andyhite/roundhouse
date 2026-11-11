@@ -112,7 +112,8 @@ async function status() {
 	const checks = stateJson(join(dir, "checks.json"), {}) ?? {};
 	const result = checks.results?.[ref.out];
 	const main = { sha: ref.out || null, status: result?.status ?? "unknown", checkedAt: result?.at ?? null, repair: checks.repair ?? null };
-	const recent = history(dir, 5, records.map((r) => r.id));
+	// the block's Recent view keeps up to 100 finished sessions (towerView's DOCK); the text report lists 5
+	const recent = history(dir, 100, records.map((r) => r.id));
 	unreadable.push(...recent.unreadable);
 	const pubs = await publications(dir, unreadable);
 	// What the running loop saved (owner.json, board.json); null unless it's running, never a stopped loop's leftovers.
@@ -157,7 +158,7 @@ async function status() {
 			...(r.state === "blocked" ? stepLines(clearSteps(r, join(dir, "runs", `${r.runId}.json`))).map((l) => `      ${l}`) : [])]),
 		...unreadable.map((file) => `  Unreadable state: ${file}`),
 		"Recent sessions:",
-		state.recent.length ? state.recent.map(recentLine).join("\n") : "  None recorded.",
+		state.recent.length ? state.recent.slice(0, 5).map(recentLine).join("\n") : "  None recorded.",
 	];
 	return { text: lines.join("\n"), ok: !unreadable.length };
 }

@@ -130,7 +130,7 @@ const region = (re) => {
 };
 const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
 const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
-// The block's tabs (Sessions, Projects, Recent): the active one's label, and showView clicks one and waits for
+// The block's tabs (Sessions, Projects, Recent, Feed): the active one's label, and showView clicks one and waits for
 // it to be active. The tabs show once a project is listed. Several blocks can show at once: the focused
 // pane's tabs, else the first block's.
 const isTab = (n) => /\bsf-tab\b/.test(n.class ?? "");
@@ -144,7 +144,7 @@ const tabs = () => {
 		walk(n.children, on);
 	};
 	walk(ctl("tree").tree, false);
-	return own.length ? own : nodes(MAIN).filter(isTab).slice(0, 3);
+	return own.length ? own : nodes(MAIN).filter(isTab).slice(0, 4);
 };
 const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
 const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
@@ -293,7 +293,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		"No session selected", "Select a session",
 	]) expect(s).toContain(t);
 	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
-	expect(tabs).toEqual(["Sessions 3", "Needs you 4", "Projects 4", "Recent 0"]);
+	expect(tabs).toEqual(["Sessions 3", "Needs you 4", "Projects 4", "Recent 0", "Feed 0"]);
 	// sessions that need you come first, alpha's rows then beta's, each naming its project
 	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
@@ -335,6 +335,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	]) expect(s).toContain(t);
 	for (const t of ["Parse the config", "No session selected"]) expect(s).not.toContain(t);
 	expect(cardsWithTables()).toBe(0);
+	for (const b of ["Feed", "Hide feed"]) expect(buttonLabels()).not.toContain(b); // the feed is its own view
 	// the message leads; Node's code and syscall and the temp folder's absolute path don't show; the path is muted
 	for (const t of ["ENOTDIR", "scandir"]) expect(s).not.toContain(t);
 	expect(s).not.toContain("/repos/"); // the fixtures' temp folder
@@ -371,6 +372,8 @@ return table.concat(out, "; ")`));
 	ctl("type", '"]"');
 	await until("] to Projects", () => activeView() === "Projects", 5_000);
 	ctl("key", "Tab");
+	ctl("key", "Tab");
+	await until("Tab to Feed", () => activeView() === "Feed" && block().includes("Nothing in the feed yet"), 5_000);
 	ctl("key", "Tab");
 	await until("Tab wraps to Sessions", () => activeView() === "Sessions", 5_000);
 	await showView("Projects");
@@ -455,6 +458,28 @@ return table.concat(out, "; ")`));
 	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4m ago ·", "Activity"]));
 	expect(shown()).toContain("not fully read"); // gamma/delta are unavailable, not a fresh block
 	shot("activity");
+	// Feed: alpha's and beta's entries in one table, newest first, each naming its project; choosing beta in
+	// the toolbar's segmented filter leaves only beta's. No project card holds a feed, nor a Feed button.
+	beta.put("feed.jsonl", JSON.stringify({ time: new Date(Date.now() - 60_000).toISOString(), level: "warn", issue: null, text: "beta's feed entry" }) + "\n");
+	await showView("Feed");
+	await until("both projects' entries", () => shown().includes("beta's feed entry") && shown().includes("14:06 a1: handoff written"), 5_000);
+	expect(shown().indexOf("beta's feed entry")).toBeLessThan(shown().indexOf("14:06 a1: handoff written"));
+	const feedProjects = () => nodes(MAIN).filter((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && ["alpha", "beta"].includes(n.text)).map((n) => n.text);
+	expect(feedProjects()).toEqual(["beta", "alpha"]);
+	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["All", "alpha", "beta", "gamma", "delta", "2 entries, newest first"]));
+	expect(cardsWithTables()).toBe(0);
+	shot("feed-all");
+	click(tabOf("beta"));
+	await until("only beta's entries", () => shown().includes("beta's feed entry") && !shown().includes("a1: handoff written") && block().some((t) => t.trim() === "1 entry, newest first"), 5_000);
+	expect(feedProjects()).toEqual(["beta"]);
+	shot("feed-filtered");
+	click(tabOf("All"));
+	await until("all entries again", () => shown().includes("a1: handoff written"), 5_000);
+	await showView("Projects");
+	expect(shown()).not.toContain("beta's feed entry");
+	expect(cardsWithTables()).toBe(0);
+	for (const b of ["Feed", "Hide feed"]) expect(buttonLabels()).not.toContain(b);
+	await showView("Sessions");
 	// a session's own reported state (omp/one-shot.js's state file) replaces its feed event: what it does now
 	const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
 	alpha.put("runs/r1.state.json", { state: "working", since: ago(9), activity: ago(4), tool: { name: "bash", command: "bun test", since: ago(4) } });
@@ -680,31 +705,23 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
 		"zeta: z5 needs you | which product name?");
 
-	// Feed selects zeta and shows its feed newest first; a new entry shows within 5 s; an alert toasts once,
+	// The Feed view shows zeta's feed newest first; a new entry shows within 5 s; an alert toasts once,
 	// naming the project, and stays in the feed.
 	const entry = (ago, level, issue, text) => JSON.stringify({ time: new Date(Date.now() - ago * 60_000).toISOString(), level, issue, text }) + "\n";
 	zeta.put("feed.jsonl", entry(9, "info", "z1", "launched generator z1") + entry(4, "warn", null, "main isn't verified yet"));
-	// zeta's card is the last section (by name), so its Feed button is the last one
-	const lastFeed = () => nodes(MAIN).filter((n) => n.text === "Feed").at(-1);
-	await showView("Projects");
-	click(lastFeed());
-	await until("zeta's feed", () => buttonLabels().includes("Hide feed") && shown().includes("main isn't verified yet"), 5_000);
+	await showView("Feed");
+	await until("zeta's feed", () => shown().includes("main isn't verified yet"), 5_000);
 	expect(shown().indexOf("main isn't verified yet")).toBeLessThan(shown().lastIndexOf("launched generator z1"));
 	const fed = Date.now();
 	zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "info", "z1", "z1 finalized"));
 	await poll("the new feed entry", () => shown().includes("z1 finalized"), 5_000 * slack()); // the 5 s contract, as within5s
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "feed-took.json"), JSON.stringify({ newEntry: Date.now() - fed }));
 	shot("feed");
-	click(at("Hide feed"));
-	await until("zeta's feed to close", () => !buttonLabels().includes("Hide feed"), 5_000); // its latest event remains in the session's activity
 	await toastsOnce("alert toast", () => zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "alert", "z1", "z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.")),
 		"zeta: z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.");
-	await showView("Projects");
-	click(lastFeed());
-	await until("the alert in zeta's feed", () => buttonLabels().includes("Hide feed") && shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
+	await showView("Feed");
+	await until("the alert in zeta's feed", () => shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
 	shot("feed-alert");
-	click(at("Hide feed"));
-	await until("zeta's feed to close again", () => !buttonLabels().includes("Hide feed"), 5_000);
 
 	// Reopening the block repeats nothing.
 	await copyToast();
@@ -713,6 +730,38 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	await until("the reopened block", () => block().includes("Zeta at work"), 10_000);
 	expect(await noticesWithinTwoPolls()).toEqual([]);
 }, 120_000);
+
+// pager's log holds 60 finished sessions: Recent shows 20 at a time, newest first, and its range pager (its
+// arrows, or ←/→) moves through all of them.
+test("with 60 finished sessions Recent shows 20 and its pager moves through all of them", async () => {
+	const pager = repo("pager"), now = Date.now();
+	pager.put("log.jsonl", Array.from({ length: 60 }, (_, i) => JSON.stringify({ runId: `o${i}`, id: `o${i}`, role: "generator", title: `Omega ${i}`, start: now - (62 - i) * 60_000, end: new Date(now - (60 - i) * 60_000).toISOString(), exit: 0, status: "open", labels: [], omp: null }) + "\n").join(""));
+	setProjects(pager.dir);
+	await shellIn(pager.dir);
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await showView("Recent");
+	const issues = () => nodes(MAIN).filter((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && /^o\d+$/.test(n.text)).map((n) => n.text).join(" ");
+	const page = (from) => Array.from({ length: 20 }, (_, i) => `o${59 - from - i}`).join(" ");
+	const range = () => { const out = []; has(node((n) => /\bsf-pager-range\b/.test(n.class ?? "")), (n) => { if (n.text) out.push(n.text); return false; }); return out.join(" ").replace(/\s+/g, " "); };
+	const step = (dir) => click(node((n) => /\bsf-pager-step\b/.test(n.class ?? "") && new RegExp(`\\b${dir}\\b`).test(n.class)));
+	await until("Recent's first page", () => issues() === page(0), 10_000);
+	expect(tabOf("Recent").children.map((c) => c.text).join("")).toBe("60");
+	expect(range()).toMatch(/^1\D+20\D+60\b/);
+	expect(bar().join(" ")).toContain("pages");
+	shot("recent-page-1");
+	step("next");
+	await until("the second page", () => issues() === page(20) && /^21\D+40\D+60\b/.test(range()), 5_000);
+	ctl("key", "ArrowRight");
+	await until("the third page, by →", () => issues() === page(40) && /^41\D+60\D+60\b/.test(range()), 5_000);
+	shot("recent-page-3");
+	ctl("key", "ArrowRight"); // the last page: it stays
+	await polls(1);
+	expect(issues()).toBe(page(40));
+	step("prev");
+	await until("back to the second page", () => issues() === page(20), 5_000);
+	ctl("key", "ArrowLeft");
+	await until("back to the first page, by ←", () => issues() === page(0) && /^1\D+20\D+60\b/.test(range()), 5_000);
+}, 60_000);
 
 // Eta runs two sessions, e1 and e2, each in a tab of the Tern session "agents" where a fake omp (a shell
 // command named omp, as the loop types it) waits for input: paused progress (OSC 9;4;4) is waiting_input
@@ -967,15 +1016,17 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 }, 120_000);
 
 // tau's loop has issues t1 and t2 waiting on you, upsilon's nothing. Across a plugin reload the block keeps
-// t1's half-typed reply, its selection and tau's open feed, but not t2's reply sent before it. Saved state
-// naming a row and a project that are gone by the next reload opens the block with nothing selected, no feed
-// and no error, even once they're back.
-test("the block keeps drafts, the selection and the open feed across a plugin reload; a sent reply or a row that's gone isn't restored", async () => {
+// t1's half-typed reply, its selection and the Feed view's filter (tau), but not t2's reply sent before it.
+// Saved state naming a row and a project that are gone by the next reload opens the block with nothing
+// selected, the Feed filter on All and no error, even once they're back.
+test("the block keeps drafts, the selection and the Feed filter across a plugin reload; a sent reply or a row that's gone isn't restored", async () => {
 	const tau = repo("tau"), ups = repo("upsilon"), now = Date.now();
 	const fakeLoop = Bun.spawn(["sh", "-c", `trap : USR2; while [ -d "$0" ]; do sleep 0.1; done`, tau.dir]); // a reply wakes it with SIGUSR2; it ends with its repo
 	try {
 		tau.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
 		tau.put("feed.jsonl", `${JSON.stringify({ time: new Date(now - 60_000).toISOString(), level: "info", text: "tau's feed entry" })}\n`);
+		ups.put("feed.jsonl", `${JSON.stringify({ time: new Date(now - 30_000).toISOString(), level: "info", text: "upsilon's feed entry" })}\n`);
+		const feedShows = (filter) => tabOf(filter) && /\bon\b/.test(tabOf(filter).class) && shown().includes("tau's feed entry") === (filter !== "upsilon") && shown().includes("upsilon's feed entry") === (filter !== "tau");
 		const asked = (id, body) => ({ short_id: id, title: `Name the ${id} thing`, status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "evaluator", body, created_at: new Date(now - 60_000).toISOString() }] });
 		const kataFile = join(tau.dir, "fake-kata.json");
 		writeFileSync(kataFile, JSON.stringify({ issues: { t1: asked("t1", "Which colour?"), t2: asked("t2", "Which size?") } }));
@@ -1008,9 +1059,9 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		const ed = ctl("tree", ".sf-ed-text").nodes[0].rect;
 		ctl("click", String(ed[0] + 1), String(ed[1] + 8));
 		await until("the caret at the start", () => Math.abs(ctl("tree", ".sf-caret").nodes[0].rect[0] - ed[0]) < 2, 5_000);
-		await showView("Projects");
-		press("Feed", "tau");
-		await until("tau's feed", () => shown().includes("tau's feed entry"), 5_000);
+		await showView("Feed");
+		click(tabOf("tau"));
+		await until("tau's feed alone", () => feedShows("tau"), 5_000);
 		await showView("Needs you"); // t1 still selected there, its draft and caret as left
 		await until("t1's draft again", () => draft() === "Blue, I think, but", 5_000);
 		shot("before-reload");
@@ -1022,9 +1073,8 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		expect(activeView()).toBe("Needs you"); // the view it was on
 		expect(bar().join(" ")).toContain("send"); // t1 selected: the bar names its field's keys
 		shot("after-reload");
-		await showView("Projects");
-		expect(shown()).toContain("tau's feed entry");
-		expect(button("Hide feed", "tau")).not.toBeNull();
+		await showView("Feed");
+		await until("the Feed filter kept: tau", () => feedShows("tau"), 5_000);
 		await showView("Needs you");
 		// t2 asks again: its field opens empty, the reply sent before the reload isn't a draft
 		relabel("t2", ["needs-human"]);
@@ -1046,16 +1096,15 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		await showView("Projects");
 		await until("tau's card gone", () => cardOf("tau") === null && cardOf("upsilon") !== null, 10_000);
 		shot("stale-dropped");
-		// back again, nothing is selected and no feed is open
+		// back again, nothing is selected and the Feed filter is All
 		relabel("t1", ["needs-human"]);
 		setProjects(tau.dir, ups.dir);
 		await showView("Needs you");
 		await until("t1 back", () => row("t1"), 10_000);
 		await polls(2); // a poll past the one that showed it
 		expect(draft()).toBeNull();
-		await showView("Projects");
-		expect(button("Feed", "tau")).not.toBeNull();
-		expect(shown()).not.toContain("tau's feed entry");
+		await showView("Feed");
+		await until("the Feed filter on All", () => feedShows("All"), 5_000);
 		shot("stale-back");
 	} finally {
 		fakeLoop.kill();
@@ -1654,6 +1703,19 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	shot("head-add-picker");
 	ctl("key", "Escape");
 	await until("the picker gone", () => !texts().includes("Other folder…"), 5_000);
+	// past four projects the Feed filter is a quiet Project select: picking many01 leaves only its entries
+	const entry = (text) => JSON.stringify({ time: new Date().toISOString(), level: "info", text }) + "\n";
+	many[0].put("feed.jsonl", entry("many00's entry"));
+	many[1].put("feed.jsonl", entry("many01's entry"));
+	await showView("Feed");
+	await until("both entries under All", () => ["many00's entry", "many01's entry"].every((t) => texts(MAIN).includes(t)), 10_000);
+	const selectValue = () => node((n) => /\bsf-select-v\b/.test(n.class ?? ""))?.text;
+	expect(selectValue()).toBe("All");
+	click(node((n) => /\bsf-select-btn\b/.test(n.class ?? "")));
+	await until("the Project menu", () => node((n) => /\bsf-select-opt\b/.test(n.class ?? "") && has(n, (c) => c.text === "many01")), 5_000);
+	click(node((n) => /\bsf-select-opt\b/.test(n.class ?? "") && has(n, (c) => c.text === "many01")));
+	await until("only many01's entries", () => selectValue() === "many01" && texts(MAIN).includes("many01's entry") && !texts(MAIN).includes("many00's entry"), 5_000);
+	shot("feed-select");
 	ctl("close");
 	setProjects();
 	ctl("resize", "2200", "900");

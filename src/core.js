@@ -1009,7 +1009,11 @@ export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWi
 // as the block and notices name it. unknown: no record (legacy, or published some other way).
 const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], pending: ["push unknown", "warning"], unknown: ["push unknown", "warning"] };
 const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
-const DOCK = 8, FEED = 20, CHECK_WARNING = 15 * 60_000;
+// Recent keeps the latest DOCK finished sessions and shows DOCK_PAGE at a time, Feed FEED_PAGE entries at a time;
+// a loop's alerts toast from its latest ALERTS feed entries.
+const DOCK = 100, DOCK_PAGE = 20, FEED_PAGE = 50, ALERTS = 20, CHECK_WARNING = 15 * 60_000;
+// rows cut into pages of size, one empty page for none
+const paged = (rows, size) => Array.from({ length: Math.max(1, Math.ceil(rows.length / size)) }, (_, i) => rows.slice(i * size, (i + 1) * size));
 // One issue's history for the selected row's card, from its log records in its own repo (status --json's
 // issues[id], oldest first) and live, the attempt a session runs now ({ start (ms), role, omp, outcome: spans }),
 // else null; now as towerView's. [{ title, facts: [[label, spans]] }]:
@@ -1117,10 +1121,9 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
 //   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
 //   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
-//   while it drains, only Stop, offering only Stop now. `feed` is its loop's feed, newest first (its latest FEED
-//   entries), as rows under time, level, issue, text.
+//   while it drains, only Stop, offering only Stop now.
 // - views: the block's tabs, [{id, label, count}]: Sessions (session rows), Needs you (needs rows), Projects
-//   (sections), Recent (dock rows).
+//   (sections), Recent (dock rows), Feed (feed entries).
 // - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
 //   activity, time, cost.
 // - needs: the Needs you view's one table, every condition waiting on you across projects, under kind (a dot:
@@ -1130,8 +1133,13 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   unknown row per project that can't be read (no fresh status: none of its stale rows show; a partial read or
 //   failed waiting list: beside what was read). Each condition is listed once (one issue in two clones of its
 //   kata project too) and only while its source says it holds.
-// - dock: the latest finished sessions across the repos, newest first, as rows under ended, project, issue,
+// - dock: the latest DOCK finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
+// - recent: the Recent view's pages: { size (DOCK_PAGE), total, pages: dock cut into pages of size, [[]] for none }.
+// - feed: the Feed view: every repo's feed entries in one list, newest first, as rows under time, project, level,
+//   issue, text. { size (FEED_PAGE), control: how its filter draws ("tabs" for All and up to 4 projects, else
+//   "select"), filters: [{ id, label, count, pages }]: All (id "all"), then each section (id its dir, label its
+//   name), each with its entries' count and its entries cut into pages of size }.
 // - targets: per selectable row id (unique across rows, needs and dock), what its row actions act on:
 //   { name, id, pane (its Tern pane while it runs), evidence (path), hasEvidence, session (omp id),
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
@@ -1151,6 +1159,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the row's section's
 //   running loop, else the only running loop): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
+//   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error), a session whose work
 //   reached main (with its push outcome), a publication whose push failed and is still unpushed, an issue
 //   waiting on you.
@@ -1169,7 +1178,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	let busy = 0, slots = 0, alerts = 0, asks = 0, loops = 0, blocked = 0, oldest = null;
 	const partial = [], unavailable = [];
 	const failing = [];
-	const targets = {}, finished = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
+	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
 	const need = (key, rank, id, [kind, dot], project, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
@@ -1230,14 +1239,13 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		}
 		asks += waiting.length;
 		const asking = waiting.length ? [{ t: `${waiting.length} waiting on you`, s: "warning" }] : [];
-		const feed = entries.slice(0, FEED).map((e, i) => {
-			const ago = now - Date.parse(e.time);
+		for (const e of entries.slice(0, ALERTS)) {
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: "" });
-			return { id: `feed ${dir} ${i}`, cells: [
-				ago < 86_400_000 ? `${mins(Math.max(0, ago))} ago` : String(e.time).slice(0, 10),
-				{ dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
-			] };
-		});
+		}
+		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), dir, row: { id: `feed ${dir} ${i}`, cells: [
+			now - Date.parse(e.time) < 86_400_000 ? `${mins(Math.max(0, now - Date.parse(e.time)))} ago` : String(e.time).slice(0, 10),
+			name, { dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
+		] } }));
 		const loopState = s?.running ? (s.draining ? "draining" : s.paused ? "paused" : "running") : s?.running === null ? "unknown"
 			: error ? "error" : setup ? "not set up" : wanted ? "starting" : "stopped";
 		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: i.why ?? "waiting on you", question: i.question?.body ?? null }));
@@ -1257,7 +1265,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		};
 		if (!s) {
 			loopOf(0, []);
-			return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], feed, errors, controls: [] };
+			return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], errors, controls: [] };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -1365,7 +1373,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		return { dir, name, listed, setup, actions, meta, rows, feed, errors, controls: s.running ? controls(name, s, active) : [] };
+		return { dir, name, listed, setup, actions, meta, rows, errors, controls: s.running ? controls(name, s, active) : [] };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
@@ -1399,9 +1407,15 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read
 	const needList = [...needed.values()].sort((a, b) => a.rank - b.rank).map((n) => n.row);
 	const ids = Object.fromEntries([...rows, ...needList, ...dock].filter((r) => !r.disabled).map((r) => [r.id, true]));
+	// the Feed view: newest first (an entry with a bad date last), filtered by project
+	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
+	const filter = (id, label, rows) => ({ id, label, count: rows.length, pages: paged(rows, FEED_PAGE) });
+	const filters = [filter("all", "All", fed.map((f) => f.row)), ...sections.map((s) => filter(s.dir, s.name, fed.filter((f) => f.dir === s.dir).map((f) => f.row)))];
+	const feed = { size: FEED_PAGE, control: filters.length > 5 ? "select" : "tabs", filters };
+	const recent = { size: DOCK_PAGE, total: dock.length, pages: paged(dock, DOCK_PAGE) };
 	const views = [{ id: "sessions", label: "Sessions", count: rows.filter((r) => targets[r.id]).length }, { id: "needs", label: "Needs you", count: needList.length },
-		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length }];
-	return { title, head, stats, views, rows, needs: needList, sections, dock, targets, ids, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
+		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length }, { id: "feed", label: "Feed", count: fed.length }];
+	return { title, head, stats, views, rows, needs: needList, sections, dock, recent, feed, targets, ids, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.
@@ -1430,7 +1444,7 @@ function hintKeys(sections, dock, targets, tabs) {
 	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(r.id, s.controls.length ? loopKeys(s) : only);
 	for (const r of dock) rows[r.id] = rowKeys(r.id, only);
 	const any = Object.keys(targets).length > 0 || sections.some((s) => s.rows.some((r) => !r.disabled));
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows };
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" } };
 }
 
 // A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions.

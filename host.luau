@@ -8,10 +8,11 @@
 --   views with their counts; Tab/⇧Tab, [ and ] or a click switch) and only the active view: Sessions, one table
 --   of every project's sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you,
 --   one table of every question, waiting agent, alert and blocked run across projects (and a project that
---   can't be read, as unknown) beside the selected one's card; Projects, a card per repo, each followed, when
---   its Feed button selects it (one at a time), by its loop's latest feed entries; Recent, the latest finished
---   sessions beside the selected one's card. A bar pinned under the view (the view's dock) holds the hints for the keys that act on the
---   selection (towerView's keys);
+--   can't be read, as unknown) beside the selected one's card; Projects, a card per repo; Recent, the latest
+--   finished sessions (towerView's recent pages, a range pager under them) beside the selected one's card; Feed,
+--   every loop's feed entries newest first with a Project filter (towerView's feed: segmented tabs, or a quiet
+--   select past a few projects) and a range pager. ←/→ page Recent and Feed. A bar pinned under the view (the
+--   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toast),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when it changes.
@@ -66,7 +67,7 @@
 -- One button on screen is primary (the design guide's rule; primary below): an open confirm strip's, else
 -- the selected field's Send, else Start loop on the panel opened or stepped last. The rest draw default.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
--- one being sent) and their cursors, the view, its selected row and the open feed. Its first poll drops a selection or feed that's gone.
+-- one being sent) and their cursors, the view, its selected row and the Feed filter. Its first poll drops a selection or filter that's gone.
 
 -- The polling periods here, scaled down by the tests (test/tern-plugin.test.js) as the loop's are.
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
@@ -201,8 +202,10 @@ local DOCK_COLS = {
 	{ id = "commit", head = "Commit", mono = true, priority = 1 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
 } :: { any }
+-- The Feed view's table, a filter's page of towerView's feed. Text takes the spare width.
 local FEED_COLS = {
 	{ id = "time", head = "Time", mono = true, priority = 2 },
+	{ id = "project", head = "Project", priority = 3 },
 	{ id = "level", head = "Level", priority = 3 },
 	{ id = "issue", head = "Issue", mono = true, priority = 2 },
 	{ id = "text", head = "Text", grow = 1, priority = 4 },
@@ -393,8 +396,8 @@ local function superviseTick()
 end
 tern.timer(500, superviseTick)
 
--- A restored block's saved selection and open feed, checked against the first poll it gets: a row or project
--- that's gone is dropped without a word.
+-- A restored block's saved selection and Feed filter, checked against the first poll it gets: a row or
+-- project that's gone is dropped without a word.
 local function restored(state: any)
 	if not (state.restoring and state.data) then
 		return
@@ -403,11 +406,11 @@ local function restored(state: any)
 	if state.sel and not state.data.ids[state.sel] then
 		state.sel = nil
 	end
-	local open = state.project
-	state.project = nil
-	for _, s in state.data.sections do
-		state.project = if s.dir == open then open else state.project
+	local kept = false
+	for _, f in state.data.feed.filters do
+		kept = kept or f.id == state.filter
 	end
+	state.filter = if kept then state.filter else "all"
 end
 
 -- One poll at a time; the next starts 2 s after this one's answer (10 s when idle, see IDLE_POLL_MS).
@@ -1134,15 +1137,34 @@ local function needRows(state: any): { any }
 	return rows
 end
 
+-- The Feed filter shown (towerView's feed.filters): the chosen one, else All.
+local function feedFilter(state: any): any
+	for _, f in state.data.feed.filters do
+		if f.id == state.filter then
+			return f
+		end
+	end
+	return state.data.feed.filters[1]
+end
+
+-- The pages of the Recent or Feed view (towerView's recent pages, the Feed filter's), else nil, and the
+-- page shown: the view's own, clamped into them.
+local function pagesOf(state: any): ({ any }?, number)
+	local pages = if state.view == "recent" then state.data.recent.pages elseif state.view == "feed" then feedFilter(state).pages else nil
+	return pages, if pages then math.clamp(state.pages[state.view] or 1, 1, #pages) else 1
+end
+
 -- The active view's row ids ↑/↓ step through, in the order they're drawn: Sessions', Needs you's or Recent's
--- table (Projects has none). Disabled rows (idle slots, waits, unknown projects) are skipped: nothing acts on them.
+-- page (Projects has none; Feed's rows aren't selectable). Disabled rows (idle slots, waits, unknown projects)
+-- are skipped: nothing acts on them.
 local function order(state: any): { string }
 	local ids = {}
 	local data = state.data
-	if not data or state.view == "projects" then
+	if not data or state.view == "projects" or state.view == "feed" then
 		return ids
 	end
-	for _, r in (if state.view == "recent" then data.dock elseif state.view == "needs" then needRows(state) else data.rows) do
+	local pages, p = pagesOf(state)
+	for _, r in (if pages then pages[p] elseif state.view == "needs" then needRows(state) else data.rows) do
 		if not r.disabled then
 			table.insert(ids, r.id)
 		end
@@ -1152,7 +1174,7 @@ end
 
 -- The views, in tab order. Each keeps its own selection: switching puts the one left aside and takes up
 -- the one the view had, if its row is still there.
-local VIEWS = { "sessions", "needs", "projects", "recent" }
+local VIEWS = { "sessions", "needs", "projects", "recent", "feed" }
 local function switch(state: any, to: string)
 	if to == state.view or not table.find(VIEWS, to) then
 		return
@@ -1204,7 +1226,7 @@ local function resume(state: any, cx: BlockCx): boolean
 end
 
 -- The key hints in the bar: towerView's keys for an open reply or answer field, else for the selected row,
--- else for nothing selected.
+-- else for nothing selected; then ←→ pages while the view has more than one.
 local function hint(state: any): any
 	local keys = state.data and state.data.keys
 	if not keys then
@@ -1213,9 +1235,16 @@ local function hint(state: any): any
 	local sel = state.sel
 	local list = if sel and (string.find(sel, "#", 1, true) or answering(state)) then keys.field else (sel and keys.rows[sel]) or keys.none
 	local spans = {}
-	for _, k in list do
+	local function add(k: any)
 		table.insert(spans, tern.ui.span(k.key, "key"))
 		table.insert(spans, tern.ui.span(` {k.what}   `, "muted"))
+	end
+	for _, k in list do
+		add(k)
+	end
+	local pages = pagesOf(state)
+	if pages and #pages > 1 then
+		add(keys.pages)
 	end
 	return if #spans > 0 then tern.ui.text(spans) else nil
 end
@@ -1297,16 +1326,55 @@ local function detailCard(state: any, asking: any, empty: { string }): any
 end
 
 local NO_SESSION = { "No session selected", "Select a session" }
--- A view's table at full width beside the selected row's card; key names the view's root.
+-- A range pager under a paged table: page of total items, size a page.
+local function pager(page: number, total: number, size: number, label: string): any
+	return tern.ui.node("pager", { key = "pager", page = page, total = total, size = size, label = label })
+end
+
+-- A view's table at full width beside the selected row's card; key names the view's root. A paged view
+-- (Recent) draws its page with the pager under it.
 local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any, empty: { string }): any
+	local pages, p = pagesOf(state)
+	local list = if pages
+		then { tern.ui.table(cols, pages[p], { selectable = true, selected = state.sel }), pager(p, state.data.recent.total, state.data.recent.size, "sessions") }
+		else { tern.ui.table(cols, rows, { selectable = true, selected = state.sel }) }
 	return tern.ui.node("row", { key = key, align = "stretch", gap = "lg" }, {
-		tern.ui.node("col", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(cols, rows, { selectable = true, selected = state.sel }) }),
+		tern.ui.node("col", { key = "list", grow = 1, basis = 0 }, list),
 		detailCard(state, asking, empty),
 	})
 end
 
+-- The Feed view: a toolbar row (how many entries, muted, at the left; the Project filter at the right:
+-- segmented tabs, or a quiet select past a few projects) over the filter's page of entries and its pager.
+local function feedView(state: any): any
+	local feed, f = state.data.feed, feedFilter(state)
+	local _, p = pagesOf(state)
+	local control
+	if feed.control == "select" then
+		local options = {}
+		for _, x in feed.filters do
+			table.insert(options, { value = x.id, label = x.label, detail = tostring(x.count) })
+		end
+		control = tern.ui.node("select", { key = "filter", variant = "quiet", label = "Project", value = f.id, options = options, open = state.filterOpen == true })
+	else
+		local items = {}
+		for _, x in feed.filters do
+			table.insert(items, { id = x.id, label = x.label })
+		end
+		control = tern.ui.node("tabs", { key = "filter", variant = "segmented", active = f.id, items = items })
+	end
+	return tern.ui.node("col", { key = "feed" }, {
+		tern.ui.node("row", { key = "bar", justify = "between", align = "center" }, {
+			tern.ui.text(tern.ui.span(`{f.count} {if f.count == 1 then "entry" else "entries"}, newest first`, "muted")),
+			control,
+		}),
+		if f.count > 0 then keyed(tern.ui.table(FEED_COLS, f.pages[p]), "entries") else keyed(tern.ui.text(tern.ui.span("Nothing in the feed yet", "muted")), "entries"),
+		pager(p, f.count, feed.size, "entries"),
+	})
+end
+
 -- The Projects view: a card per project with its buttons, controls, errors, Start panel and Set up's notes.
--- The open feed follows its card, never in it. What's waiting on you is the Needs you view's.
+-- What's waiting on you is the Needs you view's; the feed is the Feed view's.
 local function projectsView(state: any): any
 	local nodes = {}
 	for _, s in state.data.sections do
@@ -1338,18 +1406,8 @@ local function projectsView(state: any): any
 		if st and offered then
 			table.insert(body, tern.ui.col(startPanel(st, s.dir, primary(state) == "start=" .. s.dir)))
 		end
-		table.insert(buttons, tern.ui.button(if state.project == s.dir then "Hide feed" else "Feed", {
-			key = "feed",
-			size = "sm",
-			variant = "quiet",
-			actions = { click = "feed=" .. s.dir },
-		}))
 		table.insert(body, 1, tern.ui.row(buttons))
 		table.insert(nodes, tern.ui.card(tern.ui.span(s.name, "strong"), body, { meta = s.meta, key = s.dir }))
-		if state.project == s.dir then
-			table.insert(nodes, keyed(tern.ui.rule(`{s.name} · Feed`), s.dir .. " feed"))
-			table.insert(nodes, keyed(if #s.feed > 0 then tern.ui.table(FEED_COLS, s.feed) else tern.ui.text(tern.ui.span("Nothing in its feed yet", "muted")), s.dir .. " feed table"))
-		end
 	end
 	return keyed(tern.ui.col(nodes), "projects")
 end
@@ -1368,8 +1426,8 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
-		local state = { view = "sessions", picked = {}, hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
-		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the open feed (save below)
+		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, adding = false, data = latest.data, error = latest.error }
+		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the Feed filter (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
 			for key, d in (if type(saved.drafts) == "table" then saved.drafts else {}) do
@@ -1385,7 +1443,7 @@ tern.block.define("loops", {
 			state.view = if type(saved.view) == "string" and table.find(VIEWS, saved.view) then saved.view else "sessions"
 			-- Projects has no rows: a selection saved there (an older block's reply row) is dropped
 			state.sel = if type(saved.sel) == "string" and state.view ~= "projects" then saved.sel else nil
-			state.project = if type(saved.project) == "string" then saved.project else nil
+			state.filter = if type(saved.filter) == "string" then saved.filter else "all"
 			state.restoring = true
 			restored(state)
 		end
@@ -1410,7 +1468,7 @@ tern.block.define("loops", {
 				drafts[key], cursors[key] = d, state.cursors[key]
 			end
 		end
-		return { drafts = drafts, cursors = cursors, view = state.view, sel = state.sel, project = state.project }
+		return { drafts = drafts, cursors = cursors, view = state.view, sel = state.sel, filter = state.filter }
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"
@@ -1454,6 +1512,7 @@ tern.block.define("loops", {
 			table.insert(nodes, if state.view == "projects" then projectsView(state)
 				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, data.dock, nil, NO_SESSION)
 				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, needRows(state), asking, { "Nothing selected", "Select what needs you" })
+				elseif state.view == "feed" then feedView(state)
 				else tableView(state, "sessions", COLS, data.rows, asking, NO_SESSION))
 		elseif not state.error then
 			table.insert(nodes, tern.ui.card({ tern.ui.span("No projects yet") }, {
@@ -1498,6 +1557,11 @@ tern.block.define("loops", {
 			cx:frame({ { "focus", ev.id } })
 		elseif ev.ev == "select" and ev.id == "main.nav" and type(ev.item) == "string" then
 			switch(state, ev.item)
+			cx:render()
+		elseif ev.id == "main.feed.bar.filter" and ((ev.ev == "select" and type(ev.item) == "string") or (ev.ev == "change" and type(ev.value) == "string")) then
+			-- the Feed filter: a segmented tab or the select's option; its first page
+			state.filter = if ev.ev == "select" then ev.item else ev.value
+			state.pages.feed = 1
 			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel = ev.item
@@ -1575,8 +1639,11 @@ tern.block.define("loops", {
 			setEntry(ev.value, { run = false })
 			due[ev.value] = nil
 			cx:render()
-		elseif ev.ev == "action" and ev.act == "feed" and type(ev.value) == "string" then
-			state.project = if state.project == ev.value then nil else ev.value
+		elseif ev.ev == "toggle" and ev.id == "main.feed.bar.filter" then
+			state.filterOpen = ev.open == true
+			cx:render()
+		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.pager$") and type(ev.value) == "number" then
+			state.pages[state.view] = ev.value
 			cx:render()
 		end
 	end,
@@ -1643,6 +1710,15 @@ tern.block.define("loops", {
 		end
 		if key.text == "[" or key.text == "]" then
 			return step(if key.text == "[" then -1 else 1)
+		end
+		-- ←/→ page Recent and Feed
+		if (key.name == "left" or key.name == "right") and state.data then
+			local pages, p = pagesOf(state)
+			if not pages then
+				return false
+			end
+			state.pages[state.view] = math.clamp(p + (if key.name == "right" then 1 else -1), 1, #pages)
+			return true
 		end
 		if key.name == "up" or key.name == "down" then
 			local ids = order(state)
