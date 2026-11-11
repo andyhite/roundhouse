@@ -763,16 +763,17 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "reply-took.json"), JSON.stringify(took, null, 2));
 
 		// a session whose agent waits for input (the window's kv `agents` and `asked`, faked here): selecting
-		// it opens its answer field, with Send inside that editor too
+		// it in Sessions opens its answer field in its card, with Send inside that editor too
 		running(eps, { runId: "ra", id: "a9", title: "Ask the agent", tab: "9999" });
 		setKv({ agents: { 9999: "waiting_input" }, asked: { 9999: "Which parser name should I use?" } });
+		await showView("Sessions");
 		await until("a9's row", () => block().includes("Ask the agent"), 10_000);
 		click(row("a9"));
 		await until("a9's answer field", () => shown().includes("Which parser name should I use?") && draft() === "", 5_000);
 		expect(sends()).toEqual({ all: 1, inEditor: 1 });
 		expect(primaries()).toEqual([expect.stringContaining("Send")]);
-		expect(texts(MAIN)).toContain("Show its tab");
-		shot("answer-field");
+		expect(texts(MAIN)).toContain("Show tab"); // the card's, beside the field
+		shot("answer-field-send");
 	} finally {
 		setKv({ agents: {}, asked: {} });
 		fakeLoop.kill();
