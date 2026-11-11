@@ -127,7 +127,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const clock = () => new Date(time.now()).toTimeString().slice(0, 5);
 	const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
 	let started = false;
-	// One say() is one feed entry. Its level is its first colour (red error, yellow warn, else info) unless
+	// One say() is one feed entry. Its level is its first colour (red error, yellow warn, green ok, else info) unless
 	// given; its issue is the first word naming an issue the loop knows (running, pending, finished, waiting
 	// on you, or waiting on another session).
 	const feedFile = join(common, "roundhouse", "feed.jsonl");
@@ -136,7 +136,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
 		const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
 		const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waiting].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
-		const entry = { time: new Date(time.now()).toISOString(), level: level ?? (colour === "31" ? "error" : colour === "33" ? "warn" : "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: plain.trim() };
+		const entry = { time: new Date(time.now()).toISOString(), level: level ?? ({ 31: "error", 33: "warn", 32: "ok" }[colour] ?? "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: plain.trim() };
 		try { appendFileSync(feedFile, `${JSON.stringify(entry)}\n`); } catch {} // ponytail: feed.jsonl only grows; rotate it if long runs make it large
 		if (started) saveBoard();
 	}

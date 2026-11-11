@@ -111,6 +111,10 @@ const nodes = (under = null) => {
 };
 // Every text node the window shows; under: only those in matching subtrees, e.g. the plugin blocks' main regions and bars.
 const texts = (under = null) => nodes(under).map((n) => n.text).filter(Boolean);
+// A node's text with its descendants' (a badge's label sits below it).
+const textOf = (n) => [n.text ?? "", ...(n.children ?? []).map(textOf)].join("").trim();
+// The project tags (badges) in the block's tables, in order.
+const projectTags = (names) => nodes(MAIN).filter((n) => /\bsf-badge\b/.test(n.class ?? "") && names.includes(textOf(n))).map(textOf);
 // The first node in the plugin blocks matching ok.
 const node = (ok) => nodes(MAIN).find(ok) ?? null;
 const click = (n, how = "click") => ctl(how, String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
@@ -321,8 +325,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	// sessions that need you come first, alpha's rows then beta's, each naming its project
 	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
-	const projectCells = nodes(MAIN).filter((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && ["alpha", "beta"].includes(n.text)).map((n) => n.text);
-	expect(projectCells).toEqual(["alpha", "alpha", "alpha", "alpha", "alpha", "beta"]);
+	expect(projectTags(["alpha", "beta"])).toEqual(["alpha", "alpha", "alpha", "alpha", "alpha", "beta"]);
 	// only the active view is drawn: no project card and none of their errors; no card holds a table
 	for (const t of ["Unreadable state:", "main failing · repair fix1", "Pause"]) expect(s).not.toContain(t);
 	expect(cardsWithTables()).toBe(0);
@@ -499,18 +502,31 @@ return table.concat(out, "; ")`));
 	shot("activity");
 	// Feed: alpha's and beta's entries in one table, newest first, each naming its project; choosing beta in
 	// the toolbar's segmented filter leaves only beta's. No project card holds a feed, nor a Feed button.
-	beta.put("feed.jsonl", JSON.stringify({ time: new Date(Date.now() - 60_000).toISOString(), level: "warn", issue: null, text: "beta's feed entry" }) + "\n");
+	// Colors: each level a badge in its tone, warn and error text tinted that tone, times muted, and each
+	// project a badge in a tone of its own, the same on all its rows.
+	const feedLine = (min, level, text) => JSON.stringify({ time: new Date(Date.now() - min * 60_000).toISOString(), level, issue: null, text }) + "\n";
+	beta.put("feed.jsonl", feedLine(2, "error", "beta's main check failed") + feedLine(1, "warn", "beta's feed entry"));
+	alpha.put("feed.jsonl", readFileSync(alpha.state("feed.jsonl"), "utf8") + feedLine(3, "ok", "a0 reached main"));
 	await showView("Feed");
-	await until("both projects' entries", () => shown().includes("beta's feed entry") && shown().includes("14:06 a1: handoff written"), 5_000);
+	await until("both projects' entries", () => shown().includes("beta's feed entry") && shown().includes("14:06 a1: handoff written") && shown().includes("a0 reached main"), 5_000);
 	expect(shown().indexOf("beta's feed entry")).toBeLessThan(shown().indexOf("14:06 a1: handoff written"));
-	const feedProjects = () => nodes(MAIN).filter((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && ["alpha", "beta"].includes(n.text)).map((n) => n.text);
-	expect(feedProjects()).toEqual(["beta", "alpha"]);
-	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["All", "alpha", "beta", "gamma", "delta", "2 entries, newest first"]));
+	const inTable = (sel) => ctl("tree", `.sf-table ${sel}`).nodes.map(textOf);
+	const feedProjects = () => projectTags(["alpha", "beta"]);
+	expect(feedProjects()).toEqual(["beta", "beta", "alpha", "alpha"]);
+	const tones = ["accent", "info", "success", "warning", "error", "pending", "user", "muted", "neutral"];
+	const badgeTones = () => tones.flatMap((t) => inTable(`.sf-badge[data-tone='${t}']`).map((text) => `${text} ${t}`)).sort();
+	const tagTone = (p) => [...new Set(badgeTones().filter((b) => b.startsWith(`${p} `)))];
+	expect(badgeTones()).toEqual(expect.arrayContaining(["error error", "info info", "ok success", "warn warning"]));
+	expect([tagTone("alpha").length, tagTone("beta").length]).toEqual([1, 1]); // one tone per project, on both its rows
+	expect(tagTone("alpha")[0].split(" ")[1]).not.toBe(tagTone("beta")[0].split(" ")[1]);
+	expect([inTable(".sf-t-warning"), inTable(".sf-t-error")]).toEqual([["beta's feed entry"], ["beta's main check failed"]]);
+	expect(inTable(".sf-t-muted").filter((t) => /^\d+m ago$/.test(t))).toEqual(["1m ago", "2m ago", "3m ago", "4m ago"]);
+	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["All", "alpha", "beta", "gamma", "delta", "4 entries, newest first"]));
 	expect(cardsWithTables()).toBe(0);
 	shot("feed-all");
 	click(tabOf("beta"));
-	await until("only beta's entries", () => shown().includes("beta's feed entry") && !shown().includes("a1: handoff written") && block().some((t) => t.trim() === "1 entry, newest first"), 5_000);
-	expect(feedProjects()).toEqual(["beta"]);
+	await until("only beta's entries", () => shown().includes("beta's feed entry") && !shown().includes("a1: handoff written") && block().some((t) => t.trim() === "2 entries, newest first"), 5_000);
+	expect(feedProjects()).toEqual(["beta", "beta"]);
 	shot("feed-filtered");
 	click(tabOf("All"));
 	await until("all entries again", () => shown().includes("a1: handoff written"), 5_000);
@@ -679,10 +695,10 @@ test("rows act: selecting a session shows its card beside the table with its fac
 		return out;
 	};
 	const mine = () => laid().map((n) => n.text.trim());
-	// Title takes the spare width; Project only what "zeta" and its head need
+	// Title takes the spare width; Project only what "zeta"'s tag (a badge, with its padding) and its head need
 	const head = (t) => laid().filter((n) => n.text.trim() === t && /\bsf-tbl-h\b/.test(n.class)).at(-1).rect;
 	const [project, title] = ["Project", "Title"].map(head);
-	expect(project[2]).toBeLessThan(60);
+	expect(project[2]).toBeLessThan(80);
 	expect(title[2]).toBeGreaterThan(project[2] * 2);
 	// a narrow block hides Criteria and Commit before Title
 	ctl("resize", "2000", "900"); // the block is the window's right half, with the card beside the table

@@ -1194,8 +1194,10 @@ export const tabName = (title, role) => `${title} · ${role}`;
 // - dock: the latest DOCK finished sessions across the repos, newest first, as rows under ended, project, issue,
 //   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - recent: the Recent view's pages: { size (DOCK_PAGE), total, pages: dock cut into pages of size, [[]] for none }.
-// - feed: the Feed view: every repo's feed entries in one list, newest first, as rows under time, project, level,
-//   issue, text. { size (FEED_PAGE), control: how its filter draws ("tabs" for All and up to 4 projects, else
+// - feed: the Feed view: every repo's feed entries in one list, newest first, as rows under time (muted), project,
+//   level (a badge: alert and error in the error tone, warn warning, ok success, info info), issue, text (tinted
+//   its level's tone for alert, error and warn). The Sessions, Needs you, Recent and Feed tables' project cell is
+//   projectTag's badge, one tone per name. { size (FEED_PAGE), control: how its filter draws ("tabs" for All and up to 4 projects, else
 //   "select"), filters: [{ id, label, count, pages }]: All (id "all"), then each section (id its dir, label its
 //   name), each with its entries' count and its entries cut into pages of size }.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
@@ -1249,7 +1251,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
 	const need = (key, rank, id, [kind, dot], project, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
-		id, ...(disabled ? { disabled } : {}), cells: [{ dot, text: kind }, project, issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""],
+		id, ...(disabled ? { disabled } : {}), cells: [{ dot, text: kind }, projectTag(project), issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""],
 	} });
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
@@ -1314,9 +1316,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		for (const e of entries.slice(0, ALERTS)) {
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: "" });
 		}
+		// time muted, project its tag, level a badge in its tone; warn, alert and error text tinted that tone
 		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), dir, row: { id: `feed ${dir} ${i}`, cells: [
-			now - Date.parse(e.time) < 86_400_000 ? `${mins(Math.max(0, now - Date.parse(e.time)))} ago` : String(e.time).slice(0, 10),
-			name, { dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
+			[{ t: now - Date.parse(e.time) < 86_400_000 ? `${mins(Math.max(0, now - Date.parse(e.time)))} ago` : String(e.time).slice(0, 10), s: "muted" }],
+			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, e.issue ?? "",
+			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
 		] } }));
 		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: i.why ?? "waiting on you", question: i.question?.body ?? null }));
 		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
@@ -1333,7 +1337,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			return e ? [{ t: `${age(now - at)} ago · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
 				: [{ t: "no recorded activity", s: "muted" }];
 		};
-		// the Projects view's row: Project, State, Busy, Main, Needs you
+		// the Projects view's row: Project, State, Busy, Main, Needs you. Its name stays plain text: every row there is a
+		// project, and a tag's padding would hide State in a narrow block.
 		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: [name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""] });
 		if (!s) {
 			loopOf(0, []);
@@ -1462,7 +1467,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
 		return { id, cells: [
-			when, repo.name, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
+			when, projectTag(repo.name), r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
 		] };
@@ -1497,7 +1502,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	};
 	const withMenu = (r, menu) => (r.disabled || !menu.length ? r : { ...r, menu });
 	// the Sessions view's one table: every section's rows, its project's name after the state
-	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, cells: [r.cells[0], s.name, ...r.cells.slice(1)] },
+	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, cells: [r.cells[0], projectTag(s.name), ...r.cells.slice(1)] },
 		[...showTab(targets[r.id]), ...targetActs(targets[r.id]), ...loopActs(loopFor(r.id))])));
 	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read. Reply is
 	// for a question or an agent waiting for input (its answer field).
@@ -1583,7 +1588,17 @@ const BUDGET_TONE = { "no limit": "muted", ok: "muted", "running past": "warning
 const modelCell = (r) => (r.model === undefined ? "" : r.model === null ? "omp default" : `${r.model.slice(r.model.indexOf("/") + 1)}${r.tier ? ` · ${r.tier}` : ""}`);
 // A cell a narrow column may cut: hovering it shows the whole text.
 const full = (t) => (t ? { text: t, title: t } : "");
-const FEED_TONE = { alert: "error", error: "error", warn: "warning", info: "muted" };
+// A feed level's tone (its badge, and the text of the levels in FEED_TINT).
+const FEED_TONE = { alert: "error", error: "error", warn: "warning", ok: "success", info: "info" };
+const FEED_TINT = new Set(["alert", "error", "warn"]);
+// A project's tag wherever a table shows it: a badge in a theme tone picked from its name, so it keeps its color
+// across refreshes and views. ponytail: 5 tones, so two projects can share one; key it on the listed order if that bites.
+const PROJECT_TONES = ["accent", "info", "success", "pending", "user"];
+const projectTag = (name) => {
+	let h = 0;
+	for (const c of String(name)) h = (h * 31 + c.codePointAt(0)) >>> 0;
+	return { badge: { text: name, tone: PROJECT_TONES[h % PROJECT_TONES.length] } };
+};
 // The Needs you view's kinds, [text, dot tone]; and what a session's alert (the loop's watch, board alerts) says.
 const NEED = { question: ["question", "pending"], asks: ["agent asks", "pending"], alert: ["alert", "warning"], blocked: ["blocked", "error"], unknown: ["unknown", "muted"] };
 const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "looks stuck: no activity from its agent for a while" };

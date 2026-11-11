@@ -30,6 +30,8 @@ const tower = (...args) => {
 	return JSON.parse(p.stdout.toString());
 };
 const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t).join("") : c.text ?? c.badge.text);
+// a project's cell: its tag, a badge in its tone
+const tag = (name) => ({ badge: { text: name, tone: expect.any(String) } });
 const texts = (section) => section.rows.map((r) => r.cells.map(cell).filter(Boolean).join(" "));
 // a section's row in the Projects table, and its card's kv as "Label: value · …"
 const projectRow = (section) => section.row.cells.map(cell).filter(Boolean).join(" ");
@@ -308,9 +310,9 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs).toEqual([
-		{ id: `${a.dir}#h1`, cells: [{ dot: "pending", text: "question" }, "alpha", "h1", { text: "Which name?", title: "Which\nname?" }, "7m"], menu: expect.any(Array) },
-		{ id: `${a.dir}#h2`, cells: [{ dot: "pending", text: "question" }, "alpha", "h2", { text: "pick a name", title: "pick a name" }, ""], menu: expect.any(Array) },
-		{ id: `unknown ${broken.dir}`, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "broken", "", expect.anything(), ""] },
+		{ id: `${a.dir}#h1`, cells: [{ dot: "pending", text: "question" }, tag("alpha"), "h1", { text: "Which name?", title: "Which\nname?" }, "7m"], menu: expect.any(Array) },
+		{ id: `${a.dir}#h2`, cells: [{ dot: "pending", text: "question" }, tag("alpha"), "h2", { text: "pick a name", title: "pick a name" }, ""], menu: expect.any(Array) },
+		{ id: `unknown ${broken.dir}`, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, tag("broken"), "", expect.anything(), ""] },
 	]);
 	// each question's card: its question and who asked, for the reply field
 	expect(v.targets[`${a.dir}#h1`]).toMatchObject({ name: "alpha", id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", detail: { meta: "alpha · waiting on you" } });
@@ -365,11 +367,11 @@ test("a project whose data can't be read is one unknown row in Needs you, never 
 	mkdirSync(gone); // listed, but not a repo any more
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	let v = tower(a.dir, gone);
-	expect(v.needs).toEqual([{ id: `unknown ${gone}`, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, "gone", "", expect.anything(), ""] }]);
+	expect(v.needs).toEqual([{ id: `unknown ${gone}`, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, tag("gone"), "", expect.anything(), ""] }]);
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
 	v = tower(a.dir, gone, "--outage", "tower timed out");
-	expect(v.needs.map((row) => [row.cells[1], row.cells[3].text])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
+	expect(v.needs.map((row) => [row.cells[1].badge.text, row.cells[3].text])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
 });
 
 test("a stale project shows only its unknown row in Needs you, not what it last held", () => {
@@ -865,6 +867,11 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 		"20m ago alpha alert a1 a1 (First) hasn't changed for 20 min: it looks stuck.",
 		"30m ago alpha info a1 launched generator a1",
 	]);
+	// time muted, level a badge in its tone, warn and alert text tinted, info text plain
+	const [warn, alert, info] = v.feed.filters[0].pages[0].map((row) => row.cells);
+	expect(warn[0][0].s).toBe("muted");
+	expect([warn[2].badge.tone, alert[2].badge.tone, info[2].badge.tone]).toEqual(["warning", "error", "info"]);
+	expect([warn[4][0].s, alert[4][0].s, info[4]]).toEqual(["warning", "error", "launched generator a1"]);
 	expect(v.notices.map((n) => [n.level, n.text])).toEqual([
 		["error", "alpha: a1 (First) hasn't changed for 20 min: it looks stuck."],
 		["info", "alpha: a9 needs you"],
@@ -900,6 +907,10 @@ test("feed entries from two projects show in one table, and each project's filte
 		"20m ago beta info b1 beta first",
 		"30m ago alpha info a1 alpha first",
 	]);
+	// each project's tag keeps one tone on all its rows, alpha's and beta's differ
+	const [b2, a2, b1, a1] = v.feed.filters[0].pages[0].map((row) => row.cells[1].badge);
+	expect([b2, a2]).toEqual([b1, a1]);
+	expect(a1.tone).not.toBe(b1.tone);
 	expect(texts({ rows: v.feed.filters[1].pages[0] })).toEqual(["10m ago alpha info a2 alpha second", "30m ago alpha info a1 alpha first"]);
 	expect(texts({ rows: v.feed.filters[2].pages[0] })).toEqual(["5m ago beta info b2 beta second", "20m ago beta info b1 beta first"]);
 
