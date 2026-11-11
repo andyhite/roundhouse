@@ -942,22 +942,27 @@ test("a check waiting for the verification lock shows in the block with its hold
 		const merge = verify(["--for", "merge roundhouse/o1"], "sleep 30", { ROUNDHOUSE_SESSION: "o1-run" });
 		const other = verify(["--for", "o2"], "true");
 		await until("both waits", () => readdirSync(om.state("verify")).filter((n) => n.startsWith("wait-")).length === 2);
+		// Backdate the real live records to exercise visible durations without holding the suite for minutes.
+		for (const [file, minutes] of [["holder.json", 4], [`wait-${merge.pid}.json`, 12], [`wait-${other.pid}.json`, 18]]) {
+			const path = om.state(`verify/${file}`), record = JSON.parse(readFileSync(path, "utf8"));
+			writeFileSync(path, JSON.stringify({ ...record, since: Date.now() - minutes * 60_000 }));
+		}
 		setProjects(om.dir);
 		ctl("resize", "3200", "900"); // earlier tests' block and shell share the window: room for the heading and every column
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n"); // this block only: earlier tests' stay open beside it
-		const held = `held by check by hand (pid ${holder.pid})`;
-		// the heading names the holder (a narrow block hides the titles, which say it per row); each wait's row says it's waiting
+		const held = "held by check by hand (4 min)";
+		// The heading keeps the durations when a narrow block hides the title cells.
 		const waits = () => block().filter((t) => t === "waiting for verification").length;
-		await until("the waits", () => block().includes(`2 waiting for verification, ${held}`) && waits() === 2, 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		await until("the waits and holder durations", () => block().includes("check: check by hand 4 min · 2 waiting, longest 18 min") && waits() === 2 && shown().includes("runs the check · 4 min") && shown().includes(`waits for the check · 12 min · ${held}`), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
 		expect(block()).toContain("o1");
 		ctl("shot", "verification-waits");
 		other.kill("SIGTERM"); // cancelled: its row goes
 		await other.exited;
-		await until("the cancelled wait to go", () => block().includes(`1 waiting for verification, ${held}`) && waits() === 1, 10_000);
-		writeFileSync(go, ""); // the holder finishes: the merge's check starts, and its session row is just running again
+		await until("the cancelled wait to go", () => block().includes("check: check by hand 4 min · 1 waiting, longest 12 min") && waits() === 1, 10_000);
+		writeFileSync(go, ""); // the holder finishes: the merge's session row now says checking
 		await holder.exited;
-		await until("the merge's check to start", () => !shown().includes("waiting for verification") && block().includes("o1"), 10_000);
+		await until("the merge's check to start", () => !shown().includes("waiting for verification") && block().includes("checking") && shown().includes("runs the check · 0 min") && block().includes("o1"), 10_000);
 		expect(JSON.parse(readFileSync(om.state("verify/holder.json"), "utf8"))).toMatchObject({ pid: merge.pid, session: "o1-run" });
 		ctl("shot", "verification-started");
 	} finally {

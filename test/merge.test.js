@@ -168,7 +168,7 @@ test("merging advanced main into a verified branch requires a check at the new m
   expect(git(f.root, "rev-parse", "main")).toBe(sha);
 }, backstop(15_000));
 
-test("main advancing during check is caught by the post-lock recheck", () => {
+test("main advancing during check is caught by the recheck after it", () => {
   const f = fixture();
   f.setCheck(f.wt, `cd "${f.root}" && echo m > m.txt && git add -A && git commit -qm race`);
   git(f.wt, "commit", "-qam", "racing check");
@@ -281,24 +281,106 @@ test("bad lock timeout is rejected", () => {
   expect(r.out).toContain("whole seconds");
 });
 
-test("live lock owner times out; dead owner refused with manual recovery", () => {
+// ── the publish lock: one merge at a time, held from before the check through the fast-forward ──
+const mergeScript = join(import.meta.dir, "../libexec/merge-to-main");
+const commonOf = (f) => git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+const lockFree = (f) => run(f.root, ["lockf", "-s", "-t", "0", join(commonOf(f), "roundhouse-merge.lock"), "true"]).code === 0;
+// feat's check logs its start and holds until ../go exists; spawned as the sh itself so a test can signal it.
+function holding() {
   const f = fixture();
-  const lock = join(git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir"), "roundhouse-merge.lock");
-  mkdirSync(lock);
-  writeFileSync(join(lock, "owner"), `${process.pid} live\n`);
-  const r = f.merge("feat", "--verified", f.sha);
+  const log = join(f.root, "../check.log"), go = join(f.root, "../go");
+  f.setCheck(f.wt, `echo start-feat >> "${log}"; until [ -e "${go}" ]; do sleep 0.02; done`);
+  git(f.wt, "commit", "-qam", "holding check");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  const start = (b = "feat", s = sha, env = {}) => spawnTracked([mergeScript, b, "--verified", s], { cwd: f.root, env: { ...process.env, ROUNDHOUSE_SESSION: "", ...env }, stdout: "pipe", stderr: "pipe" });
+  const ran = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+  const out = async (p) => await new Response(p.stdout).text() + await new Response(p.stderr).text();
+  return { f, sha, go, start, ran, out, started: () => until("feat's check to start", () => ran().includes("start-feat")) };
+}
+// A second branch in its own worktree, from `from`, whose check logs that it ran.
+function second(h, from) {
+  const wt2 = h.f.root + "-wt2";
+  scratch.push(wt2);
+  git(h.f.root, "worktree", "add", "-q", "-b", "feat2", wt2, from);
+  h.f.setCheck(wt2, `echo ran-feat2 >> "${join(h.f.root, "../check.log")}"`);
+  writeFileSync(join(wt2, "g.txt"), "y");
+  git(wt2, "add", "-A"); git(wt2, "commit", "-qm", "feat2");
+  return git(wt2, "rev-parse", "HEAD");
+}
+
+test("a merge based on main, started while another checks, starts its check only after that one lands", async () => {
+  const h = holding();
+  const sha2 = second(h, h.sha); // stacked on feat: still based on main once feat lands
+  const a = h.start(); await h.started();
+  const b = h.start("feat2", sha2);
+  await Bun.sleep(1000);
+  expect(b.exitCode).toBeNull();
+  expect(h.ran()).toBe("start-feat\n"); // b's check hasn't started beside a's
+  writeFileSync(h.go, "");
+  expect(await a.exited).toBe(0);
+  expect(await b.exited).toBe(0);
+  expect(await h.out(b)).toContain(`held by merge feat at ${h.sha}`);
+  expect(h.ran()).toBe("start-feat\nran-feat2\n");
+  expect(git(h.f.root, "rev-parse", "main")).toBe(sha2);
+}, backstop(20_000));
+
+test("a merge not based on the main another merge lands while it waits stops without running its check", async () => {
+  const h = holding();
+  const sha2 = second(h, "main"); // diverges from feat
+  const a = h.start(); await h.started();
+  const b = h.start("feat2", sha2);
+  await Bun.sleep(1000);
+  expect(b.exitCode).toBeNull();
+  writeFileSync(h.go, "");
+  expect(await a.exited).toBe(0);
+  expect(await b.exited).toBe(1);
+  const out = await h.out(b);
+  expect(out).toContain("main moved past feat2");
+  expect(out).toContain("Merge main into feat2, then recheck");
+  expect(h.ran()).toBe("start-feat\n"); // no check ran for feat2
+  expect(git(h.f.root, "rev-parse", "main")).toBe(h.sha);
+}, backstop(20_000));
+
+test("a merge waiting for the publish lock names its holder and gives up after ROUNDHOUSE_MERGE_LOCK_TIMEOUT, main untouched", async () => {
+  const h = holding();
+  const sha2 = second(h, h.sha);
+  const before = git(h.f.root, "rev-parse", "main");
+  const a = h.start(); await h.started();
+  const t0 = Date.now();
+  const r = run(h.f.root, [toolBin, "merge", "feat2", "--verified", sha2], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "1", ROUNDHOUSE_SESSION: "" });
+  expect(Date.now() - t0).toBeLessThan(patient(10_000));
   expect(r.code).toBe(1);
-  expect(r.out).toContain("timed out");
-  expect(readFileSync(join(lock, "owner"), "utf8")).toContain("live");
-  writeFileSync(join(lock, "owner"), "999999 dead\n");
-  const r2 = f.merge("feat", "--verified", f.sha);
-  expect(r2.code).toBe(1);
-  expect(r2.out).toContain("rm -rf");
-  expect(readFileSync(join(lock, "owner"), "utf8")).toContain("dead");
-  rmSync(lock, { recursive: true });
-  expect(f.merge("feat", "--verified", f.sha).code).toBe(0);
-  expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
-}, backstop(15_000)); // three merges, each starting roundhouse verify (a bun process) for its check, plus the 2 s lock wait
+  expect(r.out).toContain(`Waiting up to 1s for the publish lock, held by merge feat at ${h.sha} (pid ${a.pid}`);
+  expect(r.out).toContain(`timed out after 1s waiting for the publish lock, held by merge feat at ${h.sha}`);
+  expect(r.out).toContain("main untouched");
+  expect(h.ran()).toBe("start-feat\n");
+  expect(git(h.f.root, "rev-parse", "main")).toBe(before);
+  writeFileSync(h.go, "");
+  expect(await a.exited).toBe(0);
+}, backstop(20_000));
+
+test("a merge killed during its check frees the publish lock, and the next merge proceeds", async () => {
+  const h = holding();
+  const before = git(h.f.root, "rev-parse", "main");
+  // SIGTERM: the merge ends at once (its check is stopped), publishing nothing.
+  const a = h.start(); await h.started();
+  expect(lockFree(h.f)).toBe(false);
+  a.kill("SIGTERM");
+  expect(await a.exited).not.toBe(0);
+  expect(lockFree(h.f)).toBe(true);
+  expect(git(h.f.root, "rev-parse", "main")).toBe(before);
+  // SIGKILL: no trap runs, yet the kernel drops the lock; nothing is left to remove by hand.
+  rmSync(join(h.f.root, "../check.log"));
+  const b = h.start(); await h.started();
+  b.kill("SIGKILL");
+  await b.exited;
+  expect(lockFree(h.f)).toBe(true);
+  writeFileSync(h.go, ""); // lets the orphaned check finish and give up the verification lock
+  const r = h.f.merge("feat", "--verified", h.sha);
+  expect(r.out).not.toContain("Waiting");
+  expect(r.code).toBe(0);
+  expect(git(h.f.root, "rev-parse", "main")).toBe(h.sha);
+}, backstop(30_000));
 
 // The merge's main-owned check runs through roundhouse verify: the same boundary as sessions' and the loop's checks.
 // verify runs only a committed check, so the holder runs main's from the root checkout, which waits for go when HOLD is set.

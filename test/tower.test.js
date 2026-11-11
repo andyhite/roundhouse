@@ -3,6 +3,7 @@ import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { towerView } from "../src/core.js";
 
 const tool = join(import.meta.dir, "../bin/roundhouse");
 const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-bin-")));
@@ -77,24 +78,65 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 		a.put("runs/r1.json", { runId: "r1", id: "a1", role: "evaluator", title: "First", state: "running", session: "a1-r1", start: now - 5 * 60_000 });
 		a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Second", state: "running", session: "a2-r2", start: now - 5 * 60_000 });
 		const rec = (p, over) => ({ pid: p.pid, session: null, issue: null, since: now - 2 * 60_000, cwd: a.dir, ...over });
-		a.put("verify/holder.json", { pid: process.pid, for: "a2", session: "a2-r2", issue: "a2", since: now, cwd: a.dir });
+		a.put("verify/holder.json", { pid: process.pid, for: "a2", session: "a2-r2", issue: "a2", since: now - 4 * 60_000, cwd: a.dir });
 		a.put(`verify/wait-${live[0].pid}.json`, rec(live[0], { for: "merge feat", session: "a1-r1", issue: "a1" }));
 		a.put(`verify/wait-${live[1].pid}.json`, rec(live[1], { for: "main check" }));
 		a.put(`verify/wait-${live[2].pid}.json`, rec(live[2], { for: "by hand" }));
 		a.put("verify/wait-999999.json", rec({ pid: 999999 }, { for: "dead" }));
-		const held = `held by a2 (pid ${process.pid})`;
+		const held = "held by a2 (4 min)";
 		let [alpha] = tower(a.dir).sections;
-		expect(meta(alpha)).toBe(`2/2 busy  ·  main check waits for verification  ·  3 waiting for verification, ${held}`);
-		expect(texts(alpha)).toEqual([
-			`waiting for verification evaluator a1 First · waits for verification, ${held} no recorded activity 5m`,
-			"running generator a2 Second no recorded activity 5m",
-			`waiting for verification by hand waits for verification, ${held} 2m`,
-		]);
+		expect(meta(alpha)).toContain("main waits for the check · 2 min");
+		expect(meta(alpha)).toContain("check: a2 4 min · 3 waiting, longest 2 min");
+		expect(alpha.rows.map((r) => r.cells[0].text)).toEqual(["waiting for verification", "checking", "waiting for verification"]);
+		expect(cell(alpha.rows[0].cells[3])).toContain(`waits for the check · 2 min · ${held}`);
+		expect(cell(alpha.rows[1].cells[3])).toContain("runs the check · 4 min");
+		expect(cell(alpha.rows[2].cells[3])).toContain(`waits for the check · 2 min · ${held}`);
 		for (const p of live) { p.kill(); await p.exited; } // the waits ended (started, failed or cancelled): their files may stay behind
 		[alpha] = tower(a.dir).sections;
-		expect(meta(alpha)).toBe(`2/2 busy  ·  checking ${a.sha.slice(0, 8)}`);
-		expect(texts(alpha)).toEqual(["running evaluator a1 First no recorded activity 5m", "running generator a2 Second no recorded activity 5m"]);
+		expect(meta(alpha)).not.toContain("waiting");
+		expect(meta(alpha)).toContain("check: a2 4 min");
+		expect(alpha.rows.map((r) => r.cells[0].text)).toEqual(["running", "checking"]);
 	} finally { for (const p of live) p.kill(); }
+});
+
+test("check holders, waits and heading show their own ages, warn only over 15 minutes, and clear when absent", () => {
+	const now = 2_000_000, minute = 60_000;
+	const holder = { pid: 1, for: "a2", issue: "a2", session: "a2-run", since: now - 4 * minute };
+	const waiter = { pid: 2, for: "a1", session: "a1-run", since: now - 12 * minute };
+	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], active: [
+		{ runId: "r1", id: "a1", title: "First", session: "a1-run", start: 0 },
+		{ runId: "r2", id: "a2", title: "Second", session: "a2-run", start: 0 },
+	], verify: { holder, waiting: [waiter, { ...waiter, pid: 3, session: null }, { ...waiter, pid: 4, session: null }] } };
+	const view = () => towerView([{ dir: "/alpha", name: "alpha", status }], now).sections[0];
+	let section = view();
+	expect(cell(section.rows[0].cells[3])).toContain("waits for the check · 12 min · held by a2 (4 min)");
+	expect(cell(section.rows[1].cells[3])).toContain("runs the check · 4 min");
+	expect(meta(section)).toContain("check: a2 4 min · 3 waiting, longest 12 min");
+	const heading = (s) => s.meta.find((m) => m.t?.startsWith("check:"));
+	for (const record of [holder, waiter]) {
+		const original = record.since;
+		for (const ms of [14 * minute, 15 * minute, 15 * minute + 1]) {
+			record.since = now - ms;
+			section = view();
+			const row = section.rows[record === holder ? 1 : 0], tone = ms > 15 * minute ? "warning" : "info";
+			expect(row.cells[0].dot).toBe(tone);
+			expect(row.cells[3][0].s).toBe(tone);
+			expect(heading(section).s).toBe(tone);
+		}
+		record.since = original;
+	}
+	status.verify = { holder: { ...holder, session: null, for: "main check" }, waiting: [] };
+	section = view();
+	expect(meta(section)).toContain("main · runs the check · 4 min");
+	expect(section.rows).toHaveLength(2); // main's check does not get a duplicate external row
+	status.verify.holder.for = "merge feat";
+	section = view();
+	expect(section.rows[2].cells[0]).toEqual({ dot: "info", text: "checking" });
+	expect(cell(section.rows[2].cells[3])).toContain("merge feat · runs the check · 4 min");
+	status.verify = { holder: null, waiting: [] };
+	section = view();
+	expect(heading(section)).toBeUndefined();
+	expect(section.rows.map((r) => r.cells[0].text)).not.toContain("checking");
 });
 
 test("a repo whose state can't be read names the file or the error; the others still show", () => {

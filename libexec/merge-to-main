@@ -5,12 +5,15 @@
 # <full-sha> is the caller's attestation that it checked/walked exactly that commit. Refuses (main
 # untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
 # (stale/divergent: merge main into the branch, then recheck and re-walk affected slices).
-# Then checks the command named in main's .roundhouse.json (never the branch's: a candidate can't
-# weaken its own gate) in the branch worktree through `roundhouse verify --main`. Verify may reuse a signed,
+# Then takes the publish lock (one merge at a time per repo) and holds it through the check, the
+# fast-forward and the push, so no landing can throw away a check in flight. After the wait main is
+# read again: if it moved past the candidate meanwhile, it stops at once without running a check. The check
+# is the command named in main's .roundhouse.json (never the branch's: a candidate can't weaken its own
+# gate), run in the branch worktree through `roundhouse verify --main`. Verify may reuse a signed,
 # clean pass at this exact SHA only when main's check matches the branch HEAD's configured check;
 # otherwise it runs under the repo's verification lock (bounded: ROUNDHOUSE_VERIFY_TIMEOUT; a wait
-# that gives up runs nothing and publishes nothing). Then confirms HEAD and working state did not
-# change, takes an exclusive lock, rechecks, and fast-forwards main to exactly <full-sha>, recording that SHA as
+# that gives up runs nothing and publishes nothing). Then confirms HEAD, working state and main did not
+# change and fast-forwards main to exactly <full-sha>, recording that SHA as
 # verified so the loop doesn't run the same check again. Unless main's config says "push": false,
 # it then pushes; a failed push only warns (main stays published) and the output says
 # "UNPUSHED: <sha>" with the command that retries it; the next publication pushes again.
@@ -19,7 +22,13 @@
 # with push "pending" until the push returns (an interrupted push stays pending, never success),
 # then "pushed", "failed" (plus error and retry) or "disabled". A successful push also marks pushed
 # every earlier failed or pending record for the same remote whose SHA it contains.
-# Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the lock (default 300).
+# The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) on a
+# descriptor only this shell keeps (the check and push never inherit it), so the kernel frees it the
+# moment this merge dies, however it dies: no stale lock, nothing to remove by hand. The file holds
+# the holder's line, which a waiting merge prints. SIGINT, SIGTERM or SIGHUP end a wait or a check at
+# once (the check is sent SIGTERM) and publish nothing.
+# Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default 3600: the holder's
+# whole check, including its own wait for the verification lock).
 set -eu
 usage='usage: roundhouse merge <branch> --verified <full-sha>'
 [ $# -eq 3 ] && [ "$2" = --verified ] || { echo "$usage" >&2; exit 2; }
@@ -54,55 +63,60 @@ snapshot() {
   [ "$s_head" = "$sha" ] && [ "$s_bref" = "$sha" ] || fail "$branch HEAD is $s_head, not verified $sha."
   [ -z "$s_state" ] || fail "$wt has uncommitted or untracked changes."
 }
-# Pins main on the first call as immutable $base; later calls refuse ANY main change. Ancestry,
-# policy read and the final compare-and-swap all use that one SHA.
+# Pins main on the first call as immutable $base; later calls refuse ANY main change ($1 says when).
+# Ancestry, policy read and the final compare-and-swap all use that one SHA.
 base=
 refuse_unless_current() {
   snapshot
   now=$(git -C "$root" rev-parse --verify -q refs/heads/main) || fail "cannot read main."
   [ -z "$base" ] || [ "$now" = "$base" ] ||
-    fail "main changed during the check (was $base, now $now); main untouched. Merge main into $branch, then recheck and re-walk affected slices."
+    fail "main changed ${1-} (was $base, now $now); main untouched. Merge main into $branch, then recheck and re-walk affected slices."
   base=$now
   git -C "$root" merge-base --is-ancestor "$base" "$sha" ||
     fail "main moved past $branch (not an ancestor of $sha). Merge main into $branch, then recheck and re-walk affected slices."
 }
 
-timeout=${ROUNDHOUSE_MERGE_LOCK_TIMEOUT:-300}
+timeout=${ROUNDHOUSE_MERGE_LOCK_TIMEOUT:-3600}
 case $timeout in ''|*[!0-9]*) fail "ROUNDHOUSE_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
 
+refuse_unless_current # stale already: stop before waiting for the lock
+roundhouse=$(cd "$(dirname "$0")/.." && pwd)/bin/roundhouse
+
+# Long steps run in the background and are waited on, so a signal is handled at once rather than
+# when they finish; on exit the one still running is sent SIGTERM.
+kid=
+trap '[ -z "$kid" ] || kill -TERM "$kid" 2>/dev/null || true' EXIT
+trap 'exit 130' INT TERM HUP
+waitkid() { kid=$!; krc=0; wait "$kid" || krc=$?; kid=; return "$krc"; }
+
+lock=$common/roundhouse-merge.lock
+[ ! -d "$lock" ] || fail "$lock is a directory left by an older roundhouse merge; main untouched. If no merge is running, remove it: rm -rf $lock"
+exec 9>>"$lock" || fail "cannot open $lock."
+if ! lockf -s -t 0 9; then
+  holder=$(cat "$lock" 2>/dev/null) || true
+  echo "Waiting up to ${timeout}s for the publish lock, held by ${holder:-another merge}."
+  rc=0; { lockf -s -t "$timeout" 9 & waitkid; } || rc=$?
+  if [ "$rc" != 0 ]; then
+    holder=$(cat "$lock" 2>/dev/null) || true
+    [ "$rc" = 75 ] || fail "couldn't take the publish lock $lock (lockf exit $rc); main untouched."
+    fail "timed out after ${timeout}s waiting for the publish lock, held by ${holder:-another merge}; main untouched. Retry once it has landed or given up."
+  fi
+fi
+printf '%s\n' "merge $branch at $sha (pid $$, since $(date -u +%Y-%m-%dT%H:%M:%SZ))" > "$lock"
+# Pin main again: a landing while this merge waited is fine if the candidate already contains it
+# (its check then runs against the main it publishes onto); otherwise this stops before any check.
+base=
 refuse_unless_current
 config=$(git -C "$root" show "$base:.roundhouse.json") || fail "main has no .roundhouse.json; merge the branch that adds it by hand."
 check=$(printf '%s' "$config" | jq -r '.check // empty') || fail "can't parse main's .roundhouse.json."
 [ -n "$check" ] || fail "main's .roundhouse.json has no check."
 push=$(printf '%s' "$config" | jq -r 'if .push == false then "no" else "yes" end') || fail "can't parse main's .roundhouse.json."
-roundhouse=$(cd "$(dirname "$0")/.." && pwd)/bin/roundhouse
-rc=0; (cd "$wt" && "$roundhouse" verify --main --for "merge $branch") || rc=$?
+
+rc=0; { (cd "$wt" && exec "$roundhouse" verify --main --for "merge $branch") 9>&- & waitkid; } || rc=$?
 [ "$rc" = 0 ] || { echo "Stopping: the check failed or didn't run for $sha (exit $rc; roundhouse verify exits 75 when it gave up waiting, see above); main untouched."; exit 1; }
 (snapshot) || { echo "Stopping: $branch HEAD, branch or working state changed during the check; main untouched."; exit 1; }
 
-lock=$common/roundhouse-merge.lock
-token="$$.$(date +%s).$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-waited=0
-held=0
-release() { [ "$held" = 1 ] && [ "$(cat "$lock/owner" 2>/dev/null)" = "$$ $token" ] && rm -rf "$lock"; return 0; }
-trap release EXIT
-trap 'exit 130' INT TERM HUP
-while :; do
-  if mkdir "$lock" 2>/dev/null; then
-    echo "$$ $token" > "$lock/owner"; held=1; break
-  fi
-  owner=$(cat "$lock/owner" 2>/dev/null || true)
-  opid=${owner%% *}
-  # No automatic stale recovery (check-then-remove is racy). A dead owner is refused at once with
-  # the manual fix; an unknown owner (lock just created, owner file not written yet) is waited on.
-  if [ -n "$opid" ] && ! kill -0 "$opid" 2>/dev/null; then
-    fail "$lock is held by dead pid $opid; main untouched. If no merge-to-main is running, remove it: rm -rf $lock"
-  fi
-  [ "$waited" -lt "$timeout" ] || fail "timed out after ${timeout}s waiting for $lock (owner: ${owner:-unknown}); main untouched. The owner is alive: do NOT remove the lock; retry later."
-  sleep 1; waited=$((waited + 1))
-done
-
-refuse_unless_current
+refuse_unless_current "during the check"
 # Fast-forward main where it's checked out; if it isn't, move the ref alone (compare-and-swap).
 # Never switches a checkout's branch: the main checkout is the human's.
 main_wt=$(checkout_of main) || fail "cannot list worktrees."
@@ -132,7 +146,7 @@ if [ "$push" = no ]; then
   exit 0
 fi
 save "$sha" "$(printf '%s' "$rec" | jq -c '.push = "pending"')"
-if err=$(git -C "$root" push --quiet "$remote" main 2>&1); then
+if err=$(git -C "$root" push --quiet "$remote" main 2>&1 9>&-); then
   at=$(now)
   save "$sha" "$(printf '%s' "$rec" | jq -c --arg at "$at" '.push = "pushed" | .pushedAt = $at')"
   # Earlier failed or interrupted pushes to this remote that this one carried are resolved now.

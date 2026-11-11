@@ -73,7 +73,11 @@ test("overlapping verifications enter the protected section one at a time; the w
 	const s = r.status().verify;
 	expect(s.holder).toMatchObject({ for: "i1", issue: "i1", session: session("i1"), pid: a.p.pid });
 	expect(s.waiting).toEqual([expect.objectContaining({ for: "merge feat", pid: b.p.pid, session: null })]);
-	expect(Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString()).toContain(`Verification: i1 (pid ${a.p.pid}) running; merge feat (pid ${b.p.pid}) waiting`);
+	expect(s.holder.elapsedMs).toBeGreaterThanOrEqual(0);
+	expect(s.waiting[0].elapsedMs).toBeGreaterThanOrEqual(0);
+	const text = Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString();
+	expect(text).toContain(`Verification: i1 (pid ${a.p.pid}) runs the check · 0 min`);
+	expect(text).toContain(`merge feat (pid ${b.p.pid}) waits for the check · 0 min · held by i1 (pid ${a.p.pid}) (0 min)`);
 	await Bun.sleep(300);
 	expect(r.order()).toEqual(["enter-a"]); // b is held at the boundary, not merely slow
 	r.go("a");
@@ -91,6 +95,22 @@ test("overlapping verifications enter the protected section one at a time; the w
 	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
 	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock", "results"]);
 }, backstop(30_000));
+
+test("status reports distinct hold and wait durations in text and JSON", () => {
+	const r = repo(), now = Date.now();
+	mkdirSync(r.vdir, { recursive: true });
+	const put = (name, minutes) => writeFileSync(join(r.vdir, name), JSON.stringify({ pid: process.pid, for: name === "holder.json" ? "a2" : name, since: now - minutes * 60_000 }));
+	put("holder.json", 4);
+	put(`wait-${process.pid}.json`, 12);
+	const state = r.status().verify;
+	expect(state.holder.elapsedMs).toBeGreaterThanOrEqual(4 * 60_000);
+	expect(state.holder.elapsedMs).toBeLessThan(5 * 60_000);
+	expect(state.waiting[0].elapsedMs).toBeGreaterThanOrEqual(12 * 60_000);
+	expect(state.waiting[0].elapsedMs).toBeLessThan(13 * 60_000);
+	const text = Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString();
+	expect(text).toContain("runs the check · 4 min");
+	expect(text).toContain(`waits for the check · 12 min · held by a2 (pid ${process.pid}) (4 min)`);
+});
 
 test("work outside the boundary goes on: another repo's verification and roundhouse's other commands don't wait", async () => {
 	const r = repo(), other = repo();
