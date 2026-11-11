@@ -32,10 +32,6 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card > .sf-card-head {
 	padding-top: 12px;
 }
-/* the Projects card's head buttons reach 2px above its padding (Tern's card end slot): 2px more keeps them 12px in */
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id='main.projects.side'] > .sf-scroll-view > .sf-card > .sf-card-head {
-	padding-top: 14px;
-}
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card > .sf-card-body {
 	padding-bottom: 12px;
 }

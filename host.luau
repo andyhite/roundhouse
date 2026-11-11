@@ -40,11 +40,11 @@
 -- Its row and card show it starting (Cancel start drops the mark), then running or the loop's startup error.
 --
 -- Row actions: a click selects a row (each view keeps its own selection), ↑/↓ move it within the active view.
--- The selected session's card (towerView's target detail) shows its facts, its agent with a live timer, and
--- Show tab, Evidence and Copy resume. ↵, Show tab or a double-click on a running session shows its Tern tab:
+-- The selected session's card (towerView's target detail) shows, under its head, its Show tab and Evidence buttons
+-- (every card has its action row there), then its facts and its agent with a live timer. ↵, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
--- Evidence opens the issue's .evidence/<id>/ in the repo's main checkout, `o` or Copy resume copies
--- `omp --resume <session id>`. A right-click on a row offers towerView's menu for it (the actions that can run
+-- Evidence opens the issue's .evidence/<id>/ in the repo's main checkout.
+-- A right-click on a row offers towerView's menu for it (the actions that can run
 -- there); a choice selects the row and runs what its key runs (menuKeys, rowKey), Reply only selecting it.
 --
 -- Selecting an issue waiting on you in Needs you shows its question and a reply field in its card, focused. Keys typed while one is
@@ -1368,21 +1368,7 @@ local function evidence(state: any, cx: BlockCx): boolean
 	return true
 end
 
-local function resume(state: any, cx: BlockCx): boolean
-	local t = target(state)
-	if not t then
-		return false
-	end
-	if t.session then
-		cx:copy(`omp --resume {t.session}`)
-		cx:toast("success", `Copied omp --resume {t.session}`)
-	else
-		cx:toast("info", `{t.id}'s omp session isn't known`)
-	end
-	return true
-end
-
--- What a row key does on the selection: ↵ (enter) shows its tab, e its evidence, o copies omp --resume, p
+-- What a row key does on the selection: ↵ (enter) shows its tab, e its evidence, p
 -- pauses or resumes, s and ⇧S (S) open Stop's strip with Let them finish or Stop now on ↵, when Stop offers it.
 -- The keys and the rows' right-click menus (towerView's `row=<key>` items) both run it.
 local function rowKey(state: any, cx: BlockCx, k: string): boolean
@@ -1390,8 +1376,6 @@ local function rowKey(state: any, cx: BlockCx, k: string): boolean
 		return reveal(state, cx)
 	elseif k == "e" then
 		return evidence(state, cx)
-	elseif k == "o" then
-		return resume(state, cx)
 	elseif k ~= "p" and k ~= "s" and k ~= "S" then
 		return false
 	end
@@ -1461,9 +1445,10 @@ local function keyed(node: any, key: string): any
 	return node
 end
 
--- The selected row's card beside the Sessions, Needs you and Recent tables (towerView's target detail): its facts,
+-- The selected row's card beside the Sessions, Needs you and Recent tables (towerView's target detail): under its
+-- head the action row (buttons for ↵ and e), then its facts,
 -- a session's agent with its live timer, what the loop's watch alerts about it, a blocked run's clear steps, a
--- waiting agent's answer field, an issue waiting on you's question and reply field, the buttons for ↵, e and o,
+-- waiting agent's answer field, an issue waiting on you's question and reply field (Send stays in its editor),
 -- then its issue's history (detail.history: a rule and a kv per part, a table for Attempts). With no row of the view
 -- selected there is none: the table takes the width. In a block at least WIDE_COLS wide, a card with an Attempts table of
 -- at least one attempt takes SIDE_MAX outright, which its six columns ("evaluator", "1h30m ago", "to review", "$0.50")
@@ -1482,7 +1467,13 @@ local function detailCard(state: any, asking: any): any
 		return nil
 	end
 	local question = string.find(state.sel, "#", 1, true) ~= nil
-	local body = { tern.ui.kv(d.facts) }
+	-- the action row under the head, as in every card: Show tab, then Evidence
+	local buttons = {}
+	if t.pane then
+		table.insert(buttons, tern.ui.button("Show tab", { key = "reveal", size = "sm", keys = { "enter" }, actions = { click = "reveal" } }))
+	end
+	table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", size = "sm", keys = { "e" }, actions = { click = "evidence" } }))
+	local body = { tern.ui.node("row", { key = "actions", gap = "sm" }, buttons), tern.ui.kv(d.facts) }
 	if d.agent then
 		local agent = table.clone(d.agent)
 		agent.key = "agent"
@@ -1502,15 +1493,6 @@ local function detailCard(state: any, asking: any): any
 	elseif question then
 		table.insert(body, tern.ui.col(replyField(state, t, state.sel)))
 	end
-	local buttons = {}
-	if t.pane then
-		table.insert(buttons, tern.ui.button("Show tab", { key = "reveal", size = "sm", keys = { "enter" }, actions = { click = "reveal" } }))
-	end
-	table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", size = "sm", keys = { "e" }, actions = { click = "evidence" } }))
-	if not question then
-		table.insert(buttons, tern.ui.button("Copy resume", { key = "resume", size = "sm", keys = { "o" }, actions = { click = "resume" } }))
-	end
-	table.insert(body, tern.ui.node("row", { key = "actions", gap = "sm" }, buttons))
 	local attempts = false
 	for _, h in d.history or {} do
 		table.insert(body, keyed(tern.ui.rule(h.title), "rule " .. h.title))
@@ -1589,8 +1571,8 @@ end
 
 -- The Projects view: one table of the projects (towerView's sections' rows) beside the selected one's card (none
 -- while none is selected):
--- head its name, meta its path (with ~), `end` its buttons (towerView's buttons: the one primary, its loop controls, Add
--- or Cancel start), then its facts, errors, Start panel, Set up's notes and Remove. What's waiting on you is the
+-- head its name, meta its path (with ~), then the action row (towerView's buttons: the one primary, its loop controls, Add
+-- or Cancel start, Stop last, then Remove), then its facts, errors, Start panel and Set up's notes. What's waiting on you is the
 -- Needs you view's; the feed is the Feed view's.
 local function projectsView(state: any): any
 	local rows, s = {}, nil
@@ -1602,7 +1584,8 @@ local function projectsView(state: any): any
 	end
 	local card
 	if s then
-		-- the head's primary stays the screen's only one: it yields to an open confirm strip or Start panel
+		-- the action row under the head, as in every card: the primary stays the screen's only one (it yields to an
+		-- open confirm strip or Start panel); Stop and Remove are danger, last
 		local other = primary(state)
 		local buttons = {}
 		for _, b in s.buttons do
@@ -1617,7 +1600,10 @@ local function projectsView(state: any): any
 				actions = { click = if b.control then `ctl={b.act} {s.dir}` else `{b.act}={s.dir}` },
 			}))
 		end
-		local body = { tern.ui.node("row", { key = "end", gap = "sm" }, buttons) }
+		if s.listed then
+			table.insert(buttons, tern.ui.button("Remove", { key = "remove", size = "sm", variant = "danger", actions = { click = "remove=" .. s.dir } }))
+		end
+		local body = { tern.ui.node("row", { key = "actions", gap = "sm" }, buttons) }
 		if #s.facts > 0 then
 			table.insert(body, keyed(tern.ui.kv(s.facts), "facts"))
 		end
@@ -1637,10 +1623,7 @@ local function projectsView(state: any): any
 		if state.setups[s.dir] then
 			table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
 		end
-		if s.listed then
-			table.insert(body, tern.ui.button("Remove", { key = "remove", size = "sm", variant = "quiet", actions = { click = "remove=" .. s.dir } }))
-		end
-		card = side(tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.path, "path") }, ["end"] = "main.projects.side.detail.end", min = SIDE, max = SIDE_MAX }))
+		card = side(tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.path, "path") }, min = SIDE, max = SIDE_MAX }))
 	end
 	return tern.ui.node("row", { key = "projects", align = "stretch", gap = "lg" }, {
 		tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }),
@@ -1864,8 +1847,6 @@ tern.block.define("loops", {
 			reveal(state, cx)
 		elseif ev.ev == "action" and ev.act == "evidence" then
 			evidence(state, cx)
-		elseif ev.ev == "action" and ev.act == "resume" then
-			resume(state, cx)
 		elseif ev.ev == "action" and type(ev.item) == "string" and state.data and state.data.menuKeys and state.data.menuKeys[ev.act] then
 			-- a row's right-click choice (towerView's menu): the row becomes the selection, then its key runs on it
 			if state.data.ids[ev.item] then

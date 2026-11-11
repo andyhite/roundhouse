@@ -416,7 +416,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
 		expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([1, 1]);
 	}
-	// alpha's card: its slots, main and run budget, Pause and Stop in its head; its facts in two columns
+	// alpha's card: its slots, main and run budget, Pause and Stop in its action row; its facts in two columns
 	const a = cardText("alpha").replace(/\s+/g, " "); // a kv value wraps over several text nodes
 	for (const t of ["2/3 busy", "main failing · repair fix1", "Pause", "Stop", "Infra failures", "Done this run"]) expect(a).toContain(t);
 	expectKvColumns(cardOf("alpha"));
@@ -495,8 +495,8 @@ return table.concat(out, "; ")`));
 	const nums = ["1.", "2.", "3.", "4.", "5."].map((n) => b.indexOf(n, lead));
 	expect(nums.every((n, i) => n > lead && (i === 0 || n > nums[i - 1]))).toBe(true);
 	for (const c of steps) expect(node((n) => n.text === c).class).toMatch(/\bcode\b/);
-	// the card's facts (its issue's budget among them, no limit row: none is configured) and its buttons
-	for (const t of ["State", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Evidence", "Copy resume"]) expect(has(card, (n) => n.text?.trim() === t)).toBe(true);
+	// the card's facts (its issue's budget among them, no limit row: none is configured) and its Evidence button
+	for (const t of ["State", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Evidence"]) expect(has(card, (n) => n.text?.trim() === t)).toBe(true);
 	expect(has(card, (n) => /Issue limit|limit configured/.test(n.text ?? ""))).toBe(false);
 	expect(expectKvColumns(card)).toBeGreaterThan(1); // its facts, its clear steps, its history
 	shot("blocked-steps");
@@ -608,7 +608,7 @@ return table.concat(out, "; ")`));
 // log, one with an evidence folder and an omp session id. The block above is closed and a new one opened
 // beside a shell in zeta: in tern serve, a session made after start-up stops blocks already open from
 // polling.
-test("rows act: selecting a session shows its card beside the table with its facts, a live timer, Show tab, Evidence and Copy resume; ↵, double-click and Show tab show its tab, e opens evidence, o copies omp --resume; Recent lists finished sessions beside their card; merges and needs-human toast once", async () => {
+test("rows act: selecting a session shows its card beside the table with its action row, its facts and a live timer; ↵, double-click and Show tab show its tab, e opens evidence, o does nothing; Recent lists finished sessions beside their card; merges and needs-human toast once", async () => {
 	const zeta = repo("zeta", { parent: env.HOME }), now = Date.now(); // under HOME: the block shows its paths with ~
 	ctl("resize", "3600", "900"); // room for the tables' columns, the model's too, beside a card wide enough for its Attempts table
 	owner(zeta, 1);
@@ -658,8 +658,8 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	const shows = (pane) => { const st = ctl("state"); return st.focused.id === pane && st.sessions.find((x) => x.current).name === "work"; };
 	const backHome = async () => { ctl("session", "switch", "Default"); await until("the block again", () => block().includes("Zeta at work")); };
 
-	// selecting the running session shows its card beside the table: its facts, its agent with a timer that
-	// counts on between polls, and Show tab, Evidence and Copy resume with their keys
+	// selecting the running session shows its card beside the table: its Show tab and Evidence buttons under the head
+	// with their keys, then its facts and its agent with a timer that counts on between polls
 	click(at("Zeta at work"));
 	await until("z1's card", () => cardWith("Show tab") && has(cardWith("Show tab"), (n) => n.text === "Worktree"), 5_000);
 	const card = () => cardWith("Show tab");
@@ -667,7 +667,7 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	expect(card().rect[0]).toBeGreaterThanOrEqual(table.rect[0] + table.rect[2]);
 	const inCard = [];
 	has(card(), (n) => { if (n.text) inCard.push(n.text.trim()); return false; });
-	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Show tab", "Evidence", "Copy resume"]) expect(inCard).toContain(t);
+	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Show tab", "Evidence"]) expect(inCard).toContain(t);
 	// its issue's history, after the buttons: no log yet, so its one attempt is the one running and the rest is unknown
 	for (const t of ["Handoff", "Attempts", "generator", "Total", "Acceptance", "Criteria", "Evidence links", "Links"]) expect(inCard).toContain(t);
 	expect(expectTableColumns(card(), ["#", "Role", "Started", "Ran", "Outcome", "Cost"])).toBe(2); // the running attempt, then Total
@@ -709,12 +709,10 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	await backHome();
 
 	click(at("Zeta at work"));
-	await until("a running session's keys", () => hints() === `↵ show its tab E evidence O copy omp --resume ${loopKeys}`, 5_000);
+	await until("a running session's keys", () => hints() === `↵ show its tab E evidence ${loopKeys}`, 5_000);
 	shot("bar-running-session");
 	ctl("key", "e");
 	await until("e on a row with no evidence to say so, its folder with ~", () => toast().includes("z1 has no evidence folder") && toast().includes("~/zeta/.evidence/z1"), 5_000);
-	ctl("key", "o");
-	await until("o on a row with no omp session to say so", () => toast().includes("z1's omp session isn't known"), 5_000);
 	click(at("Evidence"));
 	await until("Evidence, as e, to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
 
@@ -759,16 +757,16 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	ctl("resize", "3600", "900");
 	await until("Commit back", () => mine().includes("Commit"), 5_000);
 	click(at("z0"));
-	await until("a Recent row's keys: no ↵", () => hints() === `E evidence O copy omp --resume ${loopKeys}`, 5_000);
+	await until("a Recent row's keys: no ↵", () => hints() === `E evidence ${loopKeys}`, 5_000);
 	await until("z0's card", () => cardWith("Outcome"), 5_000);
 	const recentCard = [];
 	has(cardWith("Outcome"), (n) => { if (n.text) recentCard.push(n.text.trim()); return false; });
-	for (const t of ["z0", "Merged", "zeta · evaluator", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25", "Evidence", "Copy resume"]) expect(recentCard).toContain(t);
+	for (const t of ["z0", "Merged", "zeta · evaluator", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25", "Evidence"]) expect(recentCard).toContain(t);
 	// z0's history: both attempts oldest first in a table, their total, its criteria, and the first attempt's handoff and evidence
 	for (const t of ["Attempts", "generator", "evaluator", "to review", "$0.50", "Total", "$1.75", "Acceptance", "z0a", "z0b", "passed", "1 more", "Handoff", "ffffffff", "Claims", "z0a z0b", "Evidence links"]) expect(recentCard).toContain(t);
 	for (const t of ["report.txt", ".evidence/z0/"]) expect(recentCard).toContain(t); // a path span: its name and its folder
 	const order = (a, b) => recentCard.indexOf(a) < recentCard.indexOf(b);
-	expect(order("Copy resume", "Attempts") && order("Attempts", "to review") && order("$0.50", "$1.75")).toBe(true);
+	expect(order("Evidence", "Attempts") && order("Attempts", "to review") && order("$0.50", "$1.75")).toBe(true);
 	expect(expectTableColumns(cardWith("Outcome"), ["#", "Role", "Started", "Ran", "Outcome", "Cost"])).toBe(3); // two attempts, then Total
 	expectKvColumns(cardWith("Outcome"));
 	// its Worktree: the path it ran in (a path span: folder, then name), marked removed once the directory is gone
@@ -787,15 +785,16 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	shot("issue-history");
 	expect(recentCard).not.toContain("Show tab");
 	shot("bar-recent-session");
-	ctl("key", "o");
-	await until("o to copy z0's resume command", () => toast() === "Copied omp --resume sess-z0", 5_000);
+	ctl("key", "o"); // Copy resume is gone: o does nothing
+	await polls(1);
+	expect(toast()).not.toContain("resume");
 	ctl("key", "e");
 	await until("e to open z0's evidence folder", () => texts().includes("report"), 5_000); // report.txt, its extension apart
 	shot("evidence");
 
-	// Toasts other than the copy toast that show while two polls of the host half finish, sampling the window.
+	// Toasts other than the evidence toast that show while two polls of the host half finish, sampling the window.
 	const noticesWithinTwoPolls = async () => {
-		const seen = [], sample = () => { const t = toast(); if (t && !t.startsWith("Copied") && t !== seen.at(-1)) seen.push(t); };
+		const seen = [], sample = () => { const t = toast(); if (t && !t.includes("has no evidence folder") && t !== seen.at(-1)) seen.push(t); };
 		let done = false;
 		const two = polls(2).finally(() => { done = true; });
 		while (!done) { sample(); await Bun.sleep(150); }
@@ -803,20 +802,20 @@ test("rows act: selecting a session shows its card beside the table with its fac
 		sample();
 		return seen;
 	};
-	// A toast replaces the one showing, so a copy toast in between makes a repeat of the same text show.
-	const copyToast = async () => {
+	// A toast replaces the one showing, so one in between (e on z8, which has no evidence folder) makes a repeat of the same text show.
+	const evidenceToast = async () => {
 		await showView("Recent");
-		click(at("z0"));
-		ctl("key", "o");
-		await until("the copy toast", () => toast().startsWith("Copied"), 5_000);
+		click(at("z8"));
+		ctl("key", "e");
+		await until("the evidence toast", () => toast().includes("z8 has no evidence folder"), 5_000);
 	};
 	// Each event toasts once, naming the project and the issue; later polls don't repeat it.
 	const toastsOnce = async (what, change, text) => {
-		await copyToast();
+		await evidenceToast();
 		change();
 		await until(what, () => toast() === text, 5_000);
 		shot(what.replaceAll(" ", "-"));
-		await copyToast();
+		await evidenceToast();
 		expect(await noticesWithinTwoPolls()).toEqual([]);
 	};
 	await toastsOnce("merge toast", () => {
@@ -855,7 +854,7 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	shot("feed-alert");
 
 	// Reopening the block repeats nothing.
-	await copyToast();
+	await evidenceToast();
 	ctl("close");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the reopened block", () => block().includes("Zeta at work"), 10_000);
@@ -1474,9 +1473,9 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 }, 120_000);
 
 // Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
-// "aardvark2", each with a shell in it. The block's controls, in the selected project's card head, drive them
+// "aardvark2", each with a shell in it. The block's controls, in the selected project's card's action row, drive them
 // as `roundhouse --pause/--resume/--stop [--now]` would.
-test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm strip in the dock, then drains or exits it; a session row's right-click menu offers what can run there and does what s, p and o do", async () => {
+test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm strip in the dock, then drains or exits it; a session row's right-click menu offers what can run there and does what s and p do", async () => {
 	const block = () => texts(MAIN);
 	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
 	const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
@@ -1496,7 +1495,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await showView("Projects");
 		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop"), 10_000);
 		expect(A()).not.toContain("Stop now");
-		// its buttons are in its card's head, the card's only one
+		// its buttons are in its card's action row, the card's only one
 		expect(cardsIn(MAIN)).toBe(1);
 		shot("controls");
 
@@ -1558,7 +1557,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 			click(nodes().find((n) => n.role === "menuitem" && n.text === label));
 			await until("the menu closed", () => items().length === 0, 5_000);
 		};
-		expect(await rightClick("Issue two")).toEqual(["Show tab", "Copy omp resume", "Pause loop", "Stop loop", "Copy row"]);
+		expect(await rightClick("Issue two")).toEqual(["Show tab", "Pause loop", "Stop loop", "Copy row"]);
 		shot("row-menu");
 		await choose("Stop loop"); // as s: Stop's strip with Let them finish on ↵
 		await until("Stop's strip from the menu", () => asks("aardvark"), 5_000);
@@ -1571,10 +1570,6 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(await rightClick("Issue two")).toContain("Resume loop");
 		await choose("Resume loop");
 		await until("resumed from the menu", () => !existsSync(join(lf.repo, ".git/roundhouse/paused")), 5_000);
-		await rightClick("Issue two");
-		await choose("Copy omp resume"); // as o
-		await until("the copy's toast", () => texts().some((t) => t.startsWith("Copied omp --resume ")), 5_000);
-		shot("row-menu-copied");
 		await showView("Projects");
 		await until("aardvark running again", () => !A().includes("paused") && A().includes("Pause"), 5_000);
 
@@ -2047,7 +2042,7 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the sessions", () => activeView() === "Sessions" && block().includes("Inspect 00"), 10_000);
 	// the focused block's boxes: its main region and bar, the view's table column and inspector, the card's
-	// head (its title, and its buttons when it has them), and where a text shows
+	// head (its title) and its action row (the buttons sharing the first button's line), and where a text shows
 	const box = () => {
 		const all = focusedNodes(), cls = (c) => (n) => new RegExp(`\\b${c}\\b`).test(n.class ?? "");
 		const main = all.find(cls("sf-main")), dock = all.find(cls("sf-dock")), card = all.find(cls("sf-card"));
@@ -2055,8 +2050,14 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 		const head = card && card.children.find(cls("sf-card-head"));
 		const inHead = head ? [...head.children].filter((n) => (cls("sf-head")(n) || cls("sf-card-end")(n)) && !cls("sf-hidden")(n) && n.rect[3] > 0) : [];
 		const tabsBottom = Math.max(...all.filter(isTab).map((n) => n.rect[1] + n.rect[3]));
+		const node_ = (n, c) => { let found = n; has(n, (x) => cls(c)(x) && (found = x)); return found; }; // the descendant with class c (the label, apart from its keycap)
+		const buttons = [];
+		if (card) has(card, (n) => { if (cls("sf-button")(n)) buttons.push(n); return false; });
+		const first = buttons[0];
+		const actions = first && head ? { gap: first.rect[1] - (head.rect[1] + head.rect[3]), left: first.rect[0] - card.rect[0], height: first.rect[3],
+			row: buttons.filter((n) => n.rect[1] === first.rect[1]).map((n) => textOf(node_(n, "sf-btn-label"))) } : null;
 		return {
-			main: main.rect, dock: dock.rect, tabsBottom, card: card?.rect ?? null,
+			main: main.rect, dock: dock.rect, tabsBottom, card: card?.rect ?? null, actions,
 			list: scrolls.find((n) => has(n, cls("sf-table")))?.rect, side: scrolls.find((n) => has(n, cls("sf-card")))?.rect ?? null,
 			content: inHead.length ? [Math.min(...inHead.map((n) => n.rect[0])), Math.min(...inHead.map((n) => n.rect[1]))] : null,
 			shown: shownIn(main), at: (t) => all.find((n) => n.text === t)?.rect ?? null,
@@ -2064,7 +2065,8 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	};
 	const pick = (t) => click(focusedNodes().find((n) => n.text === t));
 	const variants = [["Sessions", "Inspect 01", "sessions"], ["Needs you", "i00", "needs-you"], ["Projects", "inspect", "projects"], ["Recent", "Inspect 00", "recent"]];
-	const bottoms = [];
+	const bottoms = [], rows = {};
+	let variantsShown = null;
 	for (const [view, row, name] of variants) {
 		await showView(view);
 		await until(`${view}'s rows`, () => box().shown.includes(row), 10_000);
@@ -2096,9 +2098,21 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 		expect(b.dock[1] - end(b.side)).toBeLessThan(24);
 		expect(Math.abs((b.content[1] - b.card[1]) - (b.content[0] - b.card[0]))).toBeLessThanOrEqual(1);
 		bottoms.push(end(b.side));
+		rows[name] = b.actions;
+		if (name === "projects") variantsShown = Object.fromEntries(["primary", "danger"].map((v) => [v, ctl("tree", `.sf-button[data-variant='${v}']`).nodes.map((n) => n.text)]));
 		shot(`inspector-${name}`);
 	}
 	expect(new Set(bottoms).size).toBe(1); // every variant reaches the same bar, long or short
+	// one action row in every variant: directly under the head, at the same offsets and button height; its
+	// buttons in the same order, the danger ones (Stop, Remove) last and alike
+	expect(rows.sessions.row).toEqual(["Evidence"]);
+	expect(rows["needs-you"].row).toEqual(["Evidence"]);
+	expect(rows.recent.row).toEqual(["Evidence"]);
+	// inspect has no .roundhouse.json: Set up is the primary and comes first, then Pause, then the danger pair
+	expect(rows.projects.row).toEqual(["Set up", "Pause", "Stop", "Remove"]);
+	expect(variantsShown.primary).toEqual([expect.stringContaining("Set up")]);
+	expect(variantsShown.danger).toEqual([expect.stringContaining("Stop"), expect.stringContaining("Remove")]);
+	for (const r of Object.values(rows)) for (const k of ["gap", "left", "height"]) expect(Math.abs(r[k] - rows.sessions[k])).toBeLessThanOrEqual(1);
 
 	// Sessions with the first session selected: its card (twelve attempts) is taller than the view, and so is the
 	// table (thirty rows). The wheel over the table moves only its rows; over the card, only the card; over the
@@ -2515,7 +2529,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 	press("Start", "nu"); // offers the slots nu last started with
 	await until("nu's panel at 2 slots", () => slotsShown("nu") === "2", 15_000);
 	press("Cancel", "nu");
-	await until("nu's panel closed", () => !/With \d+ slots/.test(cardText("nu")), 5_000); // Remove, under the panel, moves up
+	await until("nu's panel closed", () => !/With \d+ slots/.test(cardText("nu")), 5_000);
 	// nu's loop was stopped from the block: Remove drops its card, listed or not, and later polls don't bring it back
 	press("Remove", "nu");
 	await until("nu's card gone", () => cardOf("nu") === null, 10_000);

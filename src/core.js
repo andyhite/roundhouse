@@ -1318,12 +1318,12 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   projectTag's badge, one tone per name. { size (FEED_PAGE), pages: { [filter id]: that filter's entries cut into
 //   pages of size } }.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
-//   Tern action names: Sessions: show-tab (↵), open-evidence (e), copy-omp-resume (o), pause-loop or resume-loop
+//   Tern action names: Sessions: show-tab (↵), open-evidence (e), pause-loop or resume-loop
 //   (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field), show-tab; Recent:
-//   open-evidence, copy-omp-resume. An action its key can't run on that row (no tab, no evidence folder, no known
-//   omp session, no running loop, a draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
+//   open-evidence. An action its key can't run on that row (no tab, no evidence folder, no running loop, a
+//   draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
 // - targets: per selectable row id (unique across rows, needs and dock), what its row actions act on:
-//   { name, id, pane (its Tern pane while it runs), evidence (path) and evidenceShown (with ~), hasEvidence, session (omp id),
+//   { name, id, pane (its Tern pane while it runs), evidence (path) and evidenceShown (with ~), hasEvidence,
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
 //   alert: what the loop's watch says of the session (ALERT_WHY), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null,
@@ -1375,7 +1375,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// detail: what the selected row's card shows ({ head: spans, meta, facts: [[label, spans]], agent: agent node props | null })
 	const target = (row, repo, r, pane = null, detail = null) => {
 		const evidence = `${repo.dir}/.evidence/${r.id}`;
-		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, evidenceShown: homePath(evidence), hasEvidence: Boolean(repo.evidence?.(r.id)), session: r.omp?.session ?? null,
+		targets[row] = { name: repo.name, id: r.id, pane: pane ?? null, evidence, evidenceShown: homePath(evidence), hasEvidence: Boolean(repo.evidence?.(r.id)),
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, alert: ALERT_WHY[r.alert] ?? null, reason: r.reason ?? null, clear: r.clear ?? null, question: null, detail };
 	};
 	const unknown = [{ t: "unknown", s: "muted" }];
@@ -1398,10 +1398,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
 		// (wanted: it keeps the loop running, so a stopped one is about to start).
 		const canStart = listed && !setup && !error && !wanted && (s ? s.running === false : true);
-		// the card head's buttons, before its loop controls (lead) and after them (tail); Remove is the card's own
+		// the card's action row: primary first, danger (Stop) last; Remove is the card's own and follows them
 		const lead = canStart ? [{ act: "start", label: "Start", variant: "primary" }] : listed && setup ? [{ act: "setup", label: "Set up", variant: "primary" }] : [];
 		const tail = [...(wanted && !s?.running ? [{ act: "unwant", label: "Cancel start", variant: "default" }] : []), ...(listed ? [] : [{ act: "add", label: "Add", variant: "default" }])];
-		const buttonsOf = (ctl) => [...lead, ...ctl.map((c) => ({ act: c.act, label: c.label, variant: c.confirm ? "danger" : "default", control: true })), ...tail];
+		const ctlButton = (c) => ({ act: c.act, label: c.label, variant: c.confirm ? "danger" : "default", control: true });
+		const buttonsOf = (ctl) => [...lead, ...ctl.filter((c) => !c.confirm).map(ctlButton), ...tail, ...ctl.filter((c) => c.confirm).map(ctlButton)];
 		const loopState = s?.running ? (s.draining ? "draining" : s.paused ? "paused" : "running") : s?.running === null ? "unknown"
 			: error ? "error" : setup ? "not set up" : wanted ? "starting" : "stopped";
 		const staleText = (t) => (stale || partialRepo ? `${t} (${stale ? "stale" : "partial"})` : t);
@@ -1423,7 +1424,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(`question ${i.id} ${i.title} ${question}`)) {
 				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, name, dir, i.id, question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
-				targets[id] = { name, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)), session: null,
+				targets[id] = { name, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
 					asked: null, alert: null, reason: null, clear: null, question, from, detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : [])], agent: null,
 						history: issueHistory(s?.issues?.[i.id] ?? [], null, now) } };
@@ -1612,7 +1613,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const running = sections.filter((s) => s.controls.length);
 	const loopFor = (id) => running.find((s) => s.rows.some((r) => r.id === id)) ?? (running.length === 1 ? running[0] : null);
 	const showTab = (t) => (t?.pane != null ? ["show-tab"] : []);
-	const targetActs = (t) => [...(t?.hasEvidence ? ["open-evidence"] : []), ...(t?.session ? ["copy-omp-resume"] : [])];
+	const targetActs = (t) => (t?.hasEvidence ? ["open-evidence"] : []);
 	const loopActs = (s) => {
 		const pause = s?.controls.find((c) => c.act === "pause" || c.act === "resume");
 		const stop = s?.controls.some((c) => c.confirm?.choices.some((x) => x.act === "stop"));
@@ -1629,7 +1630,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		return withMenu(row, [...(row.id.includes("#") || t?.asked != null ? ["reply"] : []), ...showTab(t)]);
 	});
 	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
-	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "copy-omp-resume": "o", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
+	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
 	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row)].filter((r) => !r.disabled).map((r) => [r.id, true]));
 	// the Feed view: newest first (an entry with a bad date last)
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -1669,7 +1670,7 @@ function hintKeys(sections, dock, targets, tabs) {
 	const only = loopKeys(running.length === 1 ? running[0] : null);
 	const rowKeys = (id, loop) => {
 		const t = targets[id];
-		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }, { key: "o", what: "copy omp --resume" }] : []), ...loop, ...views];
+		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }] : []), ...loop, ...views];
 	};
 	const views = tabs ? [{ key: "⇥", what: "views" }] : [];
 	const rows = {};
