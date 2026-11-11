@@ -948,7 +948,7 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	ctl("session", "switch", "Default");
 	// a session made after start-up stops open blocks from polling (see zeta's test): the key opens a new one
 	ctl("key", "Control+Alt+Shift+r");
-	await until("the block's eta sessions", () => block().includes("e1") && block().includes("e2"), 10_000);
+	await until("the block's eta sessions", () => block().includes("Eta one") && block().includes("Eta two"), 10_000); // Title hides last
 	expect(ctl("state").focused.label).toStartWith("Roundhouse");
 	const home = ctl("state").focused.id;
 

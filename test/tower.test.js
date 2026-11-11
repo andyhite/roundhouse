@@ -33,8 +33,14 @@ const tower = (...args) => {
 // keeps the column's width (fitCell)
 const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => (typeof s === "string" ? s : s.t)).join("") : c.badge ? c.badge.title ?? c.badge.text : c.title ?? cell(c.text)).trim();
 // a cell as built, without the padding fitCell adds: its shape and tones as they were; a row with its cells so
-const unpad = (c) => (typeof c === "string" ? c.trimEnd() : Array.isArray(c) ? c.filter((s) => (typeof s === "string" ? s : s.t).trim()).map(unpad)
-	: c?.badge ? { badge: { ...c.badge, text: c.badge.text.trimEnd() } } : c && "text" in c ? { ...c, text: unpad(c.text) } : c);
+const unpad = (c) => {
+	if (typeof c === "string") return c.trimEnd();
+	if (Array.isArray(c)) {
+		const kept = c.filter((s) => (typeof s === "string" ? s : s.t).trim()).map(unpad);
+		return kept.length === 0 ? "" : kept.length === 1 && typeof kept[0] === "string" ? kept[0] : kept;
+	}
+	return c?.badge ? { badge: { ...c.badge, text: c.badge.text.trimEnd() } } : c && "text" in c ? { ...c, text: unpad(c.text) } : c;
+};
 const unpadRow = (row) => ({ ...row, cells: row.cells.map(unpad) });
 // a project's cell: its tag, a badge in its tone
 const tag = (name) => ({ badge: { text: name, tone: expect.any(String) } });
@@ -567,7 +573,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	a.put(`published/${a2}.json`, { sha: a2, branch: "roundhouse/a2", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" });
 
 	const v = tower(a.dir, b.dir);
-	const cell = (c) => (typeof c === "string" ? c : c.text ?? c.badge.text).trim();
+	const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t ?? s).join("") : c.badge ? c.badge.text : cell(c.text)).trim();
 	expect(v.dock.map((row) => row.cells.map(cell).join(" "))).toEqual([
 		"5m ago alpha a3 Title a3 generator @default needs-human   ?",
 		"10m ago beta b1 Title b1 generator  sent back 1/2  ?",
