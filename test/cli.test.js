@@ -1106,7 +1106,8 @@ describe("main check", () => {
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else echo main-check >> ${log}; fi` }));
 		const sha = await commit(fx, "check that logs");
 		const go = fx.f("go");
-		const holder = fx.spawn(["verify", "--fresh", "--for", "merge feat"], "ignore", { VERIFY_BODY: `echo enter-holder >> ${log}; until [ -e ${go} ]; do sleep 0.05; done; echo exit-holder >> ${log}` });
+		// it fails, so the main check can't reuse it as a pass at this SHA: it runs its own
+		const holder = fx.spawn(["verify", "--fresh", "--for", "merge feat"], "ignore", { VERIFY_BODY: `echo enter-holder >> ${log}; until [ -e ${go} ]; do sleep 0.05; done; echo exit-holder >> ${log}; exit 1` });
 		await waitFor(fx, "the holder to run", () => fx.lines("order.log").includes("enter-holder"));
 		const loop = startLoop(fx);
 		const status = () => JSON.parse(Bun.spawnSync([join(fx.tool, "bin/roundhouse"), "status", "--json"], { cwd: fx.repo, env: fx.env }).stdout.toString());
