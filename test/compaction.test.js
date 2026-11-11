@@ -20,7 +20,7 @@ describe("compactionContext", () => {
 		expect(text).toContain("a1: First\nthe first, as   written");
 		expect(text).toContain("a2: Second");
 		expect(text).not.toContain("Not criteria");
-		expect(text).toContain("work.handoff");
+		expect(text).toContain("`handoff` tool");
 	});
 	test("without acceptance children the issue's own text is the criteria", () => {
 		const text = compactionContext("x1", "generator", { issue: show.issue, children: [] }).join("\n");
@@ -47,7 +47,8 @@ describe("the session.compacting handler", () => {
 		try { return await handler(exec)({}, ctx); } finally { for (const k of Object.keys(env)) k in saved ? (process.env[k] = saved[k]) : delete process.env[k]; }
 	};
 	const ok = async () => ({ code: 0, stdout: JSON.stringify(show) });
-	const managed = { ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_ISSUE: "x1", KATA_AUTHOR: "evaluator" };
+	// ROUNDHOUSE_SESSION is cleared so the guard's `handoff` tool (needs pi.zod) isn't registered when the suite runs inside a managed session.
+	const managed = { ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_ISSUE: "x1", KATA_AUTHOR: "evaluator", ROUNDHOUSE_SESSION: "" };
 
 	test("a managed main session gets the context, read through kata show", async () => {
 		const calls = [];
