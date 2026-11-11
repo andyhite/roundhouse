@@ -217,7 +217,7 @@ local function writeTower(data: any)
 	end
 end
 -- Repos whose loop was stopped from a block: false until a poll shows it stopped, then true until a poll
--- shows it running again, when it's dropped.
+-- shows it running again, when it's dropped. Removing the project drops it too, so its card goes.
 local kept: { [string]: boolean } = {}
 
 -- A notice toasts when it's new since this block's last poll, its repo was shown then too, and no other
@@ -640,7 +640,7 @@ local function remove(state: any, cx: BlockCx, dir: string)
 		end
 	end
 	tern.kv.set(PROJECTS, keep)
-	state.setups[dir], state.starts[dir] = nil, nil
+	state.setups[dir], state.starts[dir], kept[dir] = nil, nil, nil
 	cx:render()
 end
 

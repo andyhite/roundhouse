@@ -1567,6 +1567,11 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 	press("Start", "nu"); // offers the slots nu last started with
 	await until("nu's panel at 2 slots", () => slotsShown("nu") === "2", 15_000);
 	press("Cancel", "nu");
+	// nu's loop was stopped from the block: Remove drops its card, listed or not, and later polls don't bring it back
+	press("Remove", "nu");
+	await until("nu's card gone", () => cardOf("nu") === null, 10_000);
+	await polls(2);
+	expect(cardOf("nu")).toBe(null);
 }, 120_000);
 
 // pi's .roundhouse.json names a model the probe refuses.
