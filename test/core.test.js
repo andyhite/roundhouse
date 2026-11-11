@@ -56,7 +56,8 @@ describe("resolveModels", () => {
 // A local SystemOne server behind test/fake-gateway.js: each request is kept; answer(req body) gives the response.
 const serve = (answer) => {
 	const seen = [], dir = tmp();
-	const server = Bun.serve({ port: 0, async fetch(req) {
+	// on 127.0.0.1, which the gateway fetches: bound on 0.0.0.0, another process's 127.0.0.1 socket on the same port answers instead
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
 		const body = await req.json();
 		seen.push({ path: new URL(req.url).pathname, body });
 		return answer(body);

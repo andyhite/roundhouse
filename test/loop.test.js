@@ -275,7 +275,7 @@ describe("routing", () => {
 	// (default: 503). Every request kept.
 	const judgeServer = (fx, answer, nouls = () => new Response("{}", { status: 503 })) => {
 		const seen = [];
-		const server = Bun.serve({ port: 0, async fetch(req) {
+		const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) { // see test/core.test.js's serve
 			const body = await req.json();
 			seen.push({ path: new URL(req.url).pathname, model: body.model, state: body.state, questions: body.questions });
 			if (!body.questions.tier) {
