@@ -44,7 +44,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, tabName, toolHash, usage, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, tabName, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -1187,8 +1187,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			screenLocked = locked;
 			for (const t of active) {
 				const a = sessionAlert(readReported(t.stateFile), time.now());
-				// a check waiting its turn for the verification lock is waiting, not stuck: the block shows who holds it
-				const kind = a?.kind === "stuck" && verifyState(join(statusDir, "verify")).waiting.some((w) => w.session === t.session) ? null : a?.kind ?? null;
+				// a check waiting its turn for a verification slot is waiting, not stuck: the block shows who holds them
+				const kind = a?.kind === "stuck" && verifyState(verifyDir(common, config.checks, env)).waiting.some((w) => w.session === t.session) ? null : a?.kind ?? null;
 				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`);
 				t.alerted = kind;
 			}

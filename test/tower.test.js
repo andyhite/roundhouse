@@ -89,7 +89,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4 }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0 }]);
 });
 
-// verify/ as roundhouse verify leaves it (holder.json, wait-<arrival ms>-<pid>.json), with live stand-in processes as their pids.
+// verify/ as roundhouse verify leaves it (holder.<slot>.json, wait-<arrival ms>-<pid>.json), with live stand-in processes as their pids.
 test("checks waiting for the verification lock say so and name the holder: a session's in its row, the main check on main, others as rows; dead ones vanish", async () => {
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha");
@@ -100,7 +100,7 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 		a.put("runs/r1.json", { runId: "r1", id: "a1", role: "evaluator", title: "First", state: "running", session: "a1-r1", start: now - 5 * 60_000 });
 		a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Second", state: "running", session: "a2-r2", start: now - 5 * 60_000 });
 		const rec = (p, over) => ({ pid: p.pid, session: null, issue: null, since: now - 2 * 60_000, cwd: a.dir, ...over });
-		a.put("verify/holder.json", { pid: process.pid, for: "a2", session: "a2-r2", issue: "a2", since: now - 4 * 60_000, cwd: a.dir });
+		a.put("verify/holder.0.json", { pid: process.pid, for: "a2", session: "a2-r2", issue: "a2", since: now - 4 * 60_000, cwd: a.dir });
 		a.put(`verify/wait-${now - 3}-${live[2].pid}.json`, rec(live[2], { for: "by hand" })); // the line is arrival order, not file order
 		a.put(`verify/wait-${now - 5}-${live[0].pid}.json`, rec(live[0], { for: "merge feat", session: "a1-r1", issue: "a1" }));
 		a.put(`verify/wait-${now - 6}-999999.json`, rec({ pid: 999999 }, { for: "dead" })); // first, but dead: skipped
@@ -130,7 +130,7 @@ test("the block lists a waiting merge 1st in line, ahead of session checks that 
 		a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 		a.put("runs/r1.json", { runId: "r1", id: "a1", role: "evaluator", title: "First", state: "running", session: "a1-r1", start: now - 5 * 60_000 });
 		a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Second", state: "running", session: "a2-r2", start: now - 5 * 60_000 });
-		a.put("verify/holder.json", { pid: process.pid, for: "a3", since: now - 4 * 60_000, cwd: a.dir });
+		a.put("verify/holder.0.json", { pid: process.pid, for: "a3", since: now - 4 * 60_000, cwd: a.dir });
 		const rec = (p, over) => ({ pid: p.pid, issue: null, cwd: a.dir, ...over });
 		a.put(`verify/wait-${now - 9}-${live[0].pid}.json`, rec(live[0], { for: "a2", session: "a2-r2", issue: "a2", since: now - 9 }));
 		a.put(`verify/wait-${now - 5}-${live[1].pid}.json`, rec(live[1], { for: "merge feat", session: "a1-r1", issue: "a1", since: now - 5, merge: true }));
@@ -143,12 +143,12 @@ test("the block lists a waiting merge 1st in line, ahead of session checks that 
 
 test("check holders, waits and heading show their own ages, warn only over 15 minutes, and clear when absent", () => {
 	const now = 2_000_000, minute = 60_000;
-	const holder = { pid: 1, for: "a2", issue: "a2", session: "a2-run", since: now - 4 * minute };
+	const holder = { pid: 1, for: "a2", issue: "a2", session: "a2-run", slot: 0, since: now - 4 * minute };
 	const waiter = { pid: 2, for: "a1", session: "a1-run", since: now - 12 * minute, position: 1 };
 	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], active: [
 		{ runId: "r1", id: "a1", title: "First", session: "a1-run", start: 0 },
 		{ runId: "r2", id: "a2", title: "Second", session: "a2-run", start: 0 },
-	], verify: { holder, waiting: [waiter, { ...waiter, pid: 3, session: null, position: 2 }, { ...waiter, pid: 4, session: null, position: 3 }] } };
+	], verify: { concurrent: 1, holders: [holder], waiting: [waiter, { ...waiter, pid: 3, session: null, position: 2 }, { ...waiter, pid: 4, session: null, position: 3 }] } };
 	const view = () => towerView([{ dir: "/alpha", name: "alpha", status }], now).sections[0];
 	let section = view();
 	expect(cell(section.rows[0].cells[4])).toContain("waits for the check, 1st in line · 12 min · held by a2 (4 min)");
@@ -167,18 +167,35 @@ test("check holders, waits and heading show their own ages, warn only over 15 mi
 		}
 		record.since = original;
 	}
-	status.verify = { holder: { ...holder, session: null, for: "main check" }, waiting: [] };
+	status.verify = { concurrent: 1, holders: [{ ...holder, session: null, for: "main check" }], waiting: [] };
 	section = view();
 	expect(meta(section)).toContain("main · runs the check · 4 min");
 	expect(section.rows).toHaveLength(2); // main's check does not get a duplicate external row
-	status.verify.holder.for = "merge feat";
+	status.verify.holders[0].for = "merge feat";
 	section = view();
 	expect(section.rows[2].cells[0]).toEqual({ dot: "info", text: "checking" });
 	expect(cell(section.rows[2].cells[4])).toContain("merge feat · runs the check · 4 min");
-	status.verify = { holder: null, waiting: [] };
+	status.verify = { concurrent: 1, holders: [], waiting: [] };
 	section = view();
 	expect(heading(section)).toBeUndefined();
 	expect(section.rows.map((r) => r.cells[0].text)).not.toContain("checking");
+});
+
+test("several held slots and another repo's checks in machine scope: each is named, another repo's by its repo", () => {
+	const now = 2_000_000, minute = 60_000;
+	const status = { running: true, slots: 1, main: { status: "ok" }, pending: [], active: [{ runId: "r1", id: "a1", title: "First", session: "a1-run", start: 0 }],
+		verify: { scope: "machine", concurrent: 2, repo: "alpha", holders: [
+			{ pid: 1, for: "ab12", issue: "ab12", repo: "widgets", slot: 0, since: now - 4 * minute },
+			{ pid: 2, for: "main check", issue: null, repo: "acme", slot: 1, since: now - 2 * minute },
+		], waiting: [{ pid: 3, for: "a1", issue: "a1", session: "a1-run", repo: "alpha", since: now - minute, position: 1 }] } };
+	const [section] = towerView([{ dir: "/alpha", name: "alpha", status }], now).sections;
+	expect(cell(section.rows[0].cells[4])).toContain("First · waits for the check, 1st in line · 1 min · 2 of 2 slots held: widgets ab12 (4 min), acme main check (2 min)");
+	expect(meta(section)).toContain("check: widgets ab12 4 min, acme main check 2 min · 1 waiting, longest 1 min");
+	expect(meta(section)).toContain("main ✓ ok"); // acme's main check isn't this repo's
+	expect(section.rows.slice(1).map((r) => [r.cells[0].text, cell(r.cells[4])])).toEqual([
+		["checking", "widgets ab12 · runs the check · 4 min"],
+		["checking", "acme main check · runs the check · 2 min"],
+	]);
 });
 
 test("a repo whose state can't be read names the file or the error; the others still show", () => {

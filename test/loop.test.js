@@ -1082,7 +1082,7 @@ describe("main check", () => {
 		await waitFor(fx, "the main check to wait", () => status().verify.waiting.some((w) => w.for === "main check"));
 		const s = status();
 		expect(s.checking).toBe(sha);
-		expect(s.verify.holder).toMatchObject({ for: "merge feat", pid: holder.p.pid });
+		expect(s.verify.holders[0]).toMatchObject({ for: "merge feat", pid: holder.p.pid });
 		expect(fx.lines("order.log")).toEqual(["enter-holder"]); // the main check hasn't entered
 		await waitFor(fx, "the wait in the feed", () => loop.out.includes(`main check: waiting for verification: 1st in line, held by merge feat (pid ${holder.p.pid})`));
 		writeFileSync(go, "");
@@ -1090,7 +1090,7 @@ describe("main check", () => {
 		expect(state.results[sha].status).toBe("ok");
 		expect(fx.lines("order.log")).toEqual(["enter-holder", "exit-holder", "main-check"]);
 		expect(loop.out).toContain("main check: verification starts after waiting");
-		expect(status().verify).toEqual({ holder: null, waiting: [] });
+		expect(status().verify).toMatchObject({ holders: [], waiting: [] });
 	}, 60_000);
 
 	test("a main check that gives up waiting for the verification lock records nothing failed and files no repair", async () => {
@@ -1099,7 +1099,7 @@ describe("main check", () => {
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const go = fx.f("go");
 		fx.spawn(["verify", "--fresh", "--for", "someone"], "ignore", { VERIFY_BODY: `until [ -e ${go} ]; do sleep 0.05; done` });
-		await waitFor(fx, "the holder", () => existsSync(join(fx.repo, ".git/roundhouse/verify/holder.json")));
+		await waitFor(fx, "the holder", () => existsSync(join(fx.repo, ".git/roundhouse/verify/holder.0.json")));
 		const loop = startLoop(fx);
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("unknown");
@@ -1562,6 +1562,14 @@ describe("limits", () => {
 		const { code, out, err } = await cli(fx, ["--dry-run"], 30_000);
 		expect(code).not.toBe(0);
 		expect(out + err).toContain("limits must be");
+	}, 60_000);
+
+	test("an invalid checks value stops the loop at startup, naming each bad part", async () => {
+		const fx = fixture({ checks: { concurrent: 0, scope: "galaxy", fast: true } });
+		const loop = startLoop(fx, ["--slots", "1"]);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.out + loop.err).toContain("checks has unknown key fast: only concurrent and scope; checks.concurrent 0 must be a positive integer; checks.scope \"galaxy\" must be repo or machine");
+		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
 	}, 60_000);
 });
 

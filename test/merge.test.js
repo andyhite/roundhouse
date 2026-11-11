@@ -409,7 +409,7 @@ const holdCheck = 'if [ -n "$HOLD" ]; then until [ -e "$HOLD" ]; do sleep 0.02; 
 const holdVerify = (root, go) => {
   const { ROUNDHOUSE_SESSION: _, ...env } = process.env;
   const p = spawnTracked([toolBin, "verify", "--fresh", "--for", "session check"], { cwd: root, env: { ...env, HOLD: go }, stdout: "ignore", stderr: "ignore" });
-  const holder = join(root, ".git/roundhouse/verify/holder.json");
+  const holder = join(root, ".git/roundhouse/verify/holder.0.json");
   return { p, held: () => until("the holder to hold", () => existsSync(holder)) };
 };
 

@@ -42,6 +42,8 @@ const env = {
 	// the repos here sit in the system's temp folder, which Add project leaves out (a test run's leftovers)
 	TMPDIR: join(tmp, "tmpdir"),
 	SHELL: "/bin/zsh",
+	// machine-scope verification slots (checks.scope "machine") live under it: never the user's
+	XDG_STATE_HOME: join(tmp, "state"),
 	// the host half's polls every 0.2 s, not 2 s (10 s idle: 1 s), its supervise rounds every 0.2 s (host.luau)
 	ROUNDHOUSE_TIME_SCALE: "0.1",
 };
@@ -1416,7 +1418,7 @@ test("a check waiting for the verification lock shows in the block with its hold
 	const go = join(om.dir, ".git/go");
 	try {
 		const holder = verify(["--for", "check by hand"], `until [ -e ${go} ]; do sleep 0.05; done`);
-		await until("the holder", () => existsSync(om.state("verify/holder.json")));
+		await until("the holder", () => existsSync(om.state("verify/holder.0.json")));
 		const merge = verify(["--for", "merge roundhouse/o1"], "sleep 30", { ROUNDHOUSE_SESSION: "o1-run" });
 		const ticketed = (n) => readdirSync(om.state("verify")).filter((f) => f.startsWith("wait-")).length === n;
 		await until("the merge's wait", () => ticketed(1)); // it asked first: 1st in line
@@ -1424,7 +1426,7 @@ test("a check waiting for the verification lock shows in the block with its hold
 		await until("both waits", () => ticketed(2));
 		// Backdate the real live records to exercise visible durations without holding the suite for minutes.
 		const ticket = (p) => readdirSync(om.state("verify")).find((f) => f.startsWith("wait-") && f.endsWith(`-${p.pid}.json`));
-		for (const [file, minutes] of [["holder.json", 4], [ticket(merge), 12], [ticket(other), 18]]) {
+		for (const [file, minutes] of [["holder.0.json", 4], [ticket(merge), 12], [ticket(other), 18]]) {
 			const path = om.state(`verify/${file}`), record = JSON.parse(readFileSync(path, "utf8"));
 			writeFileSync(path, JSON.stringify({ ...record, since: Date.now() - minutes * 60_000 }));
 		}
@@ -1452,12 +1454,57 @@ test("a check waiting for the verification lock shows in the block with its hold
 		writeFileSync(go, ""); // the holder finishes: the merge's session row now says checking
 		await holder.exited;
 		await until("the merge's check to start", () => !shown().includes("waiting for verification") && block().includes("checking") && shown().includes("runs the check · 0 min") && block().includes("o1"), 10_000);
-		expect(JSON.parse(readFileSync(om.state("verify/holder.json"), "utf8"))).toMatchObject({ pid: merge.pid, session: "o1-run" });
+		expect(JSON.parse(readFileSync(om.state("verify/holder.0.json"), "utf8"))).toMatchObject({ pid: merge.pid, session: "o1-run" });
 		shot("verification-started");
 	} finally {
 		for (const p of procs) p.kill("SIGTERM"); // a holder passes it to its check
 		await Promise.all(procs.map((p) => p.exited));
 		if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close"); // later tests measure their own block's layout, so leave no extra block beside it
+		setProjects();
+		ctl("resize", "1800", "900");
+	}
+}, 60_000);
+
+// pi and tau share two machine-scope slots: tau's check and a check by hand in pi hold them, so pi's session p1
+// waits. Real `roundhouse verify` processes make the state; pi's block names each holder, tau's by its repo.
+test("in machine scope a waiting check names every held slot in the block, another repo's by its repo", async () => {
+	const config = JSON.stringify({ check: 'eval "$VERIFY_BODY"', checks: { concurrent: 2, scope: "machine" } });
+	const [pi, tau] = ["pi", "tau"].map((name) => {
+		const r = repo(name);
+		writeFileSync(join(r.dir, ".roundhouse.json"), config);
+		for (const args of [["add", ".roundhouse.json"], ["commit", "-qm", "check"]]) expect(Bun.spawnSync(["git", ...args], { cwd: r.dir, env: gitEnv }).exitCode).toBe(0);
+		return r;
+	});
+	const session = "p1-0f0e0d0c-1111-2222-3333-444455556666"; // <issue>-<run uuid>: verify names the check p1
+	owner(pi, 1);
+	board(pi, {});
+	running(pi, { runId: "p1", id: "p1", title: "Build pi", session });
+	const { ROUNDHOUSE_SESSION: _, ...vEnv } = { ...gitEnv };
+	const rh = join(plugin, "bin/roundhouse"), procs = [], go = join(tmp, "go-machine"), slots = join(env.XDG_STATE_HOME, "roundhouse/verify");
+	const verify = (r, args, extra = {}) => {
+		const p = Bun.spawn([rh, "verify", "--fresh", ...args], { cwd: r.dir, env: { ...vEnv, VERIFY_BODY: `until [ -e ${go} ]; do sleep 0.05; done`, ...extra }, stdout: "ignore", stderr: "ignore" });
+		procs.push(p);
+		return p;
+	};
+	try {
+		verify(tau, ["--for", "t7"]);
+		await until("tau's check in slot 0", () => existsSync(join(slots, "holder.0.json")));
+		verify(pi, ["--for", "check by hand"]);
+		await until("pi's check by hand in slot 1", () => existsSync(join(slots, "holder.1.json")));
+		verify(pi, [], { ROUNDHOUSE_SESSION: session });
+		await until("p1's wait", () => readdirSync(slots).some((f) => f.startsWith("wait-")));
+		setProjects(pi.dir);
+		ctl("resize", "3200", "900");
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n");
+		await until("the wait naming both holders", () => shown().includes("waits for the check, 1st in line · 0 min · 2 of 2 slots held: tau t7 (0 min), check by hand (0 min)")
+			&& block().includes("check: tau t7 0 min, check by hand 0 min · 1 waiting, longest 0 min") && shown().includes("tau t7 · runs the check · 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		shot("verification-machine-scope");
+	} finally {
+		writeFileSync(go, "");
+		for (const p of procs) p.kill("SIGTERM");
+		await Promise.all(procs.map((p) => p.exited));
+		if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close");
 		setProjects();
 		ctl("resize", "1800", "900");
 	}

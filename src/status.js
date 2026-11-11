@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { clearSteps, inLine, landedOf, loadRecords, ompUsage, ownerAlive, readConfig, readJson, readReported, stepLines, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { CHECKS, checksProblem, clearSteps, inLine, landedOf, loadRecords, ompUsage, ownerAlive, readConfig, readJson, readReported, repoName, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -106,12 +106,16 @@ async function status() {
 	// What the running loop saved (owner.json, board.json); null unless it's running, never a stopped loop's leftovers.
 	const board = running ? stateJson(join(dir, "loop.lock/board.json")) : null;
 	const live = (v) => (running ? v ?? null : null);
+	// a bad checks reads as the default here: the loop refuses to start on it and roundhouse verify runs nothing on it
+	let checkConfig = CHECKS;
+	try { const c = readJson(join(dirname(common.out), ".roundhouse.json"), {})?.checks; if (!checksProblem(c)) checkConfig = { ...CHECKS, ...c }; } catch {}
 	const state = {
 		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),
 		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), waits: live(board?.waits), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
-		// the verification lock (roundhouse verify): who runs a check and who waits for it, loop or not
-		verify: verifyState(join(dir, "verify")),
+		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope
+		// the main checkout's .roundhouse.json gives (another repo's too, in machine scope)
+		verify: verifyState(verifyDir(common.out, checkConfig), { ...checkConfig, repo: repoName(common.out) }),
 		// why the last start failed ({at, error}), saved by the loop until one gets through startup; null while one runs
 		startError: running === false ? stateJson(join(dir, "start-error.json")) : null,
 		main,
@@ -126,13 +130,13 @@ async function status() {
 		config: (() => { try { const { config, sources } = readConfig(dirname(common.out)); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })(),
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
-	const now = Date.now(), holder = state.verify.holder;
-	const held = `held by ${holder ? `${verifyHolder(holder)} (${verifyTime(holder, now)})` : "another process"}`;
+	const now = Date.now(), v = state.verify, here = v.repo;
+	const held = verifyHeld(v, (h) => `${verifyHolder(h, here)} (${verifyTime(h, now)})`);
 	const lines = [
 		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, tabs in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""}${state.lock ? `, lock ${state.lock.holder ?? "free"}` : ""}${state.infra ? `, ${state.infra} infra failures` : ""})` : "stopped; saved sessions may still be running"}`,
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
-		`Verification: ${holder ? `${verifyHolder(holder)} runs the check · ${verifyTime(holder, now)}` : "free"}${state.verify.waiting.map((w) => `; ${verifyHolder(w)} waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`).join("")}`,
+		`Verification: ${v.holders.length ? v.holders.map((h) => `${verifyHolder(h, here)} runs the check · ${verifyTime(h, now)}`).join("; ") : "free"}${v.waiting.map((w) => `; ${verifyHolder(w, here)} waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`).join("")}`,
 		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,
 		...sessions.flatMap((r) => [`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`,

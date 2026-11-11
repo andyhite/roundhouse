@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pidAlive } from "../src/core.js";
 import { backstop, patient } from "./loop-fixture.js";
 
@@ -72,9 +72,9 @@ test("overlapping verifications enter the protected section one at a time; the w
 	const b = verify(r, "b", { args: ["--for", "merge feat"] });
 	await until("b to wait", () => r.status().verify.waiting.length === 1);
 	const s = r.status().verify;
-	expect(s.holder).toMatchObject({ for: "i1", issue: "i1", session: session("i1"), pid: a.p.pid });
+	expect(s.holders[0]).toMatchObject({ for: "i1", issue: "i1", session: session("i1"), pid: a.p.pid });
 	expect(s.waiting).toEqual([expect.objectContaining({ for: "merge feat", pid: b.p.pid, session: null, position: 1 })]);
-	expect(s.holder.elapsedMs).toBeGreaterThanOrEqual(0);
+	expect(s.holders[0].elapsedMs).toBeGreaterThanOrEqual(0);
 	expect(s.waiting[0].elapsedMs).toBeGreaterThanOrEqual(0);
 	const text = Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString();
 	expect(text).toContain(`Verification: i1 (pid ${a.p.pid}) runs the check · 0 min`);
@@ -83,7 +83,7 @@ test("overlapping verifications enter the protected section one at a time; the w
 	expect(r.order()).toEqual(["enter-a"]); // b is held at the boundary, not merely slow
 	r.go("a");
 	await until("b to enter", () => r.order().includes("enter-b"));
-	expect(r.status().verify).toMatchObject({ holder: { for: "merge feat" }, waiting: [] }); // the wait cleared when its check started
+	expect(r.status().verify).toMatchObject({ holders: [{ for: "merge feat" }], waiting: [] }); // the wait cleared when its check started
 	r.go("b");
 	expect(await a.done).toBe(0);
 	expect(await b.done).toBe(0);
@@ -93,8 +93,8 @@ test("overlapping verifications enter the protected section one at a time; the w
 		["info", `merge feat: waiting for verification: 1st in line, held by i1 (pid ${a.p.pid})`],
 		["info", "merge feat: verification starts after waiting Ns"],
 	]);
-	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
-	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock", "results"]);
+	expect(r.status().verify).toMatchObject({ holders: [], waiting: [] });
+	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock.0", "results"]);
 }, backstop(30_000));
 
 // Arrival is the ticket's: each waiter is queued before the next starts, 200 ms later.
@@ -120,7 +120,7 @@ test("checks get the lock in the order they asked for it, each told its place in
 	expect(ws.w3.err).toContain(`waiting for verification: 3rd in line, held by h (pid `);
 	expect(ws.w3.err).toContain("roundhouse verify: waiting for verification: 1st in line, held by "); // told again as its place changed
 	expect(r.feed().some((e) => e.text.startsWith("w3: waiting for verification: 1st in line, held by "))).toBe(true);
-	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
+	expect(r.status().verify).toMatchObject({ holders: [], waiting: [] });
 }, backstop(60_000));
 
 test("a waiter that dies leaves the line without holding it up", async () => {
@@ -180,12 +180,12 @@ test("merges keep arrival order among themselves, both ahead of waiting session 
 test("status reports distinct hold and wait durations in text and JSON", () => {
 	const r = repo(), now = Date.now();
 	mkdirSync(r.vdir, { recursive: true });
-	const put = (name, minutes) => writeFileSync(join(r.vdir, name), JSON.stringify({ pid: process.pid, for: name === "holder.json" ? "a2" : name, since: now - minutes * 60_000 }));
-	put("holder.json", 4);
+	const put = (name, minutes) => writeFileSync(join(r.vdir, name), JSON.stringify({ pid: process.pid, for: name === "holder.0.json" ? "a2" : name, since: now - minutes * 60_000 }));
+	put("holder.0.json", 4);
 	put(`wait-${now}-${process.pid}.json`, 12);
 	const state = r.status().verify;
-	expect(state.holder.elapsedMs).toBeGreaterThanOrEqual(4 * 60_000);
-	expect(state.holder.elapsedMs).toBeLessThan(5 * 60_000);
+	expect(state.holders[0].elapsedMs).toBeGreaterThanOrEqual(4 * 60_000);
+	expect(state.holders[0].elapsedMs).toBeLessThan(5 * 60_000);
 	expect(state.waiting[0].elapsedMs).toBeGreaterThanOrEqual(12 * 60_000);
 	expect(state.waiting[0].elapsedMs).toBeLessThan(13 * 60_000);
 	const text = Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString();
@@ -200,7 +200,7 @@ test("work outside the boundary goes on: another repo's verification and roundho
 	const o = verify(other, "o", { body: "echo ran-o >> order.log" });
 	expect(await o.done).toBe(0);
 	expect(other.order()).toEqual(["ran-o"]);
-	expect(r.status().verify.holder.for).toBe("a"); // still holding, and status answered meanwhile
+	expect(r.status().verify.holders[0].for).toBe("a"); // still holding, and status answered meanwhile
 	expect(r.order()).toEqual(["enter-a"]);
 	r.go("a");
 }, backstop(30_000));
@@ -213,7 +213,7 @@ test("a wait is bounded: giving up runs nothing, exits 75 naming the live holder
 	expect(await b.done).toBe(75);
 	expect(b.err).toContain(`gave up after 1s waiting for verification, held by a (pid ${a.p.pid}); nothing ran`);
 	expect(r.order()).toEqual(["enter-a"]);
-	expect(r.status().verify).toMatchObject({ holder: { pid: a.p.pid }, waiting: [] });
+	expect(r.status().verify).toMatchObject({ holders: [{ pid: a.p.pid }], waiting: [] });
 	expect(r.feed().at(-1)).toMatchObject({ level: "warn", text: expect.stringContaining("b: gave up after 1s") });
 	expect(await verify(r, "c", { args: ["--for", "c", "--timeout", "0"] }).done).toBe(75); // --timeout 0: a try that doesn't wait
 	r.go("a");
@@ -241,7 +241,7 @@ test("cancelling a wait ends it at once and clears it; cancelling the holder sig
 	expect(await a.done).toBe(7);
 	expect(await c.done).toBe(0);
 	expect(r.order()).toEqual(["enter-a", "term-a", "exit-a", "enter-c"]); // c never ran beside a's cleanup
-	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
+	expect(r.status().verify).toMatchObject({ holders: [], waiting: [] });
 }, backstop(30_000));
 
 test("a holder or waiter killed outright frees the lock through the kernel, and its leftover records aren't reported", async () => {
@@ -262,8 +262,8 @@ test("a holder or waiter killed outright frees the lock through the kernel, and 
 	expect(await c.done).toBe(0);
 	expect(r.order()).toEqual(["enter-a", "enter-c"]);
 	expect(pidAlive(a.p.pid)).toBe(false);
-	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
-	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock", "results"]);
+	expect(r.status().verify).toMatchObject({ holders: [], waiting: [] });
+	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock.0", "results"]);
 }, backstop(30_000));
 
 test("a verify process killed alone doesn't free the lock while its command lives: its guard ends the command first", async () => {
@@ -279,21 +279,21 @@ test("a verify process killed alone doesn't free the lock while its command live
 	expect(pidAlive(cmdPid)).toBe(true);
 	const b = verify(r, "b", { body: "echo enter-b >> order.log" });
 	await until("b to wait", () => r.status().verify.waiting.length === 1);
-	expect(r.status().verify.holder).toMatchObject({ pid: a.p.pid, for: "a" }); // its verify is gone, its guard holds on
+	expect(r.status().verify.holders[0]).toMatchObject({ pid: a.p.pid, for: "a" }); // its verify is gone, its guard holds on
 	expect(r.order()).toEqual(["enter-a", "term-a"]);
 	r.go("a");
 	expect(await b.done).toBe(0);
 	expect(r.order()).toEqual(["enter-a", "term-a", "exit-a", "enter-b"]); // b entered only after a's command exited
 	expect(pidAlive(cmdPid)).toBe(false);
 	expect(b.err).toContain("held by a");
-	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
+	expect(r.status().verify).toMatchObject({ holders: [], waiting: [] });
 }, backstop(30_000));
 
 test("another process can't release a live holder's lock: deleting its records changes nothing, and it isn't stolen", async () => {
 	const r = repo();
 	verify(r, "a");
 	await until("a to hold", () => r.order().includes("enter-a"));
-	rmSync(join(r.vdir, "holder.json")); // all a third party could do short of deleting the lock file itself
+	rmSync(join(r.vdir, "holder.0.json")); // all a third party could do short of deleting the lock file itself
 	const b = verify(r, "b", { env: { ROUNDHOUSE_VERIFY_TIMEOUT: "1" } });
 	expect(await b.done).toBe(75);
 	expect(b.err).toContain("held by another process; nothing ran");
@@ -516,7 +516,7 @@ test("a queued duplicate rechecks the signed result after taking the lock", asyn
 	expect(await b.done).toBe(0);
 	expect(runs(r)).toEqual(["run"]);
 	expect(result(r)).toMatchObject({ by: "first", pid: a.p.pid, clean: true });
-	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
+	expect(r.status().verify).toMatchObject({ holders: [], waiting: [] });
 }, backstop(30_000));
 
 test("a queued default check refreshes HEAD and policy instead of reusing its pre-wait snapshot", async () => {
@@ -561,19 +561,19 @@ test("the hold is the run: as the check exits its holder.json goes and the waiti
 	writeFileSync(join(shim, "git"), `#!/bin/sh\nif [ "$1" = status ] && [ -e ${shim}/exited ]; then until [ -e ${shim}/release ]; do sleep 0.02; done; fi\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
 	const a = verify(r, "a", { env: { PATH: `${shim}:${process.env.PATH}` }, body: `echo enter-a >> order.log; until [ -e go-a ]; do sleep 0.02; done; echo exit-a >> order.log; touch ${shim}/exited` });
 	await until("a to hold", () => r.order().includes("enter-a"));
-	expect(r.status().verify.holder).toMatchObject({ for: "a", pid: a.p.pid });
+	expect(r.status().verify.holders[0]).toMatchObject({ for: "a", pid: a.p.pid });
 	const b = verify(r, "b");
 	await until("b to wait", () => r.status().verify.waiting.length === 1);
 	r.go("a");
 	await until("b to enter", () => r.order().includes("enter-b"));
 	expect(pidAlive(a.p.pid)).toBe(true); // a's verify is still recording: the hold ended with its check, not with it
-	expect(r.status().verify).toMatchObject({ holder: { for: "b", pid: b.p.pid }, waiting: [] });
+	expect(r.status().verify).toMatchObject({ holders: [{ for: "b", pid: b.p.pid }], waiting: [] });
 	writeFileSync(join(shim, "release"), "");
 	expect(await a.done).toBe(0);
 	r.go("b");
 	expect(await b.done).toBe(0);
 	expect(r.order()).toEqual(["enter-a", "exit-a", "enter-b", "exit-b"]);
-	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
+	expect(r.status().verify).toMatchObject({ holders: [], waiting: [] });
 }, backstop(30_000));
 
 test("a second call queues behind the requests already waiting, even when the lock comes free before they wake", async () => {
@@ -596,4 +596,93 @@ test("a second call queues behind the requests already waiting, even when the lo
 	expect(await b.done).toBe(0);
 	expect(await again.done).toBe(0);
 	expect(r.order()).toEqual(["enter-a", "exit-a", "enter-b", "exit-b", "enter-again", "exit-again"]);
+}, backstop(30_000));
+
+// ── checks: { concurrent, scope } ────────────────────────────────────────────────────────────
+test("checks.concurrent 2 runs two checks at once and queues the third until one finishes, naming both holders", async () => {
+	const r = repo({ check: bodyCheck, checks: { concurrent: 2 } });
+	const a = verify(r, "a");
+	await until("a to hold", () => r.order().includes("enter-a"));
+	const b = verify(r, "b");
+	await until("b to run beside a", () => r.order().includes("enter-b"));
+	const c = verify(r, "c");
+	await until("c to wait", () => r.status().verify.waiting.length === 1);
+	await Bun.sleep(300);
+	expect(r.order()).toEqual(["enter-a", "enter-b"]); // c is held at the boundary, not merely slow
+	expect(r.status().verify).toMatchObject({ scope: "repo", concurrent: 2, holders: [{ for: "a", slot: 0, pid: a.p.pid }, { for: "b", slot: 1, pid: b.p.pid }], waiting: [{ for: "c", position: 1 }] });
+	const text = Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString();
+	expect(text).toContain(`c (pid ${c.p.pid}) waits for the check, 1st in line · 0 min · 2 of 2 slots held: a (pid ${a.p.pid}) (0 min), b (pid ${b.p.pid}) (0 min)`);
+	r.go("b");
+	await until("c to take b's slot", () => r.order().includes("enter-c"));
+	expect(r.order()).toEqual(["enter-a", "enter-b", "exit-b", "enter-c"]);
+	expect(r.status().verify.holders.map((h) => [h.for, h.slot])).toEqual([["a", 0], ["c", 1]]);
+	r.go("a"); r.go("c");
+	for (const w of [a, b, c]) expect(await w.done).toBe(0);
+	expect(c.err).toContain(`waiting for verification: 1st in line, 2 of 2 slots held: a (pid ${a.p.pid}), b (pid ${b.p.pid})`);
+	expect(r.feed().map((e) => e.text)).toContain(`c: waiting for verification: 1st in line, 2 of 2 slots held: a (pid ${a.p.pid}), b (pid ${b.p.pid})`);
+	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock.0", "lock.1", "results"]);
+}, backstop(30_000));
+
+test("machine scope shares the slots across repos, and a wait names the other repo's holder; repo scope runs them together", async () => {
+	const state = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-state-")));
+	scratch.push(state);
+	const env = { XDG_STATE_HOME: state };
+	const machine = { check: bodyCheck, checks: { scope: "machine", concurrent: 1 } };
+	const r1 = repo(machine), r2 = repo(machine), name1 = basename(r1.dir);
+	const status2 = () => JSON.parse(Bun.spawnSync([bin, "status", "--json"], { cwd: r2.dir, env: { ...base, ...env } }).stdout.toString()).verify;
+	const a = verify(r1, "a", { env: { ...env, ROUNDHOUSE_SESSION: session("ab12") }, args: [] });
+	await until("a to hold", () => r1.order().includes("enter-a"));
+	const b = verify(r2, "b", { env });
+	await until("b to wait for r1's check", () => status2().waiting.length === 1);
+	await Bun.sleep(300);
+	expect(r2.order()).toEqual([]);
+	expect(status2()).toMatchObject({ scope: "machine", concurrent: 1, repo: basename(r2.dir), holders: [{ repo: name1, issue: "ab12", slot: 0, pid: a.p.pid }], waiting: [{ for: "b", repo: basename(r2.dir), position: 1 }] });
+	const text = Bun.spawnSync([bin, "status"], { cwd: r2.dir, env: { ...base, ...env } }).stdout.toString();
+	expect(text).toContain(`Verification: ${name1} ab12 (pid ${a.p.pid}) runs the check · 0 min; b (pid ${b.p.pid}) waits for the check, 1st in line · 0 min · held by ${name1} ab12 (pid ${a.p.pid}) (0 min)`);
+	r1.go("a");
+	await until("b to enter", () => r2.order().includes("enter-b"));
+	r2.go("b");
+	expect(await a.done).toBe(0);
+	expect(await b.done).toBe(0);
+	expect(b.err).toContain(`waiting for verification: 1st in line, held by ${name1} ab12 (pid ${a.p.pid})`);
+	expect(r2.feed().map((e) => e.text)).toContain(`b: waiting for verification: 1st in line, held by ${name1} ab12 (pid ${a.p.pid})`);
+	expect(readdirSync(join(state, "roundhouse/verify")).filter((n) => n.startsWith("lock"))).toEqual(["lock.0"]);
+	expect(readdirSync(r1.vdir).sort()).toEqual(["key", "results"]); // signed results stay per repo
+	// repo scope (the default), same state dir: each repo has its own slot, so both run at once
+	const r3 = repo(), r4 = repo();
+	const c = verify(r3, "c", { env }), d = verify(r4, "d", { env });
+	await until("both to run", () => r3.order().includes("enter-c") && r4.order().includes("enter-d"));
+	r3.go("c"); r4.go("d");
+	expect(await c.done).toBe(0);
+	expect(await d.done).toBe(0);
+}, backstop(30_000));
+
+test("a holder of slot 1 of 2 killed outright: its guard stops its command, the slot frees for a waiter, and every lock file stays", async () => {
+	const r = repo({ check: bodyCheck, checks: { concurrent: 2 } });
+	const a = verify(r, "a");
+	await until("a to hold", () => r.order().includes("enter-a"));
+	const trap = `trap 'echo term-b >> order.log; exit 7' TERM; echo $$ > b.pid; echo enter-b >> order.log; sleep 30 & wait`;
+	const b = verify(r, "b", { body: trap });
+	await until("b to hold", () => r.order().includes("enter-b"));
+	expect(r.status().verify.holders.map((h) => [h.for, h.slot])).toEqual([["a", 0], ["b", 1]]);
+	const c = verify(r, "c", { body: "echo enter-c >> order.log" });
+	await until("c to wait", () => r.status().verify.waiting.length === 1);
+	const cmdPid = Number(readFileSync(join(r.dir, "b.pid"), "utf8"));
+	b.p.kill("SIGKILL"); // b's verify process only: its guard stops the command
+	await b.p.exited;
+	expect(await c.done).toBe(0);
+	expect(r.order()).toEqual(["enter-a", "enter-b", "term-b", "enter-c"]); // c entered only after b's command exited
+	expect(pidAlive(cmdPid)).toBe(false);
+	expect(r.status().verify).toMatchObject({ holders: [{ for: "a", slot: 0, pid: a.p.pid }], waiting: [] }); // a kept its slot throughout
+	expect(readdirSync(r.vdir).filter((n) => n.startsWith("lock")).sort()).toEqual(["lock.0", "lock.1"]);
+	r.go("a");
+	expect(await a.done).toBe(0);
+}, backstop(30_000));
+
+test("a bad committed checks runs nothing, naming each bad part", () => {
+	const r = repo({ check: "echo ran >> order.log", checks: { concurrent: 0, scope: "galaxy" } });
+	const p = invoke(r);
+	expect(p.exitCode).toBe(1);
+	expect(p.stderr.toString()).toContain('roundhouse verify: .roundhouse.json: checks.concurrent 0 must be a positive integer; checks.scope "galaxy" must be repo or machine; nothing ran.');
+	expect(r.order()).toEqual([]);
 }, backstop(30_000));

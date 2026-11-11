@@ -3,7 +3,7 @@
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 
 export const WORKING = ["generating", "evaluating"];
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
@@ -26,7 +26,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse waiting       JSON: the issues waiting on you, each with its question
        roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
-       roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]   run the configured check once under the repo's verification lock (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; 75 when waiting timed out
+       roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; 75 when waiting timed out
        roundhouse --help`;
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
 export const paneless = `roundhouse no longer runs a loop in a terminal pane. Loops are started from the Roundhouse block in Tern: open it from the palette (Roundhouse), Add project, then Start. With no block, run one headless: roundhouse run --session <name> [--slots N].`;
@@ -111,16 +111,37 @@ export const stepLines = ({ lead, steps, after }) => [lead, ...steps.map((s, i) 
 export function pidAlive(pid) {
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
 }
-// The repo's verification lock as `roundhouse verify` (src/verify.js) leaves it in dir (<git common dir>/roundhouse/verify):
-// { holder: who runs a check now, waiting: the queue for it }, each { pid, for, session, issue, since, cwd, elapsedMs }, and
-// only live processes: a killed one's files stay behind, but the kernel already released its lock. A wait is a ticket,
+// .roundhouse.json `checks`: how many checks `roundhouse verify` runs at once, and over what. scope "repo" shares
+// the slots among this repo's checks; "machine" among every repo on this machine whose checks say machine.
+export const CHECKS = { concurrent: 1, scope: "repo" };
+export function checksProblem(v) {
+	if (v === undefined) return null;
+	if (!v || typeof v !== "object" || Array.isArray(v)) return "checks must be an object with concurrent and scope";
+	const extra = Object.keys(v).filter((k) => !(k in CHECKS));
+	return [
+		extra.length && `checks has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only concurrent and scope`,
+		"concurrent" in v && !(Number.isInteger(v.concurrent) && v.concurrent > 0) && `checks.concurrent ${JSON.stringify(v.concurrent)} must be a positive integer`,
+		"scope" in v && !["repo", "machine"].includes(v.scope) && `checks.scope ${JSON.stringify(v.scope)} must be repo or machine`,
+	].filter(Boolean).join("; ") || null;
+}
+// Where the slots' lock files, holders and tickets live for a repo whose git common dir is common.
+export const verifyDir = (common, checks, env = process.env) => checks.scope === "machine"
+	? join(env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local/state"), "roundhouse/verify")
+	: join(common, "roundhouse/verify");
+// A repo's name in the slots' records: its main checkout's folder.
+export const repoName = (common) => basename(dirname(common));
+// The verification slots as `roundhouse verify` (src/verify.js) leaves them in dir (verifyDir):
+// { scope, concurrent, repo, holders: who runs a check now, one per held slot, waiting: the queue }, each
+// { pid, for, session, issue, repo, since, cwd, elapsedMs } (holders also slot), and only live processes: a killed
+// one's files stay behind, but the kernel already released its lock. repo is the reader's, which tells its own
+// records from another repo's in machine scope. A hold is holder.<slot>.json. A wait is a ticket,
 // wait-<arrival ms>-<pid>.json: the queue is the live tickets, waiting merges (merge: true, roundhouse merge's check)
 // first, since landing is what finishes work, then the rest; arrival order within each (pid breaks a tie), each with
-// its 1-based position. The holder is never in the queue, so a running check is never overtaken. The holder also
+// its 1-based position. A holder is never in the queue, so a running check is never overtaken. A holder also
 // names its guard, which keeps the lock while the command of a killed verify still runs: it counts as live while either does.
 // ponytail: liveness is kill(pid, 0), so a reused pid shows a stale record (and holds a dead waiter's place) until
 // the next verify prunes it or the waits behind time out; record process start times if that ever misleads.
-export function verifyState(dir, now = Date.now()) {
+export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null } = {}, now = Date.now()) {
 	const live = (r) => (r && Number.isInteger(r.pid) && (pidAlive(r.pid) || (Number.isInteger(r.guard) && pidAlive(r.guard))) ? { ...r, elapsedMs: Math.max(0, now - r.since) } : null);
 	let names = [];
 	try { names = readdirSync(dir); } catch {}
@@ -129,10 +150,20 @@ export function verifyState(dir, now = Date.now()) {
 		.map((m) => live(readJsonSafe(join(dir, m[0]), null))).filter(Boolean)
 		.sort((a, b) => (b.merge === true) - (a.merge === true)) // stable: arrival order stays within each group
 		.map((w, i) => ({ ...w, position: i + 1 }));
-	return { holder: live(readJsonSafe(join(dir, "holder.json"), null)), waiting };
+	const holders = names.map((n) => /^holder\.(\d+)\.json$/.exec(n)).filter(Boolean)
+		.map((m) => { const h = live(readJsonSafe(join(dir, m[0]), null)); return h && { ...h, slot: Number(m[1]) }; }).filter(Boolean)
+		.sort((a, b) => a.slot - b.slot);
+	return { scope, concurrent, repo, holders, waiting };
 }
-// Who holds the verification lock, and a waiter's place, for the waiters' messages, status and the block.
-export const verifyHolder = (h) => (h ? `${h.for} (pid ${h.pid})` : "another process");
+// Another repo's record says whose it is; the reader's own needs no prefix.
+export const repoPrefix = (r, here) => (r.repo && r.repo !== here ? `${r.repo} ` : "");
+// Who holds a slot, for the waiters' messages and status.
+export const verifyHolder = (h, here) => `${repoPrefix(h, here)}${h.for} (pid ${h.pid})`;
+// Who holds the slots a waiter of v can take, each named by name: "held by X" for one slot, "k of N slots held: X, Y" for more.
+export function verifyHeld(v, name) {
+	const mine = v.holders.filter((h) => h.slot < v.concurrent);
+	return v.concurrent === 1 ? `held by ${mine[0] ? name(mine[0]) : "another process"}` : `${mine.length} of ${v.concurrent} slots held${mine.length ? `: ${mine.map(name).join(", ")}` : ""}`;
+}
 export const inLine = (n) => `${n}${(n % 100 > 10 && n % 100 < 14) ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"} in line`;
 export const MAIN_CHECK = "main check"; // the loop's main check's --for: the block shows its wait on main
 export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now - r.since) / 60_000)} min`;
@@ -153,6 +184,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // wins per top-level key, except limits, budget and model (both objects) merge one level and route merges tiers and
 // roles key by key. A project null switches a user setting back to the built-in default. Validation runs on the
 // merged result, each message naming the file(s) its key came from.
+// checks: { concurrent?, scope? } merged over CHECKS, see verifyDir; roundhouse verify reads main's committed copy.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"];
 const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, budget: null, notify: null, route: null });
@@ -174,9 +206,9 @@ export function readConfig(root, env = process.env) {
 	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
-	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || k === "check" || k === "intake" ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
+	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || k === "check" || k === "intake" || k === "checks" ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
 	const c = { ...DEFAULTS, ...user }, from = {};
-	for (const k of [...Object.keys(DEFAULTS), "check", "model", "limits", "intake"]) from[k] = "default";
+	for (const k of [...Object.keys(DEFAULTS), "check", "model", "limits", "intake", "checks"]) from[k] = "default";
 	for (const k of Object.keys(user)) from[k] = "user";
 	for (const [k, v] of Object.entries(raw)) {
 		c[k] = k in user ? (v === null ? DEFAULTS[k] ?? (k === "limits" ? {} : null) : overlay(k, user[k], v)) : v;
@@ -197,6 +229,7 @@ export function readConfig(root, env = process.env) {
 		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],
 		["route", routeProblem(c.route)],
 		["intake", intakeProblem(c.intake)],
+		["checks", checksProblem(c.checks)],
 	].filter(([, why]) => why);
 	if (bad.length) {
 		const files = { user: userFile, both: `${projectFile} merged over ${userFile}` }, byFile = new Map();
@@ -205,6 +238,7 @@ export function readConfig(root, env = process.env) {
 	}
 	c.limits = { ...LIMITS, ...c.limits };
 	c.intake = { defaultPriority: 2, ...c.intake };
+	c.checks = { ...CHECKS, ...c.checks };
 	return { config: c, sources: Object.fromEntries(Object.entries(from).map(([k, s]) => [k, s === "both" ? "project" : s])) };
 }
 
@@ -1014,7 +1048,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   "idle"), else the newest feed entry naming its issue since it started, as "<age> ago · <text>" (the feed is sparse,
 //   so never a current step), else "no recorded activity" (unknown, never stuck). Sessions that
 //   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
-//   idle slots, waits, external checks holding or waiting for the verification lock (status `verify`) and blocked runs.
+//   idle slots, waits, external checks holding or waiting for a verification slot (status `verify`, another repo's too in machine scope) and blocked runs.
 //   A session's check shows on its row and the loop's main check on main, with hold/wait durations; holds or waits
 //   over CHECK_WARNING use warning tones. Idle slots and waits are placeholders: `disabled` (their reason, the
 //   row's tooltip), so nothing selects them. Title and reason cells carry their whole text as `title` (hover
@@ -1149,26 +1183,28 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
 		blocked += s.pending.length;
 		const repair = s.main.repair?.issue;
-		// roundhouse verify's checks: a session's shows on its row, main's on main, and external checks as their own rows.
-		const verify = s.verify ?? { holder: null, waiting: [] }, holder = verify.holder;
+		// roundhouse verify's checks: a session's shows on its row, main's on main, and the rest (another repo's too, in
+		// machine scope, named by its repo) as their own rows.
+		const verify = s.verify ?? { concurrent: 1, holders: [], waiting: [] }, holders = verify.holders;
 		const elapsed = (r) => Math.max(0, now - r.since);
 		const tone = (r) => elapsed(r) > CHECK_WARNING ? "warning" : "info";
-		const holderName = holder?.issue ?? holder?.for ?? "another process";
-		const held = `held by ${holderName}${holder ? ` (${verifyTime(holder, now)})` : ""}`;
-		const holdText = holder ? `runs the check · ${verifyTime(holder, now)}` : "";
+		const own = (r) => !repoPrefix(r, verify.repo);
+		const short = (r) => `${repoPrefix(r, verify.repo)}${r.issue ?? r.for}`;
+		const held = verifyHeld(verify, (h) => `${short(h)} (${verifyTime(h, now)})`);
+		const holdText = (h) => `runs the check · ${verifyTime(h, now)}`;
 		const waitText = (w) => `waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`;
 		const sessionWait = (r) => verify.waiting.find((w) => w.session && w.session === r.session);
-		const sessionHold = (r) => holder?.session && holder.session === r.session;
-		const mainHold = holder && !holder.session && holder.for === MAIN_CHECK;
-		const mainWait = s.checking ? verify.waiting.find((w) => !w.session && w.for === MAIN_CHECK) : null;
+		const sessionHold = (r) => holders.find((h) => h.session && h.session === r.session);
+		const mainHold = holders.find((h) => !h.session && h.for === MAIN_CHECK && own(h));
+		const mainWait = s.checking ? verify.waiting.find((w) => !w.session && w.for === MAIN_CHECK && own(w)) : null;
 		const otherWaits = verify.waiting.filter((w) => w !== mainWait && !s.active.some((r) => sessionWait(r) === w));
-		const otherHold = holder && !mainHold && !s.active.some(sessionHold);
+		const otherHolds = holders.filter((h) => h !== mainHold && !s.active.some((r) => sessionHold(r) === h));
 		const longest = verify.waiting.reduce((a, b) => !a || b.since < a.since ? b : a, null);
 		const checkSummary = [
-			...(holder ? [`${holderName} ${verifyTime(holder, now)}`] : []),
+			...(holders.length ? [holders.map((h) => `${short(h)} ${verifyTime(h, now)}`).join(", ")] : []),
 			...(longest ? [`${verify.waiting.length} waiting, longest ${verifyTime(longest, now)}`] : []),
 		].join(" · ");
-		const main = mainHold ? { t: `main · ${holdText}`, s: tone(holder) }
+		const main = mainHold ? { t: `main · ${holdText(mainHold)}`, s: tone(mainHold) }
 			: mainWait ? { t: `main ${waitText(mainWait)}`, s: tone(mainWait) }
 			: s.checking ? { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }
 			: repair || s.main.status === "fail" ? { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }
@@ -1183,7 +1219,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			...asking,
 			main,
 			// Keep check durations visible even when a narrow block hides the title cells.
-			...(checkSummary ? [{ t: `check: ${checkSummary}`, s: [holder, longest].some((r) => r && elapsed(r) > CHECK_WARNING) ? "warning" : "info" }] : []),
+			...(checkSummary ? [{ t: `check: ${checkSummary}`, s: [...holders, longest].some((r) => r && elapsed(r) > CHECK_WARNING) ? "warning" : "info" }] : []),
 			// publications whose push failed or never finished (status unpushed): they stay until a push carries them
 			...(s.unpushed?.length ? [{ t: `${s.unpushed.length} unpushed`, s: "error" }] : []),
 			// the project lock's holder (with a lock configured), infrastructure failures in a row, sessions this run finished
@@ -1203,7 +1239,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const state = (r) => {
 			const st = r.alert ? (r.alert === "approval" ? { dot: "warning", text: "wants approval" } : { dot: "error", text: "looks stuck" })
 				: sessionWait(r) ? { dot: tone(sessionWait(r)), text: "waiting for verification" }
-				: sessionHold(r) ? { dot: tone(holder), text: "checking" }
+				: sessionHold(r) ? { dot: tone(sessionHold(r)), text: "checking" }
 				: { working: { dot: "success", text: "working" }, waiting_input: { dot: "warning", text: "needs you" }, idle: { dot: "muted", text: "idle" } }[agents[r.tab]]
 				?? { dot: r.state === "running" ? "success" : "info", text: r.state };
 			return stale || partialRepo ? { dot: "muted", text: `${st.text} (${stale ? "stale" : "partial"})` } : st;
@@ -1227,13 +1263,13 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// Idle slots and waits are placeholders nothing acts on: disabled (Tern sends nothing for them), the reason their tooltip.
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
-				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText}`, s: tone(sessionWait(r) ?? holder) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
+				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}`, s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
 			] })),
 			// a loop's free slots fold into one row, so ↑/↓ steps over them once
 			...(s.idle?.slots ? [{ id: `idle ${dir}`, disabled: `${s.idle.slots === 1 ? "A free slot" : `${s.idle.slots} free slots`}${s.idle.reason ? `: ${s.idle.reason}` : ""}`, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(s.idle.reason ?? "free"), "", "", ""] }] : []),
 			...(s.waits ?? []).map((w) => ({ id: `wait ${dir} ${w.id}`, disabled: `${w.id} waits for ${w.with}: ${w.why}`, cells: [{ dot: "muted", text: "waiting" }, "", "", w.id, full(`waits for ${w.with}: ${w.why}`), "", "", ""] })),
-			...(otherHold ? [{ id: `verify ${dir} ${holder.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(holder), text: "checking" }, "", "", holder.issue ?? "", [{ t: `${holder.for} · ${holdText}`, s: tone(holder) }], "", verifyTime(holder, now), ""] }] : []),
-			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", w.issue ?? "", [{ t: `${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
+			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""] })),
+			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
 			] })),
