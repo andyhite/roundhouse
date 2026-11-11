@@ -76,7 +76,7 @@ const fakeKata = async () => {
 		case "whoami": out({ actor: "human" }); break;
 		case "show":
 			if (!i) { console.error(JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })); process.exit(4); }
-			out({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: [], links: [], comments: i.comments ?? [] }); break;
+			out({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: i.children ?? [], links: [], comments: i.comments ?? [] }); break;
 		case "comment": i.comments = [...(i.comments ?? []), { author: process.env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 		case "create": out({ issue: { short_id: "fix1" } }); break;
 		case "reopen": i.status = "open"; save(s); break;

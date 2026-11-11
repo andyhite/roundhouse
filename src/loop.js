@@ -809,7 +809,34 @@ async function clash(role, id) {
 	}
 	return null;
 }
+// An issue for review whose work.branch main already contains and that roundhouse merge published from that
+// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
+// code on main. It's finalized here instead: closed when every acceptance entry is, else needs-human naming
+// the open ones. Returns whether it was settled (the claim then goes back through unreserve).
+async function settlePublished(id) {
+	const shown = await showIssue(id), branch = shown.issue.metadata?.["work.branch"];
+	if (!branch) return false;
+	const head = (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
+	if (!head || (await run(["git", "merge-base", "--is-ancestor", head, "main"])).code !== 0) return false;
+	const dir = join(statusDir, "published");
+	const pub = (existsSync(dir) ? readdirSync(dir) : []).filter((n) => n.endsWith(".json"))
+		.map((n) => { try { return readJson(join(dir, n)); } catch { return null; } })
+		.filter((p) => p?.branch === branch).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
+	if (!pub) return false;
+	const open = shown.children.filter((c) => c.status !== "closed").map((c) => c.short_id);
+	const was = `${branch} is in main, published at ${pub.sha.slice(0, 8)} (${pub.at})`;
+	if (open.length) {
+		const why = `${was}, but acceptance ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open`;
+		await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or label it needs-work with what is missing, then reply.`);
+		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+	} else {
+		await kataDo(["close", id, "--done", "--commit", pub.sha, "-m", `roundhouse: ${was} and every acceptance entry is closed, so it's closed instead of launching another evaluator.`], "roundhouse");
+		say(`${clock()}  ${green("✓")} ${bold(id)}  ${was}: closed without another evaluator`);
+	}
+	return true;
+}
 async function allowed(role, id) {
+	if (role === "evaluator" && (await settlePublished(id))) return false;
 	const limit = config.budget?.issue, spent = limit == null ? 0 : loggedSpend(logFile, { id });
 	if (limit != null && spent >= limit) {
 		const why = `${id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;

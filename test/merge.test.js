@@ -144,6 +144,27 @@ test("main advanced: stale candidate refused, main unchanged", () => {
   expect(git(f.root, "rev-parse", "main")).toBe(before);
 });
 
+test("a commit main already contains is reported published at once: no check, no wait, even after main moved past it", () => {
+  const f = fixture("exit 0", { push: false });
+  const marker = join(f.root, "../check.log");
+  f.setCheck(f.wt, `echo ran >> "${marker}"`);
+  git(f.wt, "commit", "-qam", "logging check");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  expect(f.merge("feat", "--verified", sha).code).toBe(0);
+  expect(readFileSync(marker, "utf8")).toBe("ran\n");
+  writeFileSync(join(f.root, "m.txt"), "m"); // another issue lands on top
+  git(f.root, "add", "-A"); git(f.root, "commit", "-qm", "main moves");
+  const main = git(f.root, "rev-parse", "main");
+  const verify = join(f.root, ".git/roundhouse/verify"), seen = () => readdirSync(verify, { recursive: true }).sort();
+  const before = seen();
+  const r = f.merge("feat", "--verified", sha);
+  expect(r.code).toBe(0);
+  expect(r.out.trim()).toBe(`Already published: main (${main.slice(0, 7)}) contains ${sha}. Nothing to check or merge.`);
+  expect(readFileSync(marker, "utf8")).toBe("ran\n");
+  expect(seen()).toEqual(before);
+  expect(git(f.root, "rev-parse", "main")).toBe(main);
+});
+
 test("merging advanced main into a verified branch requires a check at the new merge SHA", () => {
   const f = fixture("exit 0", { push: false });
   const marker = join(f.root, "../check.log");

@@ -1507,6 +1507,44 @@ describe("budget", () => {
 	}, 60_000);
 });
 
+// ── published work: an issue whose branch main has, published by roundhouse merge, gets no evaluator ──
+describe("published", () => {
+	const published = async (fx, children) => {
+		const sha = await gitIn(fx, "rev-parse", "main");
+		await gitIn(fx, "branch", "roundhouse/g1", sha); // all of it in main, as after a publish (or a fast-forward to main)
+		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
+		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: ["needs-review"], metadata: { "work.branch": "roundhouse/g1" }, children }));
+		return sha;
+	};
+
+	test("with every acceptance entry closed it's closed with the published commit, no evaluator launched", async () => {
+		const fx = fixture();
+		const sha = await published(fx, [{ short_id: "a1", status: "closed" }]);
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 closed and released", () => fx.issue().status === "closed" && fx.issue().owner === null);
+		await waitFor(fx, "the reason in the loop's output", () => loop.out.includes(`roundhouse/g1 is in main, published at ${sha.slice(0, 8)} (2026-01-02T00:00:00Z): closed without another evaluator`));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.lines("kata.log").find((l) => l.startsWith("close g1"))).toStartWith(`close g1 --done --commit ${sha} -m roundhouse: roundhouse/g1 is in main`);
+		expect(fx.count("tern.log", /^tern run /)).toBe(0);
+		expect(fx.issue().labels).toEqual(["needs-review"]);
+	}, 60_000);
+
+	test("with an acceptance entry open it asks you, naming it, and launches no evaluator", async () => {
+		const fx = fixture();
+		await published(fx, [{ short_id: "a1", status: "closed" }, { short_id: "a2", status: "open" }]);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human") && fx.issue().owner === null);
+		expect(fx.issue().comments.at(-1).body).toContain("roundhouse/g1 is in main, published at");
+		expect(fx.issue().comments.at(-1).body).toContain("but acceptance a2 is still open. No evaluator is launched to re-verify a commit main already has.");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.count("tern.log", /^tern run /)).toBe(0);
+		expect(fx.issue()).toMatchObject({ status: "open", labels: ["needs-review", "needs-human"] });
+	}, 60_000);
+});
+
 // ── limits: the retry thresholds come from .roundhouse.json ─────────────────────────────────
 describe("limits", () => {
 	test("limits.noProgress 1: one session that leaves the issue where it was asks you", async () => {

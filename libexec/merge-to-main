@@ -2,8 +2,10 @@
 # roundhouse merge: publishes a VERIFIED branch candidate to main by fast-forward only; never
 # creates merge commits.
 #   roundhouse merge <branch> --verified <full-sha>
-# <full-sha> is the caller's attestation that it checked/walked exactly that commit. Refuses (main
-# untouched, exit 1) unless: sha == branch HEAD, branch worktree clean, main is an ancestor of sha
+# <full-sha> is the caller's attestation that it checked/walked exactly that commit. If main already
+# contains <full-sha>, it says so and exits 0 at once: nothing to check or publish, no verification wait
+# (checked first, and again whenever main is reread). Otherwise refuses (main untouched, exit 1) unless:
+# sha == branch HEAD, branch worktree clean, main is an ancestor of sha
 # (stale/divergent: rebase the branch onto main, then recheck and re-walk affected slices).
 # Then takes the publish lock (one merge at a time per repo) and holds it through the check, the
 # fast-forward and the push, so no landing can throw away a check in flight. After the wait main is
@@ -39,6 +41,14 @@ case $sha in *[!0-9a-f]*) echo "Stopping: --verified needs a full lowercase hex 
 
 common=$(git rev-parse --path-format=absolute --git-common-dir)
 root=$(dirname "$common")
+# A commit already on main was published (by an earlier merge, or carried by a later one): checking it
+# again would only spend the verification lock on code main has.
+already() {
+  git -C "$root" merge-base --is-ancestor "$sha" refs/heads/main 2>/dev/null || return 0
+  echo "Already published: main ($(git -C "$root" rev-parse --short refs/heads/main)) contains $sha. Nothing to check or merge."
+  exit 0
+}
+already
 git -C "$root" rev-parse --verify -q "refs/heads/$branch" >/dev/null || { echo "Stopping: no branch $branch."; exit 1; }
 
 # The worktree that has refs/heads/<name> checked out, or nothing.
@@ -67,6 +77,7 @@ snapshot() {
 # Ancestry, policy read and the final compare-and-swap all use that one SHA.
 base=
 refuse_unless_current() {
+  already
   snapshot
   now=$(git -C "$root" rev-parse --verify -q refs/heads/main) || fail "cannot read main."
   [ -z "$base" ] || [ "$now" = "$base" ] ||

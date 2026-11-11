@@ -42,14 +42,15 @@ NEVER close acceptance issues. NEVER run `roundhouse merge`.{{/when}}
 {{#when args.[0] "!=" "generator"}}## Evaluator{{#unless args.[0]}} (only if your role is evaluator){{/unless}}
 
 1. NEVER evaluate work this session built.
-2. Check out `work.branch`. Rebase it onto current `main` (`git rebase main`) and resolve any conflicts; NEVER merge `main` into it: `main` stays linear.
-3. Verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior, running only the tests that cover what you exercise. NEVER run the full check yourself (no `roundhouse verify`): `roundhouse merge` runs it. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
-4. If every criterion passes on that commit:
-   1. Run `roundhouse merge <branch> --verified <full-sha>`. Under the publish lock it runs the check on that commit (or reuses a recorded pass), then fast-forwards `main`.
+2. If `work.branch` is already in `main` (`git merge-base --is-ancestor <branch> main`) and a record in `$(git rev-parse --git-common-dir)/roundhouse/published/` names that branch, it is published: NEVER check or merge it again. Close the issue with that record's commit if every acceptance entry is met, or comment exactly which acceptance entry is unmet and why, then `kata label rm <id> needs-review` and `kata label add <id> needs-work`. Then go to Finish.
+3. Check out `work.branch`. Rebase it onto current `main` (`git rebase main`) and resolve any conflicts; NEVER merge `main` into it: `main` stays linear.
+4. Verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior, running only the tests that cover what you exercise. NEVER run the full check yourself (no `roundhouse verify`): `roundhouse merge` runs it. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
+5. If every criterion passes on that commit:
+   1. Run `roundhouse merge <branch> --verified <full-sha>`. Under the publish lock it runs the check on that commit (or reuses a recorded pass), then fast-forwards `main`. If it says `Already published`, `main` has that commit: nothing more to check.
    2. If it refuses because `main` moved, rebase the branch onto `main` and run `roundhouse merge` again at the new HEAD, with no full check in between. Verify the criteria again only if the rebase had conflicts or `main`'s new commits touch files the branch changes; your comment says which. This is technical work, not a question for the human.
    3. If it stops because the check failed, close nothing. A failure you believe flaky: report it as flaky with its output in your comment; NEVER retry it in a loop. Any other failure: comment the failing output, then `kata label rm <id> needs-review` and `kata label add <id> needs-work`.
-   4. Only after it published: close each acceptance child and the issue with the published commit.
-5. If any criterion fails, close nothing. Comment which criteria passed and which failed, with the evidence. Then `kata label rm <id> needs-review` and `kata label add <id> needs-work`.{{/when}}
+   4. Once it is published, close each acceptance child and the issue with the published commit in this session. NEVER leave a published issue open for another round: if an acceptance entry is unmet, comment exactly which one and why instead.
+6. If any criterion fails, close nothing. Comment which criteria passed and which failed, with the evidence. Then `kata label rm <id> needs-review` and `kata label add <id> needs-work`.{{/when}}
 
 ## Rules
 
