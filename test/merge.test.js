@@ -409,7 +409,7 @@ test("the merge's check waits for the verification lock another check holds, the
   writeFileSync(go, "");
   expect(await m.exited).toBe(0);
   const out = await new Response(m.stdout).text() + await new Response(m.stderr).text();
-  expect(out).toContain("waiting for the verification lock, held by session check");
+  expect(out).toContain("waiting for verification: 1st in line, held by session check");
   expect(readFileSync(join(f.root, "../check.log"), "utf8")).toBe("ran\n");
   expect(git(f.root, "rev-parse", "main")).toBe(sha);
 }, backstop(15_000));

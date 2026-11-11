@@ -117,20 +117,26 @@ export function pidAlive(pid) {
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
 }
 // The repo's verification lock as `roundhouse verify` (src/verify.js) leaves it in dir (<git common dir>/roundhouse/verify):
-// { holder: who runs a check now, waiting: who waits for it, oldest first }, each { pid, for, session, issue, since, cwd, elapsedMs },
-// and only live processes: a killed one's files stay behind, but the kernel already released its lock. The holder also
-// names its guard, which keeps the lock while the command of a killed verify still runs: it counts as live while either does.
-// ponytail: liveness is kill(pid, 0), so a reused pid shows a stale record until the next holder writes
-// holder.json or the next verify prunes dead waits; record process start times if that ever misleads.
+// { holder: who runs a check now, waiting: the queue for it }, each { pid, for, session, issue, since, cwd, elapsedMs }, and
+// only live processes: a killed one's files stay behind, but the kernel already released its lock. A wait is a ticket,
+// wait-<arrival ms>-<pid>.json: the queue is the live tickets in arrival order (pid breaks a tie), each with its
+// 1-based position. The holder also names its guard, which keeps the lock while the command of a killed verify still
+// runs: it counts as live while either does.
+// ponytail: liveness is kill(pid, 0), so a reused pid shows a stale record (and holds a dead waiter's place) until
+// the next verify prunes it or the waits behind time out; record process start times if that ever misleads.
 export function verifyState(dir, now = Date.now()) {
 	const live = (r) => (r && Number.isInteger(r.pid) && (pidAlive(r.pid) || (Number.isInteger(r.guard) && pidAlive(r.guard))) ? { ...r, elapsedMs: Math.max(0, now - r.since) } : null);
 	let names = [];
 	try { names = readdirSync(dir); } catch {}
-	const waiting = names.filter((n) => /^wait-\d+\.json$/.test(n)).map((n) => live(readJsonSafe(join(dir, n), null))).filter(Boolean);
-	return { holder: live(readJsonSafe(join(dir, "holder.json"), null)), waiting: waiting.sort((a, b) => a.since - b.since) };
+	const waiting = names.map((n) => /^wait-(\d+)-(\d+)\.json$/.exec(n)).filter(Boolean)
+		.sort((a, b) => a[1] - b[1] || a[2] - b[2])
+		.map((m) => live(readJsonSafe(join(dir, m[0]), null))).filter(Boolean)
+		.map((w, i) => ({ ...w, position: i + 1 }));
+	return { holder: live(readJsonSafe(join(dir, "holder.json"), null)), waiting };
 }
-// Who holds the verification lock, for the waiters' messages, status and the block.
+// Who holds the verification lock, and a waiter's place, for the waiters' messages, status and the block.
 export const verifyHolder = (h) => (h ? `${h.for} (pid ${h.pid})` : "another process");
+export const inLine = (n) => `${n}${(n % 100 > 10 && n % 100 < 14) ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"} in line`;
 export const MAIN_CHECK = "main check"; // the loop's main check's --for: the block shows its wait on main
 export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now - r.since) / 60_000)} min`;
 
@@ -798,14 +804,14 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
 		blocked += s.pending.length;
 		const repair = s.main.repair?.issue;
-		// A session's check shows on its row, main's on main, and external checks as their own rows.
+		// roundhouse verify's checks: a session's shows on its row, main's on main, and external checks as their own rows.
 		const verify = s.verify ?? { holder: null, waiting: [] }, holder = verify.holder;
 		const elapsed = (r) => Math.max(0, now - r.since);
 		const tone = (r) => elapsed(r) > CHECK_WARNING ? "warning" : "info";
 		const holderName = holder?.issue ?? holder?.for ?? "another process";
 		const held = `held by ${holderName}${holder ? ` (${verifyTime(holder, now)})` : ""}`;
 		const holdText = holder ? `runs the check · ${verifyTime(holder, now)}` : "";
-		const waitText = (w) => `waits for the check · ${verifyTime(w, now)} · ${held}`;
+		const waitText = (w) => `waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`;
 		const sessionWait = (r) => verify.waiting.find((w) => w.session && w.session === r.session);
 		const sessionHold = (r) => holder?.session && holder.session === r.session;
 		const mainHold = holder && !holder.session && holder.for === MAIN_CHECK;

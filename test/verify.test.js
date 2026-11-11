@@ -44,6 +44,7 @@ function verify(r, name, { env = {}, args = ["--for", name], body } = {}) {
 	return res;
 }
 const session = (issue) => `${issue}-0f0e0d0c-1111-2222-3333-444455556666`;
+const ticket = (r, pid) => readdirSync(r.vdir).some((n) => n.startsWith("wait-") && n.endsWith(`-${pid}.json`));
 const markerCheck = "mkdir -p .evidence; printf 'run\\n' >> .evidence/runs.log";
 function git(r, ...args) {
 	const p = Bun.spawnSync(["git", ...args], { cwd: r.dir });
@@ -72,12 +73,12 @@ test("overlapping verifications enter the protected section one at a time; the w
 	await until("b to wait", () => r.status().verify.waiting.length === 1);
 	const s = r.status().verify;
 	expect(s.holder).toMatchObject({ for: "i1", issue: "i1", session: session("i1"), pid: a.p.pid });
-	expect(s.waiting).toEqual([expect.objectContaining({ for: "merge feat", pid: b.p.pid, session: null })]);
+	expect(s.waiting).toEqual([expect.objectContaining({ for: "merge feat", pid: b.p.pid, session: null, position: 1 })]);
 	expect(s.holder.elapsedMs).toBeGreaterThanOrEqual(0);
 	expect(s.waiting[0].elapsedMs).toBeGreaterThanOrEqual(0);
 	const text = Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString();
 	expect(text).toContain(`Verification: i1 (pid ${a.p.pid}) runs the check · 0 min`);
-	expect(text).toContain(`merge feat (pid ${b.p.pid}) waits for the check · 0 min · held by i1 (pid ${a.p.pid}) (0 min)`);
+	expect(text).toContain(`merge feat (pid ${b.p.pid}) waits for the check, 1st in line · 0 min · held by i1 (pid ${a.p.pid}) (0 min)`);
 	await Bun.sleep(300);
 	expect(r.order()).toEqual(["enter-a"]); // b is held at the boundary, not merely slow
 	r.go("a");
@@ -87,21 +88,61 @@ test("overlapping verifications enter the protected section one at a time; the w
 	expect(await a.done).toBe(0);
 	expect(await b.done).toBe(0);
 	expect(r.order()).toEqual(["enter-a", "exit-a", "enter-b", "exit-b"]);
-	expect(b.err).toContain(`waiting for the verification lock, held by i1 (pid ${a.p.pid})`);
+	expect(b.err).toContain(`waiting for verification: 1st in line, held by i1 (pid ${a.p.pid})`);
 	expect(r.feed().map((e) => [e.level, e.text.replace(/\d+s$/, "Ns")])).toEqual([
-		["info", `merge feat: waiting for verification, held by i1 (pid ${a.p.pid})`],
+		["info", `merge feat: waiting for verification: 1st in line, held by i1 (pid ${a.p.pid})`],
 		["info", "merge feat: verification starts after waiting Ns"],
 	]);
 	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
 	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock", "results"]);
 }, backstop(30_000));
 
+// Arrival is the ticket's: each waiter is queued before the next starts, 200 ms later.
+async function queue(r, names) {
+	const ws = {};
+	for (const n of names) {
+		ws[n] = verify(r, n);
+		await until(`${n} to queue`, () => r.status().verify.waiting.some((w) => w.for === n));
+		await Bun.sleep(200);
+	}
+	return ws;
+}
+
+test("checks get the lock in the order they asked for it, each told its place in line", async () => {
+	const r = repo();
+	verify(r, "h");
+	await until("h to hold", () => r.order().includes("enter-h"));
+	const names = ["w1", "w2", "w3", "w4", "w5"], ws = await queue(r, names);
+	expect(r.status().verify.waiting.map((w) => [w.for, w.position])).toEqual(names.map((n, i) => [n, i + 1]));
+	for (const n of ["h", ...names]) r.go(n); // every gate open at once: the queue alone decides who goes next
+	for (const n of names) expect(await ws[n].done).toBe(0);
+	expect(r.order()).toEqual(["h", ...names].flatMap((n) => [`enter-${n}`, `exit-${n}`]));
+	expect(ws.w3.err).toContain(`waiting for verification: 3rd in line, held by h (pid `);
+	expect(ws.w3.err).toContain("roundhouse verify: waiting for verification: 1st in line, held by "); // told again as its place changed
+	expect(r.feed().some((e) => e.text.startsWith("w3: waiting for verification: 1st in line, held by "))).toBe(true);
+	expect(r.status().verify).toEqual({ holder: null, waiting: [] });
+}, backstop(60_000));
+
+test("a waiter that dies leaves the line without holding it up", async () => {
+	const r = repo();
+	verify(r, "h");
+	await until("h to hold", () => r.order().includes("enter-h"));
+	const ws = await queue(r, ["w1", "w2", "w3", "w4"]);
+	process.kill(-ws.w2.p.pid, "SIGKILL");
+	await ws.w2.done;
+	expect(ticket(r, ws.w2.p.pid)).toBe(true); // its ticket stays, but nobody counts it
+	expect(r.status().verify.waiting.map((w) => [w.for, w.position])).toEqual([["w1", 1], ["w3", 2], ["w4", 3]]);
+	for (const n of ["h", "w1", "w2", "w3", "w4"]) r.go(n);
+	for (const n of ["w1", "w3", "w4"]) expect(await ws[n].done).toBe(0);
+	expect(r.order()).toEqual(["h", "w1", "w3", "w4"].flatMap((n) => [`enter-${n}`, `exit-${n}`]));
+}, backstop(60_000));
+
 test("status reports distinct hold and wait durations in text and JSON", () => {
 	const r = repo(), now = Date.now();
 	mkdirSync(r.vdir, { recursive: true });
 	const put = (name, minutes) => writeFileSync(join(r.vdir, name), JSON.stringify({ pid: process.pid, for: name === "holder.json" ? "a2" : name, since: now - minutes * 60_000 }));
 	put("holder.json", 4);
-	put(`wait-${process.pid}.json`, 12);
+	put(`wait-${now}-${process.pid}.json`, 12);
 	const state = r.status().verify;
 	expect(state.holder.elapsedMs).toBeGreaterThanOrEqual(4 * 60_000);
 	expect(state.holder.elapsedMs).toBeLessThan(5 * 60_000);
@@ -109,7 +150,7 @@ test("status reports distinct hold and wait durations in text and JSON", () => {
 	expect(state.waiting[0].elapsedMs).toBeLessThan(13 * 60_000);
 	const text = Bun.spawnSync([bin, "status"], { cwd: r.dir, env: base }).stdout.toString();
 	expect(text).toContain("runs the check · 4 min");
-	expect(text).toContain(`waits for the check · 12 min · held by a2 (pid ${process.pid}) (4 min)`);
+	expect(text).toContain(`waits for the check, 1st in line · 12 min · held by a2 (pid ${process.pid}) (4 min)`);
 });
 
 test("work outside the boundary goes on: another repo's verification and roundhouse's other commands don't wait", async () => {
@@ -152,7 +193,7 @@ test("cancelling a wait ends it at once and clears it; cancelling the holder sig
 	b.p.kill("SIGTERM");
 	expect(await b.done).toBe(143);
 	expect(r.status().verify.waiting).toEqual([]);
-	expect(existsSync(join(r.vdir, `wait-${b.p.pid}.json`))).toBe(false);
+	expect(ticket(r, b.p.pid)).toBe(false);
 	expect(r.feed().at(-1)).toMatchObject({ level: "warn", text: "b: verification cancelled (SIGTERM) while waiting; nothing ran" });
 	const c = verify(r, "c", { body: "echo enter-c >> order.log" });
 	await until("c to wait", () => r.status().verify.waiting.length === 1);
@@ -171,11 +212,11 @@ test("a holder or waiter killed outright frees the lock through the kernel, and 
 	await until("b to wait", () => r.status().verify.waiting.length === 1);
 	process.kill(-b.p.pid, "SIGKILL");
 	await b.done;
-	expect(existsSync(join(r.vdir, `wait-${b.p.pid}.json`))).toBe(true); // no exit handler ran
+	expect(ticket(r, b.p.pid)).toBe(true); // no exit handler ran
 	expect(r.status().verify.waiting).toEqual([]); // but a dead waiter isn't shown
 	const c = verify(r, "c", { body: "echo enter-c >> order.log" });
 	await until("c to wait", () => r.status().verify.waiting.length === 1);
-	expect(existsSync(join(r.vdir, `wait-${b.p.pid}.json`))).toBe(false); // c pruned it
+	expect(ticket(r, b.p.pid)).toBe(false); // c pruned it
 	process.kill(-a.p.pid, "SIGKILL"); // the holder's whole group, as a drain's abort kills a main check
 	await a.done;
 	expect(await c.done).toBe(0);
@@ -454,7 +495,7 @@ test("a queued default check refreshes HEAD and policy instead of reusing its pr
 	writeFileSync(join(r.dir, ".evidence/go"), "");
 	expect(await holder.done).toBe(0);
 	expect(await p.exited).toBe(0);
-	expect(await err).toContain("waiting for the verification lock");
+	expect(await err).toContain("waiting for verification: 1st in line, held by holder");
 	expect(runs(r)).toEqual(["run", "run", "new-policy"]); // the holder's run, then the new policy's
 	expect(result(r)).toMatchObject({ sha, check, clean: true, configured: true, by: "queued default" });
 }, backstop(30_000));

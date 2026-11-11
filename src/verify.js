@@ -17,16 +17,17 @@
 // ponytail: a SIGKILL in the instant between spawning the command and telling the guard its pid leaves
 // that command running outside the lock; spawn the command from the guard if that ever matters.
 //
-// A free lock with nobody waiting is taken silently. Otherwise it writes verify/wait-<pid>.json while it waits
-// and verify/holder.json while it holds ({pid, guard, for, session, issue, since, cwd}; status --json reports the live
-// ones through verifyState in src/core.js, and the Roundhouse block shows them); a wait's start and end
-// also go to feed.jsonl. Waits are served oldest first: a request never tries the lock while an older live
-// wait exists, and only the oldest wait blocks on it (flock alone would let a newcomer, such as the holder's
-// own next call, take it first). The hold ends as the check exits: holder.json goes and the lock is released
+// Every check queues: it takes a ticket, verify/wait-<arrival ms>-<pid>.json, and only the first live ticket in
+// line asks for the lock, so checks get it in the order they asked (flock alone would let a newcomer, such as the
+// holder's own next call, take it first; a dead waiter's ticket is skipped). A free lock with nobody in line is
+// taken silently. A wait says its place in line and the holder on stderr (again when its place changes) and in
+// feed.jsonl; while it holds, verify/holder.json ({pid, guard, for, session, issue, since, cwd}). status --json
+// reports the live ones, in line order with their positions, through verifyState in src/core.js, and the
+// Roundhouse block shows them. The hold ends as the check exits: holder.json goes and the lock is released
 // before the result is recorded. --for names it (default: the issue of $ROUNDHOUSE_SESSION, else the checkout's
 // folder). The wait is bounded: --timeout, else $ROUNDHOUSE_VERIFY_TIMEOUT, else 1800 s; giving up runs
 // nothing and exits 75 naming the holder. SIGINT, SIGTERM or SIGHUP cancel: a wait ends at once; a running
-// command is sent the signal and the lock is kept until it exits. Every exit removes this process's own wait
+// command is sent the signal and the lock is kept until it exits. Every exit removes this process's own ticket
 // and holder files. Exit: the check's status (128+n for a signal), 75 on timeout, 2 on a usage error or a command.
 // Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees.
 // --fresh skips reuse. The signing key is initialized only under the lock; lookup is repeated after waiting.
@@ -36,7 +37,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, pidAlive, readJson, verifyHolder, verifyState } from "./core.js";
+import { atomicWrite, inLine, pidAlive, readJson, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]";
 const die = (text, code = 1) => { console.error(text); process.exit(code); };
@@ -118,12 +119,14 @@ const reuse = (state, key) => {
 let before = await prepare();
 if (reuse(before, readKey())) process.exit(0);
 mkdirSync(dir, { recursive: true });
-// A waiter killed outright leaves its file; readers already skip it, this keeps the folder small.
+// A waiter killed outright leaves its ticket; readers already skip it, this keeps the folder small. A ticket's name
+// holds its arrival ms and pid, a pair no later process gets, so a name pruned here is never a live waiter's.
 for (const n of readdirSync(dir)) {
-	const pid = Number(/^wait-(\d+)\.json$/.exec(n)?.[1]);
+	const pid = Number(/^wait-(?:\d+-)?(\d+)\.json$/.exec(n)?.[1]);
 	if (pid && !pidAlive(pid)) rmSync(join(dir, n), { force: true });
 }
-const lockFile = join(dir, "lock"), waitFile = join(dir, `wait-${process.pid}.json`), holderFile = join(dir, "holder.json");
+const since = Date.now();
+const lockFile = join(dir, "lock"), waitFile = join(dir, `wait-${since}-${process.pid}.json`), holderFile = join(dir, "holder.json");
 const fd = openSync(lockFile, "a");
 const me = (since, extra) => JSON.stringify({ pid: process.pid, for: label, session, issue, since, cwd, ...extra });
 const feed = (level, text) => { try { appendFileSync(join(common, "roundhouse/feed.jsonl"), `${JSON.stringify({ time: new Date().toISOString(), level, issue, text })}\n`); } catch {} };
@@ -132,12 +135,12 @@ process.on("exit", () => {
 	try { if (readJson(holderFile)?.pid === process.pid) rmSync(holderFile, { force: true }); } catch {}
 });
 
-let child = null, locking = null, waiting = false;
+let child = null, locking = null, said = null; // said: the place in line this wait last reported, null before it waited
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => {
 	if (child) { try { process.kill(-child.pid, sig); } catch {} return; } // the command decides when it's done; the lock stays ours until then
 	if (locking) locking.kill("SIGKILL");
-	if (waiting) feed("warn", `${label}: verification cancelled (${sig}) while waiting; nothing ran`);
+	if (locking || said !== null) feed("warn", `${label}: verification cancelled (${sig}) while waiting; nothing ran`);
 	process.exit(exitFor(sig));
 });
 // lockf on our descriptor (its fd 3): 0 once the lock is ours, 75 when it isn't within secs.
@@ -147,34 +150,39 @@ const lock = (secs) => new Promise((resolve) => {
 	locking.on("close", (code) => { locking = null; resolve(code); });
 });
 
-// Oldest first: any live wait older than ours goes before us (a tie goes to the lower pid).
-const arrived = Date.now();
-const ahead = () => verifyState(dir).waiting.some((w) => w.pid !== process.pid && (w.since < arrived || (w.since === arrived && w.pid < process.pid)));
-let got = ahead() ? 75 : await lock(0);
+// The queue: the ticket is taken before anything else, so checks reach the lock in the order they arrived. Only the
+// first in line asks the kernel for it (lockf, which wakes its waiters in no particular order); the rest watch their
+// place. A ticket never grants the lock: it only decides who may ask for it.
+atomicWrite(waitFile, me(since));
+const deadline = since + Number(timeout) * 1000;
+let got = null;
+while (got === null) {
+	const place = verifyState(dir).waiting.find((w) => w.pid === process.pid)?.position;
+	if (!place) { atomicWrite(waitFile, me(since)); continue; } // someone deleted our ticket: it keeps its place
+	if (place === 1 && said === null && (got = await lock(0)) === 0) break; // nobody ahead and the lock free: taken silently
+	got = null;
+	if (place !== said) {
+		const text = `waiting for verification: ${inLine(place)}, held by ${verifyHolder(verifyState(dir).holder)}`;
+		feed("info", `${label}: ${text}`);
+		if (said === null) console.error(`roundhouse verify: ${text}; giving up after ${timeout}s.`);
+		else console.error(`roundhouse verify: ${text}.`);
+		said = place;
+	}
+	const left = deadline - Date.now();
+	if (place === 1) got = await lock(Math.max(0, Math.ceil(left / 1000)));
+	else if (left <= 0) got = 75;
+	else await new Promise((r) => setTimeout(r, 200));
+}
 if (got === 75) {
-	const who = verifyHolder(verifyState(dir).holder);
-	atomicWrite(waitFile, me(arrived));
-	waiting = true;
-	console.error(`roundhouse verify: waiting for the verification lock, held by ${who}; giving up after ${timeout}s.`);
-	feed("info", `${label}: waiting for verification, held by ${who}`);
-	// Only the oldest wait blocks on the lock; the others watch the wait files until they are the oldest.
-	const deadline = arrived + Number(timeout) * 1000;
-	for (;;) {
-		if (!ahead()) { got = await lock(Math.max(0, Math.ceil((deadline - Date.now()) / 1000))); break; }
-		if (Date.now() >= deadline) break;
-		await Bun.sleep(100);
-	}
-	rmSync(waitFile, { force: true });
-	waiting = false;
-	const waited = `${Math.round((Date.now() - arrived) / 1000)}s`;
-	if (got === 75) {
-		const text = `${label}: gave up after ${timeout}s waiting for verification, held by ${verifyHolder(verifyState(dir).holder)}; nothing ran. The holder is alive and keeps its lock: retry later, or raise ROUNDHOUSE_VERIFY_TIMEOUT.`;
-		feed("warn", text);
-		die(`roundhouse verify: ${text}`, 75);
-	}
-	if (got === 0) feed("info", `${label}: verification starts after waiting ${waited}`);
+	const text = `${label}: gave up after ${timeout}s waiting for verification, held by ${verifyHolder(verifyState(dir).holder)}; nothing ran. The holder is alive and keeps its lock: retry later, or raise ROUNDHOUSE_VERIFY_TIMEOUT.`;
+	feed("warn", text);
+	die(`roundhouse verify: ${text}`, 75);
 }
 if (got !== 0) die(`roundhouse verify: couldn't take the verification lock ${lockFile} (lockf exited ${got}); nothing ran.`);
+// Name the new holder before leaving the line, so the waits behind, told their new place, never see the lock unheld.
+atomicWrite(holderFile, me(Date.now()));
+rmSync(waitFile, { force: true });
+if (said !== null) feed("info", `${label}: verification starts after waiting ${Math.round((Date.now() - since) / 1000)}s`);
 before = await prepare(); // the checkout may have changed while this process waited
 if (reuse(before, readKey())) process.exit(0);
 let key = null;

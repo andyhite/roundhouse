@@ -1116,7 +1116,7 @@ describe("main check", () => {
 		expect(s.checking).toBe(sha);
 		expect(s.verify.holder).toMatchObject({ for: "merge feat", pid: holder.p.pid });
 		expect(fx.lines("order.log")).toEqual(["enter-holder"]); // the main check hasn't entered
-		await waitFor(fx, "the wait in the feed", () => loop.out.includes(`main check: waiting for verification, held by merge feat (pid ${holder.p.pid})`));
+		await waitFor(fx, "the wait in the feed", () => loop.out.includes(`main check: waiting for verification: 1st in line, held by merge feat (pid ${holder.p.pid})`));
 		writeFileSync(go, "");
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("ok");

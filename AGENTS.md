@@ -12,9 +12,9 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 
 ## Check
 
-`bun test/check.js` (the `check` in `.roundhouse.json`: `bun test --no-orphans --timeout 60000`, one run at a time across this
-repo's worktrees; about 4 minutes, 3 of them the Tern plugin test, plus any wait for another session's check). It must pass before handoff and is what
-`roundhouse merge` reruns.
+`bun test/check.js` (the `check` in `.roundhouse.json`: `bun test --no-orphans --timeout 60000`; about 4 minutes, 3 of
+them the Tern plugin test). Run it through `roundhouse verify`, which queues it behind this repo's other checks (plus
+any wait for them). It must pass before handoff and is what `roundhouse merge` reruns.
 
 ## Verifying behaviour
 
@@ -37,10 +37,10 @@ NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: it
 plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, about 3 minutes)
 exercises a copy of the package (as `tern plugin install` leaves one) in a Tern of its own, with fake loop state in temp repos listed as its projects and
 zsh panes cd'd into them (zsh, with HOME in the temp dir, is what reports a pane's working directory to
-Tern without the user's rc files); `TERN_SHOTS=.evidence/<id> bun test/check.js test/tern-plugin.test.js`
-keeps its shots and the measured update times. Run test files through `bun test/check.js <files>`, not bare
-`bun test`: it waits for any other session's check, since Terns and loops tested side by side slow each
-other past the tests' waits. By hand, from the checkout, in a shell with no `TERN_*`
+Tern without the user's rc files); `TERN_SHOTS=.evidence/<id> roundhouse verify` keeps its shots and the measured
+update times. Run single test files with `bun test/check.js <files>`, not bare `bun test` (it sets the tests'
+timeout); `roundhouse verify` runs only the configured check, so these don't queue: Terns and loops tested side by
+side slow each other past the tests' waits, so keep them short. By hand, from the checkout, in a shell with no `TERN_*`
 variables of the user's:
 
 ```sh

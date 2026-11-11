@@ -940,10 +940,13 @@ test("a check waiting for the verification lock shows in the block with its hold
 		const holder = verify(["--for", "check by hand"], `until [ -e ${go} ]; do sleep 0.05; done`);
 		await until("the holder", () => existsSync(om.state("verify/holder.json")));
 		const merge = verify(["--for", "merge roundhouse/o1"], "sleep 30", { ROUNDHOUSE_SESSION: "o1-run" });
+		const ticketed = (n) => readdirSync(om.state("verify")).filter((f) => f.startsWith("wait-")).length === n;
+		await until("the merge's wait", () => ticketed(1)); // it asked first: 1st in line
 		const other = verify(["--for", "o2"], "true");
-		await until("both waits", () => readdirSync(om.state("verify")).filter((n) => n.startsWith("wait-")).length === 2);
+		await until("both waits", () => ticketed(2));
 		// Backdate the real live records to exercise visible durations without holding the suite for minutes.
-		for (const [file, minutes] of [["holder.json", 4], [`wait-${merge.pid}.json`, 12], [`wait-${other.pid}.json`, 18]]) {
+		const ticket = (p) => readdirSync(om.state("verify")).find((f) => f.startsWith("wait-") && f.endsWith(`-${p.pid}.json`));
+		for (const [file, minutes] of [["holder.json", 4], [ticket(merge), 12], [ticket(other), 18]]) {
 			const path = om.state(`verify/${file}`), record = JSON.parse(readFileSync(path, "utf8"));
 			writeFileSync(path, JSON.stringify({ ...record, since: Date.now() - minutes * 60_000 }));
 		}
@@ -952,9 +955,10 @@ test("a check waiting for the verification lock shows in the block with its hold
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n"); // this block only: earlier tests' stay open beside it
 		const held = "held by check by hand (4 min)";
-		// The heading keeps the durations when a narrow block hides the title cells.
+		// The heading keeps the durations when a narrow block hides the title cells, which give each wait's place in line.
 		const waits = () => block().filter((t) => t === "waiting for verification").length;
-		await until("the waits and holder durations", () => block().includes("check: check by hand 4 min · 2 waiting, longest 18 min") && waits() === 2 && shown().includes("runs the check · 4 min") && shown().includes(`waits for the check · 12 min · ${held}`), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		const placed = () => shown().includes(`waits for the check, 1st in line · 12 min · ${held}`) && shown().includes(`o2 · waits for the check, 2nd in line · 18 min · ${held}`);
+		await until("the waits, places and holder durations", () => block().includes("check: check by hand 4 min · 2 waiting, longest 18 min") && waits() === 2 && shown().includes("runs the check · 4 min") && placed(), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
 		expect(block()).toContain("o1");
 		ctl("shot", "verification-waits");
 		other.kill("SIGTERM"); // cancelled: its row goes

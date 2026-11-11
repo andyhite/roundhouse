@@ -67,7 +67,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m"]);
 });
 
-// verify/ as roundhouse verify leaves it (holder.json, wait-<pid>.json), with live stand-in processes as their pids.
+// verify/ as roundhouse verify leaves it (holder.json, wait-<arrival ms>-<pid>.json), with live stand-in processes as their pids.
 test("checks waiting for the verification lock say so and name the holder: a session's in its row, the main check on main, others as rows; dead ones vanish", async () => {
 	const r = root(), now = Date.now();
 	const a = repo(r, "alpha");
@@ -79,18 +79,18 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 		a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Second", state: "running", session: "a2-r2", start: now - 5 * 60_000 });
 		const rec = (p, over) => ({ pid: p.pid, session: null, issue: null, since: now - 2 * 60_000, cwd: a.dir, ...over });
 		a.put("verify/holder.json", { pid: process.pid, for: "a2", session: "a2-r2", issue: "a2", since: now - 4 * 60_000, cwd: a.dir });
-		a.put(`verify/wait-${live[0].pid}.json`, rec(live[0], { for: "merge feat", session: "a1-r1", issue: "a1" }));
-		a.put(`verify/wait-${live[1].pid}.json`, rec(live[1], { for: "main check" }));
-		a.put(`verify/wait-${live[2].pid}.json`, rec(live[2], { for: "by hand" }));
-		a.put("verify/wait-999999.json", rec({ pid: 999999 }, { for: "dead" }));
+		a.put(`verify/wait-${now - 3}-${live[2].pid}.json`, rec(live[2], { for: "by hand" })); // the line is arrival order, not file order
+		a.put(`verify/wait-${now - 5}-${live[0].pid}.json`, rec(live[0], { for: "merge feat", session: "a1-r1", issue: "a1" }));
+		a.put(`verify/wait-${now - 6}-999999.json`, rec({ pid: 999999 }, { for: "dead" })); // first, but dead: skipped
+		a.put(`verify/wait-${now - 4}-${live[1].pid}.json`, rec(live[1], { for: "main check" }));
 		const held = "held by a2 (4 min)";
 		let [alpha] = tower(a.dir).sections;
-		expect(meta(alpha)).toContain("main waits for the check · 2 min");
+		expect(meta(alpha)).toContain("main waits for the check, 2nd in line · 2 min");
 		expect(meta(alpha)).toContain("check: a2 4 min · 3 waiting, longest 2 min");
 		expect(alpha.rows.map((r) => r.cells[0].text)).toEqual(["waiting for verification", "checking", "waiting for verification"]);
-		expect(cell(alpha.rows[0].cells[3])).toContain(`waits for the check · 2 min · ${held}`);
+		expect(cell(alpha.rows[0].cells[3])).toContain(`waits for the check, 1st in line · 2 min · ${held}`);
 		expect(cell(alpha.rows[1].cells[3])).toContain("runs the check · 4 min");
-		expect(cell(alpha.rows[2].cells[3])).toContain(`waits for the check · 2 min · ${held}`);
+		expect(cell(alpha.rows[2].cells[3])).toContain(`by hand · waits for the check, 3rd in line · 2 min · ${held}`);
 		for (const p of live) { p.kill(); await p.exited; } // the waits ended (started, failed or cancelled): their files may stay behind
 		[alpha] = tower(a.dir).sections;
 		expect(meta(alpha)).not.toContain("waiting");
@@ -102,14 +102,14 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 test("check holders, waits and heading show their own ages, warn only over 15 minutes, and clear when absent", () => {
 	const now = 2_000_000, minute = 60_000;
 	const holder = { pid: 1, for: "a2", issue: "a2", session: "a2-run", since: now - 4 * minute };
-	const waiter = { pid: 2, for: "a1", session: "a1-run", since: now - 12 * minute };
+	const waiter = { pid: 2, for: "a1", session: "a1-run", since: now - 12 * minute, position: 1 };
 	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], active: [
 		{ runId: "r1", id: "a1", title: "First", session: "a1-run", start: 0 },
 		{ runId: "r2", id: "a2", title: "Second", session: "a2-run", start: 0 },
-	], verify: { holder, waiting: [waiter, { ...waiter, pid: 3, session: null }, { ...waiter, pid: 4, session: null }] } };
+	], verify: { holder, waiting: [waiter, { ...waiter, pid: 3, session: null, position: 2 }, { ...waiter, pid: 4, session: null, position: 3 }] } };
 	const view = () => towerView([{ dir: "/alpha", name: "alpha", status }], now).sections[0];
 	let section = view();
-	expect(cell(section.rows[0].cells[3])).toContain("waits for the check · 12 min · held by a2 (4 min)");
+	expect(cell(section.rows[0].cells[3])).toContain("waits for the check, 1st in line · 12 min · held by a2 (4 min)");
 	expect(cell(section.rows[1].cells[3])).toContain("runs the check · 4 min");
 	expect(meta(section)).toContain("check: a2 4 min · 3 waiting, longest 12 min");
 	const heading = (s) => s.meta.find((m) => m.t?.startsWith("check:"));
