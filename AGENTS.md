@@ -12,9 +12,10 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 
 ## Check
 
-`bun test/check.js` (the `check` in `.roundhouse.json`: `bun test --no-orphans --timeout 60000`; about 4 minutes, 3 of
-them the Tern plugin test). Run it through `roundhouse verify`, which queues it behind this repo's other checks (plus
-any wait for them). It must pass before handoff and is what `roundhouse merge` reruns.
+`bun test/check.js` (the `check` in `.roundhouse.json`: the Tern plugin test in its own `bun test` beside a `--parallel` run of the
+other files; about a minute, bounded by the Tern plugin test; `ROUNDHOUSE_TEST_PARALLEL=1` runs it serially). Run it through
+`roundhouse verify`, which queues it behind this repo's other checks (plus any wait for them). It must pass before handoff and
+is what `roundhouse merge` reruns.
 
 ## Verifying behaviour
 
@@ -34,7 +35,7 @@ same way by `test/next-issue.test.js` and `test/merge.test.js`.
 ### The Tern plugin
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
-plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, about 3 minutes)
+plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, about a minute; its host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`)
 exercises a copy of the package (as `tern plugin install` leaves one) in a Tern of its own, with fake loop state in temp repos listed as its projects and
 zsh panes cd'd into them (zsh, with HOME in the temp dir, is what reports a pane's working directory to
 Tern without the user's rc files); `TERN_SHOTS=.evidence/<id> roundhouse verify` keeps its shots and the measured

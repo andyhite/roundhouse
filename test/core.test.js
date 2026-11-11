@@ -1,10 +1,12 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, buildHandoff, claimState, clashReason, finalize, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, normalizeShow, ompUsage, ownerAlive, parseArgs, parseHandoff, probeModels, releaseLock, resolveModels, retry, skipReason, snapshot, supervision } from "../src/core.js";
-const tmp = () => mkdtempSync(join(tmpdir(), "roundhouse-"));
+// Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
+const scratch = [];
+const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
+afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
 const sha = "a".repeat(40);
 
 describe("args", () => {
