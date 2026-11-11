@@ -1,7 +1,7 @@
 /* The Roundhouse block (plugin.toml `styles`). tern.ui has no prop for height: Tern's layout keeps a node at
    least as tall as its content unless it clips (overflow), and grow/basis size only across a row. So the active
-   view takes the height left under the head, stats and tabs, its table column and inspector (`scroll` nodes,
-   host.luau) fill it and scroll on their own, and the block's own page never scrolls. */
+   view takes the height left under the head, stats and tabs, its table (a `scroll` node) or its split of table
+   and inspector (host.luau's beside) fills it, each scrolling on its own, and the block's own page never scrolls. */
 .sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.projects'], [data-id='main.recent'], [data-id='main.feed']) {
 	flex: 1 1 0px !important;
 	min-height: 0;
@@ -12,26 +12,30 @@
 	flex: 1 1 0px !important;
 	overflow: hidden;
 }
-/* a table view's left column: the Project filter's toolbar, the table scrolling under it beside the inspector */
-.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) > [data-id$='.pane'] {
+/* a table view's column: the Project filter's toolbar, the table scrolling under it; alone in the view, or the first
+   pane of its split with the inspector (as tall as the pane, so the pane itself doesn't scroll) */
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] {
 	min-height: 0;
 	overflow: hidden;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) > [data-id$='.pane'] > .sf-scroll {
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split-body > [data-id$='.pane'] {
+	height: 100%;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll {
 	flex: 1 1 0px !important;
 	overflow: hidden;
 }
-/* the inspector reaches the dock whatever its content */
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view {
-	flex: 1 1 auto;
+/* the inspector is a pane of the view's split (host.luau's beside), which frames and pads it: its card draws no
+   ring and no padding of its own at the top and sides, so its head's content is as far under the pane's edge as in */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-pane > .sf-split-body > .sf-card {
+	border: none;
+	box-shadow: none;
+	background: transparent;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card {
-	flex: 1 0 auto;
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-pane > .sf-split-body > .sf-card > .sf-card-head {
+	padding: 0 0 6px;
 }
-/* even padding: the card's head sits 6px under its edge and its body ends 10px over it, its sides 12px in */
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card > .sf-card-head {
-	padding-top: 12px;
-}
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-scroll[data-id$='.side'] > .sf-scroll-view > .sf-card > .sf-card-body {
-	padding-bottom: 12px;
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-pane > .sf-split-body > .sf-card > .sf-card-body {
+	padding-left: 0;
+	padding-right: 0;
 }

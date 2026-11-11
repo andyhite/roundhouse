@@ -1554,17 +1554,20 @@ end
 -- head the action row (buttons for ↵ and e), then its facts,
 -- a session's agent with its live timer, what the loop's watch alerts about it, a blocked run's clear steps, a
 -- waiting agent's answer field, an issue waiting on you's question and reply field (Send stays in its editor),
--- then its issue's history (detail.history: a rule and a kv per part, a table for Attempts). With no row of the view
--- selected there is none: the table takes the width. In a block at least WIDE_COLS wide, a card with an Attempts table of
--- at least one attempt takes SIDE_MAX outright, which its six columns ("evaluator", "1h30m ago", "to review", "$0.50")
--- need; narrower, the table hides its least useful columns first (ATTEMPT_COLS' priorities).
-local SIDE = { w = "44ch" }
-local SIDE_MAX = { w = "56ch" }
--- The inspector: a card in a scroll beside the table, as tall as the view (styles.css) and scrolling on its own.
-local function side(card: any): any
-	return tern.ui.node("scroll", { key = "side" }, { card })
+-- then its issue's history (detail.history: a rule and a kv per part, a table for Attempts, which hides its least
+-- useful columns first in a narrow pane: ATTEMPT_COLS' priorities). With no row of the view selected there is none.
+--
+-- The inspector: the card is the second pane of a split with the table, as tall as the view (styles.css), each pane
+-- scrolling on its own. The divider is the user's to drag: the shares it leaves (the split's `change`) are kept
+-- in state.split for every view and across reloads; a double click on it goes back to SPLIT. With no card the
+-- table is alone, at the view's width.
+local SPLIT = { 0.62, 0.38 }
+local function beside(state: any, key: string, list: any, card: any): any
+	if not card then
+		return tern.ui.node("row", { key = key, align = "stretch", gap = "lg" }, { list })
+	end
+	return tern.ui.node("split", { key = key, grow = 1, sizes = state.split or SPLIT, min = { "30ch", "40ch" } }, { list, card })
 end
-local WIDE_COLS = 160
 local function detailCard(state: any, asking: any): any
 	local t = target(state)
 	local d = t and t.detail
@@ -1599,13 +1602,11 @@ local function detailCard(state: any, asking: any): any
 	elseif question then
 		table.insert(body, tern.ui.col(replyField(state, t, state.sel)))
 	end
-	local attempts = false
 	for _, h in d.history or {} do
 		table.insert(body, keyed(tern.ui.rule(h.title), "rule " .. h.title))
 		table.insert(body, keyed(if h.rows then tern.ui.table(ATTEMPT_COLS, h.rows) else tern.ui.kv(h.facts), "history " .. h.title))
-		attempts = attempts or (h.rows ~= nil and #h.rows > 1) -- more than its Total
 	end
-	return side(tern.ui.card(d.head, body, { key = "detail", meta = d.meta, min = if attempts and state.wide then SIDE_MAX else SIDE, max = SIDE_MAX }))
+	return tern.ui.card(d.head, body, { key = "detail", meta = d.meta })
 end
 
 -- The toolbar over a view's table: the Project filter, a select of All and each project, with the rows each choice
@@ -1643,22 +1644,18 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A view's table at full width beside the selected row's card; key names the view's root. Its left column is the
--- Project filter's toolbar over the table (with a paged view's pager under it: Recent), which scrolls on its own
--- beside the card (styles.css); the card keeps the view's whole height.
+-- A view's table beside the selected row's card (see beside); key names the view's root. Its pane is the Project
+-- filter's toolbar over the table (with a paged view's pager under it: Recent).
 local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
 	local pages, p = pagesOf(state)
 	local opts = { selectable = true, selected = state.sel, empty = emptyLine(state, key) }
 	local list = if pages
 		then { tern.ui.table(cols, pages[p], opts), pager(p, viewCount(state, key), state.data.recent.size, "sessions") }
 		else { tern.ui.table(cols, rows, opts) }
-	return tern.ui.node("row", { key = key, align = "stretch", gap = "lg" }, {
-		tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
-			filterBar(state, key, nil),
-			tern.ui.node("scroll", { key = "list" }, list),
-		}),
-		detailCard(state, asking),
-	})
+	return beside(state, key, tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
+		filterBar(state, key, nil),
+		tern.ui.node("scroll", { key = "list" }, list),
+	}), detailCard(state, asking))
 end
 
 -- The Feed view: the Project filter's toolbar (how many entries, muted, at the left; the filter at the right)
@@ -1729,12 +1726,9 @@ local function projectsView(state: any): any
 		if state.setups[s.dir] then
 			table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
 		end
-		card = side(tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.path, "path") }, min = SIDE, max = SIDE_MAX }))
+		card = tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.path, "path") } })
 	end
-	return tern.ui.node("row", { key = "projects", align = "stretch", gap = "lg" }, {
-		tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }),
-		card,
-	})
+	return beside(state, "projects", tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }), card)
 end
 
 -- The tabs strip: towerView's views with their counts (the four filtered views' under the Project filter).
@@ -1768,6 +1762,8 @@ tern.block.define("loops", {
 			state.view = if type(saved.view) == "string" and table.find(VIEWS, saved.view) then saved.view else "sessions"
 			state.sel = if type(saved.sel) == "string" then saved.sel else nil
 			state.filter = if type(saved.filter) == "string" then saved.filter else "all"
+			local s = saved.split
+			state.split = if type(s) == "table" and type(s[1]) == "number" and type(s[2]) == "number" and s[1] > 0 and s[2] > 0 then { s[1], s[2] } else nil
 			state.restoring = true
 			restored(state)
 		end
@@ -1792,13 +1788,12 @@ tern.block.define("loops", {
 				drafts[key], cursors[key] = d, state.cursors[key]
 			end
 		end
-		return { drafts = drafts, cursors = cursors, view = state.view, sel = state.sel, filter = state.filter }
+		return { drafts = drafts, cursors = cursors, view = state.view, sel = state.sel, filter = state.filter, split = state.split }
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"
 	end,
 	view = function(state, cx)
-		state.wide = cx.cols >= WIDE_COLS
 		local data = state.data
 		local add = tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } })
 		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
@@ -2007,6 +2002,8 @@ tern.block.define("loops", {
 		elseif ev.ev == "toggle" and type(ev.id) == "string" and string.match(ev.id, "%.bar%.filter$") then
 			state.filterOpen = ev.open == true
 			cx:render()
+		elseif ev.ev == "change" and type(ev.value) == "table" and #ev.value == 2 and type(ev.value[1]) == "number" and type(ev.value[2]) == "number" then
+			state.split = { ev.value[1], ev.value[2] } -- the inspector's divider, dragged (a double click: back to SPLIT)
 		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.pager$") and type(ev.value) == "number" then
 			state.pages[state.view] = ev.value
 			cx:render()

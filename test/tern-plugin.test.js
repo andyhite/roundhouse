@@ -1694,14 +1694,14 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 // The projects the block lists (its tern.kv). Buttons are found by label, in the focused block's card headed by a
 // project's name when one is given; the open blocks pile up, and any of them acts on the same list.
 const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n && typeof n === "object" && (ok(n) || has(n.children, ok))));
-// The texts under root that show: inside root's box and the box of every scroll view they sit in (a scrolled
-// table's rows above or below its view don't, though they're still inside the block's).
+// The texts under root that show: inside root's box and the box of every scroll view or split pane they sit in
+// (a scrolled table's rows above or below its view don't, though they're still inside the block's).
 const shownIn = (root) => {
 	const out = [];
 	const walk = (n, [top, end]) => {
 		if (Array.isArray(n)) return n.forEach((c) => walk(c, [top, end]));
 		if (!n || typeof n !== "object") return;
-		const clip = /\bsf-scroll-view\b/.test(n.class ?? "") ? [Math.max(top, n.rect[1]), Math.min(end, n.rect[1] + n.rect[3])] : [top, end];
+		const clip = /\bsf-(scroll-view|split-pane)\b/.test(n.class ?? "") ? [Math.max(top, n.rect[1]), Math.min(end, n.rect[1] + n.rect[3])] : [top, end];
 		if (n.text && n.rect[1] >= clip[0] - 1 && n.rect[1] + n.rect[3] <= clip[1] + 1) out.push(n.text);
 		walk(n.children, clip);
 	};
@@ -2054,10 +2054,11 @@ test("the head row shows the title, its meta and Add project at its right, the s
 // One project with thirty sessions, more rows than the block's height holds, the first wanting approval so Needs
 // you lists it, and twelve finished attempts at the first one's issue in its log: Recent lists them and the
 // first session's card lists each, taller than the block. In each view with an inspector (Sessions, Needs you,
-// Projects, Recent), nothing selected shows no card and the table takes the width; selecting a row shows the
-// card from under the tabs to the bar, its content as far from its top edge as from its left. The table and
-// the card each scroll on their own; the head row, stats, tabs and bar never move, and the block doesn't scroll.
-test("the inspector: none while nothing is selected, the table at full width; full height with even padding once a row is; only the table and the inspector scroll", async () => {
+// Projects, Recent), nothing selected shows no card and the table takes the width; selecting a row makes the view
+// a split, the table's pane beside the card's, both from under the tabs to the bar, the card's content as far
+// from its pane's top edge as from its left. The table (under its toolbar) and the card each scroll on their own;
+// the head row, stats, tabs, toolbar and bar never move, and the block doesn't scroll.
+test("the inspector: none while nothing is selected, the table at full width; a pane beside the table's, full height with even padding, once a row is; only the table and the inspector scroll", async () => {
 	const ins = repo("inspect"), now = Date.now();
 	const two = (i) => String(i).padStart(2, "0");
 	owner(ins, 30);
@@ -2074,12 +2075,14 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	ctl("resize", "2400", "800");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the sessions", () => activeView() === "Sessions" && block().includes("Inspect 00"), 10_000);
-	// the focused block's boxes: its main region and bar, the view's table column and inspector, the card's
-	// head (its title) and its action row (the buttons sharing the first button's line), and where a text shows
+	// the focused block's boxes: its main region and bar, the view's table (its scroll; the split's pane once a card
+	// shows) and inspector (the split's other pane), the card's head (its title) and its action row (the buttons
+	// sharing the first button's line), and where a text shows
 	const box = () => {
 		const all = focusedNodes(), cls = (c) => (n) => new RegExp(`\\b${c}\\b`).test(n.class ?? "");
 		const main = all.find(cls("sf-main")), dock = all.find(cls("sf-dock")), card = all.find(cls("sf-card"));
-		const scrolls = all.filter(cls("sf-scroll"));
+		const scrolls = all.filter(cls("sf-scroll")), panes = all.filter(cls("sf-split-pane"));
+		const holds = (c) => (n) => has(n, cls(c));
 		const head = card && card.children.find(cls("sf-card-head"));
 		const inHead = head ? [...head.children].filter((n) => (cls("sf-head")(n) || cls("sf-card-end")(n)) && !cls("sf-hidden")(n) && n.rect[3] > 0) : [];
 		const tabsBottom = Math.max(...all.filter(isTab).map((n) => n.rect[1] + n.rect[3]));
@@ -2091,7 +2094,7 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 			row: buttons.filter((n) => n.rect[1] === first.rect[1]).map((n) => textOf(node_(n, "sf-btn-label"))) } : null;
 		return {
 			main: main.rect, dock: dock.rect, tabsBottom, card: card?.rect ?? null, actions,
-			list: scrolls.find((n) => has(n, cls("sf-table")))?.rect, side: scrolls.find((n) => has(n, cls("sf-card")))?.rect ?? null,
+			list: (panes.find(holds("sf-table")) ?? scrolls.find(holds("sf-table")))?.rect, side: panes.find(holds("sf-card"))?.rect ?? null,
 			content: inHead.length ? [Math.min(...inHead.map((n) => n.rect[0])), Math.min(...inHead.map((n) => n.rect[1]))] : null,
 			shown: shownIn(main), at: (t) => all.find((n) => n.text === t)?.rect ?? null,
 		};
@@ -2110,26 +2113,24 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 		for (const t of ["No session selected", "Select a session", "Nothing selected", "Select what needs you", "No project selected", "Select a project"]) expect(b.shown).not.toContain(t);
 		expect(Math.abs(b.list[2] - b.main[2])).toBeLessThanOrEqual(1);
 		shot(`inspector-none-${name}`);
-		// a row selected: its card beside the narrower table, from under the tabs to the bar whatever its
-		// content (the inspector's box; a card longer than it scrolls inside it), its head's content as far below
-		// its top edge as right of its left one
+		// a row selected: the view is a split, the table's pane beside the inspector's, both from under the tabs
+		// to the bar whatever the card's content (a card longer than its pane scrolls inside it); the card's head
+		// content as far below the pane's top edge as right of its left one
 		pick(row);
 		await until(`${view}'s card`, () => box().card !== null, 5_000);
 		await Bun.sleep(300); // a poll can redraw the card's content; its box stays
 		b = box();
 		const end = (r) => r[1] + r[3];
-		expect(b.list[2]).toBeLessThan(b.main[2] - b.side[2]);
-		// the inspector keeps the view's whole height; the table starts under the Project filter's toolbar (Projects has none) and ends where it does
-		expect(end(b.side)).toBe(end(b.list));
-		if (view === "Projects") expect(b.list[1]).toBe(b.side[1]);
-		else expect(b.list[1] - b.side[1]).toBeGreaterThan(0);
-		expect(b.card[1]).toBe(b.side[1]);
-		expect(b.card[3]).toBeGreaterThanOrEqual(b.side[3]);
+		expect(b.list[0] + b.list[2]).toBeLessThanOrEqual(b.side[0]);
+		expect(b.side[0] + b.side[2]).toBeLessThanOrEqual(b.main[0] + b.main[2]);
+		expect([b.list[1], end(b.list)]).toEqual([b.side[1], end(b.side)]);
+		expect(b.card[0]).toBeGreaterThanOrEqual(b.side[0]);
+		expect(b.card[1]).toBeGreaterThanOrEqual(b.side[1]);
 		expect(b.side[1]).toBeGreaterThanOrEqual(b.tabsBottom);
 		expect(b.side[1] - b.tabsBottom).toBeLessThan(24);
 		expect(b.dock[1]).toBeGreaterThanOrEqual(end(b.side));
 		expect(b.dock[1] - end(b.side)).toBeLessThan(24);
-		expect(Math.abs((b.content[1] - b.card[1]) - (b.content[0] - b.card[0]))).toBeLessThanOrEqual(1);
+		expect(Math.abs((b.content[1] - b.side[1]) - (b.content[0] - b.side[0]))).toBeLessThanOrEqual(1);
 		bottoms.push(end(b.side));
 		rows[name] = b.actions;
 		if (name === "projects") variantsShown = Object.fromEntries(["primary", "danger"].map((v) => [v, ctl("tree", `.sf-button[data-variant='${v}']`).nodes.map((n) => n.text)]));
@@ -2155,7 +2156,7 @@ test("the inspector: none while nothing is selected, the table at full width; fu
 	const selectedRow = () => focusedNodes().find((n) => n.role === "row" && n["aria-selected"] === "true");
 	await until("i00's row selected", () => selectedRow() && has(selectedRow(), (n) => n.text === "Inspect 00") && box().card !== null, 5_000);
 	await Bun.sleep(300); // its card drawn
-	const still = (b) => [b.at("Roundhouse"), b.at("Busy"), b.tabsBottom, b.dock, b.main];
+	const still = (b) => [b.at("Roundhouse"), b.at("Busy"), b.tabsBottom, b.dock, b.main, b.at("Project"), b.list, b.side]; // Project: the filter over the table
 	const before = box();
 	const head = (b) => b.content[1];
 	expect(before.shown).not.toContain("Inspect 29");
