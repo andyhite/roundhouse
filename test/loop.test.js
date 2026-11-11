@@ -2145,7 +2145,7 @@ describe("watch", () => {
 		expect(alerts(fx)).toEqual([]);
 		const s = await until(fx, "retrying in status", (s) => s.active[0]?.reported?.state === "retrying");
 		expect(s.active[0].alert).toBeNull();
-		expect((await cli(fx, ["status"])).out).toMatch(/running {2}generator g1 {2}Issue one {2}model omp default {2}retrying anthropic\/claude-x \(429 Rate limit exceeded: too many requests\) since \S+/);
+		expect((await cli(fx, ["status"])).out).toMatch(/running {2}generator g1 {2}Issue one {2}model @default {2}retrying anthropic\/claude-x \(429 Rate limit exceeded: too many requests\) since \S+/);
 		retrying(fx, file, { min: 16 });
 		await watches(fx);
 		expect(alerts(fx)).toEqual([expect.stringMatching(/^g1 \(Issue one\) has been retrying anthropic\/claude-x \(429 Rate limit exceeded: too many requests\) for 1[67] min: its model provider is failing, not the agent\.$/)]);
