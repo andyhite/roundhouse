@@ -57,7 +57,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	const [alpha, beta] = v.sections;
 	expect(meta(alpha)).toBe("2/4 busy  ·  1 needs you  ·  main failing · repair fix1");
 	expect(texts(alpha)).toEqual([
-		"looks stuck evaluator a2 Second no recorded activity 2m",
+		"looks stuck evaluator a2 Second no recorded activity 2m ?",
 		"running generator a1 First no recorded activity 5m $1.50",
 		"2 idle nothing is ready", // two free slots, one row
 		"waiting a4 waits for a1: same files",
@@ -76,15 +76,15 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(Object.keys(v.keys.rows).sort()).toEqual(["run r1", "run r2", "run r3", "run r9"]);
 	expect(err(alpha)).toBe("");
 	expect(meta(beta)).toBe("loop stopped  ·  1 running without a loop  ·  main not verified");
-	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m"]);
+	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m ?"]);
 	// the Sessions view: one table of both projects' rows, each project's name after the state; its tab counts the sessions
 	expect(v.rows.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
-		"looks stuck alpha evaluator a2 Second no recorded activity 2m",
+		"looks stuck alpha evaluator a2 Second no recorded activity 2m ?",
 		"running alpha generator a1 First no recorded activity 5m $1.50",
 		"2 idle alpha nothing is ready",
 		"waiting alpha a4 waits for a1: same files",
 		"recovery alpha generator a3 tab vanished 0m",
-		"running beta generator b1 Left over no recorded activity 0m",
+		"running beta generator b1 Left over no recorded activity 0m ?",
 	]);
 	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4 }, { id: "needs", label: "Needs you", count: 2 }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0 }, { id: "feed", label: "Feed", count: 0 }]);
 	// Needs you: the stuck session's alert and the run in recovery; nothing else waits on you
@@ -251,11 +251,11 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	// r4's approval alert outranks its agent's state and counts once; r1 has no agent listed
 	let v = view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
 	expect(v.title).toBe("Roundhouse · 4/4 busy · 2 need you");
-	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -1).join(" "))).toEqual([
+	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -2).join(" "))).toEqual([
 		"needs you generator ar3 Tr3 no recorded activity", "wants approval generator ar4 Tr4 no recorded activity", "running generator ar1 Tr1 no recorded activity", "working generator ar2 Tr2 no recorded activity",
 	]);
 	expect(meta(v.sections[0])).toBe("4/4 busy  ·  2 need you  ·  main ✓ ok");
-	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m"]);
+	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m ?"]);
 	expect(v.sections[1].rows[0].cells[0]).toEqual({ dot: "muted", text: "idle" }); // idle: nothing to act on
 	expect(v.sections[0].rows[1].cells[0]).toEqual({ dot: "warning", text: "wants approval" });
 	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3", tab: "Tr3 · generator" });
@@ -476,12 +476,12 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const v = tower(a.dir, b.dir);
 	const cell = (c) => (typeof c === "string" ? c : c.text ?? c.badge.text);
 	expect(v.dock.map((row) => row.cells.map(cell).join(" "))).toEqual([
-		"5m ago alpha a3 Title a3 generator omp default needs-human   ",
-		"10m ago beta b1 Title b1 generator  sent back 1/2  ",
-		"20m ago beta b2 Title b2 generator  blocked 0/1  ",
+		"5m ago alpha a3 Title a3 generator omp default needs-human   ?",
+		"10m ago beta b1 Title b1 generator  sent back 1/2  ?",
+		"20m ago beta b2 Title b2 generator  blocked 0/1  ?",
 		"30m ago alpha a2 Title a2 evaluator claude-sonnet-5-5:low · light closed 3/3 abcdef01 push failed $1.25",
-		"40m ago beta b3 b3 generator  closed  cccccccc push unknown ",
-		"50m ago alpha a4 Title a4 generator  failed   ",
+		"40m ago beta b3 b3 generator  closed  cccccccc push unknown ?",
+		"50m ago alpha a4 Title a4 generator  failed   ?",
 	]);
 	expect(v.dock[3].cells[8].dot).toBe("error");
 	// a running session's model cell: selector without its provider, its tier when routed; omp's default; a pinned one
@@ -496,6 +496,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", facts: [
 		["State", [{ t: "running", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
 		["Cost", [{ t: "unknown", s: "muted" }]], ["Worktree", [{ t: join(a.dir, ".worktrees/a1"), s: "path" }]],
+		["Issue spend", [{ t: "$0.00 completed, unknown (1 cost unknown) active" }]], ["Issue limit", [{ t: "no issue limit configured", s: "muted" }]],
 	] });
 	expect(agent).toEqual({ name: "a1", task: "Running", status: "running", badges: [{ text: "generator", tone: "info" }] });
 	expect(stats.age).toBeGreaterThanOrEqual(3 * 60_000);
@@ -506,6 +507,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, facts: [
 		["Outcome", [{ t: "closed", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
 		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }]], ["Cost", [{ t: "$1.25", s: "mono" }]], ["Worktree", [{ t: "unknown", s: "muted" }]],
+		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }]], ["Issue limit", [{ t: "no issue limit configured", s: "muted" }]],
 	] });
 	expect(Object.keys(v.ids).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1", "run r2", "run r3"]); // sessions and the dock, never feed rows
 	expect(v.notices.map((n) => [n.key, n.dir, n.text, n.sub])).toEqual([
@@ -589,6 +591,28 @@ test("the same issue id in two projects shows only its own project's history", (
 	expect(hb.Attempts).toEqual(["1. generator: 40m ago · ran 10m · unfinished · $0.25", "Total: $0.25"]);
 	expect(hb.Handoff[0]).toBe("Commit: 77777777 (generator)");
 	expect(hb["Evidence links"]).toEqual(["1.: .evidence/ab12/7.png"]);
+});
+
+test("each running loop's section shows its run budget, and a selected session's card its issue's, per project: a shared issue id never mixes", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta");
+	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", budget: { issue: 5, run: 10 } }));
+	for (const [x, cost] of [[a, 1], [b, 2]]) {
+		x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1, run: now - 60 * 60_000 });
+		x.put("log.jsonl", [logged("old", "x1", 120, { omp: { session: "o", cost: 4 } }), logged("f", "x1", 30, { omp: { session: "f", cost } })].map((e) => JSON.stringify(e)).join("\n") + "\n");
+		x.put("runs/r.json", { runId: `r-${cost}`, id: "x1", role: "evaluator", title: "Shared", state: "running", start: now, tab: "7" });
+	}
+	const v = tower(a.dir, b.dir);
+	expect(v.sections.map((s) => s.budget)).toEqual([
+		{ text: "Run budget: $1.00 completed, unknown (1 cost unknown) active of the $10.00 run limit; at most $9.00 left (incomplete: unknown costs not counted)", tone: "muted" },
+		{ text: "Run budget: $2.00 completed, unknown (1 cost unknown) active; no run limit configured", tone: "muted" },
+	]);
+	const budget = (row) => Object.fromEntries(v.targets[row].detail.facts.filter(([label]) => label.startsWith("Issue ")));
+	expect(budget("run r-1")).toEqual({
+		"Issue spend": [{ t: "$5.00 completed, unknown (1 cost unknown) active" }],
+		"Issue limit": [{ t: "$5.00 issue limit; limit reached: it isn't launched again and asks you (needs-human); a running session continues and can spend more", s: "warning" }],
+	});
+	expect(budget("run r-2")).toEqual({ "Issue spend": [{ t: "$6.00 completed, unknown (1 cost unknown) active" }], "Issue limit": [{ t: "no issue limit configured", s: "muted" }] });
 });
 
 test("a running loop's section has Pause or Resume and one Stop, whose confirm offers Let them finish and Stop now; draining offers only Stop now; a stopped loop has none, and --keep shows it", () => {
@@ -841,8 +865,8 @@ test("an active row shows its issue's last recorded event and its age; one with 
 	].map((e) => JSON.stringify(e)).join("\n") + "\n");
 	const v = tower(a.dir);
 	expect(texts(v.sections[0])).toEqual([
-		"running generator a1 First 4m ago · a1: handoff written 10m",
-		"running evaluator a2 Second no recorded activity 3m",
+		"running generator a1 First 4m ago · a1: handoff written 10m ?",
+		"running evaluator a2 Second no recorded activity 3m ?",
 	]);
 	expect(v.notices).toEqual([]);
 	expect(v.stats[1]).toMatchObject({ label: "Needs you", value: "0" });
@@ -869,12 +893,12 @@ test("an active row shows its session's reported state; one without a readable r
 	run(6, "Torn", "{ not json");
 	a.put("feed.jsonl", JSON.stringify({ time: at(3), level: "info", issue: "a5", text: "14:06  a5: handoff written" }) + "\n");
 	expect(texts(tower(a.dir).sections[0])).toEqual([
-		"running generator a1 Tool running bun test · 4 min 19m",
-		"running generator a2 Approval waiting for approval 18m",
-		"running generator a3 Idle idle 17m",
-		"running generator a4 Asking waiting for an answer 16m",
-		"running generator a5 Unreported 3m ago · a5: handoff written 15m",
-		"running generator a6 Torn no recorded activity 14m",
+		"running generator a1 Tool running bun test · 4 min 19m ?",
+		"running generator a2 Approval waiting for approval 18m ?",
+		"running generator a3 Idle idle 17m ?",
+		"running generator a4 Asking waiting for an answer 16m ?",
+		"running generator a5 Unreported 3m ago · a5: handoff written 15m ?",
+		"running generator a6 Torn no recorded activity 14m ?",
 	]);
 });
 

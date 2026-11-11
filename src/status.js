@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CHECKS, checksProblem, clearSteps, inLine, landedOf, loadRecords, ompUsage, ownerAlive, readConfig, readJson, readReported, repoName, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, ompUsage, ownerAlive, readConfig, readJson, readReported, repoName, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 const command = process.argv[2];
@@ -94,6 +94,8 @@ async function publications(dir, unreadable) {
 // A finished session's publish: null unless its work landed; then the record for its commit, or push unknown.
 const withPublish = (records, pubs) => records.map((r) => ({ ...r, publish: landedOf(r) ? pubs.get(r.handoff?.commit) ?? { sha: r.handoff?.commit ?? null, push: "unknown" } : null }));
 const unpushedOf = (pubs) => [...pubs.values()].filter((p) => p.push === "failed" || p.push === "pending").sort((a, b) => String(a.at).localeCompare(String(b.at)));
+// The configured limits; a missing or broken config (no loop can run on it) reads as none configured.
+const configBudget = (root) => { try { return loadConfig(root).budget; } catch { return null; } };
 
 // Reads saved state only; returns the text report (or JSON) and whether every state file was readable.
 async function status() {
@@ -141,6 +143,8 @@ async function status() {
 		issues: recent.issues,
 		// publications on main whose push failed or never finished, oldest first, until a push carries them
 		unpushed: unpushedOf(pubs),
+		// completed (logged) vs active (saved records) spend, limits and headroom; run while a loop runs. Limits as the config says now.
+		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(dirname(common.out)), { run: running ? owner?.run ?? null : null, records: sessions, ids: [...sessions, ...recent.records].map((r) => r.id) }),
 		// the effective config (the user config under .roundhouse.json) and each top-level key's source, or why it can't be read
 		config: (() => { try { const { config, sources } = readConfig(dirname(common.out)); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })(),
 	};
@@ -159,6 +163,9 @@ async function status() {
 		...unreadable.map((file) => `  Unreadable state: ${file}`),
 		"Recent sessions:",
 		state.recent.length ? state.recent.slice(0, 5).map(recentLine).join("\n") : "  None recorded.",
+		"Budget (limits gate launches and drain the loop; running sessions are never stopped):",
+		`  run: ${state.budget.run ? state.budget.run.text : "no loop running"}`,
+		...Object.entries(state.budget.issues).map(([id, b]) => `  ${id}: ${b.text}`),
 	];
 	return { text: lines.join("\n"), ok: !unreadable.length };
 }

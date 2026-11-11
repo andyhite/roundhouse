@@ -260,7 +260,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	const now = Date.now();
 	const [alpha, beta, gamma, delta] = ["alpha", "beta", "gamma", "delta"].map(repo);
 	fx = { alpha, beta, gamma };
-	owner(alpha, 3);
+	alpha.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: now - 60 * 60_000 }); // its run: the budget line
 	board(alpha, { idle: { slots: 1, reason: null }, waits: [{ id: "a4", with: "a1", why: "both touch the parser" }], alerts: { r2: "approval" } });
 	running(alpha, { runId: "r1", id: "a1", title: "Parse the config", ompFile: alpha.state("runs/r1.omp.json") });
 	alpha.put("runs/r1.omp.json", { id: "s1", file: join(alpha.dir, "s1.jsonl") });
@@ -414,8 +414,8 @@ return table.concat(out, "; ")`));
 	const nums = ["1.", "2.", "3.", "4.", "5."].map((n) => b.indexOf(n, lead));
 	expect(nums.every((n, i) => n > lead && (i === 0 || n > nums[i - 1]))).toBe(true);
 	for (const c of steps) expect(node((n) => n.text === c).class).toMatch(/\bcode\b/);
-	// the card's facts and its buttons
-	for (const t of ["State", "Project", "Started", "Cost", "Worktree", "unknown", "Evidence", "Copy resume"]) expect(has(card, (n) => n.text?.trim() === t)).toBe(true);
+	// the card's facts (its issue's budget among them) and its buttons
+	for (const t of ["State", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Issue limit", "no issue limit configured", "Evidence", "Copy resume"]) expect(has(card, (n) => n.text?.trim() === t)).toBe(true);
 	shot("blocked-steps");
 	// ↑/↓ step over the placeholders (alpha's idle slot and wait, put back below r1, and beta's idle slots):
 	// r3 → r1 → r2, then back down to r3 and no further; a click on a placeholder selects nothing
@@ -497,6 +497,8 @@ return table.concat(out, "; ")`));
 	rmSync(alpha.state("runs"));
 	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
 	await until("alpha fresh again", () => !shown().includes("stale · alpha") && shown().match(/not a directory/g)?.length === 1, 5_000);
+	// a running loop's card carries its run budget line: running costs omp hasn't reported stay unknown, never $0
+	expect(shown()).toMatch(/Run budget: \$0\.00 completed, .*unknown.* active; no run limit configured/);
 	await showView("Sessions");
 	await until("its rows fresh", () => !shown().includes("(stale)"), 5_000);
 	shot("fresh-again");
@@ -563,10 +565,13 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	expect(card().rect[0]).toBeGreaterThanOrEqual(table.rect[0] + table.rect[2]);
 	const inCard = [];
 	has(card(), (n) => { if (n.text) inCard.push(n.text.trim()); return false; });
-	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Show tab", "Evidence", "Copy resume"]) expect(inCard).toContain(t);
+	for (const t of ["z1", "Zeta at work", "zeta · generator", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Issue limit", "Show tab", "Evidence", "Copy resume"]) expect(inCard).toContain(t);
 	// its issue's history, after the buttons: no log yet, so its one attempt is the one running and the rest is unknown
 	for (const t of ["Handoff", "Attempts", "1. generator", "cost unknown", "Total", "Acceptance", "Criteria", "Evidence links", "Links"]) expect(inCard).toContain(t);
-	expect(inCard.join("")).toContain(join(zeta.dir, ".worktrees/z1")); // a path span: its folder, then its name
+	// a path span: its folder, then its name (the name node may follow later facts in the tree)
+	expect(inCard).toContain(`${join(zeta.dir, ".worktrees")}/`);
+	// its issue's budget: an unreported running cost is unknown, never $0, and no limit is configured
+	for (const t of ["$0.00 completed, unknown (1 cost unknown) active", "no issue limit configured"]) expect(inCard).toContain(t);
 	const timer = () => { let t = null; has(card(), (n) => Boolean(/\bsf-agent\b/.test(n.class ?? "") && has(n, (c) => /\btime\b/.test(c.class ?? "") && (t = c.text)))); return t; };
 	const seconds = (t) => t.split(/\s+/).reduce((sum, p) => sum + Number(p.slice(0, -1)) * { h: 3600, m: 60, s: 1 }[p.at(-1)], 0);
 	await until("the agent's timer", () => timer(), 5_000);

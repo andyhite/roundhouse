@@ -261,17 +261,60 @@ function intakeProblem(i) {
 // USD the sessions in log.jsonl spent (their omp.cost): one issue's (id), or those that ended at or
 // after since (ms). A session whose cost is unknown adds nothing; torn lines are skipped.
 // ponytail: rereads the whole log per call; index it if the log grows past a few MB.
-export function loggedSpend(logFile, { id, since } = {}) {
+export function loggedSpend(logFile, scope = {}) {
+	return tally(logRecords(logFile).filter((r) => inScope(r, scope))).usd ?? 0;
+}
+function logRecords(logFile) {
 	let text;
-	try { text = readFileSync(logFile, "utf8"); } catch (e) { if (e.code === "ENOENT") return 0; throw e; }
-	let sum = 0;
-	for (const line of text.split("\n")) {
-		let r;
-		try { r = JSON.parse(line); } catch { continue; }
-		if ((id !== undefined && r?.id !== id) || (since !== undefined && !(Date.parse(r?.end) >= since))) continue;
-		if (typeof r?.omp?.cost === "number") sum += r.omp.cost;
-	}
-	return Math.round(sum * 100) / 100;
+	try { text = readFileSync(logFile, "utf8"); } catch (e) { if (e.code === "ENOENT") return []; throw e; }
+	return text.split("\n").flatMap((line) => { try { const r = JSON.parse(line); return r && typeof r === "object" ? [r] : []; } catch { return []; } });
+}
+const inScope = (r, { id, since }) => (id === undefined || r.id === id) && (since === undefined || Date.parse(r.end) >= since);
+// Sessions' omp usage: known USD (null when every session's cost is unknown) and how many have no cost.
+function tally(rs) {
+	let sum = 0, unknown = 0;
+	for (const r of rs) if (typeof r.omp?.cost === "number") sum += r.omp.cost; else unknown++;
+	return { usd: rs.length && unknown === rs.length ? null : Math.round(sum * 100) / 100, unknown, sessions: rs.length };
+}
+
+// What the budget has counted and what is still running, from the same log loggedSpend reads plus the
+// saved run records (each with omp: its ompUsage). completed: logged sessions; active: records not in the
+// log yet (finalize logs a session before it drops its record, so it moves across exactly once). run: the
+// running loop's run start (owner.json run, kept across self-restarts), else null for no run summary.
+// ids: the issues to summarize. Limits are a launch gate and a drain, not a cap: running sessions keep spending.
+export function budgetSummary(logFile, budget, { run = null, records = [], ids = [] } = {}) {
+	const logged = logRecords(logFile), done = new Set(logged.map((r) => r.runId));
+	const live = records.filter((r) => !done.has(r.runId));
+	const summary = (kind, limit, completed, active) => {
+		const spent = Math.round(((completed.usd ?? 0) + (active.usd ?? 0)) * 100) / 100;
+		const state = limit == null ? "no limit" : (completed.usd ?? 0) > limit ? "over" : (completed.usd ?? 0) >= limit ? "reached" : spent >= limit ? "running past" : "ok";
+		const s = { limit, completed, active, incomplete: completed.unknown + active.unknown > 0, headroom: limit == null ? null : Math.round((limit - spent) * 100) / 100, state };
+		return { ...s, ...budgetText(kind, s) };
+	};
+	return {
+		limits: { run: budget?.run ?? null, issue: budget?.issue ?? null },
+		run: run == null ? null : { start: run, ...summary("run", budget?.run ?? null, tally(logged.filter((r) => inScope(r, { since: run }))), tally(live)) },
+		issues: Object.fromEntries([...new Set(ids)].map((id) => [id, summary("issue", budget?.issue ?? null, tally(logged.filter((r) => r.id === id)), tally(live.filter((r) => r.id === id)))])),
+	};
+}
+const usd = (n) => `$${n.toFixed(2)}`;
+// "$1.20", "$1.20+ (1 cost unknown)", "unknown (2 costs unknown)": an unknown cost never reads as $0.
+const amount = (t) => `${t.usd === null ? "unknown" : `${usd(t.usd)}${t.unknown ? "+" : ""}`}${t.unknown ? ` (${t.unknown} cost${t.unknown === 1 ? "" : "s"} unknown)` : ""}`;
+// text: the whole summary; spentText and limitText: its two halves, for a narrow card's two rows.
+function budgetText(kind, s) {
+	const spentText = `${amount(s.completed)} completed, ${amount(s.active)} active`;
+	const limitText = budgetLimit(kind, s);
+	return { spentText, limitText, text: s.limit == null ? `${spentText}; ${limitText}` : `${spentText} of the ${limitText}` };
+}
+function budgetLimit(kind, s) {
+	if (s.limit == null) return `no ${kind} limit configured`;
+	const of = `${usd(s.limit)} ${kind} limit`;
+	const left = s.headroom > 0 ? `${s.incomplete ? "at most " : ""}${usd(s.headroom)} left${s.incomplete ? " (incomplete: unknown costs not counted)" : ""}` : null;
+	const keeps = kind === "run" ? "running sessions continue and can spend more" : "a running session continues and can spend more";
+	if (s.state === "ok") return `${of}; ${left}`;
+	if (s.state === "running past") return `${of}; active sessions are past it: ${kind === "run" ? "the loop drains once a finished session's cost is logged" : "the issue isn't launched again once its cost is logged"}; ${keeps}`;
+	const where = s.state === "over" ? `over by ${usd(Math.round(((s.completed.usd ?? 0) - s.limit) * 100) / 100)}` : "reached";
+	return `${of}; limit ${where}: ${kind === "run" ? "the loop drains, starting no new sessions" : "it isn't launched again and asks you (needs-human)"}; ${keeps}`;
 }
 
 // The model each role runs with: role flag > --model > pinned tier (route.roles) > routed tier (makeRouter) >
@@ -1121,7 +1164,8 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
 //   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
 //   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
-//   while it drains, only Stop, offering only Stop now.
+//   while it drains, only Stop, offering only Stop now. `budget` ({text, tone}, a running loop's only) is its run's
+//   budget summary (status budget.run); an unknown cost cell reads "?".
 // - views: the block's tabs, [{id, label, count}]: Sessions (session rows), Needs you (needs rows), Projects
 //   (sections), Recent (dock rows), Feed (feed entries).
 // - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
@@ -1148,7 +1192,9 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   question and from: an issue waiting on you's question (null: none asked) and who asked how long ago,
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
 //   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree; "unknown"
-//   where not recorded), agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise),
+//   where not recorded; then Issue spend and Issue limit: the two halves of the issue's budget summary in its repo,
+//   status budget.issues spentText and limitText, when it has one),
+//   agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise),
 //   history: the issue's history in its own project (issueHistory: [{ title, facts }] for Handoff, Attempts,
 //   Acceptance, Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now) }.
 // - ids: { [row id]: true } for every row the block can select (rows, needs and dock, not disabled). A selection a
@@ -1193,10 +1239,14 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, alert: ALERT_WHY[r.alert] ?? null, reason: r.reason ?? null, clear: r.clear ?? null, question: null, detail };
 	};
 	const unknown = [{ t: "unknown", s: "muted" }];
-	const detailOf = (repo, r, facts, agent = null) => ({ head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
-		facts[0], ["Project", [{ t: repo.name }]], ...facts.slice(1),
-		["Cost", cost(r.omp) ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.wt ? [{ t: r.wt, s: "path" }] : unknown],
-	], agent, history: issueHistory((repo.status ?? repo.last?.status)?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) });
+	const detailOf = (repo, r, facts, agent = null) => {
+		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id];
+		return { head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
+			facts[0], ["Project", [{ t: repo.name }]], ...facts.slice(1),
+			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.wt ? [{ t: r.wt, s: "path" }] : unknown],
+			...(b ? [["Issue spend", [{ t: b.spentText }]], ["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }]]] : []),
+		], agent, history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
+	};
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: fresh, last = null, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [] } = repo;
 		const s = fresh ?? last?.status ?? null;
@@ -1265,7 +1315,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		};
 		if (!s) {
 			loopOf(0, []);
-			return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], errors, controls: [] };
+			return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], errors, controls: [], budget: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -1373,7 +1423,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		return { dir, name, listed, setup, actions, meta, rows, errors, controls: s.running ? controls(name, s, active) : [] };
+		const run = s.budget?.run;
+		return { dir, name, listed, setup, actions, meta, rows, errors, controls: s.running ? controls(name, s, active) : [],
+			budget: run ? { text: `Run budget: ${run.text}`, tone: BUDGET_TONE[run.state] } : null };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
@@ -1462,7 +1514,9 @@ function controls(name, s, active) {
 	return [s.paused ? { act: "resume", label: "Resume", args: ["--resume"] } : { act: "pause", label: "Pause", args: ["--pause"] }, stop];
 }
 const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
-const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "");
+// An unknown cost shows as "?", never blank or $0.00.
+const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "?");
+const BUDGET_TONE = { "no limit": "muted", ok: "muted", "running past": "warning", reached: "warning", over: "error" };
 // The model a session runs with: its selector without the provider prefix, then its tier when routed; null
 // ran on omp's default; absent: a session not launched yet, or logged before roundhouse logged models.
 const modelCell = (r) => (r.model === undefined ? "" : r.model === null ? "omp default" : `${r.model.slice(r.model.indexOf("/") + 1)}${r.tier ? ` · ${r.tier}` : ""}`);

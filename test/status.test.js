@@ -57,6 +57,36 @@ test("status separates saved active and blocked runs, ignores sidecars and repor
 	expect(text).toContain("finished-session");
 });
 
+test("status reports the run's and each issue's budget: completed apart from active, unknown never zero, limits gate and drain", () => {
+	const f = fixture(), run = Date.parse("2026-01-02T00:00:00Z");
+	writeFileSync(join(f.dir, ".roundhouse.json"), JSON.stringify({ check: "true", budget: { issue: 3, run: 10 } }));
+	f.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "owner", run });
+	const transcript = join(f.dir, "t.jsonl");
+	writeFileSync(transcript, JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 0.4 } } } }) + "\n");
+	f.put("runs/a.json", { runId: "a", id: "g1", role: "evaluator", state: "running", start: 1, ompFile: join(f.state, "runs/a.omp.json") });
+	f.put("runs/a.omp.json", { id: "sa", file: transcript });
+	f.put("runs/fin.json", { runId: "fin", id: "g2", role: "generator", state: "finalizing", start: 1 }); // logged, record not yet dropped
+	f.put("runs/u.json", { runId: "u", id: "g3", role: "generator", state: "running", start: 1 }); // omp hasn't reported yet
+	const line = (runId, id, end, cost) => JSON.stringify({ runId, id, role: "generator", status: "open", exit: 0, end, omp: cost === undefined ? null : { session: runId, cost } });
+	writeFileSync(join(f.state, "log.jsonl"), [line("old", "g1", "2026-01-01T00:00:00Z", 2), line("g", "g1", "2026-01-03T00:00:00Z", 1.5), line("fin", "g2", "2026-01-03T01:00:00Z", 1), line("lost", "g2", "2026-01-03T02:00:00Z")].join("\n") + "\n");
+	const s = JSON.parse(f.cli("status", "--json").out).budget;
+	expect(s.limits).toEqual({ run: 10, issue: 3 });
+	expect(s.run).toMatchObject({ start: run, completed: { usd: 2.5, unknown: 1, sessions: 3 }, active: { usd: 0.4, unknown: 1, sessions: 2 }, headroom: 7.1, state: "ok", incomplete: true });
+	expect(s.issues.g1).toMatchObject({ completed: { usd: 3.5, sessions: 2 }, active: { usd: 0.4, sessions: 1 }, state: "over" });
+	expect(s.issues.g2).toMatchObject({ completed: { usd: 1, unknown: 1, sessions: 2 }, active: { usd: 0, sessions: 0 } });
+	expect(s.issues.g3).toMatchObject({ completed: { usd: 0, sessions: 0 }, active: { usd: null, unknown: 1 } });
+	const text = f.cli("status").out;
+	expect(text).toContain("Budget (limits gate launches and drain the loop; running sessions are never stopped):");
+	expect(text).toContain("  run: $2.50+ (1 cost unknown) completed, $0.40+ (1 cost unknown) active of the $10.00 run limit; at most $7.10 left (incomplete: unknown costs not counted)");
+	expect(text).toContain("  g1: $3.50 completed, $0.40 active of the $3.00 issue limit; limit over by $0.50: it isn't launched again and asks you (needs-human); a running session continues and can spend more");
+	expect(text).toContain("  g3: $0.00 completed, unknown (1 cost unknown) active of the $3.00 issue limit; at most $3.00 left");
+	// a self-restart keeps owner.json's run, so the same totals; no loop: no run, limits still shown
+	f.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, token: "gone", run });
+	const stopped = JSON.parse(f.cli("status", "--json").out).budget;
+	expect(stopped.run).toBe(null);
+	expect(f.cli("status").out).toContain("  run: no loop running");
+});
+
 test("history returns newest outcomes first and validates its limit", () => {
 	const f = fixture();
 	mkdirSync(f.state);

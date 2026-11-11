@@ -1388,6 +1388,9 @@ local function projectsView(state: any): any
 		for _, line in s.errors do
 			table.insert(body, tern.ui.text(line))
 		end
+		if s.budget then
+			table.insert(body, tern.ui.text(tern.ui.span(s.budget.text, s.budget.tone)))
+		end
 		if state.setups[s.dir] then
 			table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
 		end

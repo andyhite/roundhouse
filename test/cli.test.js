@@ -537,6 +537,7 @@ describe("self-restart", () => {
 		expect(seen.filter((o) => !ownerAlive(o))).toEqual([]);
 		expect(new Set(seen.map((o) => o.wrapper))).toEqual(new Set([loop.p.pid]));
 		expect(new Set(seen.map((o) => o.pid)).size).toBe(2);
+		expect([...new Set(seen.map((o) => o.run))]).toEqual([expect.any(Number)]); // one run across the restart: status's budget boundary
 		await waitFor(fx, "the new loop to pick the session up", () => loop.out.includes("picked up from the last run") && loop.out.includes("new code running"));
 		expect(loop.p.exitCode).toBeNull();
 		expect(loop.out).not.toContain("is blocked");
