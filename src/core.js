@@ -1145,7 +1145,10 @@ export const tabName = (title, role) => `${title} · ${role}`;
 // - stats: the strip under the head row, four tiles ({label, value, sub, tone?}): Busy (busy/slots across
 //   running loops), Needs you (issues waiting on you plus sessions needing you), Blocked (blocked runs) and
 //   Main (running loops whose main fails, named in sub). null while no project is listed.
-// - sections: one per repo, its heading as Tern spans ({t, s}) and its rows as Tern table rows ({id, cells})
+// - sections: one per repo, its row in the Projects view's table as `row` ({id: "project <dir>", cells}: Project,
+//   State (running, paused, draining, stopped, not set up, starting, unknown, error, with a dot; a stale or partly
+//   read one muted and saying so), Busy (busy/slots while it runs), Main (its state word, ok, failing, checking or
+//   not verified, in its tone), Needs you (sessions needing you plus issues waiting on you)), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
 //   "idle"), else the newest feed entry naming its issue since it started, as "<age> ago · <text>" (the feed is sparse,
@@ -1156,16 +1159,19 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   over CHECK_WARNING use warning tones. Idle slots and waits are placeholders: `disabled` (their reason, the
 //   row's tooltip), so nothing selects them. Title and reason cells carry their whole text as `title` (hover
 //   shows it). `listed` and `setup` (the check to suggest, "" for none, while it has
-//   no .roundhouse.json) come through; `actions` are its buttons ({act, label}): Start for a listed, set-up
-//   project whose loop is stopped and not wanted, Cancel start for a wanted one whose loop isn't up, then Add
-//   for a repo the block doesn't list, else Set up (while not set up) and Remove. A stopped,
+//   no .roundhouse.json) come through; a listed project's card offers Remove. `buttons` are its card head's
+//   ({act, label, variant, control?}): Start (primary) for a listed, set-up project whose loop is stopped and not
+//   wanted, else Set up (primary) while a listed one isn't set up; then its loop controls (control: true; Stop
+//   danger); then Cancel start for a wanted one whose loop isn't up, and Add for a repo the block doesn't list.
+//   `facts` are its card's kv ([label, spans]): Slots, sessions running without a loop, Main (its whole state),
+//   Check (the check slots' holders and waits), Unpushed, Lock (with one configured), Infra failures, Done this run
+//   (while it runs) and Run budget (status budget.run), each only when its status says so. A stopped,
 //   unwanted loop's failed start (status startError) is among its `errors`: one Tern span list per error (see
 //   problem). A running loop's section has `controls`, its
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
 //   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
 //   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
-//   while it drains, only Stop, offering only Stop now. `budget` ({text, tone}, a running loop's only) is its run's
-//   budget summary (status budget.run); an unknown cost cell reads "?".
+//   while it drains, only Stop, offering only Stop now. An unknown cost cell reads "?".
 // - views: the block's tabs, [{id, label, count}]: Sessions (session rows), Needs you (needs rows), Projects
 //   (sections), Recent (dock rows), Feed (feed entries).
 // - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
@@ -1197,13 +1203,13 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise),
 //   history: the issue's history in its own project (issueHistory: [{ title, facts }] for Handoff, Attempts,
 //   Acceptance, Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now) }.
-// - ids: { [row id]: true } for every row the block can select (rows, needs and dock, not disabled). A selection a
+// - ids: { [row id]: true } for every row the block can select (rows, needs, dock and projects' rows, not disabled). A selection a
 //   restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
 //   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e and o (a row with
 //   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the row's section's
-//   running loop, else the only running loop): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
+//   running loop, else the only running loop; a project's row: its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error), a session whose work
@@ -1258,12 +1264,14 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
 		// (wanted: it keeps the loop running, so a stopped one is about to start).
 		const canStart = listed && !setup && !error && !wanted && (s ? s.running === false : true);
-		const actions = [
-			...(canStart ? [{ act: "start", label: "Start" }] : []),
-			...(wanted && !s?.running ? [{ act: "unwant", label: "Cancel start" }] : []),
-			...(listed ? [...(setup ? [{ act: "setup", label: "Set up" }] : []), { act: "remove", label: "Remove" }] : [{ act: "add", label: "Add" }]),
-		];
-		const stopped = setup ? { t: "not set up", s: "warning" } : wanted ? { t: "loop starting", s: "info" } : { t: "loop stopped", s: "muted" };
+		// the card head's buttons, before its loop controls (lead) and after them (tail); Remove is the card's own
+		const lead = canStart ? [{ act: "start", label: "Start", variant: "primary" }] : listed && setup ? [{ act: "setup", label: "Set up", variant: "primary" }] : [];
+		const tail = [...(wanted && !s?.running ? [{ act: "unwant", label: "Cancel start", variant: "default" }] : []), ...(listed ? [] : [{ act: "add", label: "Add", variant: "default" }])];
+		const buttonsOf = (ctl) => [...lead, ...ctl.map((c) => ({ act: c.act, label: c.label, variant: c.confirm ? "danger" : "default", control: true })), ...tail];
+		const loopState = s?.running ? (s.draining ? "draining" : s.paused ? "paused" : "running") : s?.running === null ? "unknown"
+			: error ? "error" : setup ? "not set up" : wanted ? "starting" : "stopped";
+		const staleText = (t) => (stale || partialRepo ? `${t} (${stale ? "stale" : "partial"})` : t);
+		const stateCell = { dot: stale || partialRepo ? "muted" : LOOP_DOT[loopState], text: staleText(loopState) };
 		// error is one line per problem; tower.js gives a stale read's unreadable files as "Unreadable state: <path>" lines
 		const unread = "Unreadable state: ";
 		const errors = [...(error ? error.split("\n").map((l) => (l.startsWith(unread) ? problem("Unreadable state:", null, dir, l.slice(unread.length)) : problem("", l, dir))) : []),
@@ -1288,7 +1296,6 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			}
 		}
 		asks += waiting.length;
-		const asking = waiting.length ? [{ t: `${waiting.length} waiting on you`, s: "warning" }] : [];
 		for (const e of entries.slice(0, ALERTS)) {
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: "" });
 		}
@@ -1296,8 +1303,6 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			now - Date.parse(e.time) < 86_400_000 ? `${mins(Math.max(0, now - Date.parse(e.time)))} ago` : String(e.time).slice(0, 10),
 			name, { dot: FEED_TONE[e.level] ?? "muted", text: e.level }, e.issue ?? "", e.text.replace(/\s+/g, " "),
 		] } }));
-		const loopState = s?.running ? (s.draining ? "draining" : s.paused ? "paused" : "running") : s?.running === null ? "unknown"
-			: error ? "error" : setup ? "not set up" : wanted ? "starting" : "stopped";
 		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: i.why ?? "waiting on you", question: i.question?.body ?? null }));
 		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
 		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
@@ -1313,9 +1318,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			return e ? [{ t: `${age(now - at)} ago · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
 				: [{ t: "no recorded activity", s: "muted" }];
 		};
+		// the Projects view's row: Project, State, Busy, Main, Needs you
+		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: [name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""] });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, name, listed, setup, actions, meta: listed && !error ? [stopped, ...asking.flatMap((a) => [{ t: "  ·  ", s: "muted" }, a])] : asking, rows: [], errors, controls: [], budget: null };
+			return { dir, name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [] };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -1353,29 +1360,29 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			...(holders.length ? [holders.map((h) => `${short(h)} ${verifyTime(h, now)}`).join(", ")] : []),
 			...(longest ? [`${verify.waiting.length} waiting, longest ${verifyTime(longest, now)}`] : []),
 		].join(" · ");
-		const main = mainHold ? { t: `main · ${holdText(mainHold)}`, s: tone(mainHold) }
-			: mainWait ? { t: `main ${waitText(mainWait)}`, s: tone(mainWait) }
-			: s.checking ? { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }
-			: repair || s.main.status === "fail" ? { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }
-			: s.main.status === "ok" ? { t: "main ✓ ok", s: "success" } : { t: "main not verified", s: "muted" };
+		const [mainWord, main] = mainHold ? ["checking", { t: `main · ${holdText(mainHold)}`, s: tone(mainHold) }]
+			: mainWait ? ["checking", { t: `main ${waitText(mainWait)}`, s: tone(mainWait) }]
+			: s.checking ? ["checking", { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }]
+			: repair || s.main.status === "fail" ? ["failing", { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }]
+			: s.main.status === "ok" ? ["ok", { t: "main ✓ ok", s: "success" }] : ["not verified", { t: "main not verified", s: "muted" }];
 		if (s.running && main.s === "error") failing.push(name);
-		const meta = [
-			s.running ? `${active.length}/${s.slots ?? "?"} busy` : s.running === null ? { t: "loop unknown", s: "muted" } : stopped,
-			...(s.running === false && active.length ? [{ t: `${active.length} running without a loop`, s: "warning" }] : []),
-			...(s.draining ? [{ t: "draining", s: "warning" }] : []),
-			...(s.paused ? [{ t: "paused", s: "warning" }] : []),
-			...(needing ? [{ t: plural(needing), s: "warning" }] : []),
-			...asking,
-			main,
-			// Keep check durations visible even when a narrow block hides the title cells.
-			...(checkSummary ? [{ t: `check: ${checkSummary}`, s: [...holders, longest].some((r) => r && elapsed(r) > CHECK_WARNING) ? "warning" : "info" }] : []),
+		const run = s.budget?.run;
+		// the selected project's card: a kv of its loop's facts
+		const facts = [
+			["Slots", [s.running ? { t: `${active.length}/${s.slots ?? "?"} busy`, s: "mono" } : { t: s.running === null ? "loop unknown" : "loop not running", s: "muted" }]],
+			// sessions a stopped loop left running: a loop adopts them when it starts
+			...(s.running === false && active.length ? [["Without a loop", [{ t: `${active.length} running`, s: "warning" }]]] : []),
+			["Main", [main]],
+			// check durations, the main check's and other sessions' and repos' sharing its slots
+			...(checkSummary ? [["Check", [{ t: checkSummary, s: [...holders, longest].some((r) => r && elapsed(r) > CHECK_WARNING) ? "warning" : "info" }]]] : []),
 			// publications whose push failed or never finished (status unpushed): they stay until a push carries them
-			...(s.unpushed?.length ? [{ t: `${s.unpushed.length} unpushed`, s: "error" }] : []),
+			...(s.unpushed?.length ? [["Unpushed", [{ t: String(s.unpushed.length), s: "error" }]]] : []),
 			// the project lock's holder (with a lock configured), infrastructure failures in a row, sessions this run finished
-			...(s.lock ? [{ t: `lock ${s.lock.holder ?? "free"}`, s: "muted" }] : []),
-			...(s.infra ? [{ t: `${s.infra} infra failure${s.infra === 1 ? "" : "s"}`, s: "error" }] : []),
-			...(s.done ? [{ t: `${s.done} done this run`, s: "muted" }] : []),
-		].flatMap((span, i) => (i ? [{ t: "  ·  ", s: "muted" }, span] : [span]));
+			...(s.lock ? [["Lock", [{ t: s.lock.holder ?? "free" }]]] : []),
+			["Infra failures", [{ t: String(s.infra ?? 0), s: s.infra ? "error" : "mono" }]],
+			...(s.running ? [["Done this run", [{ t: String(s.done ?? 0), s: "mono" }]]] : []),
+			...(run ? [["Run budget", [{ t: run.text, s: BUDGET_TONE[run.state] }]]] : []),
+		];
 		const loopSegment = { text: `${name} ${active.length}/${s.slots ?? "?"} busy`, icon: "repeat", command: "plugin.roundhouse.loops" };
 		if (s.running) status.push({ dirs, segments: stale ? [{ ...loopSegment, tone: "muted" }, { text: stale, tone: "warning" }] : [
 			loopSegment,
@@ -1423,9 +1430,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		const run = s.budget?.run;
-		return { dir, name, listed, setup, actions, meta, rows, errors, controls: s.running ? controls(name, s, active) : [],
-			budget: run ? { text: `Run budget: ${run.text}`, tone: BUDGET_TONE[run.state] } : null };
+		const ctl = s.running ? controls(name, s, active) : [];
+		return { dir, name, listed, setup, row: projectRow(s.running ? `${active.length}/${s.slots ?? "?"}` : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
+			buttons: buttonsOf(ctl), facts, rows, errors, controls: ctl };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
@@ -1458,7 +1465,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const rows = sections.flatMap((s) => s.rows.map((r) => ({ ...r, cells: [r.cells[0], s.name, ...r.cells.slice(1)] })));
 	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read
 	const needList = [...needed.values()].sort((a, b) => a.rank - b.rank).map((n) => n.row);
-	const ids = Object.fromEntries([...rows, ...needList, ...dock].filter((r) => !r.disabled).map((r) => [r.id, true]));
+	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row)].filter((r) => !r.disabled).map((r) => [r.id, true]));
 	// the Feed view: newest first (an entry with a bad date last), filtered by project
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
 	const filter = (id, label, rows) => ({ id, label, count: rows.length, pages: paged(rows, FEED_PAGE) });
@@ -1483,6 +1490,8 @@ function carlyContext(loops) {
 }
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };
+// A loop state's dot in the Projects table.
+const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", "not set up": "warning", starting: "info", unknown: "muted", error: "error" };
 function hintKeys(sections, dock, targets, tabs) {
 	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act])) : []);
 	const running = sections.filter((s) => s.controls.length);
@@ -1494,8 +1503,10 @@ function hintKeys(sections, dock, targets, tabs) {
 	const views = tabs ? [{ key: "⇥", what: "views" }] : [];
 	const rows = {};
 	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(r.id, s.controls.length ? loopKeys(s) : only);
+	// a project's row: only its own loop's keys
+	for (const s of sections) rows[s.row.id] = [...loopKeys(s), ...views];
 	for (const r of dock) rows[r.id] = rowKeys(r.id, only);
-	const any = Object.keys(targets).length > 0 || sections.some((s) => s.rows.some((r) => !r.disabled));
+	const any = Object.keys(targets).length > 0 || sections.length > 0;
 	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" } };
 }
 

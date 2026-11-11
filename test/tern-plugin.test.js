@@ -18,7 +18,7 @@ import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
 import { backstop, cleanup, exited, fixture, patient, slack, startLoop, waitFor } from "./loop-fixture.js";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 // Under /var/tmp, not tmpdir(): bun lists every folder above its script and working directory as it starts, and
 // macOS's per-user tmpdir() holds 200,000 entries (roundhouse#jsrc), which every poll's `roundhouse tower` (run
@@ -114,15 +114,15 @@ const texts = (under = null) => nodes(under).map((n) => n.text).filter(Boolean);
 // The first node in the plugin blocks matching ok.
 const node = (ok) => nodes(MAIN).find(ok) ?? null;
 const click = (n, how = "click") => ctl(how, String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
-// The focused pane's text nodes in the regions whose class matches re (sf-dock: its bar).
-const region = (re) => {
+// The focused pane's text nodes (every node, with all) in the regions whose class matches re (sf-dock: its bar).
+const region = (re, all = false) => {
 	const out = [];
 	const walk = (n, on, keep) => {
 		if (Array.isArray(n)) return n.forEach((c) => walk(c, on, keep));
 		if (!n || typeof n !== "object") return;
 		on ||= /\btn-pane\b/.test(n.class ?? "") && /\bon\b/.test(n.class);
 		keep ||= on && re.test(n.class ?? "");
-		if (keep && n.text) out.push(n);
+		if (keep && (all || n.text)) out.push(n);
 		walk(n.children, on, keep);
 	};
 	walk(ctl("tree").tree, false, false);
@@ -155,6 +155,9 @@ const showView = async (label) => {
 };
 // Cards in the block that hold a table: none should (a view's table sits beside its card, never in one).
 const cardsWithTables = () => nodes(MAIN).filter((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => /\bsf-table\b/.test(c.class ?? ""))).length;
+// How many cards and tables the focused block shows in the regions matching re (each counted once, by its own class).
+const cardsIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-card")).length;
+const tablesIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-table")).length;
 // The card holding a text: the selected row's detail card, for one in it.
 const cardWith = (text) => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => c.text === text));
 
@@ -324,23 +327,37 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	for (const t of ["alert", "a2", "wants approval for a tool in its tab", "blocked", "a3", "unknown", "gamma", "delta", "Select what needs you"]) expect(s).toContain(t);
 	for (const p of ["gamma", "delta"]) expect(rowNode(p).class).toMatch(/\bdis\b/); // nothing to act on: its reason is its tooltip
 	shot("needs-you-unknown");
-	// Projects: a card per project with its meta and errors, and no sessions table
+	// Projects: one table of the four projects beside one card, the selected project's (none yet): no project
+	// cards, and no sessions table
 	await showView("Projects");
+	await until("the projects table", () => projectRow("delta") !== null, 5_000);
 	s = shown();
-	for (const t of [
-		"2/3 busy", "main failing · repair fix1", "0/2 busy", "main ✓ ok",
-		"Unreadable state:", // gamma's torn record
-		"not a directory", // delta's status --json error
-		".git/roundhouse/runs/torn.json", ".git/roundhouse/runs",
-	]) expect(s).toContain(t);
+	for (const t of ["Project", "State", "Busy", "Main", "Needs you", "No project selected", "Select a project"]) expect(s).toContain(t);
 	for (const t of ["Parse the config", "No session selected"]) expect(s).not.toContain(t);
-	expect(cardsWithTables()).toBe(0);
+	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([1, 1]);
+	const rowTexts = (name) => textsIn(projectRow(name)).map((t) => t.trim()).filter(Boolean);
+	expect(rowTexts("alpha")).toEqual(["alpha", "running", "2/3", "failing", "1"]);
+	expect(rowTexts("beta")).toEqual(["beta", "running", "0/2", "ok"]);
+	expect(rowTexts("gamma")).toEqual(["gamma", "not set up (partial)", "not verified"]);
+	expect(rowTexts("delta")).toEqual(["delta", "error"]);
+	shot("projects-table");
 	for (const b of ["Feed", "Hide feed"]) expect(buttonLabels()).not.toContain(b); // the feed is its own view
-	// the message leads; Node's code and syscall and the temp folder's absolute path don't show; the path is muted
-	for (const t of ["ENOTDIR", "scandir"]) expect(s).not.toContain(t);
-	expect(s).not.toContain("/repos/"); // the fixtures' temp folder
-	// each path one mono, muted span
-	for (const p of [".git/roundhouse/runs/torn.json", ".git/roundhouse/runs"]) expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
+	// selecting a row shows its card: errors with the message first, Node's code and syscall gone, and no
+	// absolute path but the project's own (the card's meta); each path in an error one mono, muted span
+	for (const [r, t, p] of [[gamma, "Unreadable state:", ".git/roundhouse/runs/torn.json"], [delta, "not a directory", ".git/roundhouse/runs"]]) {
+		const name = basename(r.dir);
+		const c = cardText(name);
+		expect(c).toContain(t);
+		expect(c).toContain(p);
+		for (const x of ["ENOTDIR", "scandir"]) expect(c).not.toContain(x);
+		expect(c.split("\n").filter((x) => x.includes("/repos/"))).toEqual([`${dirname(r.dir)}/`]); // the meta's path span: its folder, then its name
+		expect(node((n) => n.text === p).class).toMatch(/^(?=.*\bsf-t-mono\b)(?=.*\bsf-t-muted\b)/);
+		expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([1, 1]);
+	}
+	// alpha's card: its slots, main and run budget, Pause and Stop in its head
+	const a = cardText("alpha").replace(/\s+/g, " "); // a kv value wraps over several text nodes
+	for (const t of ["2/3 busy", "main failing · repair fix1", "Pause", "Stop", "Infra failures", "Done this run"]) expect(a).toContain(t);
+	expect(cardsWithTables()).toBe(0);
 	shot("sections");
 
 	// Carly: the context line under Plugins and the loops export, from the same state
@@ -389,15 +406,16 @@ return table.concat(out, "; ")`));
 	};
 	const took = { slack: slack() };
 	const count = (label) => tabOf(label)?.children?.map((c) => c.text).join("");
-	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => shown().includes("1/2 busy") && count("Sessions") === "4");
-	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => shown().includes("0/2 busy") && count("Sessions") === "3");
-	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !shown().includes("main failing") && block().filter((t) => t === "main ✓ ok").length === 2);
-	took.loopStops = await within5s("beta's loop to stop", () => unlinkSync(beta.state("loop.lock/owner.json")), () => !shown().includes("0/2 busy"));
-	took.loopStarts = await within5s("beta's loop back", () => owner(beta, 2), () => shown().includes("0/2 busy"));
-	took.draining = await within5s("alpha draining", () => board(alpha, { draining: true, alerts: { r2: "approval" } }), () => block().includes("draining"));
+	const flat = () => block().join(" ").replace(/\s+/g, " "); // a kv value wraps over several text nodes
+	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => rowTexts("beta").includes("1/2") && count("Sessions") === "4");
+	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => rowTexts("beta").includes("0/2") && count("Sessions") === "3");
+	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !flat().includes("main failing") && flat().includes("main ✓ ok") && rowTexts("alpha")[3] === "ok");
+	took.loopStops = await within5s("beta's loop to stop", () => unlinkSync(beta.state("loop.lock/owner.json")), () => rowTexts("beta").length > 1 && !rowTexts("beta").includes("running") && !rowTexts("beta").includes("0/2"));
+	took.loopStarts = await within5s("beta's loop back", () => owner(beta, 2), () => rowTexts("beta").includes("0/2"));
+	took.draining = await within5s("alpha draining", () => board(alpha, { draining: true, alerts: { r2: "approval" } }), () => rowTexts("alpha")[1] === "draining");
 	// the broken repos kept their errors while the others updated
-	expect(shown()).toContain(".git/roundhouse/runs/torn.json");
-	expect(shown()).toContain("not a directory");
+	expect(cardText("gamma")).toContain(".git/roundhouse/runs/torn.json");
+	expect(cardText("delta")).toContain("not a directory");
 	shot("changed");
 	// selecting the blocked run shows, in its card beside the table, its reason and the steps to clear it
 	await showView("Sessions");
@@ -492,13 +510,14 @@ return table.concat(out, "; ")`));
 	await until("alpha stale", () => shown().includes("running (stale)") && /stale · alpha updated \d+s ago/.test(shown()), 5_000);
 	expect(shown()).toContain("Parse the config");
 	await showView("Projects");
-	expect(shown().match(/not a directory/g)).toHaveLength(2); // alpha's and delta's
+	expect(cardText("alpha")).toContain("not a directory"); // its card keeps the error, its row its last state, stale
+	expect(rowTexts("alpha")[1]).toBe("draining (stale)");
 	shot("stale");
 	rmSync(alpha.state("runs"));
 	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
-	await until("alpha fresh again", () => !shown().includes("stale · alpha") && shown().match(/not a directory/g)?.length === 1, 5_000);
-	// a running loop's card carries its run budget line: running costs omp hasn't reported stay unknown, never $0
-	expect(shown()).toMatch(/Run budget: \$0\.00 completed, .*unknown.* active; no run limit configured/);
+	await until("alpha fresh again", () => !shown().includes("stale · alpha") && !cardText("alpha").includes("not a directory") && rowTexts("alpha")[1] === "draining", 5_000);
+	// a running loop's card carries its run budget: running costs omp hasn't reported stay unknown, never $0
+	expect(cardText("alpha").replace(/\s+/g, " ")).toMatch(/Run budget \$0\.00 completed, .*unknown.* active; no run limit configured/);
 	await showView("Sessions");
 	await until("its rows fresh", () => !shown().includes("(stale)"), 5_000);
 	shot("fresh-again");
@@ -705,7 +724,7 @@ test("rows act: selecting a session shows its card beside the table with its fac
 	await toastsOnce("push failed toast", () => zeta.put(`published/${"f".repeat(40)}.json`, { sha: "f".repeat(40), branch: "roundhouse/z2", at: pubAt, remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" }),
 		"zeta: ffffffff is on main but its push to origin failed | Retry: git push origin main");
 	await showView("Projects");
-	await until("zeta's heading counts it", () => shown().includes("1 unpushed"), 5_000);
+	await until("zeta's card counts it", () => /Unpushed\n1\b/.test(cardText("zeta")), 5_000);
 	shot("unpushed");
 	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
 		"zeta: z5 needs you | which product name?");
@@ -884,8 +903,8 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		await shellIn(eps.dir);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => texts(MAIN), shown = () => block().join("\n");
-		await showView("Projects"); // the project cards hold no Waiting on you table
-		await until("epsilon's card", () => cardOf("epsilon") !== null && shown().includes("2 waiting on you"), 10_000);
+		await showView("Projects"); // the project's card holds no Waiting on you table; its row counts them
+		await until("epsilon's card", () => cardOf("epsilon") !== null && textsIn(projectRow("epsilon")).includes("2"), 10_000);
 		expect(shown()).not.toContain("Waiting on you");
 		expect(shown()).not.toContain("Which name should the parser use?");
 		await showView("Needs you");
@@ -1241,20 +1260,14 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 }, 120_000);
 
 // Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
-// "aardvark2", named to sort first so their sections' buttons are the first the block shows, each with a
-// shell in it. The block's controls drive them as `roundhouse --pause/--resume/--stop [--now]` would.
+// "aardvark2", each with a shell in it. The block's controls, in the selected project's card head, drive them
+// as `roundhouse --pause/--resume/--stop [--now]` would.
 test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm strip in the dock, then drains or exits it", async () => {
 	const block = () => texts(MAIN);
 	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
 	const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
-	// what one project shows in the Projects view: from its card's heading to the next one's
-	const heads = ["aardvark", "aardvark2"];
-	const section = (name) => {
-		const b = block(), at = b.indexOf(name);
-		if (at < 0) return [];
-		const end = b.findIndex((t, i) => i > at && heads.includes(t));
-		return b.slice(at, end < 0 ? b.length : end);
-	};
+	// what one project shows in the Projects view: its row and its card, selected
+	const section = (name) => cardText(name).split("\n");
 	const took = {};
 	const lf = fixture({}, { name: "aardvark" }), lf2 = fixture({}, { name: "aardvark2" });
 	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern run /.test(l)).map((l) => /roundhouse-next (\w+ \w+)/.exec(l)[1]);
@@ -1269,6 +1282,8 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await showView("Projects");
 		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop"), 10_000);
 		expect(A()).not.toContain("Stop now");
+		// its buttons are in its card's head, the card's only one
+		expect(cardsIn(MAIN)).toBe(1);
 		shot("controls");
 
 		// Pause: the section says paused and the loop launches nothing: not g1's evaluator, not the ready g2
@@ -1351,7 +1366,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		lf.release("g1");
 		lf.release("g2");
 		expect(await exited(lf, loop, "the drained loop to exit")).toBe(0);
-		await until("aardvark shown as stopped", () => !A().includes("draining") && A().includes("loop stopped"), 5_000);
+		await until("aardvark shown as stopped", () => !A().includes("draining") && A().includes("stopped"), 5_000);
 		expect(A()).not.toContain("Stop");
 		shot("stopped");
 
@@ -1381,14 +1396,14 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		took.stopNowExits = Date.now() - start;
 		expect(took.stopNowExits).toBeLessThan(5_000 * slack()); // the 5 s contract, as within5s
 		await showView("Projects");
-		await until("aardvark2's session running without a loop", () => B().includes("1 running without a loop") && B().includes("loop stopped"), 5_000);
+		await until("aardvark2's session running without a loop", () => B().includes("Without a loop") && B().includes("stopped"), 5_000);
 		await showView("Sessions");
 		await until("its session still running", () => row("g1") && block().includes("running"), 5_000);
 		await showView("Projects");
 		expect(pidAlive(Number(readFileSync(lf2.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
 		shot("stopped-now");
 		const loop3 = startLoop(lf2);
-		await until("a new loop adopting it", () => !B().includes("1 running without a loop") && B().includes("1/1 busy") && B().includes("Pause"), 10_000);
+		await until("a new loop adopting it", () => !B().includes("Without a loop") && B().includes("1/1 busy") && B().includes("Pause"), 10_000);
 		loop3.stop();
 		lf2.release();
 		expect(await exited(lf2, loop3, "the new loop to exit")).toBe(0);
@@ -1397,21 +1412,44 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await cleanup();
 	}
 }, 180_000);
-// The projects the block lists (its tern.kv). Buttons are found by label, in the card headed by a
+// The projects the block lists (its tern.kv). Buttons are found by label, in the focused block's card headed by a
 // project's name when one is given; the open blocks pile up, and any of them acts on the same list.
 const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n && typeof n === "object" && (ok(n) || has(n.children, ok))));
 const isButton = (label) => (n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label;
-const cardOf = (name) => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (h) => /\bsf-card-head\b/.test(h.class ?? "") && has(h, (t) => t.text === name)));
+const focusedNodes = () => region(MAIN, true);
+const headed = (name) => focusedNodes().find((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (h) => /\bsf-card-head\b/.test(h.class ?? "") && has(h, (t) => t.text === name))) ?? null;
+// The focused block's Projects table row whose Project cell is name.
+const projectRow = (name) => (activeView() === "Projects" ? focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.role === "cell" && has(c, (t) => t.text === name))) ?? null : null);
+// Clicks name's row in the focused block's Projects table, selecting it; false, so a wait's predicate can retry.
+const pickProject = (name) => {
+	const r = projectRow(name);
+	if (r) click(r);
+	return false;
+};
+// The card headed name: a confirm strip, or a project's card in the Projects view, whose row a click selects
+// first when another project's card shows.
+const cardOf = (name) => {
+	let card = headed(name);
+	const row = card ? null : projectRow(name);
+	if (!row) return card;
+	click(row);
+	for (let i = 0; i < 40 && !(card = headed(name)); i++) ctl("wait", "50");
+	return card;
+};
 const button = (label, card = null) => {
 	let found = null;
 	has(card === null ? node(isButton(label)) : cardOf(card), (n) => isButton(label)(n) && (found = n));
 	return found;
 };
-// Every text in the card headed `name`, joined.
-const cardText = (name) => {
+const textsIn = (n) => {
 	const out = [];
-	has(cardOf(name), (n) => { if (n.text) out.push(n.text); return false; });
-	return out.join("\n");
+	has(n, (c) => { if (c.text) out.push(c.text); return false; });
+	return out;
+};
+// Every text a project shows in the Projects view, joined: its row's, then its card's (the card headed `name`).
+const cardText = (name) => {
+	const card = cardOf(name);
+	return [...textsIn(projectRow(name)), ...textsIn(card)].join("\n");
 };
 const press = (label, card = null) => click(button(label, card));
 const block = () => texts(MAIN), shown = () => block().join("\n");
@@ -1495,7 +1533,7 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	expect(overlay()).toEqual([]); // choosing closes it
 	await addTyped(rho.dir);
 	await until("rho listed", () => listed("rho"), 10_000);
-	expect(shown()).toContain("loop stopped");
+	expect(cardText("rho").split("\n")).toContain("stopped");
 	shot("added");
 	// omega's checkout is offered until it's listed; listed ones aren't offered again
 	await pressAdd(); // past the Added rho toast
@@ -1555,8 +1593,9 @@ test("a check waiting for the verification lock shows in the block with its hold
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n"); // this block only: earlier tests' stay open beside it
 		const held = "held by check by hand (4 min)";
-		// The heading (in Projects) keeps the durations when a narrow block hides the title cells, which give each
-		// wait's place in line (in the Sessions table).
+		// The project card's Check fact (in Projects) keeps the durations when a narrow block hides the title cells,
+		// which give each wait's place in line (in the Sessions table).
+		const pick = () => pickProject(basename(om.dir));
 		const waits = () => block().filter((t) => t === "waiting for verification").length;
 		const placed = () => shown().includes(`waits for the check, 1st in line · 12 min · ${held}`) && shown().includes(`o2 · waits for the check, 2nd in line · 18 min · ${held}`);
 		await showView("Sessions");
@@ -1564,11 +1603,12 @@ test("a check waiting for the verification lock shows in the block with its hold
 		expect(block()).toContain("o1");
 		shot("verification-waits");
 		await showView("Projects");
-		await until("the heading's durations", () => block().includes("check: check by hand 4 min · 2 waiting, longest 18 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		const flat = () => block().join(" ").replace(/\s+/g, " "); // a kv value wraps over several text nodes
+		await until("the card's durations", () => flat().includes("check by hand 4 min · 2 waiting, longest 18 min") || pick(), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
 		shot("verification-heading");
 		other.kill("SIGTERM"); // cancelled: its row goes
 		await other.exited;
-		await until("the cancelled wait to go from the heading", () => block().includes("check: check by hand 4 min · 1 waiting, longest 12 min"), 10_000);
+		await until("the cancelled wait to go from the card", () => flat().includes("check by hand 4 min · 1 waiting, longest 12 min"), 10_000);
 		await showView("Sessions");
 		await until("the cancelled wait's row to go", () => waits() === 1, 10_000);
 		writeFileSync(go, ""); // the holder finishes: the merge's session row now says checking
@@ -1622,7 +1662,7 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 			&& shown().includes("psi t7 · runs the check · 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
 		shot("verification-machine-scope");
 		await showView("Projects");
-		await until("the heading naming both holders", () => block().includes("check: psi t7 0 min, check by hand 0 min · 1 waiting, longest 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		await until("the card naming both holders", () => block().join(" ").replace(/\s+/g, " ").includes("psi t7 0 min, check by hand 0 min · 1 waiting, longest 0 min") || pickProject(basename(chi.dir)), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
 		shot("verification-machine-scope-heading");
 	} finally {
 		writeFileSync(go, "");
@@ -1634,12 +1674,12 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 	}
 }, 60_000);
 
-// Twelve listed projects, more cards than the block's height holds: its main region scrolls under the bar,
+// Twenty-four listed projects, more rows than the block's height holds: its main region scrolls under the bar,
 // which keeps the key hints in view at the block's bottom. Add project heads the page, at the head row's
-// right, with the stats strip under the row and above the cards, in no card. The first runs a loop, so the
+// right, with the stats strip under the row and above the table, in no card. The first runs a loop, so the
 // bar has keys to name.
-test("the head row shows the title, its meta and Add project at its right, the stats strip under it in no card; the key hints and an open confirm strip stay at the block's bottom while the cards scroll; Add project opens the picker", async () => {
-	const many = Array.from({ length: 12 }, (_, i) => repo(`many${String(i).padStart(2, "0")}`));
+test("the head row shows the title, its meta and Add project at its right, the stats strip under it in no card; the key hints and an open confirm strip stay at the block's bottom while the table scrolls; Add project opens the picker", async () => {
+	const many = Array.from({ length: 24 }, (_, i) => repo(`many${String(i).padStart(2, "0")}`));
 	owner(many[0], 1);
 	board(many[0], {});
 	running(many[0], { runId: "m1", id: "m1", title: "Many at work" });
@@ -1669,10 +1709,10 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	const hints = "↑↓ select P pause / resume S stop ⇧S stop now ⇥ views"; // keycaps draw in capitals
 	await until("the cards and the bar's keys", () => view()?.cards.includes("many00") && view().bar === hints, 10_000);
 	const v = view();
-	expect(v.cards).not.toContain("many11"); // below the fold
+	expect(v.cards).not.toContain("many23"); // below the fold
 	expect(v.dock[1]).toBeGreaterThanOrEqual(bottom(v.main) - 1); // the bar sits under the cards
 	// the head row: the title, its meta, and Add project at its right on the same line; Add project isn't in the bar
-	expect(v.cards.map((t) => t.trim())).toContain("12 projects · 1 loop running");
+	expect(v.cards.map((t) => t.trim())).toContain("24 projects · 1 loop running");
 	expect(v.add[0]).toBeGreaterThan(v.title[0] + v.title[2]);
 	expect(Math.abs(middle(v.add) - middle(v.title))).toBeLessThan(v.add[3]);
 	expect(v.inBar).toBe(false);
@@ -1683,21 +1723,21 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	expect(v.inCard).toBe(false);
 	shot("head-stats");
 	ctl("move", String(v.main[0] + v.main[2] / 2), String(v.main[1] + v.main[3] / 2));
-	await until("the last card scrolled into view", () => { ctl("wheel", "0", "400"); return view().cards.includes("many11"); }, 10_000);
+	await until("the last row scrolled into view", () => { ctl("wheel", "0", "400"); return view().cards.includes("many23"); }, 10_000);
 	const after = view();
-	expect(after.cards).not.toContain("many00");
+	expect(after.cards).not.toContain("Blocked"); // the stats strip scrolled out
 	expect([after.dock, after.bar]).toEqual([v.dock, hints]); // the bar didn't move
 	shot("bar-scrolled");
-	// s opens many00's Stop strip in the dock while its card is scrolled out of sight; scrolling back leaves
+	// s opens many00's Stop strip in the dock while the page is scrolled down; scrolling back leaves
 	// the strip where it is, above the key legend; Esc closes it
 	ctl("type", '"s"');
 	await until("the strip in the dock", () => view().bar.startsWith("Stop many00's loop?"), 5_000);
 	const asking = view();
-	expect(asking.cards).not.toContain("many00");
+	expect(asking.cards).not.toContain("Blocked");
 	expect(asking.bar).toContain("Let them finish");
 	expect(asking.bar.endsWith(hints)).toBe(true); // the key legend under it
 	shot("strip-scrolled");
-	await until("the first card back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000);
+	await until("the stats back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("Blocked"); }, 10_000);
 	expect([view().dock, view().bar]).toEqual([asking.dock, asking.bar]);
 	shot("strip-top");
 	ctl("key", "Escape");
@@ -1873,6 +1913,11 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	await until("the block", () => button("Add project"), 10_000);
 	await addTyped(xi.dir);
 	await until("xi listed with Start", () => button("Start", "xi"), 10_000);
+	// a stopped project is one row; selected, its card's Start is the screen's only primary button
+	expect(region(/\bsf-main\b/, true).filter((n) => n.role === "row" && has(n.children, (c) => c.role === "cell" && has(c, (t) => t.text === "xi"))).length).toBe(1);
+	expect(textsIn(projectRow("xi")).map((t) => t.trim()).filter(Boolean)).toEqual(["xi", "stopped"]);
+	expect(primaries()).toEqual(["Start"]);
+	shot("stopped-selected");
 	press("Start", "xi");
 	await until("xi's preview at the default 8 slots", () => cardText("xi").includes("With 8 slots it would launch now:"), 15_000);
 	let t = cardText("xi");
@@ -1941,7 +1986,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		press("Stop", "nu");
 		await until("Stop's strip", () => button("Stop now", "Stop nu's loop?"), 5_000);
 		press("Stop now", "Stop nu's loop?");
-		await until("nu stopped, with Start", () => cardText("nu").includes("loop stopped") && button("Start", "nu"), 15_000);
+		await until("nu stopped, with Start", () => cardText("nu").split("\n").includes("stopped") && button("Start", "nu"), 15_000);
 		await until("nu no longer kept running", () => !keptRunning(nu.dir), 5_000); // what supervise acts on
 		await polls(2);
 		expect(statusOf(nu.dir).running).toBe(false);
@@ -1952,6 +1997,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 	press("Start", "nu"); // offers the slots nu last started with
 	await until("nu's panel at 2 slots", () => slotsShown("nu") === "2", 15_000);
 	press("Cancel", "nu");
+	await until("nu's panel closed", () => !/With \d+ slots/.test(cardText("nu")), 5_000); // Remove, under the panel, moves up
 	// nu's loop was stopped from the block: Remove drops its card, listed or not, and later polls don't bring it back
 	press("Remove", "nu");
 	await until("nu's card gone", () => cardOf("nu") === null, 10_000);
@@ -1969,13 +2015,13 @@ test("a loop that exits at startup shows its error on the stopped project and is
 	await startPanel("pi", 3);
 	press("Start loop", "pi");
 	await until("pi's startup error", () => cardText("pi").includes("The loop exited at startup: Model bad/nope (generator, evaluator) failed its startup probe"), 15_000);
-	expect(cardText("pi")).toContain("loop stopped");
+	expect(cardText("pi").split("\n")).toContain("stopped");
 	expect(button("Start", "pi")).not.toBe(null);
 	const at = JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at;
 	await until("pi no longer kept running", () => !keptRunning(pi.dir), 5_000);
 	await polls(2);
 	expect(JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at).toBe(at);
-	expect(cardText("pi")).toContain("loop stopped");
+	expect(cardText("pi").split("\n")).toContain("stopped");
 	shot("start-failed");
 }, 120_000);
 
