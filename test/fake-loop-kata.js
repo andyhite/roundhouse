@@ -1,0 +1,65 @@
+// The loop fixture's fake kata (test/loop-fixture.js): the fake `kata` command on a fixture's PATH runs it, and
+// so does the in-process harness (test/loop-harness.js), on the same files. State is in $FAKE_DIR/kata.json and
+// every call is logged to kata.log. While hold-claim exists a claim blocks (and writes claim-started), so a test
+// can stop the loop mid-claim; while hold-show-<id> exists a show of <id> blocks. Calls run one at a time under
+// kata.json.lock (taken after the holds): the loop and a test's own `kata` call write concurrently, and an
+// unlocked load → save would drop the other's change. kataCall(argv, env) → { code, out, err }.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+
+export async function kataCall(argv, env) {
+	const dir = env.FAKE_DIR, file = `${dir}/kata.json`;
+	appendFileSync(`${dir}/kata.log`, `${argv.join(" ")}\n`);
+	let a = argv.filter((x) => x !== "--json"), role = null;
+	if (a[0] === "--as") { role = a[1]; a = a.slice(2); }
+	const load = () => JSON.parse(readFileSync(file, "utf8"));
+	const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+	const save = (s) => { writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, file); };
+	let out = "", err = "";
+	const print = (v) => { out += `${JSON.stringify(v)}\n`; };
+	const sub = a[0] === "label" || a[0] === "meta" ? a[2] : a[1];
+	if (a[0] === "show") while (existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
+	if (a[0] === "claim" && existsSync(`${dir}/hold-claim`)) {
+		appendFileSync(`${dir}/claim-started`, `${a[1]}\n`);
+		while (existsSync(`${dir}/hold-claim`)) await Bun.sleep(50);
+	}
+	const lock = `${file}.lock`;
+	for (;;) {
+		try { mkdirSync(lock); break; } catch { if (!existsSync(dir)) return { code: 1, out, err }; } // cleanup removed the fixture: never spin on it
+		try { if (Date.now() - statSync(lock).mtimeMs > 5000) rmSync(lock, { recursive: true, force: true }); } catch {} // a killed holder
+		await Bun.sleep(5);
+	}
+	try {
+		const s = load(), i = s.issues[sub];
+		const author = role ?? env.KATA_AUTHOR ?? "human";
+		switch (a[0]) {
+			// ready: open issues nothing open blocks, without needs-human (what next-issue's --no-label asks for)
+			case "ready": print(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human") && !Object.values(s.issues).some((o) => o.status === "open" && o.blocks?.some((b) => b.short_id === x.short_id)))); break;
+			case "list": { const l = a.includes("--label") ? a[a.indexOf("--label") + 1] : null; print({ issues: Object.values(s.issues).filter((x) => x.status === "open" && (!l || x.labels.includes(l))) }); break; }
+			case "whoami": print({ actor: "human" }); break;
+			case "show":
+				if (!i) return { code: 4, out, err: `${JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })}\n` };
+				print({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: i.children ?? [], links: [], comments: i.comments ?? [] }); break;
+			case "comment": i.comments = [...(i.comments ?? []), { author: env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
+			case "create": print({ issue: { short_id: "fix1" } }); break;
+			case "reopen": i.status = "open"; save(s); break;
+			case "close": i.status = "closed"; save(s); break;
+			case "claim":
+				if (i.owner) return { code: 5, out, err: "already owned\n" };
+				i.owner = role; save(s);
+				break;
+			case "unassign":
+				if (i.owner !== a[a.indexOf("--expect-owner") + 1]) return { code: 4, out, err };
+				i.owner = null; save(s);
+				break;
+			case "label":
+				if (a[1] === "rm" && existsSync(`${dir}/fail-label-rm`)) return { code: 1, out, err: "label rm failed\n" };
+				if (a[1] === "add") { i.labels = [...new Set([...i.labels, a[3]])]; i.labelBy = { ...i.labelBy, [a[3]]: author }; }
+				else { i.labels = i.labels.filter((l) => l !== a[3]); delete i.labelBy?.[a[3]]; }
+				if (a.includes("--comment")) i.comments = [...(i.comments ?? []), { author, body: a[a.indexOf("--comment") + 1], created_at: "2026-01-03T00:00:00Z" }];
+				save(s);
+				break;
+			case "meta": i.metadata[a[3]] = a[4]; save(s); break;
+		}
+		return { code: 0, out, err };
+	} finally { rmSync(lock, { recursive: true, force: true }); }
+}

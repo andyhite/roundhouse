@@ -41,64 +41,14 @@ export const concurrent = (name, fn, timeout = 30_000) =>
 export const onCleanup = (fn) => mine.getStore().push(fn);
 
 // ── fake commands ───────────────────────────────────────────────────────────────────────────
-// kata: state in $FAKE_DIR/kata.json, every call logged to kata.log. While hold-claim exists a
-// claim blocks (and writes claim-started), so a test can stop the loop mid-claim. Calls run one
-// at a time under kata.json.lock (taken after the holds): the loop and a test's own `kata` call
-// write concurrently, and an unlocked load → save would drop the other's change.
-const fakeKata = async () => {
-	const fs = require("node:fs");
-	const dir = process.env.FAKE_DIR, file = `${dir}/kata.json`;
-	const argv = process.argv.slice(2);
-	fs.appendFileSync(`${dir}/kata.log`, `${argv.join(" ")}\n`);
-	let a = argv.filter((x) => x !== "--json"), role = null;
-	if (a[0] === "--as") { role = a[1]; a = a.slice(2); }
-	const load = () => JSON.parse(fs.readFileSync(file, "utf8"));
-	const save = (s) => { const tmp = `${file}.${process.pid}`; fs.writeFileSync(tmp, JSON.stringify(s)); fs.renameSync(tmp, file); };
-	const out = (v) => console.log(JSON.stringify(v));
-	const sub = a[0] === "label" || a[0] === "meta" ? a[2] : a[1];
-	if (a[0] === "show") while (fs.existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
-	if (a[0] === "claim" && fs.existsSync(`${dir}/hold-claim`)) {
-		fs.appendFileSync(`${dir}/claim-started`, `${a[1]}\n`);
-		while (fs.existsSync(`${dir}/hold-claim`)) await Bun.sleep(50);
-	}
-	const lock = `${file}.lock`;
-	for (;;) {
-		try { fs.mkdirSync(lock); break; } catch { if (!fs.existsSync(dir)) process.exit(1); } // cleanup removed the fixture: never spin on it
-		try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmSync(lock, { recursive: true, force: true }); } catch {} // a killed holder
-		await Bun.sleep(5);
-	}
-	process.on("exit", () => fs.rmSync(lock, { recursive: true, force: true }));
-	const s = load(), i = s.issues[sub];
-	switch (a[0]) {
-		// ready: open issues nothing open blocks, without needs-human (what next-issue's --no-label asks for)
-		case "ready": out(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human") && !Object.values(s.issues).some((o) => o.status === "open" && o.blocks?.some((b) => b.short_id === x.short_id)))); break;
-		case "list": { const l = a.includes("--label") ? a[a.indexOf("--label") + 1] : null; out({ issues: Object.values(s.issues).filter((x) => x.status === "open" && (!l || x.labels.includes(l))) }); break; }
-		case "whoami": out({ actor: "human" }); break;
-		case "show":
-			if (!i) { console.error(JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })); process.exit(4); }
-			out({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: i.children ?? [], links: [], comments: i.comments ?? [] }); break;
-		case "comment": i.comments = [...(i.comments ?? []), { author: process.env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
-		case "create": out({ issue: { short_id: "fix1" } }); break;
-		case "reopen": i.status = "open"; save(s); break;
-		case "close": i.status = "closed"; save(s); break;
-		case "claim":
-			if (i.owner) { console.error("already owned"); process.exit(5); }
-			i.owner = role; save(s);
-			break;
-		case "unassign":
-			if (i.owner !== a[a.indexOf("--expect-owner") + 1]) process.exit(4);
-			i.owner = null; save(s);
-			break;
-		case "label":
-			if (a[1] === "rm" && fs.existsSync(`${dir}/fail-label-rm`)) { console.error("label rm failed"); process.exit(1); }
-			if (a[1] === "add") { i.labels = [...new Set([...i.labels, a[3]])]; i.labelBy = { ...i.labelBy, [a[3]]: role ?? process.env.KATA_AUTHOR ?? "human" }; }
-			else { i.labels = i.labels.filter((l) => l !== a[3]); delete i.labelBy?.[a[3]]; }
-			if (a.includes("--comment")) i.comments = [...(i.comments ?? []), { author: role ?? process.env.KATA_AUTHOR ?? "human", body: a[a.indexOf("--comment") + 1], created_at: "2026-01-03T00:00:00Z" }];
-			save(s);
-			break;
-		case "meta": i.metadata[a[3]] = a[4]; save(s); break;
-	}
-};
+// kata: test/fake-loop-kata.js, which the in-process harness (test/loop-harness.js) runs too.
+const fakeKata = `#!${bun}
+const { kataCall } = await import(${JSON.stringify(join(import.meta.dir, "fake-loop-kata.js"))});
+const r = await kataCall(process.argv.slice(2), process.env);
+process.stdout.write(r.out);
+process.stderr.write(r.err);
+process.exit(r.code);
+`;
 // Sessions: 7 is named "pane" (the session fixture loops open their tabs in) and holds block $TERN_PANE (1
 // when unset) beside its tabs; `new session NAME` makes one more (named/NAME), and where/<block> says which
 // session a tab is in. inspect lists a window among its clients unless no-window exists; refuse-new makes
@@ -197,7 +147,7 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 	const put = (path, text) => { writeFileSync(path, text); chmodSync(path, 0o755); };
 	const tool = ownTool ? join(dir, "tool") : join(import.meta.dir, "..");
 	if (ownTool) for (const d of ["bin", "src", "libexec", "omp", "prompts"]) cpSync(join(import.meta.dir, "..", d), join(tool, d), { recursive: true });
-	put(join(bin, "kata"), `#!${bun}\n(${fakeKata.toString()})();\n`);
+	put(join(bin, "kata"), fakeKata);
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);
 	for (const name of ["caffeinate", "ioreg"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");

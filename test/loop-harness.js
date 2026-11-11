@@ -1,0 +1,259 @@
+// The loop in-process: src/loop.js's startLoop with fake commands and a fake clock, for the tests of what the
+// loop decides (test/loop.test.js). A fixture is test/loop-fixture.js's (its temp repo, fake dir and the fake
+// commands on PATH, which `roundhouse status`, `reply` and the main check's `roundhouse verify` still run as
+// processes), plus: fx.clock, the loop's fake clock; fx.run and fx.spawn, the loop's commands. kata runs
+// test/fake-loop-kata.js on the fixture's files; tern, omp, next-issue, pgrep, ioreg, osascript and caffeinate
+// are answered here as the fixture's fake commands answer them, a tab's typed command running its fake agent
+// in-process on the fake clock; anything else (git, roundhouse verify, a project's lock or notify hook) is
+// the real command. No real time passes for the loop: waitFor and exited move the clock to its next timer
+// whenever the loop isn't waiting on a command, until what they wait for is true.
+import { appendFileSync, existsSync, readFileSync, readdirSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { basename, join } from "node:path";
+import { runCommand } from "../src/command.js";
+import { startLoop as start } from "../src/loop.js";
+import { kataCall } from "./fake-loop-kata.js";
+import { fixture as base, patient, within } from "./loop-fixture.js";
+
+export { cli, concurrent, onCleanup, patient } from "./loop-fixture.js";
+
+// ── the fake clock ──────────────────────────────────────────────────────────────────────────
+// Timers run only when next() runs the earliest one (setTimeout and setInterval in order of when they're due).
+export function fakeClock(now = Date.now()) {
+	let seq = 0;
+	const timers = new Map(); // id -> { at, every, fn }
+	const add = (fn, ms, every) => { const id = ++seq; timers.set(id, { at: now + Math.max(0, ms), every, fn, seq: id }); return id; };
+	const clock = {
+		now: () => now,
+		setTimeout: (fn, ms = 0) => add(fn, ms, null),
+		setInterval: (fn, ms) => add(fn, ms, Math.max(1, ms)),
+		clearTimeout: (id) => timers.delete(id),
+		clearInterval: (id) => timers.delete(id),
+		sleep: (ms) => new Promise((r) => clock.setTimeout(r, ms)),
+		// Runs the earliest timer, moving the clock to it; false when none is set.
+		next() {
+			let first = null;
+			for (const [id, t] of timers) if (!first || t.at < first[1].at || (t.at === first[1].at && t.seq < first[1].seq)) first = [id, t];
+			if (!first) return false;
+			const [id, t] = first;
+			now = Math.max(now, t.at);
+			if (t.every) Object.assign(t, { at: now + t.every, seq: ++seq }); else timers.delete(id);
+			t.fn();
+			return true;
+		},
+		advance(ms) { const until = now + ms; for (;;) { const due = [...timers.values()].some((t) => t.at <= until); if (!due || !clock.next()) break; } now = Math.max(now, until); },
+	};
+	return clock;
+}
+
+// ── the fake commands, in-process ───────────────────────────────────────────────────────────
+const result = (code = 0, out = "", err = "") => ({ code, out: out.trim(), err: err.trim(), signal: null, timedOut: false });
+
+// The words of a command line as sh splits a loop's typed command: single-quoted words (with '\'' inside) and bare ones.
+function words(line) {
+	const out = [];
+	for (const m of line.matchAll(/(?:'[^']*'|\\'|[^\s'\\]+)+/g)) out.push(m[0].replace(/'([^']*)'|\\(')/g, "$1$2"));
+	return out;
+}
+
+// next-issue (libexec/next-issue) on the fake kata: the same calls, in the same order, so kata.log reads the same.
+async function nextIssue(argv, env) {
+	const exclude = [];
+	let only = "", claim = false, role = "", token = "";
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === "--exclude") exclude.push(argv[++i]);
+		else if (argv[i] === "--only") only = argv[++i];
+		else if (argv[i] === "--role") role = argv[++i];
+		else if (argv[i] === "--run") token = argv[++i];
+		else if (argv[i] === "--claim") claim = true;
+	}
+	const ready = await kataCall(["ready", "--no-label", "needs-human", "--limit", "0", "--json"], env);
+	if (ready.code) return result(1, "", ready.err);
+	const json = JSON.parse(ready.out), lab = (i, l) => i.labels.includes(l);
+	let picks = (Array.isArray(json) ? json : json.issues)
+		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only) && i.owner == null && !(lab(i, "generating") || lab(i, "evaluating")))
+		.sort((a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || (lab(a, "needs-review") ? 0 : 1) - (lab(b, "needs-review") ? 0 : 1) || a.created_at.localeCompare(b.created_at))
+		.flatMap((i) => (lab(i, "needs-review") ? [["evaluator", i.short_id]] : lab(i, "acceptance") ? [] : [["generator", i.short_id]]));
+	if (role) picks = picks.filter(([r]) => r === role);
+	if (!picks.length) return result();
+	if (!claim) return result(0, `${picks[0].join(" ")}\n`);
+	for (const [r, id] of picks) {
+		const c = await kataCall(["--as", r, "claim", id, "--if-unowned"], env);
+		if (c.code === 5) continue;
+		if (c.code) return result(1, "", `kata claim ${id} failed (${c.code}): ${c.out}${c.err}`);
+		const lane = r === "evaluator" ? "evaluating" : "generating";
+		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ["label", "add", id, lane], ["meta", "set", id, "work.attention", "ok"]])
+			if ((await kataCall(["--as", r, ...a], env)).code) return result(1, "", `Setup of ${id} failed after claiming; released it.`);
+		return result(0, `${r} ${id}\n`);
+	}
+	return result();
+}
+
+// omp -p: a model probe logs its --model in probe.log and fails bad/* selectors the way omp does; a judge call
+// records its --model in judge.models and prints judge.answer if it exists, else fails with a stderr line.
+function ompPrint(argv, dir) {
+	const model = argv[argv.indexOf("--model") + 1], prompt = argv.at(-1);
+	if (prompt === "Reply with OK.") {
+		appendFileSync(join(dir, "probe.log"), `${model}\n`);
+		if (model.startsWith("bad/")) return result(1, "", `Model "${model}" not found\n\nRun \`omp models find <pattern>\` to search.`);
+		return result(0, "OK");
+	}
+	appendFileSync(join(dir, "judge.models"), `${model}\n`);
+	return existsSync(join(dir, "judge.answer")) ? result(0, readFileSync(join(dir, "judge.answer"), "utf8")) : result(1, "", "fake judge is down");
+}
+
+// The agent a tab's typed command starts (cd <wt> && PATH=… KATA_AUTHOR=… … omp … '/roundhouse-next <role> <id>';
+// echo $? > <status>.tmp && mv …), as the fixture's fake omp: records itself, waits (at most 60 s of the clock) for
+// release-<id>, hands the issue to review and exits 0. cost-<id>: its transcript costs that many USD. exit-<id>: it
+// exits with that file's code at once, leaving the issue. vanish-<id>: the shell is killed, so no status is written.
+async function agent(fx, typed) {
+	const [cmdline] = typed.split("; echo $? > ");
+	const w = words(cmdline), dir = fx.f("."), env = { ...fx.env };
+	const cwd = w[w.indexOf("cd") + 1];
+	let i = w.indexOf("&&") + 1;
+	for (; /^[A-Z_]+=/.test(w[i]); i++) { const [k, ...v] = w[i].split("="); env[k] = v.join("=").replace(':"$PATH"', `:${fx.env.PATH}`); }
+	const argv = w.slice(i + 1), last = argv.at(-1), id = last.split(" ").at(-1);
+	const status = words(typed.split(" && mv ")[1])[1];
+	writeFileSync(join(dir, `omp-${id}.started`), `in-process ${last}\n`); // no pid: nothing for cleanup() to kill
+	writeFileSync(join(dir, `omp-${id}.env`), `${cwd} ${env.ROUNDHOUSE_MANAGED} ${env.ROUNDHOUSE_SESSION} ${join(env.PATH.split(":")[0], "roundhouse")}\n`);
+	writeFileSync(join(dir, `omp-${id}.argv`), argv.map((a) => `${a}\n`).join(""));
+	let t = join(dir, "no-transcript.jsonl");
+	if (existsSync(join(dir, `cost-${id}`))) {
+		t = join(dir, `t-${id}-${randomUUID()}.jsonl`);
+		writeFileSync(t, `{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":${readFileSync(join(dir, `cost-${id}`), "utf8").trim()}}}}}\n`);
+	}
+	writeFileSync(env.ROUNDHOUSE_OMP, JSON.stringify({ id: `s-${id}`, file: t }));
+	const exit = (code) => { writeFileSync(`${status}.tmp`, `${code}\n`); renameSync(`${status}.tmp`, status); };
+	if (existsSync(join(dir, `exit-${id}`))) return exit(Number(readFileSync(join(dir, `exit-${id}`), "utf8")));
+	if (existsSync(join(dir, `vanish-${id}`))) return;
+	for (let n = 0; !existsSync(join(dir, `release-${id}`)) && existsSync(dir) && n < 600; n++) await fx.clock.sleep(100);
+	if (!existsSync(join(dir, `release-${id}`))) return exit(99);
+	await kataCall(["label", "add", id, "needs-review"], env);
+	exit(0);
+}
+
+// tern: the fixture's fake tern (see test/loop-fixture.js) on the same files, its `run` starting agent().
+function tern(fx, argv) {
+	const f = (n) => fx.f(n), ls = (d) => (existsSync(f(d)) ? readdirSync(f(d)) : []);
+	appendFileSync(f("tern.log"), `tern ${argv.join(" ")}\n`);
+	switch (argv[0]) {
+		case "inspect": {
+			const sessions = ["7", ...ls("named")].map((s) => {
+				const blocks = s === "7" ? [{ id: Number(fx.env.TERN_PANE ?? 1), exited: null }] : [];
+				for (const b of ls("tabs").sort((x, y) => x - y)) {
+					let w = existsSync(f(`where/${b}`)) ? readFileSync(f(`where/${b}`), "utf8") : "7";
+					if (w === "pane") w = "7";
+					if (w !== s) continue;
+					const restored = existsSync(f(`relaunched-${b}`)) ? readFileSync(f(`relaunched-${b}`), "utf8") : null;
+					blocks.push({ id: Number(b), exited: existsSync(f(`closed-${b}`)) ? 1 : null, cwd: readFileSync(f(`tabs/${b}`), "utf8"),
+						...(restored ? { program: "omp", args: ["--restore", restored], command: null } : { program: "/bin/zsh", args: [], command: null }) });
+				}
+				return { id: s, name: s === "7" ? "pane" : s, tabs: [{ blocks }] };
+			});
+			return result(0, JSON.stringify({ sessions, clients: [{ kind: "cli" }, ...(existsSync(f("no-window")) ? [] : [{ kind: "window" }])] }));
+		}
+		case "new": {
+			if (existsSync(f("refuse-new"))) return result(1, "", "no window to open a tab in");
+			if (argv[1] === "session") {
+				if (existsSync(f(`named/${argv[2]}`))) return result(1, "", `a session is already called ${argv[2]}`);
+				mkdirSync(f("named"), { recursive: true });
+				writeFileSync(f(`named/${argv[2]}`), "");
+			}
+			const n = ls("tabs").length + 101;
+			writeFileSync(f(`tabs/${n}`), argv[4]);
+			mkdirSync(f("where"), { recursive: true });
+			writeFileSync(f(`where/${n}`), argv[2]);
+			if (existsSync(f("fail-new"))) return result(1, "", "timed out");
+			return result(0, JSON.stringify({ block: n }));
+		}
+		case "close":
+			if (existsSync(f("fail-close"))) return result(1, "", "no such block");
+			writeFileSync(f(`closed-${argv[1]}`), "");
+			return result();
+		case "run":
+			void agent(fx, argv[2]).catch((e) => fx.errors.push(e));
+			return result();
+		default: return result();
+	}
+}
+
+// ── the fixture ─────────────────────────────────────────────────────────────────────────────
+export function fixture(config, opts) {
+	const fx = base(config, opts);
+	fx.clock = fakeClock();
+	fx.inflight = 0; // the loop's commands and processes still running: no time passes until they're done
+	fx.errors = [];
+	fx.inproc = [];
+	const track = async (p) => { fx.inflight++; try { return await p; } finally { fx.inflight--; } };
+	fx.run = (cmd, opts = {}) => track((async () => {
+		const env = opts.env ?? fx.env;
+		switch (basename(cmd[0])) {
+			case "kata": return kataCall(cmd.slice(1), env).then((r) => result(r.code, r.out, r.err));
+			case "next-issue": return nextIssue(cmd.slice(1), env);
+			case "tern": return tern(fx, cmd.slice(1));
+			case "omp": return ompPrint(cmd.slice(1), fx.f("."));
+			case "pgrep": return result(1);
+			case "ioreg": return result();
+			default: return runCommand(cmd, opts);
+		}
+	})());
+	fx.spawn = (cmd, opts = {}) => {
+		if (cmd[0] === "osascript") appendFileSync(fx.f("osascript.log"), `${cmd.slice(1).join(" ")}\n`);
+		if (cmd[0] === "osascript" || cmd[0] === "caffeinate") return { exited: Promise.resolve(0) };
+		const p = Bun.spawn(cmd, { env: fx.env, ...opts });
+		void track(p.exited);
+		return p;
+	};
+	// A loop's lock names this process: nothing of it is killed, the in-process loops just end (cleanup() calls this
+	// before it removes the fixture, so none outlives it).
+	fx.kill9 = () => { for (const l of fx.inproc) l.handle.end(137); live.delete(fx); };
+	live.add(fx);
+	fx.rounds = (name, n = 1, from = fx.mark()) => waitFor(fx, `${n} ${name} round(s) of the loop`, () => {
+		let started = 0, done = 0;
+		for (const l of fx.lines("rounds.log").slice(from)) if (l === name) started++; else if (l === `${name} done` && done < started) done++;
+		return done >= n;
+	});
+	// One move: what's already due settles; then, unless a command is still running, the clock goes to its next timer.
+	fx.step = async () => {
+		await new Promise((r) => setImmediate(r));
+		if (fx.inflight || !fx.clock.next()) await Bun.sleep(1);
+	};
+	return fx;
+}
+
+// A loop as the plugin runs it, its tabs in session "pane", in this process. Like a spawned loop's: out (what it
+// fed to feed.jsonl from its start on, one entry's text per line, after what it printed), err, p.exited and
+// p.kill(signal) (a signal to the loop), stop() (drains, as --stop does); and handle, startLoop's.
+export function startLoop(fx, args = ["--slots", "1"]) {
+	const file = join(fx.repo, ".git/roundhouse/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
+	const errors = [];
+	const handle = start({ argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: fx.run, spawn: fx.spawn, clock: fx.clock, exit: () => {} });
+	const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");
+	const loop = { handle, err: "", get out() { return fed(); }, p: { exited: handle.exited, kill: (signal = "SIGTERM") => handle.signal(signal) }, stop: () => handle.signal("SIGTERM") };
+	handle.ready.then(() => { if (handle.error) loop.err += `${handle.error.stack ?? handle.error}\n`; });
+	fx.inproc.push(loop);
+	fx.loops.push(loop);
+	return loop;
+}
+
+export async function waitFor(fx, what, pred, ms = 20_000) {
+	const end = Date.now() + patient(ms);
+	while (!pred()) {
+		if (fx.errors.length) throw fx.errors[0];
+		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${fx.dump()}`);
+		await fx.step();
+	}
+}
+export async function exited(fx, loop, what, ms = 25_000) {
+	let code;
+	loop.p.exited.then((c) => { code = c; });
+	await waitFor(fx, what, () => code !== undefined, ms);
+	return code;
+}
+// Real time for the loop's clock too, as a spawned loop's would pass: for a test that shows a wait, not a value.
+export const settle = (fx, ms) => waitFor(fx, `${ms} ms of the loop's clock`, ((until) => () => fx.clock.now() >= until)(fx.clock.now() + ms));
+
+// `roundhouse reply` signals the lock's pid, this process, with SIGUSR2: every live in-process loop gets it, as a
+// spawned loop would get its own; one with nothing to clear just looks for work again.
+const live = new Set();
+process.on("SIGUSR2", () => { for (const fx of live) for (const l of fx.inproc) l.handle.signal("SIGUSR2"); });

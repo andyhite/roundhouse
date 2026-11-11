@@ -36,1131 +36,1211 @@
 // the loop once the sessions this run logged spent it (a self-restart is the same run).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
 import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeJudge, makeRecords, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, releaseLock, resolveModels, retry, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
 
-const args = parseArgs(process.argv.slice(2));
-if (args.error) { console.error(args.error); process.exit(2); }
-if (args.help) { console.log(usage); process.exit(0); }
-const slots = args.slots;
-const tool = resolve(import.meta.dir, "..");
-// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
-const ms = (n) => n * (Number(process.env.ROUNDHOUSE_TIME_SCALE) || 1);
-// What tests wait on instead of sleeping, to show something didn't happen: with ROUNDHOUSE_ROUNDS set, each of the
-// loop's rounds (an admission pass, a status read, the periodic checks) appends "<name>" to that file as it
-// starts and "<name> done" as it ends (fx.rounds in test/loop-fixture.js).
-const round = (name) => { if (process.env.ROUNDHOUSE_ROUNDS) try { appendFileSync(process.env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
-const startHash = toolHash(tool); // before anything awaits: a change from here on restarts onto it
-// Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
-// lock, records and feed under ./roundhouse, where no reader (status, --stop, the block) looks.
-const gitDir = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-if (gitDir.code) { console.error("Run roundhouse inside the project's git repository."); process.exit(1); }
-if (!isAbsolute(gitDir.out)) { console.error(`git rev-parse --git-common-dir printed ${JSON.stringify(gitDir.out)}, not a path; start the loop again.`); process.exit(1); }
-const common = gitDir.out;
-const root = dirname(common); // the main checkout, wherever in the repo this was started
-process.chdir(root);
-const name = basename(root);
-
-// ── output ──────────────────────────────────────────────────────────────────────────────────
-// Lines keep their colour codes until feed() reads a line's level from them.
-const ansi = (n) => (s) => `\x1b[${n}m${s}\x1b[0m`;
-const [dim, bold, red, green, yellow, blue, magenta, cyan] = [2, 1, 31, 32, 33, 34, 35, 36].map(ansi);
-const clock = () => new Date().toTimeString().slice(0, 5);
-const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
-let started = false;
-// One say() is one feed entry. Its level is its first colour (red error, yellow warn, else info) unless
-// given; its issue is the first word naming an issue the loop knows (running, pending, finished, waiting
-// on you, or waiting on another session).
-const feedFile = join(common, "roundhouse", "feed.jsonl");
-function feed(lines, level) {
-	const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
-	const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
-	const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waiting].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
-	const entry = { time: new Date().toISOString(), level: level ?? (colour === "31" ? "error" : colour === "33" ? "warn" : "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: plain.trim() };
-	try { appendFileSync(feedFile, `${JSON.stringify(entry)}\n`); } catch {} // ponytail: feed.jsonl only grows; rotate it if long runs make it large
-	if (started) saveBoard();
-}
-const say = (...lines) => void (lines.length && feed(lines));
-let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
-function notify(text, sound) {
-	Bun.spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
-	if (!config.notify) return;
-	const failed = (why) => {
-		if (hookFailed) return;
-		hookFailed = true;
-		say(yellow(`${clock()}  The notify command failed (${why}); the loop goes on, and further failures aren't reported.`));
+// ── the module ──────────────────────────────────────────────────────────────────────────────
+// startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
+// so tests run the loop's decisions in-process with fakes and a fake clock (test/loop-harness.js); run as a script
+// (bin/roundhouse's child), the bottom of this file passes the real ones and wires the process's signals.
+//   argv: its arguments as after `roundhouse` (run --session <name> [--slots N] …); cwd: where it was started;
+//   env: its environment, which every command it runs gets;
+//   run(cmd, opts): every command it runs and waits for (git, kata, tern, omp, next-issue, roundhouse verify, the
+//     project lock, cache copies), with runCommand's options and result;
+//   spawn(cmd, opts): what it starts and doesn't wait for (notifications, the notify hook, caffeinate), as Bun.spawn;
+//   clock: { now, setTimeout, clearTimeout, setInterval, clearInterval, sleep }; pid: the pid its lock names;
+//   exit(code): called once when it ends, after its cleanup (the script's process exits with that code).
+// The handle: exited (a promise of that code), ready (settles once startup is done or failed), signal(name)
+// (SIGTERM/SIGHUP drain, SIGINT interrupts, SIGUSR1 detaches, SIGUSR2 is a reply), stop() (drain), pause(),
+// resume(), tick(), state() (what it holds now) and cleanup() (what an exit releases: the lock, start-error.json).
+export const realClock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval, sleep: (n) => Bun.sleep(n) };
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, exit = (code) => process.exit(code) }) {
+	let resolveExit;
+	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
+	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
+	handle.signal = (name) => (handle.handlers[name] ?? (() => handle.end(128 + (constants.signals[name] ?? 0))))();
+	handle.cleanup = () => { for (const f of handle.cleanups.splice(0)) try { f(); } catch {} };
+	handle.end = (code) => {
+		if (handle.code !== undefined) return;
+		handle.code = code;
+		handle.cleanup();
+		resolveExit(code);
+		exit(code);
 	};
-	// The message is $1, an argument of its own: it never becomes shell text.
-	try {
-		Bun.spawn(["sh", "-c", config.notify, "roundhouse-notify", text], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-			.exited.then((code) => code && failed(`exit ${code}`), (e) => failed(e.message));
-	} catch (e) {
-		failed(e.message);
+	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid }, handle).catch((e) => {
+		if (e === STOPPED) return;
+		handle.error = e;
+		console.error(e);
+		handle.end(1);
+	});
+	return handle;
+}
+const STOPPED = Symbol("stopped"); // what a startup exit throws, so nothing after it runs (process.exit doesn't return)
+
+async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid }, handle) {
+	// Once it has exited nothing more happens, as with a process that's gone: no output, timers or commands.
+	const gone = () => handle.code !== undefined;
+	const exit = (code) => handle.end(code);
+	const quit = (code) => { exit(code); throw STOPPED; }; // at startup: nothing after it runs
+	const timers = new Set();
+	handle.cleanups.push(() => { for (const t of timers) { time.clearTimeout(t); time.clearInterval(t); } });
+	const after = (fn, n) => { if (gone()) return; const t = time.setTimeout(() => { timers.delete(t); fn(); }, n); timers.add(t); };
+	const repeat = (fn, n) => { if (gone()) return; timers.add(time.setInterval(fn, n)); };
+	const args = parseArgs(argv);
+	if (args.error) { console.error(args.error); quit(2); }
+	if (args.help) { console.log(usage); quit(0); }
+	const slots = args.slots;
+	const tool = resolve(import.meta.dir, "..");
+	// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
+	const ms = (n) => n * (Number(env.ROUNDHOUSE_TIME_SCALE) || 1);
+	// What tests wait on instead of sleeping, to show something didn't happen: with ROUNDHOUSE_ROUNDS set, each of the
+	// loop's rounds (an admission pass, a status read, the periodic checks) appends "<name>" to that file as it
+	// starts and "<name> done" as it ends (fx.rounds in test/loop-fixture.js).
+	const round = (name) => { if (env.ROUNDHOUSE_ROUNDS && !gone()) try { appendFileSync(env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
+	const startHash = toolHash(tool); // before anything awaits: a change from here on restarts onto it
+	// Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
+	// lock, records and feed under ./roundhouse, where no reader (status, --stop, the block) looks.
+	const gitDir = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
+	if (gitDir.code) { console.error("Run roundhouse inside the project's git repository."); quit(1); }
+	if (!isAbsolute(gitDir.out)) { console.error(`git rev-parse --git-common-dir printed ${JSON.stringify(gitDir.out)}, not a path; start the loop again.`); quit(1); }
+	const common = gitDir.out;
+	const root = dirname(common); // the main checkout, wherever in the repo this was started: every command runs there
+	const name = basename(root);
+
+	// ── output ──────────────────────────────────────────────────────────────────────────────────
+	// Lines keep their colour codes until feed() reads a line's level from them.
+	const ansi = (n) => (s) => `\x1b[${n}m${s}\x1b[0m`;
+	const [dim, bold, red, green, yellow, blue, magenta, cyan] = [2, 1, 31, 32, 33, 34, 35, 36].map(ansi);
+	const clock = () => new Date(time.now()).toTimeString().slice(0, 5);
+	const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
+	let started = false;
+	// One say() is one feed entry. Its level is its first colour (red error, yellow warn, else info) unless
+	// given; its issue is the first word naming an issue the loop knows (running, pending, finished, waiting
+	// on you, or waiting on another session).
+	const feedFile = join(common, "roundhouse", "feed.jsonl");
+	function feed(lines, level) {
+		if (gone()) return;
+		const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
+		const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
+		const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waiting].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
+		const entry = { time: new Date(time.now()).toISOString(), level: level ?? (colour === "31" ? "error" : colour === "33" ? "warn" : "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: plain.trim() };
+		try { appendFileSync(feedFile, `${JSON.stringify(entry)}\n`); } catch {} // ponytail: feed.jsonl only grows; rotate it if long runs make it large
+		if (started) saveBoard();
 	}
-}
-function alert(text) {
-	feed([text], "alert");
-	notify(text, "Glass");
-}
-// Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
-// block shows it on a stopped project), until a loop gets through startup or a running one exits.
-function fail(text) {
-	if (args.session) feed([text], "error");
-	console.error(text);
-	if (!(args.stop || args.pause || args.resume)) saveStartError(text);
-	process.exit(1);
-}
-function saveStartError(text) { try { atomicWrite(startErrorFile, JSON.stringify({ at: Date.now(), error: text })); } catch {} }
-
-// ── commands ────────────────────────────────────────────────────────────────────────────────
-// Short controls have a deadline (runCommand's default); project checks and cache copies pass timeout: 0.
-const run = (cmd, opts = {}) => runCommand(cmd, { cwd: root, ...opts });
-async function must(cmd, opts) {
-	const r = await run(cmd, opts);
-	if (r.code) throw Object.assign(new Error(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`), { status: r.code, timedOut: r.timedOut });
-	return r.out;
-}
-const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
-const showIssue = async (id) => normalizeShow(await kata("show", id));
-// The human's own writes and the loop's, whatever the starting environment's KATA_* says.
-const as = (author) => {
-	const env = { ...process.env };
-	delete env.KATA_TEAMMATE;
-	if (author) env.KATA_AUTHOR = author;
-	else delete env.KATA_AUTHOR;
-	return { env };
-};
-const kataDo = (args, who) => must(["kata", ...args], as(who));
-const escalate = (id, message) => kataDo(["label", "add", id, "needs-human", "--comment", message], "roundhouse");
-const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
-
-// ── state ───────────────────────────────────────────────────────────────────────────────────
-const statusDir = join(common, "roundhouse");
-const lockDir = join(statusDir, "loop.lock");
-mkdirSync(statusDir, { recursive: true });
-const startErrorFile = join(statusDir, "start-error.json");
-let initializing = true; // startup (recovery) not done: signals wait, exit leaves start-error.json
-
-// Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
-// bin/roundhouse keeps across self-restarts) to pauseFile: a loop is paused only while it names its
-// own run, so a self-restart stays paused and a later loop starts unpaused. The loop rereads it.
-const pauseFile = join(statusDir, "paused");
-if (args.stop || args.pause || args.resume) {
-	const owner = readJson(join(lockDir, "owner.json"), null);
-	if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No loop is running.");
-	if (args.stop) {
-		process.kill(owner.pid, args.now ? "SIGUSR1" : "SIGTERM");
-		console.log(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
-	} else if (args.resume) {
-		rmSync(pauseFile, { force: true });
-		console.log(`Resumed loop ${owner.pid}.`);
-	} else if (owner.run == null) fail(`Loop ${owner.pid} predates --pause; it understands it once it restarts onto new code.`);
-	else {
-		atomicWrite(pauseFile, JSON.stringify({ run: owner.run }));
-		console.log(`Paused loop ${owner.pid}: no new sessions or hand-offs; running ones finish and are finalized. roundhouse --resume resumes it.`);
-	}
-	process.exit(0);
-}
-// Only a loop a pane started before loops moved into the Roundhouse block gets here with no --session:
-// its own, older bin/roundhouse restarts it onto this code with the pane's arguments (today's bin/roundhouse
-// refuses them). It exits 0, since that wrapper reports any other code as a failed start, before touching
-// anything: its sessions keep running, its records and claims stay, and Start in the block runs the loop
-// headless in the Tern session that holds their tabs (src/supervise.js), whose startup recovery picks them up.
-if (!args.session) {
-	const text = `This loop ran in a Tern pane, and roundhouse no longer runs loops there, so it stopped when it restarted onto new code. Its running sessions keep running: add ${root} in the Roundhouse block (Add project) and Start it, and the loop picks them up.`;
-	console.error(`${text}\n${paneless}`);
-	saveStartError(text);
-	process.exit(0);
-}
-
-const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
-const models = resolveModels(args, config.model); // read once: a running loop never switches models
-const judge = makeJudge(models.judge, (line) => say(yellow(line))); // every small-model call
-const wtDir = resolve(root, config.worktrees);
-const runStart = Number(process.env.ROUNDHOUSE_RUN_START) || Date.now(); // bin/roundhouse keeps it across self-restarts
-const usd = (n) => `$${n.toFixed(2)}`;
-// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
-// apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
-process.on("SIGUSR2", () => { if (!initializing) { applyClears(statusDir, counters); tick(); } });
-// roundhouse --stop --now; acted on once startup is done (detachIfAsked).
-let detachAsked = false;
-process.on("SIGUSR1", () => { detachAsked = true; if (!initializing) detachIfAsked(); });
-let lockToken = null, restarting = false;
-{
-	const wrapper = Number(process.env.ROUNDHOUSE_WRAPPER) || undefined; // bin/roundhouse, which holds the lock while it restarts this loop
-	const got = acquireLock(lockDir, { info: { slots, session: args.session, run: runStart, wrapper } }); // roundhouse status --json reads slots and session; --pause names run
-	if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
-	lockToken = got.token;
-}
-process.on("exit", () => {
-	if (!restarting) releaseLock(lockDir, lockToken); // restarting: the wrapper's next loop takes it over (acquireLock)
-	if (!initializing) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
-});
-// Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
-// (roundhouse supervise) tells it from a crash by this, written as the loop exits.
-const stoppedFile = join(statusDir, "stopped.json");
-const stopped = (how) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: Date.now(), how })); } catch {} };
-const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
-if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
-{
-	const failed = await probeModels(models);
-	if (failed.length) fail(failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`).join("\n")
-		+ "\nNothing was claimed. Fix the model flags or model in .roundhouse.json, then start again.");
-}
-const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
-
-const records = makeRecords(join(statusDir, "runs"));
-// Corrupt durable state is reported and left as it is, never reset to zero.
-const strict = (file, make) => { try { return make(file); } catch (e) { return fail(`${file} is unreadable (${e.message}). Left untouched: fix or delete it, then start again.`); } };
-const counters = strict(join(statusDir, "counters.json"), (f) => makeCounters(f, config.limits));
-const checks = strict(join(statusDir, "checks.json"), (f) => makeChecks(f));
-const logFile = join(statusDir, "log.jsonl");
-applyClears(statusDir, counters); // replies made while no loop ran
-if (counters.state.infra >= config.limits.infra) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
-
-const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
-const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
-const finalizing = new Set();
-const finished = [];
-let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false, restartPending = false;
-let admitting = 0; // no exit until startup is done and no claim is in flight
-// Drain handlers go in before anything awaits, so a signal never meets the default action.
-for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => drain(signal));
-process.on("SIGINT", interrupt);
-process.on("unhandledRejection", (e) => say(red(`${clock()}  ${e?.message ?? e}`)));
-async function admit() { // every fill, counted until its claim is launched or released
-	round("admit");
-	try {
-		if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
-		admitting++;
-		clashes.clear(); // this fill says again what still waits
-		try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
-	} finally { round("admit done"); }
-}
-
-// ── worktrees ───────────────────────────────────────────────────────────────────────────────
-// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
-// worktree. They, the kata extension link and a worktrees folder inside the repo stay out of git
-// status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
-// its link dangles until then and is relinked on each launch. The one exception is .evidence, the
-// folder the session prompt writes to: it's created in the main checkout when missing, because a
-// worktree can't create a folder through a dangling link (mkdir -p fails on it).
-const glob = (p) => /[*?[]/.test(p);
-const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
-{
-	const inRepo = relative(root, wtDir);
-	excludeFromGit(common, [...config.shared, KATA_EXT, ...(inRepo.startsWith("..") ? [] : [inRepo])]);
-}
-// Build caches (config caches) cloned (APFS, no extra disk) into a new worktree, only from a source
-// proven idle: the loop's main check when it isn't running, else the main checkout when nothing
-// matching config busy runs. Otherwise the worktree builds from scratch.
-const mainCheck = join(wtDir, ".main-check");
-let checking = false, checkingSha = null, seeding = 0, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
-async function idleSource(dir) {
-	if (dir === mainCheck) return !checking;
-	if (!config.busy) return false; // nothing says what a build looks like: never assume it's idle
-	return (await run(["pgrep", "-f", config.busy])).code === 1; // 1 = nothing found; anything else is unknown
-}
-async function seedCaches(wt) {
-	seeding++;
-	try {
-		for (const cache of config.caches) {
-			if (existsSync(join(wt, cache))) continue;
-			let from = null;
-			for (const dir of [mainCheck, root]) {
-				const path = join(dir, cache);
-				if (path !== join(wt, cache) && existsSync(path) && (await idleSource(dir))) { from = path; break; }
-			}
-			if (!from) continue;
-			mkdirSync(dirname(join(wt, cache)), { recursive: true });
-			const r = await run(["cp", "-c", "-R", from, join(wt, cache)], { timeout: 0 }); // size has no short deadline
-			// A partial copy would be taken for a seeded cache (the existsSync skip above): drop it and build from scratch.
-			if (r.code) rmSync(join(wt, cache), { recursive: true, force: true });
-		}
-	} finally { seeding--; }
-}
-async function worktree(id) {
-	const wt = join(wtDir, id);
-	if (!existsSync(wt)) {
-		// -f: a folder deleted while still registered makes a plain add refuse ("missing but already
-		// registered"). It overrides only that for this path; --detach means no branch is in use anywhere.
-		await must(["git", "worktree", "add", "-f", "--detach", wt, "main"]);
-		await seedCaches(wt);
-	}
-	for (const path of shared) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
-		const link = join(wt, path);
-		if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
-		if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
-	}
-	const ext = join(wt, KATA_EXT); // a project's own tracked copy wins
-	if (!existsSync(ext)) { rmSync(ext, { force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(join(tool, "omp/kata.js"), ext); }
-	return wt;
-}
-
-// ── main stays green ────────────────────────────────────────────────────────────────────────
-// Checked by SHA, saved in checks.json. Failing: a harness issue, and admission narrows to it.
-async function ensureRepair(detail) {
-	const b = checks.state.broken;
-	if (!b) return;
-	// A deleted repair issue (kata show: issue_not_found) is replaced even for the same SHA: admission
-	// narrowed to an issue that no longer exists admits nothing. Any other read failure is left to retry.
-	// A closed one on the same SHA (a flaky check the repair session couldn't reproduce, or a hand close)
-	// first has the check rerun there: a pass clears broken; a fresh failure (detail given) reopens it.
-	const prev = checks.state.repair?.issue;
-	let status = prev && (await showIssue(prev).then((s) => s.issue.status, (e) => { if (/issue_not_found/.test(e.message)) return "deleted"; throw e; }));
-	const same = checks.state.repair?.sha === b.sha;
-	if (same && status === "closed") {
-		if (detail === undefined) return checks.forget(b.sha);
-		await kataDo(["reopen", prev], "roundhouse");
-		alert(`main still fails the check at ${b.sha.slice(0, 8)}: ${prev} is reopened and the only work admitted.`);
-		status = "open";
-	} else if (same && status !== "deleted") return;
-	const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
-	if (status === "open") {
-		await kataDo(["comment", prev, "-m", body], "roundhouse");
-		checks.setRepair(b.sha, prev);
-		return;
-	}
-	const key = `main-fail-${b.sha}${status === "deleted" ? `-after-${prev}` : ""}`; // the old key may still name the deleted issue
-	const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", key, "--json"], as("roundhouse")));
-	checks.setRepair(b.sha, created.issue.short_id);
-	alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
-}
-// The check main is judged by is the one committed at that SHA, never the startup checkout's config.
-async function committedCheck(sha) {
-	const r = await run(["git", "show", `${sha}:${CONFIG}`]);
-	if (r.code) throw new Error(`${CONFIG} can't be read at ${sha.slice(0, 8)}: ${r.err || r.code}`);
-	let check;
-	try { check = JSON.parse(r.out)?.check; } catch { throw new Error(`${CONFIG} at ${sha.slice(0, 8)} isn't valid JSON`); }
-	if (typeof check !== "string" || !check.trim()) throw new Error(`${CONFIG} at ${sha.slice(0, 8)} has no check command`);
-	return check;
-}
-// null when .main-check is a detached, clean checkout of sha (ignored caches don't count), else why not.
-async function mainCheckDrift(sha) {
-	const git = (...a) => run(["git", ...a], { cwd: mainCheck });
-	const head = await git("rev-parse", "HEAD");
-	if (head.code || head.out !== sha) return `its HEAD is ${head.out.slice(0, 8) || "unreadable"}, not ${sha.slice(0, 8)}`;
-	if ((await git("symbolic-ref", "-q", "HEAD")).code !== 1) return "its HEAD isn't detached";
-	const status = await git("status", "--porcelain");
-	if (status.code || status.out) return status.code ? `git status failed: ${status.err}` : "it has uncommitted or untracked files";
-	return null;
-}
-// Only the loop's own .main-check is reset: tracked changes dropped, untracked (not ignored) files cleaned,
-// then detached at sha. Ignored build caches stay. Anything that isn't that worktree is left alone.
-async function refreshMainCheck(sha) {
-	if (!existsSync(mainCheck)) {
-		await must(["git", "worktree", "add", "-f", "--detach", mainCheck, sha]); // -f: see worktree()
-		await seedCaches(mainCheck);
-	} else {
-		const git = (...a) => must(["git", ...a], { cwd: mainCheck });
-		const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
-		if (realpathSync(top) !== realpathSync(mainCheck) || realpathSync(gc) !== realpathSync(common)) throw new Error(`${mainCheck} isn't this repository's worktree; left alone`);
-		await git("reset", "--hard", "-q");
-		await git("clean", "-fdq");
-		await git("switch", "--detach", "-q", sha);
-	}
-	const drift = await mainCheckDrift(sha);
-	if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
-}
-// While a check (or its wait for the verification lock) runs at X, main moving on stops it: X's result no
-// longer says anything about main. Asked on each tick and after each finalize, which call checkMain().
-async function stopIfMainMoved() {
-	const sha = checkingSha, stop = stopCheck;
-	if (!sha || !stop || stop.signal.aborted) return;
-	const tip = await run(["git", "rev-parse", "main"]);
-	if (tip.code || tip.out === sha || stop !== stopCheck) return;
-	movedTo = tip.out;
-	stop.abort();
-}
-// Main passes at sha while a repair issue filed for an earlier SHA is open: with no run on it (no saved run
-// record, no owner) it's closed; a session working on it is left to finish and told.
-async function settleRepair(repair, sha) {
-	const shown = await showIssue(repair.issue);
-	if (shown.issue.status !== "open") return;
-	const { records: saved, unreadable } = records.load();
-	const worked = unreadable.length || shown.issue.owner || saved.some((r) => r.id === repair.issue);
-	if (worked) {
-		await kataDo(["comment", repair.issue, "-m", `Main now passes the check at ${sha.slice(0, 12)}; this issue was filed for ${repair.sha.slice(0, 12)}. Left open for the session working on it.`], "roundhouse");
-		return say(dim(`${clock()}  main passes at ${sha.slice(0, 8)}: ${repair.issue} has a session on it, so it stays open (commented)`));
-	}
-	await kataDo(["close", repair.issue, "--done", "-m", `Main passes the check at ${sha.slice(0, 12)}, after it failed at ${repair.sha.slice(0, 12)}, the commit this issue was filed for.`, "--commit", sha], "roundhouse");
-	say(`${clock()}  ${green("✓")} closed ${repair.issue}: main passes the check at ${sha.slice(0, 8)}`);
-}
-async function checkMain() { // a "main" round (fx.rounds): a test waits on one to show no other check ran
-	round("main");
-	try { await checkMainRound(); } finally { round("main done"); }
-}
-async function checkMainRound() {
-	if (checking) return void stopIfMainMoved().catch((e) => say(red(`${clock()}  checking whether main moved: ${e.message}`)));
-	if (seeding || draining || restartPending) return; // a draining or restarting loop exits; the next one checks main
-	checking = true;
-	stopCheck = new AbortController();
-	movedTo = null;
-	let again = false; // main moved on: check its new tip at once
-	try {
-		await ensureRepair();
-		const sha = await must(["git", "rev-parse", "main"]);
-		if (!checks.needs(sha)) return;
-		let status = "unknown", detail, check = null;
+	const say = (...lines) => void (lines.length && feed(lines));
+	let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
+	function notify(text, sound) {
+		if (gone()) return;
+		spawn(["osascript", "-e", `display notification ${JSON.stringify(text)} with title ${JSON.stringify(`${name} loop`)}${sound ? ` sound name "${sound}"` : ""}`]);
+		if (!config.notify) return;
+		const failed = (why) => {
+			if (hookFailed) return;
+			hookFailed = true;
+			say(yellow(`${clock()}  The notify command failed (${why}); the loop goes on, and further failures aren't reported.`));
+		};
+		// The message is $1, an argument of its own: it never becomes shell text.
 		try {
-			check = await committedCheck(sha); // missing or invalid is never a pass
-			// roundhouse merge just ran this check on this exact commit (verified.json): don't run it again.
-			const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
-			if (merged?.sha === sha && merged.check === check) {
-				status = "ok";
-				say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (roundhouse merge ran it)`);
-			} else {
-				await refreshMainCheck(sha);
-				checkingSha = sha;
-				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
-				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
-				const { ROUNDHOUSE_SESSION: _, ...env } = process.env;
-				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK], { cwd: mainCheck, env, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
-				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
-				if (stopCheck.signal.aborted && (draining || !movedTo)) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
-				// Main moved on: record nothing for this SHA and check the new tip.
-				if (stopCheck.signal.aborted) return void (again = true, say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped because main is now ${movedTo.slice(0, 8)}`)));
-				if (!r.code) {
-					const drift = await mainCheckDrift(sha);
-					if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
-					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
-				} else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
-				else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${r.err.split("\n").at(-1).replace(/^roundhouse verify: /, "")} It runs again.`));
-				else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
+			spawn(["sh", "-c", config.notify, "roundhouse-notify", text], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+				.exited.then((code) => code && failed(`exit ${code}`), (e) => failed(e.message));
+		} catch (e) {
+			failed(e.message);
+		}
+	}
+	function alert(text) {
+		feed([text], "alert");
+		notify(text, "Glass");
+	}
+	// Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
+	// block shows it on a stopped project), until a loop gets through startup or a running one exits.
+	function fail(text) {
+		if (args.session) feed([text], "error");
+		console.error(text);
+		if (!(args.stop || args.pause || args.resume)) saveStartError(text);
+		quit(1);
+	}
+	function saveStartError(text) { try { atomicWrite(startErrorFile, JSON.stringify({ at: time.now(), error: text })); } catch {} }
+
+	// ── commands ────────────────────────────────────────────────────────────────────────────────
+	// Short controls have a deadline (runCommand's default); project checks and cache copies pass timeout: 0.
+	// Once the loop has exited a command never settles: what was waiting on it ends with the loop.
+	const run = (cmd, opts = {}) => (gone() ? new Promise(() => {}) : exec(cmd, { cwd: root, env, ...opts }));
+	async function must(cmd, opts) {
+		const r = await run(cmd, opts);
+		if (r.code) throw Object.assign(new Error(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`), { status: r.code, timedOut: r.timedOut });
+		return r.out;
+	}
+	const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
+	const showIssue = async (id) => normalizeShow(await kata("show", id));
+	// The human's own writes and the loop's, whatever the starting environment's KATA_* says.
+	const as = (author) => {
+		const e = { ...env };
+		delete e.KATA_TEAMMATE;
+		if (author) e.KATA_AUTHOR = author;
+		else delete e.KATA_AUTHOR;
+		return { env: e };
+	};
+	const kataDo = (args, who) => must(["kata", ...args], as(who));
+	const escalate = (id, message) => kataDo(["label", "add", id, "needs-human", "--comment", message], "roundhouse");
+	const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+	// ── state ───────────────────────────────────────────────────────────────────────────────────
+	const statusDir = join(common, "roundhouse");
+	const lockDir = join(statusDir, "loop.lock");
+	mkdirSync(statusDir, { recursive: true });
+	const startErrorFile = join(statusDir, "start-error.json");
+	let initializing = true; // startup (recovery) not done: signals wait, exit leaves start-error.json
+
+	// Controls from another terminal. --pause writes the running loop's run id (owner.json run, which
+	// bin/roundhouse keeps across self-restarts) to pauseFile: a loop is paused only while it names its
+	// own run, so a self-restart stays paused and a later loop starts unpaused. The loop rereads it.
+	const pauseFile = join(statusDir, "paused");
+	if (args.stop || args.pause || args.resume) {
+		const owner = readJson(join(lockDir, "owner.json"), null);
+		if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No loop is running.");
+		if (args.stop) {
+			process.kill(owner.pid, args.now ? "SIGUSR1" : "SIGTERM");
+			console.log(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
+		} else if (args.resume) {
+			rmSync(pauseFile, { force: true });
+			console.log(`Resumed loop ${owner.pid}.`);
+		} else if (owner.run == null) fail(`Loop ${owner.pid} predates --pause; it understands it once it restarts onto new code.`);
+		else {
+			atomicWrite(pauseFile, JSON.stringify({ run: owner.run }));
+			console.log(`Paused loop ${owner.pid}: no new sessions or hand-offs; running ones finish and are finalized. roundhouse --resume resumes it.`);
+		}
+		quit(0);
+	}
+	// Only a loop a pane started before loops moved into the Roundhouse block gets here with no --session:
+	// its own, older bin/roundhouse restarts it onto this code with the pane's arguments (today's bin/roundhouse
+	// refuses them). It exits 0, since that wrapper reports any other code as a failed start, before touching
+	// anything: its sessions keep running, its records and claims stay, and Start in the block runs the loop
+	// headless in the Tern session that holds their tabs (src/supervise.js), whose startup recovery picks them up.
+	if (!args.session) {
+		const text = `This loop ran in a Tern pane, and roundhouse no longer runs loops there, so it stopped when it restarted onto new code. Its running sessions keep running: add ${root} in the Roundhouse block (Add project) and Start it, and the loop picks them up.`;
+		console.error(`${text}\n${paneless}`);
+		saveStartError(text);
+		quit(0);
+	}
+
+	const config = (() => { try { return loadConfig(root); } catch (e) { return fail(e.message); } })();
+	const models = resolveModels(args, config.model); // read once: a running loop never switches models
+	// The small model: every judge call and the startup probe. omp runs in a temp dir, so the project's agent
+	// context isn't loaded into each call. The errors read as core.js's ompPrint and ompProbe say them.
+	const firstLine = (text) => text.split("\n").map((l) => l.trim()).find(Boolean);
+	const omp = (model, prompt, timeoutMs) => run(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", model, prompt], { cwd: tmpdir(), timeout: timeoutMs });
+	const judge = makeJudge(models.judge, (line) => say(yellow(line)), async (prompt, timeoutMs, model) => {
+		const r = await omp(model, prompt, timeoutMs);
+		if (r.code) throw new Error(firstLine(r.err) ?? `omp exited ${r.signal ?? r.code}`);
+		return r.out;
+	});
+	const probe = async (model, timeoutMs = 60_000) => {
+		const r = await omp(model, "Reply with OK.", timeoutMs);
+		if (r.timedOut) throw new Error(`no answer within ${timeoutMs / 1000} s`);
+		if (r.code) throw new Error(firstLine(`${r.err}\n${r.out}`) ?? `omp exited ${r.code}`);
+	};
+	const wtDir = resolve(root, config.worktrees);
+	const runStart = Number(env.ROUNDHOUSE_RUN_START) || time.now(); // bin/roundhouse keeps it across self-restarts
+	const usd = (n) => `$${n.toFixed(2)}`;
+	// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
+	// apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
+	handle.handlers.SIGUSR2 = () => { if (!initializing) { applyClears(statusDir, counters); tick(); } };
+	// roundhouse --stop --now; acted on once startup is done (detachIfAsked).
+	let detachAsked = false;
+	handle.handlers.SIGUSR1 = () => { detachAsked = true; if (!initializing) detachIfAsked(); };
+	let lockToken = null, restarting = false;
+	{
+		const wrapper = Number(env.ROUNDHOUSE_WRAPPER) || undefined; // bin/roundhouse, which holds the lock while it restarts this loop
+		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, wrapper } }); // roundhouse status --json reads slots and session; --pause names run
+		if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
+		lockToken = got.token;
+	}
+	handle.cleanups.push(() => {
+		if (!restarting) releaseLock(lockDir, lockToken); // restarting: the wrapper's next loop takes it over (acquireLock)
+		if (!initializing) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
+	});
+	// Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
+	// (roundhouse supervise) tells it from a crash by this, written as the loop exits.
+	const stoppedFile = join(statusDir, "stopped.json");
+	const stopped = (how) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: time.now(), how })); } catch {} };
+	const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
+	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
+	{
+		const failed = await probeModels(models, { exec: probe });
+		if (failed.length) fail(failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`).join("\n")
+			+ "\nNothing was claimed. Fix the model flags or model in .roundhouse.json, then start again.");
+	}
+	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
+
+	const records = makeRecords(join(statusDir, "runs"));
+	// Corrupt durable state is reported and left as it is, never reset to zero.
+	const strict = (file, make) => { try { return make(file); } catch (e) { return fail(`${file} is unreadable (${e.message}). Left untouched: fix or delete it, then start again.`); } };
+	const counters = strict(join(statusDir, "counters.json"), (f) => makeCounters(f, config.limits));
+	const checks = strict(join(statusDir, "checks.json"), (f) => makeChecks(f, time.now));
+	const logFile = join(statusDir, "log.jsonl");
+	applyClears(statusDir, counters); // replies made while no loop ran
+	if (counters.state.infra >= config.limits.infra) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
+
+	const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
+	const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
+	const finalizing = new Set();
+	const finished = [];
+	let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false, restartPending = false;
+	let admitting = 0; // no exit until startup is done and no claim is in flight
+	// Drain handlers go in before anything awaits, so a signal never meets the default action.
+	for (const signal of ["SIGTERM", "SIGHUP"]) handle.handlers[signal] = () => drain(signal);
+	handle.handlers.SIGINT = interrupt;
+	handle.unhandled = (e) => say(red(`${clock()}  ${e?.message ?? e}`)); // the script's process routes its unhandled rejections here
+	async function admit() { // every fill, counted until its claim is launched or released
+		round("admit");
+		try {
+			if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
+			admitting++;
+			clashes.clear(); // this fill says again what still waits
+			try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
+		} finally { round("admit done"); }
+	}
+
+	// ── worktrees ───────────────────────────────────────────────────────────────────────────────
+	// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
+	// worktree. They, the kata extension link and a worktrees folder inside the repo stay out of git
+	// status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
+	// its link dangles until then and is relinked on each launch. The one exception is .evidence, the
+	// folder the session prompt writes to: it's created in the main checkout when missing, because a
+	// worktree can't create a folder through a dangling link (mkdir -p fails on it).
+	const glob = (p) => /[*?[]/.test(p);
+	const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
+	{
+		const inRepo = relative(root, wtDir);
+		excludeFromGit(common, [...config.shared, KATA_EXT, ...(inRepo.startsWith("..") ? [] : [inRepo])]);
+	}
+	// Build caches (config caches) cloned (APFS, no extra disk) into a new worktree, only from a source
+	// proven idle: the loop's main check when it isn't running, else the main checkout when nothing
+	// matching config busy runs. Otherwise the worktree builds from scratch.
+	const mainCheck = join(wtDir, ".main-check");
+	let checking = false, checkingSha = null, seeding = 0, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
+	async function idleSource(dir) {
+		if (dir === mainCheck) return !checking;
+		if (!config.busy) return false; // nothing says what a build looks like: never assume it's idle
+		return (await run(["pgrep", "-f", config.busy])).code === 1; // 1 = nothing found; anything else is unknown
+	}
+	async function seedCaches(wt) {
+		seeding++;
+		try {
+			for (const cache of config.caches) {
+				if (existsSync(join(wt, cache))) continue;
+				let from = null;
+				for (const dir of [mainCheck, root]) {
+					const path = join(dir, cache);
+					if (path !== join(wt, cache) && existsSync(path) && (await idleSource(dir))) { from = path; break; }
+				}
+				if (!from) continue;
+				mkdirSync(dirname(join(wt, cache)), { recursive: true });
+				const r = await run(["cp", "-c", "-R", from, join(wt, cache)], { timeout: 0 }); // size has no short deadline
+				// A partial copy would be taken for a seeded cache (the existsSync skip above): drop it and build from scratch.
+				if (r.code) rmSync(join(wt, cache), { recursive: true, force: true });
+			}
+		} finally { seeding--; }
+	}
+	async function worktree(id) {
+		const wt = join(wtDir, id);
+		if (!existsSync(wt)) {
+			// -f: a folder deleted while still registered makes a plain add refuse ("missing but already
+			// registered"). It overrides only that for this path; --detach means no branch is in use anywhere.
+			await must(["git", "worktree", "add", "-f", "--detach", wt, "main"]);
+			await seedCaches(wt);
+		}
+		for (const path of shared) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
+			const link = join(wt, path);
+			if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
+			if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
+		}
+		const ext = join(wt, KATA_EXT); // a project's own tracked copy wins
+		if (!existsSync(ext)) { rmSync(ext, { force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(join(tool, "omp/kata.js"), ext); }
+		return wt;
+	}
+
+	// ── main stays green ────────────────────────────────────────────────────────────────────────
+	// Checked by SHA, saved in checks.json. Failing: a harness issue, and admission narrows to it.
+	async function ensureRepair(detail) {
+		const b = checks.state.broken;
+		if (!b) return;
+		// A deleted repair issue (kata show: issue_not_found) is replaced even for the same SHA: admission
+		// narrowed to an issue that no longer exists admits nothing. Any other read failure is left to retry.
+		// A closed one on the same SHA (a flaky check the repair session couldn't reproduce, or a hand close)
+		// first has the check rerun there: a pass clears broken; a fresh failure (detail given) reopens it.
+		const prev = checks.state.repair?.issue;
+		let status = prev && (await showIssue(prev).then((s) => s.issue.status, (e) => { if (/issue_not_found/.test(e.message)) return "deleted"; throw e; }));
+		const same = checks.state.repair?.sha === b.sha;
+		if (same && status === "closed") {
+			if (detail === undefined) return checks.forget(b.sha);
+			await kataDo(["reopen", prev], "roundhouse");
+			alert(`main still fails the check at ${b.sha.slice(0, 8)}: ${prev} is reopened and the only work admitted.`);
+			status = "open";
+		} else if (same && status !== "deleted") return;
+		const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
+		if (status === "open") {
+			await kataDo(["comment", prev, "-m", body], "roundhouse");
+			checks.setRepair(b.sha, prev);
+			return;
+		}
+		const key = `main-fail-${b.sha}${status === "deleted" ? `-after-${prev}` : ""}`; // the old key may still name the deleted issue
+		const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", key, "--json"], as("roundhouse")));
+		checks.setRepair(b.sha, created.issue.short_id);
+		alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
+	}
+	// The check main is judged by is the one committed at that SHA, never the startup checkout's config.
+	async function committedCheck(sha) {
+		const r = await run(["git", "show", `${sha}:${CONFIG}`]);
+		if (r.code) throw new Error(`${CONFIG} can't be read at ${sha.slice(0, 8)}: ${r.err || r.code}`);
+		let check;
+		try { check = JSON.parse(r.out)?.check; } catch { throw new Error(`${CONFIG} at ${sha.slice(0, 8)} isn't valid JSON`); }
+		if (typeof check !== "string" || !check.trim()) throw new Error(`${CONFIG} at ${sha.slice(0, 8)} has no check command`);
+		return check;
+	}
+	// null when .main-check is a detached, clean checkout of sha (ignored caches don't count), else why not.
+	async function mainCheckDrift(sha) {
+		const git = (...a) => run(["git", ...a], { cwd: mainCheck });
+		const head = await git("rev-parse", "HEAD");
+		if (head.code || head.out !== sha) return `its HEAD is ${head.out.slice(0, 8) || "unreadable"}, not ${sha.slice(0, 8)}`;
+		if ((await git("symbolic-ref", "-q", "HEAD")).code !== 1) return "its HEAD isn't detached";
+		const status = await git("status", "--porcelain");
+		if (status.code || status.out) return status.code ? `git status failed: ${status.err}` : "it has uncommitted or untracked files";
+		return null;
+	}
+	// Only the loop's own .main-check is reset: tracked changes dropped, untracked (not ignored) files cleaned,
+	// then detached at sha. Ignored build caches stay. Anything that isn't that worktree is left alone.
+	async function refreshMainCheck(sha) {
+		if (!existsSync(mainCheck)) {
+			await must(["git", "worktree", "add", "-f", "--detach", mainCheck, sha]); // -f: see worktree()
+			await seedCaches(mainCheck);
+		} else {
+			const git = (...a) => must(["git", ...a], { cwd: mainCheck });
+			const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
+			if (realpathSync(top) !== realpathSync(mainCheck) || realpathSync(gc) !== realpathSync(common)) throw new Error(`${mainCheck} isn't this repository's worktree; left alone`);
+			await git("reset", "--hard", "-q");
+			await git("clean", "-fdq");
+			await git("switch", "--detach", "-q", sha);
+		}
+		const drift = await mainCheckDrift(sha);
+		if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
+	}
+	// While a check (or its wait for the verification lock) runs at X, main moving on stops it: X's result no
+	// longer says anything about main. Asked on each tick and after each finalize, which call checkMain().
+	async function stopIfMainMoved() {
+		const sha = checkingSha, stop = stopCheck;
+		if (!sha || !stop || stop.signal.aborted) return;
+		const tip = await run(["git", "rev-parse", "main"]);
+		if (tip.code || tip.out === sha || stop !== stopCheck) return;
+		movedTo = tip.out;
+		stop.abort();
+	}
+	// Main passes at sha while a repair issue filed for an earlier SHA is open: with no run on it (no saved run
+	// record, no owner) it's closed; a session working on it is left to finish and told.
+	async function settleRepair(repair, sha) {
+		const shown = await showIssue(repair.issue);
+		if (shown.issue.status !== "open") return;
+		const { records: saved, unreadable } = records.load();
+		const worked = unreadable.length || shown.issue.owner || saved.some((r) => r.id === repair.issue);
+		if (worked) {
+			await kataDo(["comment", repair.issue, "-m", `Main now passes the check at ${sha.slice(0, 12)}; this issue was filed for ${repair.sha.slice(0, 12)}. Left open for the session working on it.`], "roundhouse");
+			return say(dim(`${clock()}  main passes at ${sha.slice(0, 8)}: ${repair.issue} has a session on it, so it stays open (commented)`));
+		}
+		await kataDo(["close", repair.issue, "--done", "-m", `Main passes the check at ${sha.slice(0, 12)}, after it failed at ${repair.sha.slice(0, 12)}, the commit this issue was filed for.`, "--commit", sha], "roundhouse");
+		say(`${clock()}  ${green("✓")} closed ${repair.issue}: main passes the check at ${sha.slice(0, 8)}`);
+	}
+	async function checkMain() { // a "main" round (fx.rounds): a test waits on one to show no other check ran
+		round("main");
+		try { await checkMainRound(); } finally { round("main done"); }
+	}
+	async function checkMainRound() {
+		if (checking) return void stopIfMainMoved().catch((e) => say(red(`${clock()}  checking whether main moved: ${e.message}`)));
+		if (seeding || draining || restartPending) return; // a draining or restarting loop exits; the next one checks main
+		checking = true;
+		stopCheck = new AbortController();
+		movedTo = null;
+		let again = false; // main moved on: check its new tip at once
+		try {
+			await ensureRepair();
+			const sha = await must(["git", "rev-parse", "main"]);
+			if (!checks.needs(sha)) return;
+			let status = "unknown", detail, check = null;
+			try {
+				check = await committedCheck(sha); // missing or invalid is never a pass
+				// roundhouse merge just ran this check on this exact commit (verified.json): don't run it again.
+				const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
+				if (merged?.sha === sha && merged.check === check) {
+					status = "ok";
+					say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (roundhouse merge ran it)`);
+				} else {
+					await refreshMainCheck(sha);
+					checkingSha = sha;
+					say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
+					// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
+					const { ROUNDHOUSE_SESSION: _, ...verifyEnv } = env;
+					const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK], { cwd: mainCheck, env: verifyEnv, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
+					// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
+					if (stopCheck.signal.aborted && (draining || !movedTo)) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
+					// Main moved on: record nothing for this SHA and check the new tip.
+					if (stopCheck.signal.aborted) return void (again = true, say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped because main is now ${movedTo.slice(0, 8)}`)));
+					if (!r.code) {
+						const drift = await mainCheckDrift(sha);
+						if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
+						else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
+					} else if (r.signal) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`));
+					else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${r.err.split("\n").at(-1).replace(/^roundhouse verify: /, "")} It runs again.`));
+					else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
+				}
+			} catch (e) {
+				say(red(`${clock()}  checking main: ${e.message}`));
+			}
+			// A result for a SHA main has left says nothing about main: nothing is recorded, filed or narrowed.
+			const tip = await must(["git", "rev-parse", "main"]);
+			if (tip !== sha) return void (again = true, say(yellow(`${clock()}  the check at ${sha.slice(0, 8)} ended ${status}, but main is now ${tip.slice(0, 8)}: not recorded; checking ${tip.slice(0, 8)}`)));
+			const wasBroken = !!checks.state.broken, repair = checks.state.repair;
+			checks.record(sha, status, check);
+			if (status === "fail") await ensureRepair(detail);
+			else {
+				if (status === "ok" && repair?.issue && repair.sha !== sha) await settleRepair(repair, sha).catch((e) => say(red(`${clock()}  settling repair issue ${repair.issue}: ${e.message}`)));
+				if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick
 			}
 		} catch (e) {
 			say(red(`${clock()}  checking main: ${e.message}`));
+		} finally {
+			checking = false;
+			checkingSha = null;
+			stopCheck = null;
+			if (again) void checkMain();
+			finishIfDone();
 		}
-		// A result for a SHA main has left says nothing about main: nothing is recorded, filed or narrowed.
-		const tip = await must(["git", "rev-parse", "main"]);
-		if (tip !== sha) return void (again = true, say(yellow(`${clock()}  the check at ${sha.slice(0, 8)} ended ${status}, but main is now ${tip.slice(0, 8)}: not recorded; checking ${tip.slice(0, 8)}`)));
-		const wasBroken = !!checks.state.broken, repair = checks.state.repair;
-		checks.record(sha, status, check);
-		if (status === "fail") await ensureRepair(detail);
-		else {
-			if (status === "ok" && repair?.issue && repair.sha !== sha) await settleRepair(repair, sha).catch((e) => say(red(`${clock()}  settling repair issue ${repair.issue}: ${e.message}`)));
-			if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick
-		}
-	} catch (e) {
-		say(red(`${clock()}  checking main: ${e.message}`));
-	} finally {
-		checking = false;
-		checkingSha = null;
-		stopCheck = null;
-		if (again) void checkMain();
-		finishIfDone();
 	}
-}
 
-// ── tabs ────────────────────────────────────────────────────────────────────────────────────
-// The session named by --session.
-const ternSession = args.session;
-const inSession = (s) => s.name === ternSession;
-// A shell tab in the session, its block id. The first launch makes the session (as tern-kata's worker
-// does); a new session that loses a race to another maker becomes a new tab after all.
-async function openTab(cwd) {
-	const make = async (what) => String(JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--json"])).block);
-	const exists = async () => JSON.parse(await must(["tern", "inspect", "--json"])).sessions.some(inSession);
-	if (await exists()) return make("tab");
-	try { return await make("session"); } catch (e) { if (await exists()) return make("tab"); throw e; }
-}
-// Tern windows open now (tern inspect's clients of kind window), or null when tern couldn't say.
-async function windows() {
-	try { return JSON.parse(await must(["tern", "inspect", "--json"])).clients.filter((c) => c.kind === "window").length; } catch { return null; }
-}
-// The tab's block as tern inspect lists it, undefined once it's gone; throws when tern couldn't say.
-async function tabBlock(tab) {
-	const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
-	return sessions.flatMap((s) => s.tabs.flatMap((t) => t.blocks)).find((b) => String(b.id) === tab);
-}
-// true / false, or null when tern couldn't say: that never means the tab is gone.
-async function tabAlive(tab) {
-	try { const block = await tabBlock(tab); return Boolean(block && block.exited == null); } catch { return null; }
-}
-// What a block runs. The loop's tab is a shell it types into, and stays one while the agent runs inside it.
-const shellOf = (b) => JSON.stringify([b.program ?? null, b.args ?? [], b.command ?? null]);
-const runsIn = (b) => b.command ?? [b.program, ...(b.args ?? [])].filter(Boolean).join(" ");
-// Tern relaunched the tab without the loop's command, as it restores an agent after a restart
-// (`omp --restore <session>` in a plain shell): that agent runs without the loop's env and no status file
-// will ever come from it. A record from before the loop noted its shell counts a block that runs omp itself.
-const relaunchedTab = (rec, b) => rec.shell ? shellOf(b) !== rec.shell : /(^|\/)omp$/.test(b.program ?? "") || /^\S*omp\b/.test(b.command ?? "");
-// This session's blocks, as tern inspect lists them.
-async function sessionBlocks() {
-	const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
-	return sessions.find(inSession)?.tabs.flatMap((t) => t.blocks) ?? [];
-}
-// Abandoning a launch: a tab that won't close is reported with its id, never dropped.
-async function closeTab(tab, id) {
-	const r = await run(["tern", "close", tab]);
-	if (r.code) alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
-}
-const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim(); return /^-?\d+$/.test(t) ? Number(t) : null; } catch { return null; } };
-// The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came,
-// or once the loop closed a relaunched tab (stopRestored; rec.interrupted).
-async function exitCode(rec) {
-	for (let i = 1; ; i++) {
-		await Bun.sleep(ms(2000));
-		round("status");
-		const code = readStatus(rec.statusFile);
-		round("status done");
-		if (code !== null) return code;
-		if (i % 15) continue;
-		let b;
-		try { b = await tabBlock(rec.tab); } catch { continue; }
-		if (!b || b.exited != null) {
-			await Bun.sleep(ms(2000));
-			return readStatus(rec.statusFile) ?? -1;
-		}
-		if ((rec.interrupted || rec.relaunched || relaunchedTab(rec, b)) && await stopRestored(rec, b)) return -1;
+	// ── tabs ────────────────────────────────────────────────────────────────────────────────────
+	// The session named by --session.
+	const ternSession = args.session;
+	const inSession = (s) => s.name === ternSession;
+	// A shell tab in the session, its block id. The first launch makes the session (as tern-kata's worker
+	// does); a new session that loses a race to another maker becomes a new tab after all.
+	async function openTab(cwd) {
+		const make = async (what) => String(JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--json"])).block);
+		const exists = async () => JSON.parse(await must(["tern", "inspect", "--json"])).sessions.some(inSession);
+		if (await exists()) return make("tab");
+		try { return await make("session"); } catch (e) { if (await exists()) return make("tab"); throw e; }
 	}
-}
-// A relaunched tab's agent has none of the loop's env (KATA_AUTHOR, ROUNDHOUSE_SESSION, ROUNDHOUSE_OMP, its
-// PATH) and never ends the run, so the loop stops it by closing its tab, and finalizes the run as interrupted:
-// no human step, the claim is released and the issue launches again, managed, in the same worktree. A tab
-// that won't close is tried again on the next look. (rec.relaunched: a record an older loop blocked for this.)
-async function stopRestored(rec, b) {
-	if (!rec.interrupted) {
-		rec.interrupted = { runs: rec.relaunched?.runs ?? runsIn(b) };
-		records.save(rec);
-		say(yellow(`${clock()}  ${rec.id}: Tern relaunched its tab ${rec.tab} without the loop's command or env (it runs ${rec.interrupted.runs}): stopping that agent and closing the tab, then launching ${rec.id} again`));
+	// Tern windows open now (tern inspect's clients of kind window), or null when tern couldn't say.
+	async function windows() {
+		try { return JSON.parse(await must(["tern", "inspect", "--json"])).clients.filter((c) => c.kind === "window").length; } catch { return null; }
 	}
-	const r = await run(["tern", "close", rec.tab]);
-	if (r.code) { say(red(`${clock()}  ${rec.id}: couldn't close its relaunched tab ${rec.tab} (${r.err || r.out || `status ${r.code}`}); trying again`)); return false; }
-	return true;
-}
-// Keeps observing until the exit is recorded: a failed save or tern hiccup schedules another look, never a silent stop.
-function watchExit(rec) {
-	Object.assign(rec, { screen: "", changed: Date.now(), alerted: null });
-	const observe = () => exitCode(rec).then((code) => ended(rec, code)).catch((e) => {
-		say(red(`${rec.id}: ${e.message}`));
-		setTimeout(observe, ms(5000));
-	});
-	observe();
-}
-
-// ── sessions ────────────────────────────────────────────────────────────────────────────────
-const occupied = () => running.size;
-const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
-const ctx = {
-	run, must, kataDo, escalate, records, counters, logFile, retry: { tries: 3, delay: 1000 },
-	show: showIssue,
-	// Lane labels and the claim are touched only while work.run still matches this record's token
-	// (claimState): a newer worker, even the same actor, is never disturbed. A failed write is
-	// forgiven only if a fresh read shows the issue is no longer ours to change.
-	clearWorking: async (id, role, token) => {
-		const s = await showIssue(id);
-		if (claimState(s, role, token) !== "ours") return;
-		for (const label of WORKING) {
-			if (!s.labels.some((l) => l.label === label)) continue;
-			try { await must(["kata", "label", "rm", id, label], as("roundhouse")); } catch (e) {
-				const again = await showIssue(id);
-				if (claimState(again, role, token) === "ours" && again.labels.some((l) => l.label === label)) throw e;
+	// The tab's block as tern inspect lists it, undefined once it's gone; throws when tern couldn't say.
+	async function tabBlock(tab) {
+		const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
+		return sessions.flatMap((s) => s.tabs.flatMap((t) => t.blocks)).find((b) => String(b.id) === tab);
+	}
+	// true / false, or null when tern couldn't say: that never means the tab is gone.
+	async function tabAlive(tab) {
+		try { const block = await tabBlock(tab); return Boolean(block && block.exited == null); } catch { return null; }
+	}
+	// What a block runs. The loop's tab is a shell it types into, and stays one while the agent runs inside it.
+	const shellOf = (b) => JSON.stringify([b.program ?? null, b.args ?? [], b.command ?? null]);
+	const runsIn = (b) => b.command ?? [b.program, ...(b.args ?? [])].filter(Boolean).join(" ");
+	// Tern relaunched the tab without the loop's command, as it restores an agent after a restart
+	// (`omp --restore <session>` in a plain shell): that agent runs without the loop's env and no status file
+	// will ever come from it. A record from before the loop noted its shell counts a block that runs omp itself.
+	const relaunchedTab = (rec, b) => rec.shell ? shellOf(b) !== rec.shell : /(^|\/)omp$/.test(b.program ?? "") || /^\S*omp\b/.test(b.command ?? "");
+	// This session's blocks, as tern inspect lists them.
+	async function sessionBlocks() {
+		const { sessions } = JSON.parse(await must(["tern", "inspect", "--json"]));
+		return sessions.find(inSession)?.tabs.flatMap((t) => t.blocks) ?? [];
+	}
+	// Abandoning a launch: a tab that won't close is reported with its id, never dropped.
+	async function closeTab(tab, id) {
+		const r = await run(["tern", "close", tab]);
+		if (r.code) alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
+	}
+	const readStatus = (file) => { try { const t = readFileSync(file, "utf8").trim(); return /^-?\d+$/.test(t) ? Number(t) : null; } catch { return null; } };
+	// The code the typed command wrote when omp exited; -1 once tern says the tab is gone and no code came,
+	// or once the loop closed a relaunched tab (stopRestored; rec.interrupted).
+	async function exitCode(rec) {
+		for (let i = 1; ; i++) {
+			await time.sleep(ms(2000));
+			round("status");
+			const code = readStatus(rec.statusFile);
+			round("status done");
+			if (code !== null) return code;
+			if (i % 15) continue;
+			let b;
+			try { b = await tabBlock(rec.tab); } catch { continue; }
+			if (!b || b.exited != null) {
+				await time.sleep(ms(2000));
+				return readStatus(rec.statusFile) ?? -1;
 			}
+			if ((rec.interrupted || rec.relaunched || relaunchedTab(rec, b)) && await stopRestored(rec, b)) return -1;
 		}
-	},
-	release: async (id, role, token) => {
-		if (claimState(await showIssue(id), role, token) !== "ours") return;
-		try { await must(["kata", "unassign", id, "--expect-owner", role], as(role)); } catch (e) {
-			const again = await showIssue(id);
-			if (claimState(again, role, token) === "ours" && again.issue.owner === role) throw e;
+	}
+	// A relaunched tab's agent has none of the loop's env (KATA_AUTHOR, ROUNDHOUSE_SESSION, ROUNDHOUSE_OMP, its
+	// PATH) and never ends the run, so the loop stops it by closing its tab, and finalizes the run as interrupted:
+	// no human step, the claim is released and the issue launches again, managed, in the same worktree. A tab
+	// that won't close is tried again on the next look. (rec.relaunched: a record an older loop blocked for this.)
+	async function stopRestored(rec, b) {
+		if (!rec.interrupted) {
+			rec.interrupted = { runs: rec.relaunched?.runs ?? runsIn(b) };
+			records.save(rec);
+			say(yellow(`${clock()}  ${rec.id}: Tern relaunched its tab ${rec.tab} without the loop's command or env (it runs ${rec.interrupted.runs}): stopping that agent and closing the tab, then launching ${rec.id} again`));
 		}
-	},
-	lock: config.lock && {
-		command: config.lock,
-		holder: () => must([config.lock, "holder"]),
-		recover: (session) => must([config.lock, "recover"], { env: { ...process.env, ROUNDHOUSE_SESSION: session } }),
-	},
-	tern: { close: (tab) => must(["tern", "close", tab]), rename: (tab, name) => must(["tern", "rename", tab, name]) },
-	onFinished: (record) => finished.push(record),
-};
-
-// The run's token (it becomes the issue's work.run) is saved in a "claiming" record before next-issue
-// claims, so there is no window where a claim exists that no record explains. Whatever follows (a
-// conflict, a crash, a timeout) is settled by what the issue says about that token.
-async function reserve(role, id) {
-	const token = randomUUID();
-	const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: Date.now(), wt: join(wtDir, id), tab: null, statusFile: join(records.dir, `${token}.status`), done: {}, notes: [], launch: {} };
-	records.save(rec);
-	running.set(token, rec);
-	idle = false;
-	let out;
-	try { out = await must([join(tool, "libexec/next-issue"), "--claim", "--only", id, "--role", role, "--run", token]); } catch (e) {
-		// A deadline means the outcome is unknown (a submitted claim may still land): never reconcile it away.
-		if (e.timedOut) block(rec, `the claim command for ${id} timed out and may have taken effect: ${e.message}`);
-		else await settleClaim(rec);
-		throw e;
-	}
-	if (!out) { running.delete(token); records.remove(token); return null; } // someone else got it first
-	if (out !== `${role} ${id}`) { block(rec, `next-issue printed "${out}" while claiming ${role} ${id}`); throw new Error(`${id}: unexpected claim output`); }
-	rec.state = "claimed";
-	records.save(rec);
-	const shown = await showIssue(id).catch((e) => { block(rec, `couldn't read ${id} after claiming it: ${e.message}`); throw e; });
-	if (shown.issue.owner !== role || claimState(shown, role, token) !== "ours") {
-		block(rec, `next-issue claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);
-		throw new Error(`${id}: claim not held by ${role}`);
-	}
-	return rec;
-}
-// next-issue returned (or was killed with its process group) without a usable answer. work.run == the
-// record's token: ours, give it back. Owned by this role under any other token (or none): could be ours
-// half set up or another session's, so a human decides. Free or another owner: never claimed, drop it.
-async function settleClaim(rec) {
-	let shown;
-	try { shown = await showIssue(rec.id); } catch (e) { return block(rec, `couldn't read ${rec.id} to settle a claim that may have happened: ${e.message}`); }
-	if ((shown.issue.metadata?.["work.run"] ?? null) === rec.token) return unreserve(rec);
-	if (shown.issue.owner === rec.role) return block(rec, `${rec.id} is owned by ${rec.role} but its work.run isn't this run's token ${rec.token}: the claim may have been interrupted mid-setup, or it may be another session's`);
-	running.delete(rec.runId);
-	records.remove(rec.runId);
-}
-// Gives the claim back, if it is still this record's. If that fails the record stays, blocked.
-async function unreserve(rec) {
-	running.delete(rec.runId);
-	try {
-		await retry(async () => { await ctx.release(rec.id, rec.role, rec.token); await ctx.clearWorking(rec.id, rec.role, rec.token); }, ctx.retry);
-		records.remove(rec.runId);
-	} catch (e) {
-		block(rec, `couldn't release the claim on ${rec.id}: ${e.message}`);
-	}
-}
-// Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
-// checkWindow sees a window, then it ticks.
-let windowWait = false, lookingForWindow = false;
-function waitForWindow(why) {
-	if (!windowWait) say(yellow(`${clock()}  Waiting for a Tern window: Tern couldn't open a tab while none is open (${why}). Nothing launches until one opens.`));
-	windowWait = true;
-}
-async function checkWindow() {
-	if (!windowWait || lookingForWindow) return;
-	lookingForWindow = true;
-	try { if (!((await windows()) > 0)) return; } finally { lookingForWindow = false; }
-	windowWait = false;
-	say(green(`${clock()}  A Tern window is open: launching again`));
-	void tick();
-}
-async function launch(rec) {
-	const { role, id } = rec;
-	rec.state = "launching";
-	records.save(rec);
-	let before = null; // the session's block ids just before tern new tab, while its answer is still owed
-	const clean = async (why) => {
-		if (rec.tab) await closeTab(rec.tab, id);
-		else if (before) { // tern may have made the tab and then failed: a new block in this worktree is it
-			try {
-				const wt = [rec.wt, realpathSync(rec.wt)];
-				for (const b of await sessionBlocks()) if (!before.has(String(b.id)) && wt.includes(b.cwd)) await closeTab(String(b.id), id);
-			} catch (e) {
-				why += `. tern may have left a tab open for it in session ${ternSession} at ${rec.wt} and couldn't be asked (${e.message}): close it if it's there`;
-			}
-		}
-		rec.tab = null;
-		say(red(`${clock()}  ✗ can't start ${role} ${id}: ${why}`));
-		return false;
-	};
-	try {
-		const shown = await showIssue(id);
-		rec.title = shown.issue.title;
-		const branch = shown.issue.metadata?.["work.branch"];
-		rec.wt = await worktree(id);
-		rec.pre = snapshot(shown, (await run(["git", "rev-parse", "--verify", "--quiet", branch ? `refs/heads/${branch}` : "HEAD"], { cwd: rec.wt })).out || null);
-		before = new Set((await sessionBlocks()).map((b) => String(b.id)));
-		const tab = await openTab(rec.wt);
-		rec.tab = String(tab);
-		before = null;
-		records.save(rec);
-		await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
-		await must(["tern", "rename", rec.tab, `${rec.title} · ${role}`]);
-		const shell = await tabBlock(rec.tab).catch(() => null); // unknown: relaunchedTab's fallback decides
-		if (shell) rec.shell = shellOf(shell);
-	} catch (e) {
-		if (before && (await windows()) === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
-		infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
-		return clean(e.message);
-	}
-	if (draining) return clean("the loop is draining");
-	if (checkPause()) return clean("the loop is paused");
-	// From here a failure is ambiguous: the command may have been typed. Never retried.
-	rec.launch.typing = true;
-	rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
-	rec.model = models[role]; // null: omp's own default
-	records.save(rec);
-	try {
-		// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
-		// first on PATH so the session's `roundhouse next`/`merge` are this loop's, installed or not.
-		await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
-	} catch (e) {
-		block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
-		infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
-		return "keep";
-	}
-	rec.state = "running";
-	records.save(rec);
-	clashes.delete(id);
-	say(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
-	watchExit(rec);
-	return true;
-}
-// Ambiguous: only the human can say what happened. The claim, tab and worktree stay.
-function block(rec, why) {
-	rec.state = "blocked";
-	rec.reason = why;
-	records.save(rec);
-	running.delete(rec.runId);
-	pending.set(rec.runId, rec);
-	alert(`${rec.id} (${rec.role}) is blocked: ${why}`);
-	say(...clearSteps(rec));
-}
-// Written to the feed (status --json and the block show them too): nothing is released or deleted for the human.
-const clearSteps = (rec) => stepLines(clearPlan(rec, join(records.dir, `${rec.runId}.json`))).map((l) => dim(`       ${l}`));
-function infraCheck(n, why) {
-	if (n < config.limits.infra || draining) return;
-	drain(`${n} infrastructure failures in a row, the last: ${why}`);
-	alert("The loop stopped: repeated infrastructure failures.");
-}
-// budget.run: once this run's logged sessions spent it, nothing new starts; running sessions finish.
-function runBudget() {
-	const limit = config.budget?.run;
-	if (limit == null || draining) return;
-	const spent = loggedSpend(logFile, { since: runStart });
-	if (spent < limit) return;
-	drain(`This run's sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.run)`);
-	notify(`The loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`, "Glass");
-}
-async function ended(rec, code) {
-	rec.exit = code;
-	rec.state = "finalizing";
-	records.save(rec);
-	if (code > 0) rec.notes.push(`exited ${code}`);
-	await finalizeRun(rec);
-}
-async function finalizeRun(rec) {
-	if (finalizing.has(rec.runId)) return;
-	finalizing.add(rec.runId);
-	try {
-		await finalize(ctx, rec);
-		if (rec.state === "done") {
-			running.delete(rec.runId);
-			pending.delete(rec.runId);
-			say(...outcomeLines(rec.final));
-			if (counters.state.infra >= config.limits.infra) infraCheck(counters.state.infra, `the ${rec.role} session on ${rec.id} ended with ${rec.exit}`);
-			runBudget();
-		} else if (rec.state === "recovery") {
-			running.delete(rec.runId);
-			pending.set(rec.runId, rec);
-			say(yellow(`${clock()}  ⚑ ${rec.id}: lock recovery pending (${rec.lockPending}); worktree and claim kept`));
-		}
-	} catch (e) {
-		rec.failures = (rec.failures ?? 0) + 1;
-		say(red(`${clock()}  finalizing ${rec.id}: ${e.message}`));
-		if (e.ambiguous) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${e.message}`);
-		else if (draining && rec.failures >= 3) block(rec, `finalizing failed ${rec.failures} times: ${e.message}`);
-		else { rec.state = "finalizing"; records.save(rec); setTimeout(() => finalizeRun(rec), ms(Math.min(60, 5 * rec.failures) * 1000)); }
-	} finally {
-		finalizing.delete(rec.runId);
-	}
-	void checkMain();
-	admit().catch((e) => say(red(`${clock()}  ${e.message}`)));
-	finishIfDone();
-}
-function outcomeLines(r) {
-	const outcome = r.interrupted ? yellow("↻ interrupted")
-		: r.exit === -1 ? yellow("■ tab closed")
-		: r.exit !== 0 ? red(`✗ exited ${r.exit}`)
-		: r.status === "closed" ? green("✓ closed")
-		: r.labels.includes("needs-human") ? yellow("⚑ needs you")
-		: r.labels.includes("needs-work") ? magenta("↺ needs work")
-		: r.labels.includes("needs-review") ? blue("→ review")
-		: dim("… unfinished");
-	return [`${clock()}  ${outcome.padEnd(13)} ${roleTag(r.role)} ${bold(r.id)}  ${dim(mins(Date.parse(r.end) - Date.parse(r.start)))}  ${dim(r.labels.join(", "))}`,
-		...r.notes.map((n) => `       ${dim("·")} ${n}`)];
-}
-
-// ── admission ───────────────────────────────────────────────────────────────────────────────
-const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why} from the latest fill
-async function branchFiles(branch) {
-	if (!branch || (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code) return [];
-	return (await must(["git", "diff", "--name-only", `main...${branch}`])).split("\n").filter((f) => f && !f.startsWith("docs/"));
-}
-async function describe(id) {
-	const shown = await showIssue(id);
-	return { shown, files: await branchFiles(shown.issue.metadata?.["work.branch"]) };
-}
-async function clash(role, id) {
-	const generators = [...running.values()].filter((t) => t.role === "generator" && t.id !== id);
-	if (!generators.length) return null;
-	const mine = await describe(id);
-	for (const t of generators) {
-		const key = `${id} ${t.id}`, hit = clashCache.get(key);
-		if (hit && Date.now() - hit.at < 10 * 60_000) { if (hit.clash) return hit.clash; continue; }
-		const theirs = await describe(t.id);
-		const linked = mine.shown.links.some((l) => [l.from.short_id, l.to.short_id].includes(t.id));
-		let score = null;
-		if (!linked && !mine.files.some((f) => theirs.files.includes(f))) {
-			const work = ({ shown, files }) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
-			const a = await judge({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
-				overlap: "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?",
-			});
-			score = a?.overlap ?? null;
-		}
-		const why = clashReason({ linked, mineFiles: mine.files, theirFiles: theirs.files, score });
-		const result = why ? { with: t.id, why } : null;
-		if (score !== null || linked || why?.startsWith("both change")) clashCache.set(key, { clash: result, at: Date.now() }); // a fallback answer isn't kept: the model may answer next time
-		if (result) return result;
-	}
-	return null;
-}
-// An issue for review whose work.branch main already contains and that roundhouse merge published from that
-// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
-// code on main. It's finalized here instead: closed when every acceptance entry is, else needs-human naming
-// the open ones. Returns whether it was settled (the claim then goes back through unreserve).
-async function settlePublished(id) {
-	const shown = await showIssue(id), branch = shown.issue.metadata?.["work.branch"];
-	if (!branch) return false;
-	const head = (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
-	if (!head || (await run(["git", "merge-base", "--is-ancestor", head, "main"])).code !== 0) return false;
-	const dir = join(statusDir, "published");
-	const pub = (existsSync(dir) ? readdirSync(dir) : []).filter((n) => n.endsWith(".json"))
-		.map((n) => { try { return readJson(join(dir, n)); } catch { return null; } })
-		.filter((p) => p?.branch === branch).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
-	if (!pub) return false;
-	const open = shown.children.filter((c) => c.status !== "closed").map((c) => c.short_id);
-	const was = `${branch} is in main, published at ${pub.sha.slice(0, 8)} (${pub.at})`;
-	if (open.length) {
-		const why = `${was}, but acceptance ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open`;
-		await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or label it needs-work with what is missing, then reply.`);
-		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
-	} else {
-		await kataDo(["close", id, "--done", "--commit", pub.sha, "-m", `roundhouse: ${was} and every acceptance entry is closed, so it's closed instead of launching another evaluator.`], "roundhouse");
-		say(`${clock()}  ${green("✓")} ${bold(id)}  ${was}: closed without another evaluator`);
-	}
-	return true;
-}
-async function allowed(role, id) {
-	if (role === "evaluator" && (await settlePublished(id))) return false;
-	const limit = config.budget?.issue, spent = limit == null ? 0 : loggedSpend(logFile, { id });
-	if (limit != null && spent >= limit) {
-		const why = `${id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
-		await escalate(id, `roundhouse: ${why}, so it isn't launched again. To let it continue, raise budget.issue in ${CONFIG} and restart the loop, then reply.`);
-		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
-		return false;
-	}
-	applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
-	const why = counters.blockedReason(role, id);
-	if (!why) return true;
-	if (counters.state.escalated[id]) { // needs-human came off some other way (the kata board, kata label rm): that's the answer
-		counters.clearIssue(id);
-		say(`${clock()}  ${blue("↩")} ${bold(id)}  ${dim("needs-human was taken off: its retry counters start again")}`);
+		const r = await run(["tern", "close", rec.tab]);
+		if (r.code) { say(red(`${clock()}  ${rec.id}: couldn't close its relaunched tab ${rec.tab} (${r.err || r.out || `status ${r.code}`}); trying again`)); return false; }
 		return true;
 	}
-	await escalate(id, `roundhouse: ${why}. Read their comments, then reply.`);
-	counters.escalated(id);
-	say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
-	return false;
-}
-const fill = makeFill({
-	slots: () => slots,
-	occupied,
-	busy: ids,
-	draining: () => draining || checkPause() || windowWait, // paused, or waiting for a Tern window, admits nothing either
-	gate: () => checks.gate(),
-	nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
-	reserve,
-	unreserve,
-	clash,
-	onClash(id, c) {
-		const key = `${id} ${c.with}`;
-		clashes.set(id, c);
-		if (!toldClash.has(key)) say(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`);
-		toldClash.add(key);
-	},
-	allowed,
-	launch,
-});
-
-// ── waiting on you ──────────────────────────────────────────────────────────────────────────
-let waiting = [], seen = new Set(), waitingBusy = false;
-// Runs beside admission, never in front of it: the model can be slow.
-async function checkWaiting() {
-	if (waitingBusy) return;
-	waitingBusy = true;
-	try {
-		const list = await kata("list", "--label", "needs-human", "--status", "open");
-		const all = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
-		const fresh = all.filter((i) => !seen.has(i.short_id));
-		seen = new Set(all.map((i) => i.short_id));
-		waiting = all;
-		const bounced = new Set();
-		for (const i of fresh) {
-			try { if (await triage(i)) bounced.add(i.short_id); } catch (e) { say(red(`${clock()}  triage ${i.short_id}: ${e.message}`)); }
-		}
-		waiting = all.filter((i) => !bounced.has(i.short_id));
-		const news = fresh.filter((i) => !bounced.has(i.short_id));
-		if (news.length) {
-			say(...news.map((i) => `${clock()}  ${yellow("⚑")} ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? dim(` · ${i.metadata["work.attention_msg"]}`) : ""}`),
-				dim(`       The Roundhouse block lists them and takes your reply; so do roundhouse waiting and roundhouse reply <id>.`));
-			notify(news.length === 1 ? `${news[0].short_id} needs you: ${news[0].title}` : `${news.length} issues need you.`);
-		}
-	} catch (e) {
-		say(red(`${clock()}  waiting list: ${e.message}`));
-	} finally { waitingBusy = false; }
-}
-
-// A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model
-// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question. Only an
-// agent's needs-human is judged, on that agent's own comment: one you added (to park an issue, say) is your hold.
-const humanKinds = {
-	product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
-	money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
-	physical: "Does a person need to physically do or approve something at the computer?",
-	contract: "Does it say an acceptance entry or the spec itself looks wrong?",
-	review: "Is it asking the owner to read a finished result and sign it off?",
-};
-async function triage(issue) {
-	if ((issue.labels ?? []).includes("spike")) return false;
-	const { comments, labels } = await showIssue(issue.short_id);
-	const by = labels.find((l) => l.label === "needs-human")?.author;
-	if (!by || by === human || by === "roundhouse") return false;
-	const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
-	const question = since.findLast((c) => c.author === by);
-	if (!question || since.some((c) => c.author === "roundhouse")) return false;
-	const questions = { technical: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?", ...humanKinds };
-	const a = await judge({ "question from a coding agent": question.body.slice(-8000) }, questions);
-	if (!a) return false;
-	const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
-	if (a.technical < 0.8 || yours >= 0.5) return false;
-	await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",
-		`roundhouse: this looks like a decision /roundhouse-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("roundhouse"));
-	say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
-	return true;
-}
-function listWaiting() {
-	if (!waiting.length) return say(dim("Nothing is waiting on you."));
-	say(bold("Waiting on you:"), ...waiting.map((i) => `  ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? `\n       ${dim(i.metadata["work.attention_msg"])}` : ""}`));
-}
-
-// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
-// block): rewritten when it changes, and gone with the lock when the loop exits.
-let savedBoard = "";
-function saveBoard() {
-	const free = slots - running.size;
-	const text = JSON.stringify({
-		draining,
-		paused,
-		idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait ? "waiting for a Tern window" : idle ? "nothing is ready" : null } : null,
-		waitingForWindow: windowWait,
-		waits: [...clashes].map(([id, c]) => ({ id, with: c.with, why: c.why })),
-		alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
-		checking: checkingSha,
-		waitingOnYou: waiting.map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),
-		lock: config.lock ? { holder: holderNow || null } : null,
-		infra: counters.state.infra,
-		done: finished.length,
-	});
-	if (text === savedBoard) return;
-	try { atomicWrite(join(lockDir, "board.json"), text); savedBoard = text; } catch {} // a snapshot for readers only: the next change writes it again
-}
-setInterval(() => started && saveBoard(), ms(1000)); // state no say() announced (an alert set after it was said)
-
-function finishIfDone() {
-	if (draining && !initializing && !admitting && !running.size && !checking && !finalizing.size) finish();
-}
-function finish() {
-	const counts = {};
-	for (const r of finished) counts[outcomeOf(r)] = (counts[outcomeOf(r)] ?? 0) + 1;
-	say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
-		...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.interrupted ? "interrupted" : r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
-	listWaiting();
-	for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
-	notify("The loop stopped.");
-	stopped("drained");
-	process.exit(pending.size ? 1 : 0);
-}
-
-// ── loop ────────────────────────────────────────────────────────────────────────────────────
-async function tick() {
-	if (ticking) return void (tickAgain = true); // a reply (SIGUSR2) asked for it mid-tick: once more after this one
-	ticking = true;
-	try {
-		void checkWaiting();
-		void checkMain();
-		for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
-		if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
-		await admit();
-		if (!running.size && !idle && !draining && !paused && !windowWait) {
-			idle = true;
-			say(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}` : ""}`);
-			notify("Nothing is ready: waiting on you.");
-		}
-		finishIfDone();
-	} catch (e) {
-		say(red(`${clock()}  ${e.message}`), dim("       Trying again in a minute."));
-	} finally {
-		ticking = false;
-		if (tickAgain) { tickAgain = false; setTimeout(tick, 0); }
+	// Keeps observing until the exit is recorded: a failed save or tern hiccup schedules another look, never a silent stop.
+	function watchExit(rec) {
+		Object.assign(rec, { screen: "", changed: time.now(), alerted: null });
+		const observe = () => exitCode(rec).then((code) => ended(rec, code)).catch((e) => {
+			say(red(`${rec.id}: ${e.message}`));
+			after(observe, ms(5000));
+		});
+		observe();
 	}
-}
 
-// ── watching sessions ───────────────────────────────────────────────────────────────────────
-// Once a minute: a locked screen, a session waiting for you to approve something on screen,
-// and a session whose screen hasn't changed for 15 minutes (45 if the model sees a long command
-// running) get an alert. Only letters count as change, so clocks and spinners don't.
-async function watch() {
-	if (watching) return;
-	watching = true;
-	try {
-		if (config.lock) holderNow = (await run([config.lock, "holder"])).out;
-		const active = [...running.values()].filter((t) => t.state === "running");
-		// Idle, nothing uses the screen: forget the last lock reading so the first watch after
-		// sessions start alerts for a lock that began (or came back) while idle.
-		if (!active.length) { screenLocked = false; return; }
-		const locked = /"CGSSessionScreenIsLocked"=Yes/.test((await run(["ioreg", "-n", "Root", "-d1"])).out);
-		if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
-		screenLocked = locked;
-		for (const t of active) {
-			const r = await run(["tern", "capture", t.tab, "--surfaces"]);
-			if (r.code) continue;
-			const screen = r.out.split("\n").slice(-60).join("\n");
-			const letters = screen.replace(/[^A-Za-z]/g, "");
-			const state = { "terminal screen of an AI coding agent": screen.slice(-6000) };
-			if (letters !== t.screen) {
-				Object.assign(t, { screen: letters, changed: Date.now() });
-				const a = await judge(state, { approval: "Is the agent waiting right now for a person to approve, allow or confirm something, such as taking control of the screen?" });
-				if (a?.approval >= 0.8) {
-					if (t.alerted !== "approval") alert(`${t.id} (${t.title}) is waiting for you to approve something in its tab.`);
-					t.alerted = "approval";
-				} else t.alerted = null;
+	// ── sessions ────────────────────────────────────────────────────────────────────────────────
+	const occupied = () => running.size;
+	const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
+	const ctx = {
+		run, must, kataDo, escalate, records, counters, logFile, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now,
+		show: showIssue,
+		// Lane labels and the claim are touched only while work.run still matches this record's token
+		// (claimState): a newer worker, even the same actor, is never disturbed. A failed write is
+		// forgiven only if a fresh read shows the issue is no longer ours to change.
+		clearWorking: async (id, role, token) => {
+			const s = await showIssue(id);
+			if (claimState(s, role, token) !== "ours") return;
+			for (const label of WORKING) {
+				if (!s.labels.some((l) => l.label === label)) continue;
+				try { await must(["kata", "label", "rm", id, label], as("roundhouse")); } catch (e) {
+					const again = await showIssue(id);
+					if (claimState(again, role, token) === "ours" && again.labels.some((l) => l.label === label)) throw e;
+				}
+			}
+		},
+		release: async (id, role, token) => {
+			if (claimState(await showIssue(id), role, token) !== "ours") return;
+			try { await must(["kata", "unassign", id, "--expect-owner", role], as(role)); } catch (e) {
+				const again = await showIssue(id);
+				if (claimState(again, role, token) === "ours" && again.issue.owner === role) throw e;
+			}
+		},
+		lock: config.lock && {
+			command: config.lock,
+			holder: () => must([config.lock, "holder"]),
+			recover: (session) => must([config.lock, "recover"], { env: { ...env, ROUNDHOUSE_SESSION: session } }),
+		},
+		tern: { close: (tab) => must(["tern", "close", tab]), rename: (tab, name) => must(["tern", "rename", tab, name]) },
+		onFinished: (record) => finished.push(record),
+	};
+
+	// The run's token (it becomes the issue's work.run) is saved in a "claiming" record before next-issue
+	// claims, so there is no window where a claim exists that no record explains. Whatever follows (a
+	// conflict, a crash, a timeout) is settled by what the issue says about that token.
+	async function reserve(role, id) {
+		const token = randomUUID();
+		const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: time.now(), wt: join(wtDir, id), tab: null, statusFile: join(records.dir, `${token}.status`), done: {}, notes: [], launch: {} };
+		records.save(rec);
+		running.set(token, rec);
+		idle = false;
+		let out;
+		try { out = await must([join(tool, "libexec/next-issue"), "--claim", "--only", id, "--role", role, "--run", token]); } catch (e) {
+			// A deadline means the outcome is unknown (a submitted claim may still land): never reconcile it away.
+			if (e.timedOut) block(rec, `the claim command for ${id} timed out and may have taken effect: ${e.message}`);
+			else await settleClaim(rec);
+			throw e;
+		}
+		if (!out) { running.delete(token); records.remove(token); return null; } // someone else got it first
+		if (out !== `${role} ${id}`) { block(rec, `next-issue printed "${out}" while claiming ${role} ${id}`); throw new Error(`${id}: unexpected claim output`); }
+		rec.state = "claimed";
+		records.save(rec);
+		const shown = await showIssue(id).catch((e) => { block(rec, `couldn't read ${id} after claiming it: ${e.message}`); throw e; });
+		if (shown.issue.owner !== role || claimState(shown, role, token) !== "ours") {
+			block(rec, `next-issue claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);
+			throw new Error(`${id}: claim not held by ${role}`);
+		}
+		return rec;
+	}
+	// next-issue returned (or was killed with its process group) without a usable answer. work.run == the
+	// record's token: ours, give it back. Owned by this role under any other token (or none): could be ours
+	// half set up or another session's, so a human decides. Free or another owner: never claimed, drop it.
+	async function settleClaim(rec) {
+		let shown;
+		try { shown = await showIssue(rec.id); } catch (e) { return block(rec, `couldn't read ${rec.id} to settle a claim that may have happened: ${e.message}`); }
+		if ((shown.issue.metadata?.["work.run"] ?? null) === rec.token) return unreserve(rec);
+		if (shown.issue.owner === rec.role) return block(rec, `${rec.id} is owned by ${rec.role} but its work.run isn't this run's token ${rec.token}: the claim may have been interrupted mid-setup, or it may be another session's`);
+		running.delete(rec.runId);
+		records.remove(rec.runId);
+	}
+	// Gives the claim back, if it is still this record's. If that fails the record stays, blocked.
+	async function unreserve(rec) {
+		running.delete(rec.runId);
+		try {
+			await retry(async () => { await ctx.release(rec.id, rec.role, rec.token); await ctx.clearWorking(rec.id, rec.role, rec.token); }, ctx.retry);
+			records.remove(rec.runId);
+		} catch (e) {
+			block(rec, `couldn't release the claim on ${rec.id}: ${e.message}`);
+		}
+	}
+	// Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
+	// checkWindow sees a window, then it ticks.
+	let windowWait = false, lookingForWindow = false;
+	function waitForWindow(why) {
+		if (!windowWait) say(yellow(`${clock()}  Waiting for a Tern window: Tern couldn't open a tab while none is open (${why}). Nothing launches until one opens.`));
+		windowWait = true;
+	}
+	async function checkWindow() {
+		if (!windowWait || lookingForWindow) return;
+		lookingForWindow = true;
+		try { if (!((await windows()) > 0)) return; } finally { lookingForWindow = false; }
+		windowWait = false;
+		say(green(`${clock()}  A Tern window is open: launching again`));
+		void tick();
+	}
+	async function launch(rec) {
+		const { role, id } = rec;
+		rec.state = "launching";
+		records.save(rec);
+		let before = null; // the session's block ids just before tern new tab, while its answer is still owed
+		const clean = async (why) => {
+			if (rec.tab) await closeTab(rec.tab, id);
+			else if (before) { // tern may have made the tab and then failed: a new block in this worktree is it
+				try {
+					const wt = [rec.wt, realpathSync(rec.wt)];
+					for (const b of await sessionBlocks()) if (!before.has(String(b.id)) && wt.includes(b.cwd)) await closeTab(String(b.id), id);
+				} catch (e) {
+					why += `. tern may have left a tab open for it in session ${ternSession} at ${rec.wt} and couldn't be asked (${e.message}): close it if it's there`;
+				}
+			}
+			rec.tab = null;
+			say(red(`${clock()}  ✗ can't start ${role} ${id}: ${why}`));
+			return false;
+		};
+		try {
+			const shown = await showIssue(id);
+			rec.title = shown.issue.title;
+			const branch = shown.issue.metadata?.["work.branch"];
+			rec.wt = await worktree(id);
+			rec.pre = snapshot(shown, (await run(["git", "rev-parse", "--verify", "--quiet", branch ? `refs/heads/${branch}` : "HEAD"], { cwd: rec.wt })).out || null);
+			before = new Set((await sessionBlocks()).map((b) => String(b.id)));
+			const tab = await openTab(rec.wt);
+			rec.tab = String(tab);
+			before = null;
+			records.save(rec);
+			await must(["tern", "wait", rec.tab, "--until", "prompt", "--timeout", "30"]); // no prompt, no typing
+			await must(["tern", "rename", rec.tab, `${rec.title} · ${role}`]);
+			const shell = await tabBlock(rec.tab).catch(() => null); // unknown: relaunchedTab's fallback decides
+			if (shell) rec.shell = shellOf(shell);
+		} catch (e) {
+			if (before && (await windows()) === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
+			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
+			return clean(e.message);
+		}
+		if (draining) return clean("the loop is draining");
+		if (checkPause()) return clean("the loop is paused");
+		// From here a failure is ambiguous: the command may have been typed. Never retried.
+		rec.launch.typing = true;
+		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
+		rec.model = models[role]; // null: omp's own default
+		records.save(rec);
+		try {
+			// cd first: the tab's shell may sit in a directory that was removed and made again. The tool's bin goes
+			// first on PATH so the session's `roundhouse next`/`merge` are this loop's, installed or not.
+			await must(["tern", "run", rec.tab, `cd ${quote(rec.wt)} && PATH=${quote(join(tool, "bin"))}:"$PATH" KATA_AUTHOR=${quote(role)} ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=${quote(rec.session)} ROUNDHOUSE_OMP=${quote(rec.ompFile)} omp${rec.model ? ` --model ${quote(rec.model)}` : ""} -e ${quote(join(tool, "omp/one-shot.js"))} ${quote(`/roundhouse-next ${role} ${id}`)}; echo $? > ${quote(rec.statusFile + ".tmp")} && mv ${quote(rec.statusFile + ".tmp")} ${quote(rec.statusFile)}`]);
+		} catch (e) {
+			block(rec, `typing the command into tab ${rec.tab} failed and it may have run: ${e.message}`);
+			infraCheck(counters.infraFail(rec.runId + ":type"), `couldn't start ${role} ${id}`);
+			return "keep";
+		}
+		rec.state = "running";
+		records.save(rec);
+		clashes.delete(id);
+		say(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
+		watchExit(rec);
+		return true;
+	}
+	// Ambiguous: only the human can say what happened. The claim, tab and worktree stay.
+	function block(rec, why) {
+		rec.state = "blocked";
+		rec.reason = why;
+		records.save(rec);
+		running.delete(rec.runId);
+		pending.set(rec.runId, rec);
+		alert(`${rec.id} (${rec.role}) is blocked: ${why}`);
+		say(...clearSteps(rec));
+	}
+	// Written to the feed (status --json and the block show them too): nothing is released or deleted for the human.
+	const clearSteps = (rec) => stepLines(clearPlan(rec, join(records.dir, `${rec.runId}.json`))).map((l) => dim(`       ${l}`));
+	function infraCheck(n, why) {
+		if (n < config.limits.infra || draining) return;
+		drain(`${n} infrastructure failures in a row, the last: ${why}`);
+		alert("The loop stopped: repeated infrastructure failures.");
+	}
+	// budget.run: once this run's logged sessions spent it, nothing new starts; running sessions finish.
+	function runBudget() {
+		const limit = config.budget?.run;
+		if (limit == null || draining) return;
+		const spent = loggedSpend(logFile, { since: runStart });
+		if (spent < limit) return;
+		drain(`This run's sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.run)`);
+		notify(`The loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`, "Glass");
+	}
+	async function ended(rec, code) {
+		rec.exit = code;
+		rec.state = "finalizing";
+		records.save(rec);
+		if (code > 0) rec.notes.push(`exited ${code}`);
+		await finalizeRun(rec);
+	}
+	async function finalizeRun(rec) {
+		if (finalizing.has(rec.runId)) return;
+		finalizing.add(rec.runId);
+		try {
+			await finalize(ctx, rec);
+			if (rec.state === "done") {
+				running.delete(rec.runId);
+				pending.delete(rec.runId);
+				say(...outcomeLines(rec.final));
+				if (counters.state.infra >= config.limits.infra) infraCheck(counters.state.infra, `the ${rec.role} session on ${rec.id} ended with ${rec.exit}`);
+				runBudget();
+			} else if (rec.state === "recovery") {
+				running.delete(rec.runId);
+				pending.set(rec.runId, rec);
+				say(yellow(`${clock()}  ⚑ ${rec.id}: lock recovery pending (${rec.lockPending}); worktree and claim kept`));
+			}
+		} catch (e) {
+			rec.failures = (rec.failures ?? 0) + 1;
+			say(red(`${clock()}  finalizing ${rec.id}: ${e.message}`));
+			if (e.ambiguous) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${e.message}`);
+			else if (draining && rec.failures >= 3) block(rec, `finalizing failed ${rec.failures} times: ${e.message}`);
+			else { rec.state = "finalizing"; records.save(rec); after(() => finalizeRun(rec), ms(Math.min(60, 5 * rec.failures) * 1000)); }
+		} finally {
+			finalizing.delete(rec.runId);
+		}
+		void checkMain();
+		admit().catch((e) => say(red(`${clock()}  ${e.message}`)));
+		finishIfDone();
+	}
+	function outcomeLines(r) {
+		const outcome = r.interrupted ? yellow("↻ interrupted")
+			: r.exit === -1 ? yellow("■ tab closed")
+			: r.exit !== 0 ? red(`✗ exited ${r.exit}`)
+			: r.status === "closed" ? green("✓ closed")
+			: r.labels.includes("needs-human") ? yellow("⚑ needs you")
+			: r.labels.includes("needs-work") ? magenta("↺ needs work")
+			: r.labels.includes("needs-review") ? blue("→ review")
+			: dim("… unfinished");
+		return [`${clock()}  ${outcome.padEnd(13)} ${roleTag(r.role)} ${bold(r.id)}  ${dim(mins(Date.parse(r.end) - Date.parse(r.start)))}  ${dim(r.labels.join(", "))}`,
+			...r.notes.map((n) => `       ${dim("·")} ${n}`)];
+	}
+
+	// ── admission ───────────────────────────────────────────────────────────────────────────────
+	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why} from the latest fill
+	async function branchFiles(branch) {
+		if (!branch || (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code) return [];
+		return (await must(["git", "diff", "--name-only", `main...${branch}`])).split("\n").filter((f) => f && !f.startsWith("docs/"));
+	}
+	async function describe(id) {
+		const shown = await showIssue(id);
+		return { shown, files: await branchFiles(shown.issue.metadata?.["work.branch"]) };
+	}
+	async function clash(role, id) {
+		const generators = [...running.values()].filter((t) => t.role === "generator" && t.id !== id);
+		if (!generators.length) return null;
+		const mine = await describe(id);
+		for (const t of generators) {
+			const key = `${id} ${t.id}`, hit = clashCache.get(key);
+			if (hit && time.now() - hit.at < 10 * 60_000) { if (hit.clash) return hit.clash; continue; }
+			const theirs = await describe(t.id);
+			const linked = mine.shown.links.some((l) => [l.from.short_id, l.to.short_id].includes(t.id));
+			let score = null;
+			if (!linked && !mine.files.some((f) => theirs.files.includes(f))) {
+				const work = ({ shown, files }) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
+				const a = await judge({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
+					overlap: "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?",
+				});
+				score = a?.overlap ?? null;
+			}
+			const why = clashReason({ linked, mineFiles: mine.files, theirFiles: theirs.files, score });
+			const result = why ? { with: t.id, why } : null;
+			if (score !== null || linked || why?.startsWith("both change")) clashCache.set(key, { clash: result, at: time.now() }); // a fallback answer isn't kept: the model may answer next time
+			if (result) return result;
+		}
+		return null;
+	}
+	// An issue for review whose work.branch main already contains and that roundhouse merge published from that
+	// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
+	// code on main. It's finalized here instead: closed when every acceptance entry is, else needs-human naming
+	// the open ones. Returns whether it was settled (the claim then goes back through unreserve).
+	async function settlePublished(id) {
+		const shown = await showIssue(id), branch = shown.issue.metadata?.["work.branch"];
+		if (!branch) return false;
+		const head = (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
+		if (!head || (await run(["git", "merge-base", "--is-ancestor", head, "main"])).code !== 0) return false;
+		const dir = join(statusDir, "published");
+		const pub = (existsSync(dir) ? readdirSync(dir) : []).filter((n) => n.endsWith(".json"))
+			.map((n) => { try { return readJson(join(dir, n)); } catch { return null; } })
+			.filter((p) => p?.branch === branch).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
+		if (!pub) return false;
+		const open = shown.children.filter((c) => c.status !== "closed").map((c) => c.short_id);
+		const was = `${branch} is in main, published at ${pub.sha.slice(0, 8)} (${pub.at})`;
+		if (open.length) {
+			const why = `${was}, but acceptance ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open`;
+			await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or label it needs-work with what is missing, then reply.`);
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+		} else {
+			await kataDo(["close", id, "--done", "--commit", pub.sha, "-m", `roundhouse: ${was} and every acceptance entry is closed, so it's closed instead of launching another evaluator.`], "roundhouse");
+			say(`${clock()}  ${green("✓")} ${bold(id)}  ${was}: closed without another evaluator`);
+		}
+		return true;
+	}
+	async function allowed(role, id) {
+		if (role === "evaluator" && (await settlePublished(id))) return false;
+		const limit = config.budget?.issue, spent = limit == null ? 0 : loggedSpend(logFile, { id });
+		if (limit != null && spent >= limit) {
+			const why = `${id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
+			await escalate(id, `roundhouse: ${why}, so it isn't launched again. To let it continue, raise budget.issue in ${CONFIG} and restart the loop, then reply.`);
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+			return false;
+		}
+		applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
+		const why = counters.blockedReason(role, id);
+		if (!why) return true;
+		if (counters.state.escalated[id]) { // needs-human came off some other way (the kata board, kata label rm): that's the answer
+			counters.clearIssue(id);
+			say(`${clock()}  ${blue("↩")} ${bold(id)}  ${dim("needs-human was taken off: its retry counters start again")}`);
+			return true;
+		}
+		await escalate(id, `roundhouse: ${why}. Read their comments, then reply.`);
+		counters.escalated(id);
+		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+		return false;
+	}
+	const fill = makeFill({
+		slots: () => slots,
+		occupied,
+		busy: ids,
+		draining: () => draining || checkPause() || windowWait, // paused, or waiting for a Tern window, admits nothing either
+		gate: () => checks.gate(),
+		nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
+		reserve,
+		unreserve,
+		clash,
+		onClash(id, c) {
+			const key = `${id} ${c.with}`;
+			clashes.set(id, c);
+			if (!toldClash.has(key)) say(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`);
+			toldClash.add(key);
+		},
+		allowed,
+		launch,
+	});
+
+	// ── waiting on you ──────────────────────────────────────────────────────────────────────────
+	let waiting = [], seen = new Set(), waitingBusy = false;
+	// Runs beside admission, never in front of it: the model can be slow.
+	async function checkWaiting() {
+		if (waitingBusy) return;
+		waitingBusy = true;
+		try {
+			const list = await kata("list", "--label", "needs-human", "--status", "open");
+			const all = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
+			const fresh = all.filter((i) => !seen.has(i.short_id));
+			seen = new Set(all.map((i) => i.short_id));
+			waiting = all;
+			const bounced = new Set();
+			for (const i of fresh) {
+				try { if (await triage(i)) bounced.add(i.short_id); } catch (e) { say(red(`${clock()}  triage ${i.short_id}: ${e.message}`)); }
+			}
+			waiting = all.filter((i) => !bounced.has(i.short_id));
+			const news = fresh.filter((i) => !bounced.has(i.short_id));
+			if (news.length) {
+				say(...news.map((i) => `${clock()}  ${yellow("⚑")} ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? dim(` · ${i.metadata["work.attention_msg"]}`) : ""}`),
+					dim(`       The Roundhouse block lists them and takes your reply; so do roundhouse waiting and roundhouse reply <id>.`));
+				notify(news.length === 1 ? `${news[0].short_id} needs you: ${news[0].title}` : `${news.length} issues need you.`);
+			}
+		} catch (e) {
+			say(red(`${clock()}  waiting list: ${e.message}`));
+		} finally { waitingBusy = false; }
+	}
+
+	// A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model
+	// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question. Only an
+	// agent's needs-human is judged, on that agent's own comment: one you added (to park an issue, say) is your hold.
+	const humanKinds = {
+		product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
+		money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
+		physical: "Does a person need to physically do or approve something at the computer?",
+		contract: "Does it say an acceptance entry or the spec itself looks wrong?",
+		review: "Is it asking the owner to read a finished result and sign it off?",
+	};
+	async function triage(issue) {
+		if ((issue.labels ?? []).includes("spike")) return false;
+		const { comments, labels } = await showIssue(issue.short_id);
+		const by = labels.find((l) => l.label === "needs-human")?.author;
+		if (!by || by === human || by === "roundhouse") return false;
+		const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
+		const question = since.findLast((c) => c.author === by);
+		if (!question || since.some((c) => c.author === "roundhouse")) return false;
+		const questions = { technical: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?", ...humanKinds };
+		const a = await judge({ "question from a coding agent": question.body.slice(-8000) }, questions);
+		if (!a) return false;
+		const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
+		if (a.technical < 0.8 || yours >= 0.5) return false;
+		await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",
+			`roundhouse: this looks like a decision /roundhouse-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("roundhouse"));
+		say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
+		return true;
+	}
+	function listWaiting() {
+		if (!waiting.length) return say(dim("Nothing is waiting on you."));
+		say(bold("Waiting on you:"), ...waiting.map((i) => `  ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? `\n       ${dim(i.metadata["work.attention_msg"])}` : ""}`));
+	}
+
+	// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
+	// block): rewritten when it changes, and gone with the lock when the loop exits.
+	let savedBoard = "";
+	function saveBoard() {
+		const free = slots - running.size;
+		const text = JSON.stringify({
+			draining,
+			paused,
+			idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait ? "waiting for a Tern window" : idle ? "nothing is ready" : null } : null,
+			waitingForWindow: windowWait,
+			waits: [...clashes].map(([id, c]) => ({ id, with: c.with, why: c.why })),
+			alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
+			checking: checkingSha,
+			waitingOnYou: waiting.map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),
+			lock: config.lock ? { holder: holderNow || null } : null,
+			infra: counters.state.infra,
+			done: finished.length,
+		});
+		if (text === savedBoard) return;
+		try { atomicWrite(join(lockDir, "board.json"), text); savedBoard = text; } catch {} // a snapshot for readers only: the next change writes it again
+	}
+	repeat(() => started && saveBoard(), ms(1000)); // state no say() announced (an alert set after it was said)
+
+	function finishIfDone() {
+		if (draining && !initializing && !admitting && !running.size && !checking && !finalizing.size) finish();
+	}
+	function finish() {
+		const counts = {};
+		for (const r of finished) counts[outcomeOf(r)] = (counts[outcomeOf(r)] ?? 0) + 1;
+		say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
+			...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.interrupted ? "interrupted" : r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
+		listWaiting();
+		for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
+		notify("The loop stopped.");
+		stopped("drained");
+		exit(pending.size ? 1 : 0);
+	}
+
+	// ── loop ────────────────────────────────────────────────────────────────────────────────────
+	async function tick() {
+		if (ticking) return void (tickAgain = true); // a reply (SIGUSR2) asked for it mid-tick: once more after this one
+		ticking = true;
+		try {
+			void checkWaiting();
+			void checkMain();
+			for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
+			if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
+			await admit();
+			if (!running.size && !idle && !draining && !paused && !windowWait) {
+				idle = true;
+				say(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}` : ""}`);
+				notify("Nothing is ready: waiting on you.");
+			}
+			finishIfDone();
+		} catch (e) {
+			say(red(`${clock()}  ${e.message}`), dim("       Trying again in a minute."));
+		} finally {
+			ticking = false;
+			if (tickAgain) { tickAgain = false; after(tick, 0); }
+		}
+	}
+
+	// ── watching sessions ───────────────────────────────────────────────────────────────────────
+	// Once a minute: a locked screen, a session waiting for you to approve something on screen,
+	// and a session whose screen hasn't changed for 15 minutes (45 if the model sees a long command
+	// running) get an alert. Only letters count as change, so clocks and spinners don't.
+	async function watch() {
+		if (watching) return;
+		watching = true;
+		try {
+			if (config.lock) holderNow = (await run([config.lock, "holder"])).out;
+			const active = [...running.values()].filter((t) => t.state === "running");
+			// Idle, nothing uses the screen: forget the last lock reading so the first watch after
+			// sessions start alerts for a lock that began (or came back) while idle.
+			if (!active.length) { screenLocked = false; return; }
+			const locked = /"CGSSessionScreenIsLocked"=Yes/.test((await run(["ioreg", "-n", "Root", "-d1"])).out);
+			if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
+			screenLocked = locked;
+			for (const t of active) {
+				const r = await run(["tern", "capture", t.tab, "--surfaces"]);
+				if (r.code) continue;
+				const screen = r.out.split("\n").slice(-60).join("\n");
+				const letters = screen.replace(/[^A-Za-z]/g, "");
+				const state = { "terminal screen of an AI coding agent": screen.slice(-6000) };
+				if (letters !== t.screen) {
+					Object.assign(t, { screen: letters, changed: time.now() });
+					const a = await judge(state, { approval: "Is the agent waiting right now for a person to approve, allow or confirm something, such as taking control of the screen?" });
+					if (a?.approval >= 0.8) {
+						if (t.alerted !== "approval") alert(`${t.id} (${t.title}) is waiting for you to approve something in its tab.`);
+						t.alerted = "approval";
+					} else t.alerted = null;
+					continue;
+				}
+				const still = (time.now() - t.changed) / 60_000;
+				if (t.alerted || still < 15) continue;
+				// a check waiting its turn for the verification lock is waiting, not stuck: the block shows who holds it
+				if (verifyState(join(statusDir, "verify")).waiting.some((w) => w.session === t.session)) { t.changed = time.now(); continue; }
+				const a = await judge(state, { busy: "Is a long-running command, such as a build, test run, download or training, still in progress?" });
+				if ((a?.busy ?? 0) >= 0.5 && still < 45) continue;
+				t.alerted = "stuck";
+				alert(`${t.id} (${t.title}) hasn't changed for ${Math.round(still)} min: it looks stuck.`);
+			}
+		} finally { watching = false; }
+	}
+
+	// ── shutdown ────────────────────────────────────────────────────────────────────────────────
+	// The first interrupt (Ctrl-C), SIGTERM, SIGHUP or --stop drains: nothing new starts, no hand-offs,
+	// running sessions finish and are finalized (bounded retries, then blocked), then it exits. A second
+	// Ctrl-C, or --stop --now, detaches: exit now; every record is already on disk for the next loop.
+	function drain(why) {
+		if (draining) return;
+		draining = true;
+		interrupts = 1; // whatever started the drain, the next Ctrl-C detaches
+		stopCheck?.abort(); // a main check has no deadline: never let it hold the exit
+		say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. Stop now in the Roundhouse block (roundhouse --stop --now) detaches and leaves them running.`));
+		finishIfDone();
+	}
+	function interrupt() {
+		if (++interrupts > 1) {
+			if (admitting) { // a claim may be mid-flight with no record yet: leaving now would orphan it
+				interrupts = 1;
+				return say(yellow("A claim is being recorded; press Ctrl-C again in a moment to detach."));
+			}
+			detach();
+		}
+		drain("");
+	}
+	function detach() {
+		stopCheck?.abort(); // the check runs in its own process group and would outlive this exit, building in .main-check unowned
+		say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
+		stopped("detached");
+		exit(0);
+	}
+	// roundhouse --stop --now (the block's Stop now). A claim in flight (or startup recovery) is let finish
+	// instead of refusing: nobody is at a keyboard to ask again.
+	function detachIfAsked() {
+		if (!detachAsked) return;
+		if (!initializing && !admitting) return detach();
+		if (detachAsked !== "told") say(yellow(`${clock()}  Asked to exit now: once the claim or startup recovery in flight is recorded.`));
+		detachAsked = "told";
+	}
+	// --pause / --resume take effect here: on every admission check and once a second.
+	function checkPause() {
+		const now = pausedNow();
+		if (now === paused) return paused;
+		paused = now;
+		say(paused ? yellow(`${clock()}  ⏸ Paused: no new sessions or hand-offs; running sessions finish and are finalized. roundhouse --resume resumes.`) : green(`${clock()}  ▶ Resumed`));
+		if (!paused && !initializing) void tick();
+		return paused;
+	}
+
+	// ── self-restart ────────────────────────────────────────────────────────────────────────────
+	// A merge fast-forwards the checkout this loop runs from. When its own files change, it stops
+	// admitting and, once nothing is half done (claim, finalization, main check), exits RESTART
+	// leaving its lock to bin/roundhouse, which starts it again with the same arguments: that loop takes the
+	// lock over (acquireLock), so no other loop starts in between, and startup recovery picks the running
+	// sessions up. A draining loop exits as it would anyway.
+	const RESTART = 75; // keep in step with bin/roundhouse
+	function restartIfChanged() {
+		if (draining) return;
+		if (!restartPending) {
+			try { if (toolHash(tool) === startHash) return; } catch { return; } // mid-checkout (a file vanished): look again next time
+			restartPending = true;
+			say(blue(`${clock()}  ↻ roundhouse's own files changed: restarting onto them once nothing is half done`));
+		}
+		if (initializing || admitting || checking || finalizing.size || [...running.values()].some((r) => r.state === "claiming")) return;
+		say(blue(`${clock()}  ↻ restarting: ${running.size} running session${running.size === 1 ? "" : "s"} carr${running.size === 1 ? "ies" : "y"} over`));
+		restarting = true;
+		exit(RESTART);
+	}
+
+	spawn(["caffeinate", "-dims", "-w", String(pid)]); // the evaluator needs an awake, unlocked screen
+	started = true;
+	say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);
+
+	// ── recovery of what an earlier loop left ───────────────────────────────────────────────────
+	{
+		const { records: saved, unreadable } = records.load();
+		if (unreadable.length) fail(`Refusing to start: unreadable run record${unreadable.length === 1 ? "" : "s"} (can't tell which issue or process is live):\n  ${unreadable.join("\n  ")}\nLeft untouched. Check them, then fix or delete them and start again.`);
+		for (const rec of saved) {
+			if (rec.state === "blocked" || rec.state === "recovery") {
+				pending.set(rec.runId, rec);
+				if (rec.relaunched) watchExit(rec); // an older loop blocked it for its relaunched tab: stopped and relaunched now
 				continue;
 			}
-			const still = (Date.now() - t.changed) / 60_000;
-			if (t.alerted || still < 15) continue;
-			// a check waiting its turn for the verification lock is waiting, not stuck: the block shows who holds it
-			if (verifyState(join(statusDir, "verify")).waiting.some((w) => w.session === t.session)) { t.changed = Date.now(); continue; }
-			const a = await judge(state, { busy: "Is a long-running command, such as a build, test run, download or training, still in progress?" });
-			if ((a?.busy ?? 0) >= 0.5 && still < 45) continue;
-			t.alerted = "stuck";
-			alert(`${t.id} (${t.title}) hasn't changed for ${Math.round(still)} min: it looks stuck.`);
+			// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.
+			if (rec.state === "claiming") { block(rec, `the loop stopped while next-issue was claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
+			if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.typing)) { // never reached the shell: nothing ran
+				if (rec.tab) await closeTab(rec.tab, rec.id);
+				await unreserve(rec);
+				continue;
+			}
+			running.set(rec.runId, rec);
+			if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
+			const code = readStatus(rec.statusFile);
+			const alive = rec.tab ? await tabAlive(rec.tab) : false;
+			if (rec.state === "launching" && code === null && alive !== true) { block(rec, "launch state unknown and its tab is gone"); continue; }
+			if (rec.state === "launching") { rec.state = "running"; rec.notes.push("launch was interrupted: adopted its running tab"); records.save(rec); }
+			say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
+			watchExit(rec);
 		}
-	} finally { watching = false; }
-}
+	}
+	// Worktrees nobody here knows about are reported, never removed.
+	{
+		const known = new Set([...running.values(), ...pending.values()].map((r) => r.id));
+		for (const id of existsSync(wtDir) ? readdirSync(wtDir) : []) {
+			if (id.startsWith(".") || known.has(id)) continue;
+			say(dim(`Left alone: ${join(wtDir, id)} (no run owns it; remove it yourself when you're done with it).`));
+		}
+	}
+	await run(["git", "worktree", "prune"]);
+	if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
+	if (config.lock) holderNow = (await run([config.lock, "holder"])).out; // watch() reads it again once a minute
 
-// ── shutdown ────────────────────────────────────────────────────────────────────────────────
-// The first interrupt (Ctrl-C), SIGTERM, SIGHUP or --stop drains: nothing new starts, no hand-offs,
-// running sessions finish and are finalized (bounded retries, then blocked), then it exits. A second
-// Ctrl-C, or --stop --now, detaches: exit now; every record is already on disk for the next loop.
-function drain(why) {
-	if (draining) return;
-	draining = true;
-	interrupts = 1; // whatever started the drain, the next Ctrl-C detaches
-	stopCheck?.abort(); // a main check has no deadline: never let it hold the exit
-	say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. Stop now in the Roundhouse block (roundhouse --stop --now) detaches and leaves them running.`));
+	repeat(tick, 60_000);
+	const every = (name, fn, period) => repeat(async () => { round(name); try { await fn(); } finally { round(`${name} done`); } }, period);
+	every("pause", checkPause, ms(1000));
+	every("window", checkWindow, ms(2000));
+	every("restart", restartIfChanged, ms(5_000)); // hashing a few dozen small files is cheap; a restart lands well within a tick
+	repeat(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
+	checkPause(); // a self-restarted loop says it is still paused
+	initializing = false;
+	rmSync(startErrorFile, { force: true });
+	// What the handle offers besides signals: a drain, the pause --pause and --resume write, a tick, and a look inside.
+	Object.assign(handle, {
+		stop: () => handle.signal("SIGTERM"), // as --stop asks
+		pause: () => { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); checkPause(); },
+		resume: () => { rmSync(pauseFile, { force: true }); checkPause(); },
+		tick,
+		state: () => ({ running: [...running.values()], pending: [...pending.values()], finished: [...finished], waiting: [...waiting], draining, paused, idle, checking: checkingSha, admitting }),
+	});
+	detachIfAsked();
 	finishIfDone();
-}
-function interrupt() {
-	if (++interrupts > 1) {
-		if (admitting) { // a claim may be mid-flight with no record yet: leaving now would orphan it
-			interrupts = 1;
-			return say(yellow("A claim is being recorded; press Ctrl-C again in a moment to detach."));
-		}
-		detach();
-	}
-	drain("");
-}
-function detach() {
-	stopCheck?.abort(); // the check runs in its own process group and would outlive this exit, building in .main-check unowned
-	say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
-	stopped("detached");
-	process.exit(0);
-}
-// roundhouse --stop --now (the block's Stop now). A claim in flight (or startup recovery) is let finish
-// instead of refusing: nobody is at a keyboard to ask again.
-function detachIfAsked() {
-	if (!detachAsked) return;
-	if (!initializing && !admitting) return detach();
-	if (detachAsked !== "told") say(yellow(`${clock()}  Asked to exit now: once the claim or startup recovery in flight is recorded.`));
-	detachAsked = "told";
-}
-// --pause / --resume take effect here: on every admission check and once a second.
-function checkPause() {
-	const now = pausedNow();
-	if (now === paused) return paused;
-	paused = now;
-	say(paused ? yellow(`${clock()}  ⏸ Paused: no new sessions or hand-offs; running sessions finish and are finalized. roundhouse --resume resumes.`) : green(`${clock()}  ▶ Resumed`));
-	if (!paused && !initializing) void tick();
-	return paused;
+	tick();
 }
 
-// ── self-restart ────────────────────────────────────────────────────────────────────────────
-// A merge fast-forwards the checkout this loop runs from. When its own files change, it stops
-// admitting and, once nothing is half done (claim, finalization, main check), exits RESTART
-// leaving its lock to bin/roundhouse, which starts it again with the same arguments: that loop takes the
-// lock over (acquireLock), so no other loop starts in between, and startup recovery picks the running
-// sessions up. A draining loop exits as it would anyway.
-const RESTART = 75; // keep in step with bin/roundhouse
-function restartIfChanged() {
-	if (draining) return;
-	if (!restartPending) {
-		try { if (toolHash(tool) === startHash) return; } catch { return; } // mid-checkout (a file vanished): look again next time
-		restartPending = true;
-		say(blue(`${clock()}  ↻ roundhouse's own files changed: restarting onto them once nothing is half done`));
-	}
-	if (initializing || admitting || checking || finalizing.size || [...running.values()].some((r) => r.state === "claiming")) return;
-	say(blue(`${clock()}  ↻ restarting: ${running.size} running session${running.size === 1 ? "" : "s"} carr${running.size === 1 ? "ies" : "y"} over`));
-	restarting = true;
-	process.exit(RESTART);
+// ── the script: bin/roundhouse runs this file as its child, with real effects and the process's signals ──
+if (import.meta.main) {
+	const loop = startLoop({ argv: process.argv.slice(2) });
+	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGUSR1", "SIGUSR2"]) process.on(signal, () => loop.signal(signal));
+	process.on("unhandledRejection", (e) => (loop.unhandled ? loop.unhandled(e) : (console.error(e), loop.end(1))));
+	process.on("exit", loop.cleanup); // however the process ends, the lock goes with it
 }
-
-Bun.spawn(["caffeinate", "-dims", "-w", String(process.pid)]); // the evaluator needs an awake, unlocked screen
-started = true;
-say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);
-
-// ── recovery of what an earlier loop left ───────────────────────────────────────────────────
-{
-	const { records: saved, unreadable } = records.load();
-	if (unreadable.length) fail(`Refusing to start: unreadable run record${unreadable.length === 1 ? "" : "s"} (can't tell which issue or process is live):\n  ${unreadable.join("\n  ")}\nLeft untouched. Check them, then fix or delete them and start again.`);
-	for (const rec of saved) {
-		if (rec.state === "blocked" || rec.state === "recovery") {
-			pending.set(rec.runId, rec);
-			if (rec.relaunched) watchExit(rec); // an older loop blocked it for its relaunched tab: stopped and relaunched now
-			continue;
-		}
-		// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.
-		if (rec.state === "claiming") { block(rec, `the loop stopped while next-issue was claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
-		if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.typing)) { // never reached the shell: nothing ran
-			if (rec.tab) await closeTab(rec.tab, rec.id);
-			await unreserve(rec);
-			continue;
-		}
-		running.set(rec.runId, rec);
-		if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
-		const code = readStatus(rec.statusFile);
-		const alive = rec.tab ? await tabAlive(rec.tab) : false;
-		if (rec.state === "launching" && code === null && alive !== true) { block(rec, "launch state unknown and its tab is gone"); continue; }
-		if (rec.state === "launching") { rec.state = "running"; rec.notes.push("launch was interrupted: adopted its running tab"); records.save(rec); }
-		say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
-		watchExit(rec);
-	}
-}
-// Worktrees nobody here knows about are reported, never removed.
-{
-	const known = new Set([...running.values(), ...pending.values()].map((r) => r.id));
-	for (const id of existsSync(wtDir) ? readdirSync(wtDir) : []) {
-		if (id.startsWith(".") || known.has(id)) continue;
-		say(dim(`Left alone: ${join(wtDir, id)} (no run owns it; remove it yourself when you're done with it).`));
-	}
-}
-await run(["git", "worktree", "prune"]);
-if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
-if (config.lock) holderNow = (await run([config.lock, "holder"])).out; // watch() reads it again once a minute
-
-setInterval(tick, 60_000);
-const every = (name, fn, period) => setInterval(async () => { round(name); try { await fn(); } finally { round(`${name} done`); } }, period);
-every("pause", checkPause, ms(1000));
-every("window", checkWindow, ms(2000));
-every("restart", restartIfChanged, ms(5_000)); // hashing a few dozen small files is cheap; a restart lands well within a tick
-setInterval(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
-checkPause(); // a self-restarted loop says it is still paused
-initializing = false;
-rmSync(startErrorFile, { force: true });
-detachIfAsked();
-finishIfDone();
-tick();

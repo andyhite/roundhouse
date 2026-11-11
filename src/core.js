@@ -583,7 +583,7 @@ export async function finalize(ctx, rec) {
 	});
 
 	await once("log", () => {
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date().toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, exit: code, ...(rec.interrupted && { interrupted: true }), status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
