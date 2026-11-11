@@ -63,6 +63,19 @@ const ctl = (...args) => {
 	if (!reply.ok) throw new Error(`tern ctl ${args.join(" ")}: ${r.out}${r.err}`);
 	return reply;
 };
+// The window's primary buttons (inset ones in editors and inputs included): the design guide allows one.
+const primaries = () => ctl("tree", ".sf-button[data-variant='primary']").nodes.map((n) => n.text);
+// Every shot first checks that it shows at most one primary button.
+const shot = (name) => {
+	const p = primaries();
+	if (p.length > 1) throw new Error(`shot ${name} shows ${p.length} primary buttons: ${p.join(", ")}`);
+	return ctl("shot", name);
+};
+// Send buttons in the blocks, and those drawn inside an editor.
+const sends = () => ({
+	all: texts(MAIN).filter((t) => t === "Send").length,
+	inEditor: ctl("tree", ".sf-editor .sf-button").nodes.filter((n) => /\bSend\b/.test(n.text ?? "")).length,
+});
 // Polls ok every 50 ms for ms (each look is a `tern ctl` or a file read: cheap). until is a harness deadline
 // (patient, test/loop-fixture.js); a test's own timeout is a backstop.
 const poll = async (what, ok, ms) => {
@@ -174,7 +187,7 @@ test("the Roundhouse command opens the block, which says no project is listed an
 	expect(shown).not.toContain("Busy");
 	expect(bar()).toEqual([]);
 	expect(buttonLabels()).toEqual(["Add project"]);
-	expect(ctl("shot", "loops").png).toBe(join(shots, "serve/loops.png"));
+	expect(shot("loops").png).toBe(join(shots, "serve/loops.png"));
 }, 60_000);
 
 // Fake loop state in temp repos: each repo's .git/roundhouse/ written as the loop writes it.
@@ -187,15 +200,16 @@ const repo = (name) => {
 	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
 	return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
 };
-// The projects the block lists, as `Add project` would write them: the plugin's kv.json, which both
-// halves reread when it changes. Each test sets the ones it needs.
-const setProjects = (...dirs) => {
+// The plugin's kv.json, which both halves reread when it changes: `more`'s keys replace theirs.
+const setKv = (more) => {
 	const file = join(tmp, "config/plugin-data/roundhouse/kv.json");
 	mkdirSync(join(file, ".."), { recursive: true });
 	let kv = {};
 	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
-	writeFileSync(file, JSON.stringify({ ...kv, projects: dirs.map((path) => ({ path })) }));
+	writeFileSync(file, JSON.stringify({ ...kv, ...more }));
 };
+// The projects the block lists, as `Add project` would write them. Each test sets the ones it needs.
+const setProjects = (...dirs) => setKv({ projects: dirs.map((path) => ({ path })) });
 const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
 const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
@@ -261,7 +275,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(trimmed).toContain("4 projects · 2 loops running");
 	const strip = trimmed.slice(trimmed.indexOf("Busy"), trimmed.indexOf("Main") + 3);
 	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
-	ctl("shot", "sections");
+	shot("sections");
 
 	// each change shows within 5 s, in the block already open: the block's update bound (a 2 s poll, then
 	// `roundhouse tower` and the redraw), a contract, not a harness deadline. It stretches only by the CPU share
@@ -282,7 +296,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	// the broken repos kept their errors while the others updated
 	expect(shown()).toContain(".git/roundhouse/runs/torn.json");
 	expect(shown()).toContain("not a directory");
-	ctl("shot", "changed");
+	shot("changed");
 	// selecting the blocked run shows its reason and the steps to clear it
 	click(node((n) => n.text === "claim intent left by a crashed loop"));
 	const steps = ["roundhouse --stop --now", "ps", "kata show a3", "kata label rm a3 generating", "kata --as generator unassign a3 --expect-owner generator", `rm '${alpha.state("runs/r3.json")}'`];
@@ -293,25 +307,25 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	const nums = ["1.", "2.", "3.", "4.", "5."].map((n) => b.indexOf(n, at("Nothing is released or deleted for you.")));
 	expect(nums.every((n, i) => n > at("Nothing is released or deleted for you.") && (i === 0 || n > nums[i - 1]))).toBe(true);
 	for (const c of steps) expect(node((n) => n.text === c).class).toMatch(/\bcode\b/);
-	ctl("shot", "blocked-steps");
+	shot("blocked-steps");
 	// each active row: its issue's last recorded event since it started, with its age; none is no recorded activity
 	alpha.put("feed.jsonl", JSON.stringify({ time: new Date(Date.now() - 4 * 60_000).toISOString(), level: "info", issue: "a1", text: "14:06  a1: handoff written" }) + "\n");
 	await until("a1's last event", () => shown().includes("a1: handoff written") && shown().includes("no recorded activity"), 5_000);
 	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4m ago ·", "Last recorded event"]));
 	expect(shown()).toContain("not fully read"); // gamma/delta are unavailable, not a fresh block
-	ctl("shot", "activity");
+	shot("activity");
 	// alpha's status read fails: its last rows stay, stale, with the error; the next read that succeeds clears it
 	renameSync(alpha.state("runs"), alpha.state("runs.kept"));
 	alpha.put("runs", "not a directory");
 	await until("alpha stale", () => shown().includes("running (stale)") && /stale · alpha updated \d+s ago/.test(shown()), 5_000);
 	expect(shown()).toContain("Parse the config");
 	expect(shown().match(/not a directory/g)).toHaveLength(2); // alpha's and delta's
-	ctl("shot", "stale");
+	shot("stale");
 	rmSync(alpha.state("runs"));
 	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
 	await until("alpha fresh again", () => !shown().includes("(stale)") && !shown().includes("stale · alpha"), 5_000);
 	expect(shown().match(/not a directory/g)).toHaveLength(1);
-	ctl("shot", "fresh-again");
+	shot("fresh-again");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
 }, 120_000);
 
@@ -349,13 +363,13 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	for (const t of ["Recent sessions", "20m ago", "evaluator", "closed", "2/3", "01234567 pushed", "$1.25", "40m ago", "sent back", "1/2", "Model", "claude-opus-5-5:high · heavy", "claude-sonnet-5-5:low · light"]) expect(s).toContain(t);
 	expect(block().filter((t) => t.includes("omp default") || t.includes("anthropic/"))).toEqual([]); // z8 predates models: an empty cell
 	expect(s.indexOf("z0")).toBeLessThan(s.indexOf("z8")); // newest first
-	ctl("shot", "dock");
+	shot("dock");
 	// the bar: only the keys that act on the selection; zeta's loop runs, so its keys show.
 	// Keycaps draw their key in capitals: s as S, and S as ⇧S.
 	const hints = () => bar().join(" ").replace(/\s+/g, " ").trim();
 	const loopKeys = "P pause / resume S stop ⇧S stop now";
 	expect(hints()).toBe(`↑↓ select ${loopKeys}`);
-	ctl("shot", "bar-nothing-selected");
+	shot("bar-nothing-selected");
 
 	// Clicks go to a text's center in the block; toasts are read from the window's toast.
 	const at = (text) => {
@@ -377,19 +391,19 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 
 	click(at("Zeta at work"));
 	await until("a running session's keys", () => hints() === `↵ show its tab E evidence O copy omp --resume ${loopKeys}`, 5_000);
-	ctl("shot", "bar-running-session");
+	shot("bar-running-session");
 	ctl("key", "e");
 	await until("e on a row with no evidence to say so", () => toast().includes("z1 has no evidence folder"), 5_000);
 	ctl("key", "o");
 	await until("o on a row with no omp session to say so", () => toast().includes("z1's omp session isn't known"), 5_000);
 	click(at("z0"));
 	await until("a Recent sessions row's keys: no ↵", () => hints() === `E evidence O copy omp --resume ${loopKeys}`, 5_000);
-	ctl("shot", "bar-recent-session");
+	shot("bar-recent-session");
 	ctl("key", "o");
 	await until("o to copy z0's resume command", () => toast() === "Copied omp --resume sess-z0", 5_000);
 	ctl("key", "e");
 	await until("e to open z0's evidence folder", () => texts().includes("report"), 5_000); // report.txt, its extension apart
-	ctl("shot", "evidence");
+	shot("evidence");
 
 	// Toasts other than the copy toast that show while two polls of the host half finish, sampling the window.
 	const noticesWithinTwoPolls = async () => {
@@ -412,7 +426,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 		await copyToast();
 		change();
 		await until(what, () => toast() === text, 5_000);
-		ctl("shot", what.replaceAll(" ", "-"));
+		shot(what.replaceAll(" ", "-"));
 		await copyToast();
 		expect(await noticesWithinTwoPolls()).toEqual([]);
 	};
@@ -425,7 +439,7 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	await toastsOnce("push failed toast", () => zeta.put(`published/${"f".repeat(40)}.json`, { sha: "f".repeat(40), branch: "roundhouse/z2", at: pubAt, remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" }),
 		"zeta: ffffffff is on main but its push to origin failed | Retry: git push origin main");
 	await until("zeta's heading counts it", () => shown().includes("1 unpushed"), 5_000);
-	ctl("shot", "unpushed");
+	shot("unpushed");
 	await toastsOnce("needs-human toast", () => board(zeta, { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] }),
 		"zeta: z5 needs you | which product name?");
 
@@ -442,14 +456,14 @@ test("rows act: ↵ and double-click show a running session's tab, e opens evide
 	zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "info", "z1", "z1 finalized"));
 	await poll("the new feed entry", () => shown().includes("z1 finalized"), 5_000 * slack()); // the 5 s contract, as within5s
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "feed-took.json"), JSON.stringify({ newEntry: Date.now() - fed }));
-	ctl("shot", "feed");
+	shot("feed");
 	click(at("Hide feed")); // the open feed pushes the dock's rows, which copyToast clicks, off screen
 	await until("zeta's feed to close", () => !buttonLabels().includes("Hide feed"), 5_000); // its latest event remains in the session's activity
 	await toastsOnce("alert toast", () => zeta.put("feed.jsonl", readFileSync(zeta.state("feed.jsonl"), "utf8") + entry(0, "alert", "z1", "z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.")),
 		"zeta: z1 (Zeta at work) hasn't changed for 20 min: it looks stuck.");
 	click(lastFeed());
 	await until("the alert in zeta's feed", () => buttonLabels().includes("Hide feed") && shown().includes("z1 (Zeta at work) hasn't changed for 20 min: it looks stuck."), 5_000);
-	ctl("shot", "feed-alert");
+	shot("feed-alert");
 	click(at("Hide feed"));
 	await until("zeta's feed to close again", () => !buttonLabels().includes("Hide feed"), 5_000);
 
@@ -482,7 +496,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);
 		expect(ctl("state").focused.label).toContain("2 waiting on you");
 		for (const t of ["Waiting on you", "2 waiting on you", "h1", "Name the h1 thing", "evaluator · 7m ago", "h2", "Keep the old flag?", "evaluator · 3m ago"]) expect(shown()).toContain(t);
-		ctl("shot", "waiting");
+		shot("waiting");
 
 		const row = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && n.text === id);
 		const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
@@ -495,7 +509,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		// with the field open, the bar names its keys only, and the field no longer says Esc closes itself
 		await until("the field's keys", () => bar().join(" ").replace(/\s+/g, " ").trim() === "⌘↵ send esc closes", 5_000); // the Esc keycap draws as esc
 		expect(region(/\bsf-main\b/).map((n) => n.text.trim())).not.toContain("Esc closes");
-		ctl("shot", "bar-reply-field");
+		shot("bar-reply-field");
 		ctl("key", "Meta+Enter");
 		await polls(1); // a poll since: an empty reply sent nothing
 		expect(calls(/^(comment|label)/)).toBe(0);
@@ -519,7 +533,10 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		await typed("estX", "Use the shortestX name");
 		ctl("key", "Backspace");
 		await until("X deleted", () => draft() === "Use the shortest name", 5_000);
-		ctl("shot", "reply");
+		shot("reply");
+		// Send sits inside the reply editor, the one primary on screen, with no Send row of its own
+		expect(sends()).toEqual({ all: 1, inEditor: 1 });
+		expect(primaries()).toEqual([expect.stringContaining("Send")]);
 		click(node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === "Send"));
 		let start = Date.now();
 		await until("h1 to leave the list", () => !block().includes("Name the h1 thing"), 5_000);
@@ -544,7 +561,7 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		expect(shown()).toContain("kata: label rm failed");
 		expect(draft()).toBe("Drop it");
 		expect(block()).toContain("Name the h2 thing");
-		ctl("shot", "failed");
+		shot("failed");
 		unlinkSync(join(eps.dir, "fail-label-rm"));
 		ctl("key", "Meta+Enter");
 		start = Date.now();
@@ -554,9 +571,22 @@ test("the block lists what's waiting on you and sends your reply; a failed reply
 		expect(kata().h2.comments.filter((c) => c.author === "human").map((c) => c.body)).toEqual(["Drop it"]);
 		expect(kata().h2.labels).toEqual([]);
 		await until("the waiting count gone", () => !ctl("state").focused.label.includes("waiting on you"));
-		ctl("shot", "answered");
+		shot("answered");
 		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "reply-took.json"), JSON.stringify(took, null, 2));
+
+		// a session whose agent waits for input (the window's kv `agents` and `asked`, faked here): selecting
+		// it opens its answer field, with Send inside that editor too
+		running(eps, { runId: "ra", id: "a9", title: "Ask the agent", tab: "9999" });
+		setKv({ agents: { 9999: "waiting_input" }, asked: { 9999: "Which parser name should I use?" } });
+		await until("a9's row", () => block().includes("Ask the agent"), 10_000);
+		click(row("a9"));
+		await until("a9's answer field", () => shown().includes("Which parser name should I use?") && draft() === "", 5_000);
+		expect(sends()).toEqual({ all: 1, inEditor: 1 });
+		expect(primaries()).toEqual([expect.stringContaining("Send")]);
+		expect(texts(MAIN)).toContain("Show its tab");
+		shot("answer-field");
 	} finally {
+		setKv({ agents: {}, asked: {} });
 		fakeLoop.kill();
 	}
 }, 120_000);
@@ -600,21 +630,21 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		await until("t1's draft", () => draft() === "Blue, I think, but");
 		press("Feed", "tau");
 		await until("tau's feed", () => shown().includes("tau's feed entry"), 5_000);
-		ctl("shot", "before-reload");
+		shot("before-reload");
 
 		await reload();
 		await until("t1's draft back", () => draft() === "Blue, I think, but", 10_000);
 		expect(bar().join(" ")).toContain("send"); // t1 selected: the bar names its field's keys
 		expect(shown()).toContain("tau's feed entry");
 		expect(button("Hide feed", "tau")).not.toBeNull();
-		ctl("shot", "after-reload");
+		shot("after-reload");
 		// t2 asks again: its field opens empty, the reply sent before the reload isn't a draft
 		relabel("t2", ["needs-human"]);
 		await until("t2 back", () => row("t2"), 10_000);
 		click(row("t2"));
 		await until("t2's reply field", () => draft() !== null && shown().includes("Reply to t2"));
 		expect(draft()).toBe("");
-		ctl("shot", "sent-not-restored");
+		shot("sent-not-restored");
 
 		// select t1 and open tau's feed again, then t1 and tau are gone by the next reload
 		click(row("t1"));
@@ -625,7 +655,7 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		await until("tau gone", () => cardOf("tau") === null && cardOf("upsilon") !== null, 10_000);
 		expect(draft()).toBeNull();
 		expect(shown()).not.toContain("Can't read the loops");
-		ctl("shot", "stale-dropped");
+		shot("stale-dropped");
 		// back again, nothing is selected and no feed is open
 		relabel("t1", ["needs-human"]);
 		setProjects(tau.dir, ups.dir);
@@ -634,7 +664,7 @@ test("the block keeps drafts, the selection and the open feed across a plugin re
 		expect(draft()).toBeNull();
 		expect(button("Feed", "tau")).not.toBeNull();
 		expect(shown()).not.toContain("tau's feed entry");
-		ctl("shot", "stale-back");
+		shot("stale-back");
 	} finally {
 		fakeLoop.kill();
 	}
@@ -677,14 +707,14 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await shows(gamma.dir, "");
 	await shows(join(tmp, "alpha-w2"), alphaLine);
 	await shows(beta.dir, "beta 0/2 busy | main ✓ ok | none need you | updated just now");
-	ctl("shot", "status-line");
+	shot("status-line");
 	running(beta, { runId: "b2", id: "b2", title: "Another", start: Date.now() });
 	await shows(beta.dir, "beta 1/2 busy | main ✓ ok | none need you | updated just now");
 	// alpha's status read fails: its line says so, with the last read's age, until a read succeeds
 	renameSync(alpha.state("runs"), alpha.state("runs.kept"));
 	alpha.put("runs", "not a directory");
 	await shows(alpha.dir, /^alpha 2\/3 busy \| stale · updated \d+s ago$/);
-	ctl("shot", "status-line-stale");
+	shot("status-line-stale");
 	rmSync(alpha.state("runs"));
 	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
 	await shows(alpha.dir, alphaLine);
@@ -718,7 +748,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		const A = () => section("aardvark"), B = () => section("aardvark2");
 		await until("aardvark's controls", () => A().includes("Pause") && A().includes("Stop"), 10_000);
 		expect(A()).not.toContain("Stop now");
-		ctl("shot", "controls");
+		shot("controls");
 
 		// Pause: the section says paused and the loop launches nothing: not g1's evaluator, not the ready g2
 		click(button("Pause"));
@@ -733,7 +763,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await polls(1);
 		expect(launches(lf)).toEqual(["generator g1"]);
 		expect(A()).toContain("paused");
-		ctl("shot", "paused");
+		shot("paused");
 
 		// Resume: the loop launches again and the section stops saying paused
 		let start = Date.now();
@@ -753,7 +783,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(enterOn()).toBe("Let them finish");
 		for (const t of ["g1 (evaluator)", "g2 (generator)", "finish first, then exits", "keep running without a loop", "Cancel", "Let them finish", "Stop now"]) expect(strip()).toContain(t);
 		expect(A().join(" ")).not.toContain("loop?");
-		ctl("shot", "stop-asks");
+		shot("stop-asks");
 		click(button("Cancel"));
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
 		await polls(2);
@@ -767,18 +797,18 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		ctl("type", '"s"');
 		await until("Stop's strip again", () => asks("aardvark"), 5_000);
 		expect(enterOn()).toBe("Let them finish");
-		ctl("shot", "stop-asks-s");
+		shot("stop-asks-s");
 		ctl("key", "Enter");
 		await until("aardvark draining", () => A().includes("draining"), 5_000);
 		expect(asks("aardvark")).toBe(false);
-		ctl("shot", "draining");
+		shot("draining");
 
 		// while it drains, Stop's strip offers only Stop now; s opens nothing, ⇧S does; Esc cancels
 		click(button("Stop"));
 		await until("the draining strip", () => asks("aardvark"), 5_000);
 		expect(enterOn()).toBe("Stop now");
 		expect(strip()).not.toContain("Let them finish");
-		ctl("shot", "draining-asks");
+		shot("draining-asks");
 		ctl("key", "Escape");
 		await until("the strip gone", () => !asks("aardvark"), 5_000);
 		click(row("g2"));
@@ -798,7 +828,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(await exited(lf, loop, "the drained loop to exit")).toBe(0);
 		await until("aardvark shown as stopped", () => !A().includes("draining") && A().includes("loop stopped"), 5_000);
 		expect(A()).not.toContain("Stop");
-		ctl("shot", "stopped");
+		shot("stopped");
 
 		// ⇧S opens the strip with Stop now on ↵, saying the sessions keep running without a loop; Esc
 		// cancels; Stop now's button exits the loop within 5 s and its session shows as running with no loop
@@ -813,7 +843,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await until("⇧S's strip", () => asks("aardvark2"), 5_000);
 		expect(enterOn()).toBe("Stop now");
 		for (const t of ["g1 (generator)", "keeps running without a loop until a loop is started again", "Let them finish"]) expect(strip()).toContain(t);
-		ctl("shot", "stop-now-asks");
+		shot("stop-now-asks");
 		ctl("key", "Escape");
 		await until("the strip gone", () => !asks("aardvark2"), 5_000);
 		ctl("type", '"S"');
@@ -825,7 +855,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(took.stopNowExits).toBeLessThan(5_000 * slack()); // the 5 s contract, as within5s
 		await until("aardvark2's session running without a loop", () => B().includes("1 running without a loop") && B().includes("loop stopped") && B().includes("running"), 5_000);
 		expect(pidAlive(Number(readFileSync(lf2.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
-		ctl("shot", "stopped-now");
+		shot("stopped-now");
 		const loop3 = startLoop(lf2);
 		await until("a new loop adopting it", () => !B().includes("1 running without a loop") && B().includes("1/1 busy") && B().includes("Pause"), 10_000);
 		loop3.stop();
@@ -920,14 +950,14 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	expect(offered).not.toContain(".worktrees/w");
 	expect(offered).not.toContain("bl-smoke-gone");
 	expect(offered).not.toContain("rho");
-	ctl("shot", "add-picker");
+	shot("add-picker");
 	ctl("type", '"sigma"');
 	ctl("key", "Enter");
 	await until("sigma listed", () => listed("sigma"), 10_000);
 	await addTyped(rho.dir);
 	await until("rho listed", () => listed("rho"), 10_000);
 	expect(shown()).toContain("loop stopped");
-	ctl("shot", "added");
+	shot("added");
 	// omega's checkout is offered until it's listed; listed ones aren't offered again
 	await pressAdd(); // past the Added rho toast
 	await until("the picker", () => texts().includes("Other folder…"), 10_000);
@@ -939,7 +969,7 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("sigma and rho after the restart", () => listed("sigma") && listed("rho"), 10_000);
 	expect(listed("omega")).toBe(false);
-	ctl("shot", "after-restart");
+	shot("after-restart");
 }, 120_000);
 
 // omicron's evaluator o1 runs `roundhouse merge`, whose check waits for the verification lock that a check by hand
@@ -985,7 +1015,7 @@ test("a check waiting for the verification lock shows in the block with its hold
 		const placed = () => shown().includes(`waits for the check, 1st in line · 12 min · ${held}`) && shown().includes(`o2 · waits for the check, 2nd in line · 18 min · ${held}`);
 		await until("the waits, places and holder durations", () => block().includes("check: check by hand 4 min · 2 waiting, longest 18 min") && waits() === 2 && shown().includes("runs the check · 4 min") && placed(), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
 		expect(block()).toContain("o1");
-		ctl("shot", "verification-waits");
+		shot("verification-waits");
 		other.kill("SIGTERM"); // cancelled: its row goes
 		await other.exited;
 		await until("the cancelled wait to go", () => block().includes("check: check by hand 4 min · 1 waiting, longest 12 min") && waits() === 1, 10_000);
@@ -993,7 +1023,7 @@ test("a check waiting for the verification lock shows in the block with its hold
 		await holder.exited;
 		await until("the merge's check to start", () => !shown().includes("waiting for verification") && block().includes("checking") && shown().includes("runs the check · 0 min") && block().includes("o1"), 10_000);
 		expect(JSON.parse(readFileSync(om.state("verify/holder.json"), "utf8"))).toMatchObject({ pid: merge.pid, session: "o1-run" });
-		ctl("shot", "verification-started");
+		shot("verification-started");
 	} finally {
 		for (const p of procs) p.kill("SIGTERM"); // a holder passes it to its check
 		await Promise.all(procs.map((p) => p.exited));
@@ -1049,13 +1079,13 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	expect(v.busy[1]).toBeGreaterThanOrEqual(bottom(v.add));
 	expect(bottom(v.busy)).toBeLessThanOrEqual(v.first[1]);
 	expect(v.inCard).toBe(false);
-	ctl("shot", "head-stats");
+	shot("head-stats");
 	ctl("move", String(v.main[0] + v.main[2] / 2), String(v.main[1] + v.main[3] / 2));
 	await until("the last card scrolled into view", () => { ctl("wheel", "0", "400"); return view().cards.includes("many11"); }, 10_000);
 	const after = view();
 	expect(after.cards).not.toContain("many00");
 	expect([after.dock, after.bar]).toEqual([v.dock, hints]); // the bar didn't move
-	ctl("shot", "bar-scrolled");
+	shot("bar-scrolled");
 	// s opens many00's Stop strip in the dock while its card is scrolled out of sight; scrolling back leaves
 	// the strip where it is, above the key legend; Esc closes it
 	ctl("type", '"s"');
@@ -1064,16 +1094,16 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	expect(asking.cards).not.toContain("many00");
 	expect(asking.bar).toContain("Let them finish");
 	expect(asking.bar.endsWith(hints)).toBe(true); // the key legend under it
-	ctl("shot", "strip-scrolled");
+	shot("strip-scrolled");
 	await until("the first card back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000);
 	expect([view().dock, view().bar]).toEqual([asking.dock, asking.bar]);
-	ctl("shot", "strip-top");
+	shot("strip-top");
 	ctl("key", "Escape");
 	await until("the strip gone", () => view().bar === hints, 5_000);
 	await until("the head row scrolled back", () => { ctl("wheel", "0", "-400"); return view().cards.includes("Roundhouse"); }, 10_000);
 	click({ rect: view().add });
 	await until("the picker", () => texts().includes("Other folder…"), 10_000);
-	ctl("shot", "head-add-picker");
+	shot("head-add-picker");
 	ctl("key", "Escape");
 	await until("the picker gone", () => !texts().includes("Other folder…"), 5_000);
 	ctl("close");
@@ -1091,18 +1121,18 @@ test("Set up asks for the check, runs roundhouse init with it, lists what init w
 	await addTyped(mu.dir);
 	await until("mu listed, not set up", () => listed("mu") && button("Set up", "mu") && button("Set up", "lambda"), 10_000);
 	expect(cardText("mu")).toContain("not set up");
-	ctl("shot", "not-set-up");
+	shot("not-set-up");
 
 	press("Set up", "lambda");
 	await until("the check prompt", () => JSON.stringify(ctl("tree")).includes("Check command for lambda"), 5_000);
-	ctl("shot", "check-prompt");
+	shot("check-prompt");
 	ctl("key", "Enter"); // the suggestion, scripts/check, as it stands
 	await until("what init wrote", () => cardText("lambda").includes("roundhouse init wrote:"), 30_000);
 	for (const t of [".roundhouse.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)"]) expect(cardText("lambda")).toContain(t);
 	expect(JSON.parse(readFileSync(join(lambda.dir, ".roundhouse.json"), "utf8")).check).toBe("scripts/check");
 	expect(Bun.spawnSync(["git", "log", "--oneline"], { cwd: lambda.dir }).stdout.toString().trim().split("\n")).toHaveLength(1); // nothing committed
 	await until("lambda set up", () => !button("Set up", "lambda"), 5_000);
-	ctl("shot", "set-up");
+	shot("set-up");
 
 	writeFileSync(join(env.HOME, "fail-kata-init"), "");
 	press("Set up", "mu");
@@ -1113,7 +1143,7 @@ test("Set up asks for the check, runs roundhouse init with it, lists what init w
 	expect(cardText("mu")).toContain("roundhouse init failed");
 	expect(existsSync(join(mu.dir, ".roundhouse.json"))).toBe(false);
 	expect(button("Set up", "mu")).not.toBe(null);
-	ctl("shot", "set-up-failed");
+	shot("set-up-failed");
 	unlinkSync(join(env.HOME, "fail-kata-init"));
 }, 120_000);
 
@@ -1132,7 +1162,7 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	await until("sigma gone", () => !block().includes("sigma"), 10_000);
 	press("Remove", "kappa");
 	await until("kappa gone", () => !block().includes("kappa"), 10_000);
-	ctl("shot", "removed");
+	shot("removed");
 	expect({ sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") }).toEqual(before);
 	expect(readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8")).toBe(kataProjects);
 	await polls(2); // a poll later, sigma is still gone
@@ -1173,10 +1203,13 @@ const keptRunning = (dir) => {
 	try { return JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).projects.some((p) => p.path === dir && p.run === true); } catch { return false; }
 };
 const slotsShown = (name) => (cardText(name).match(/With (\d+) slots/) ?? [])[1];
-// The panel's own count (the text between − and +), and whether the preview shows that count, settled.
-const counter = (name) => Number((cardText(name).match(/\n−\n(\d+)\n\+\n/) ?? [])[1]);
+// The panel's slot field (the input keyed "slots <dir>"), its count, and a click on its stepper's inc or dec.
+const slotsField = (name) => `.sf-input[data-id$="slots ${join(tmp, "repos", name)}"]`;
+const counter = (name) => Number(ctl("tree", slotsField(name)).nodes[0]?.text?.match(/\d+/)?.[0]);
+const step = (name, act) => click(ctl("tree", `${slotsField(name)} .sf-in-stepb[data-act="${act}"]`).nodes[0]);
+// Whether the panel and its preview show count n, settled.
 const settled = (name, n) => counter(name) === n && slotsShown(name) === String(n) && !/Updating…|Working out/.test(cardText(name));
-// Opens Start's panel on `name` (unless open) and sets its slot count with − and +, waiting for each preview.
+// Opens Start's panel on `name` (unless open) and sets its slot count with the stepper, waiting for each preview.
 const startPanel = async (name, slots) => {
 	const seen = async (what, ok) => {
 		try { await until(what, ok, 30_000); } catch (e) { throw new Error(`${e.message}; ${name}'s card:\n${cardText(name)}`); }
@@ -1187,7 +1220,7 @@ const startPanel = async (name, slots) => {
 	}
 	while (counter(name) !== slots) {
 		const at = counter(name), next = at > slots ? at - 1 : at + 1;
-		press(at > slots ? "−" : "+", name);
+		step(name, at > slots ? "dec" : "inc");
 		await seen(`${name}'s preview for ${next} slots`, () => settled(name, next));
 	}
 };
@@ -1214,18 +1247,25 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	await until("xi's preview at the default 8 slots", () => cardText("xi").includes("With 8 slots it would launch now:"), 15_000);
 	let t = cardText("xi");
 	for (const s of ["x1", "Xi x1", "x2", "x3", "Skipped:", "x4", "needs-human: waiting on you", "x5", "Not checked: whether a generator would wait"]) expect(t).toContain(s);
-	ctl("shot", "start-preview-8");
+	expect(primaries()).toEqual([expect.stringContaining("Start loop")]);
+	shot("start-preview-8");
 	await startPanel("xi", 2);
 	t = cardText("xi");
 	expect(t).toContain("With 2 slots it would launch now:");
 	expect(t).toContain("no free slot (2 slots, 0 in use)"); // x3
 	expect(t.indexOf("x3")).toBeGreaterThan(t.indexOf("Skipped:"));
-	ctl("shot", "start-preview-2");
+	shot("start-preview-2");
 	await startPanel("xi", 3);
 	expect(cardText("xi")).not.toContain("no free slot");
 	expect(existsSync(xi.state("loop.lock"))).toBe(false); // a preview starts nothing
+	// the stepper never goes below one slot
+	await startPanel("xi", 1);
+	step("xi", "dec");
+	await Bun.sleep(1_500);
+	expect(settled("xi", 1)).toBe(true);
+	shot("start-preview-1");
 	press("Cancel", "xi");
-	await until("the panel closed", () => !cardText("xi").includes("With 3 slots"), 5_000);
+	await until("the panel closed", () => !/With \d+ slots/.test(cardText("xi")), 5_000);
 }, 120_000);
 
 // nu has a shell in the Tern session "nu-work" of the temp daemon, which the loop's `tern` talks to: its
@@ -1262,7 +1302,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		expect(Bun.spawnSync(["ps", "-o", "comm=", "-p", parent]).stdout.toString()).toMatch(/tern\s*$/);
 		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual(before); // no tab or pane of its own
 		await until("nu running at 0/2 busy", () => cardText("nu").includes("0/2 busy"), 10_000);
-		ctl("shot", "started");
+		shot("started");
 
 		process.kill(owner.pid, "SIGKILL");
 		await until("nu's loop started again", () => { const o = ownerOf(nu); return o && o.pid !== owner.pid && pidAlive(o.pid); }, 15_000);
@@ -1275,7 +1315,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		await until("nu no longer kept running", () => !keptRunning(nu.dir), 5_000); // what supervise acts on
 		await polls(2);
 		expect(statusOf(nu.dir).running).toBe(false);
-		ctl("shot", "stopped-for-good");
+		shot("stopped-for-good");
 	} finally {
 		stopLoop(nu.dir);
 	}
@@ -1301,7 +1341,7 @@ test("a loop that exits at startup shows its error on the stopped project and is
 	await polls(2);
 	expect(JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at).toBe(at);
 	expect(cardText("pi")).toContain("loop stopped");
-	ctl("shot", "start-failed");
+	shot("start-failed");
 }, 120_000);
 
 // kappa runs a loop the plugin didn't start (none is marked to run) and, after a fresh Tern, no block is
@@ -1343,7 +1383,7 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await poll("the open block's fresh kappa", () => shown().includes("1/2 busy") && shown().includes("Kappa two"), 2_000 * slack()); // the 2 s contract
 	const fresh = Date.now() - opened;
-	ctl("shot", "poll-fresh");
+	shot("poll-fresh");
 
 	setProjects(kappa.dir, join(tmp, "x".repeat(2 * 1024 * 1024))); // over macOS's 1 MiB ARG_MAX
 	await until("the poll's start error", () => /roundhouse tower couldn't start: .*Argument list too long/.test(shown()), 10_000);
@@ -1352,12 +1392,12 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	expect(shown()).toMatch(/stale.*updated \d+s ago/);
 	const failedStatus = JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir));
 	expect(failedStatus.segments.some((s) => /stale.*updated \d+s ago/.test(s.text))).toBe(true);
-	ctl("shot", "poll-cant-start");
+	shot("poll-cant-start");
 	setProjects(kappa.dir);
 	unlinkSync(kappa.state("runs/k2.json"));
 	await until("polling back, with fresh data", () => !shown().includes("couldn't start") && shown().includes("0/2 busy") && !shown().includes("Kappa two"), 10_000);
 	expect(shown()).not.toContain("(stale)");
 	expect(JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir)).segments.some((s) => /stale|unavailable/.test(s.text))).toBe(false);
-	ctl("shot", "poll-recovered");
+	shot("poll-recovered");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "poll.json"), JSON.stringify({ idleGapsMs: gaps, openToFreshMs: fresh }, null, 2));
 }, 120_000);

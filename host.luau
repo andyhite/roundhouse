@@ -26,8 +26,8 @@
 -- window.luau claims and answers with an action event on this block.
 --
 -- Start (a listed, set-up, stopped project) opens a panel in its section: the slot count (the project's
--- kv entry keeps the last one used; else 8), −/+, and `roundhouse --dry-run --json` for that count, rerun on
--- each change. Start loop keeps the count and marks the project to keep running: the host half runs its
+-- kv entry keeps the last one used; else 8) in a stepper field, and `roundhouse --dry-run --json` for that
+-- count, rerun on each change. Start loop keeps the count and marks the project to keep running: the host half runs its
 -- loop headless, with no tab or pane of its own, and keeps it running (see "keeping loops running" below).
 -- Its section shows it starting (Cancel start drops the mark), then running or the loop's startup error.
 --
@@ -38,7 +38,7 @@
 --
 -- Selecting an issue waiting on you opens a reply field under its table, focused. Keys typed while one is
 -- selected edit its draft at its caret, which a click places; typing over Tern's own selection arrives as
--- an `edit` event (the block's `edit` feature). Send (or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the repo, which posts it as
+-- an `edit` event (the block's `edit` feature). Send (inside the field, or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the repo, which posts it as
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it.
 --
@@ -55,6 +55,9 @@
 --
 -- Selecting a blocked run shows why it's blocked and the steps to clear it (clearSteps in src/core.js).
 -- A loop's alerts toast once, as error toasts naming the project, like the other notices (notify below).
+--
+-- One button on screen is primary (the design guide's rule; primary below): an open confirm strip's, else
+-- the selected field's Send, else Start loop on the panel opened or stepped last. The rest draw default.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
 -- one being sent), the selected row and the open feed. Its first poll drops a selection or feed that's gone.
 
@@ -678,6 +681,7 @@ end
 
 local function openStart(state: any, cx: BlockCx, dir: string)
 	state.starts[dir] = { slots = slotsOf(dir), seq = 0, busy = true }
+	state.startDir = dir
 	preview(state, cx, dir)
 	cx:render()
 end
@@ -698,14 +702,14 @@ local function start(state: any, cx: BlockCx, dir: string)
 end
 
 -- The Start panel: the slot count, what the loop would launch with it and why the rest is skipped.
-local function startPanel(st: any, dir: string): { any }
+-- The count's stepper sends inc/dec from the input keyed "slots <dir>" (see event).
+local function startPanel(st: any, dir: string, primary: boolean): { any }
 	local nodes = {
 		tern.ui.row({
-			tern.ui.text(tern.ui.span("Slots", "muted")),
-			tern.ui.button("−", { key = "fewer", size = "sm", disabled = if st.slots <= 1 then "At least one slot" else nil, actions = { click = "fewer=" .. dir } }),
-			tern.ui.text(tern.ui.span(tostring(st.slots), "strong")),
-			tern.ui.button("+", { key = "more", size = "sm", actions = { click = "more=" .. dir } }),
-			tern.ui.button("Start loop", { key = "start-loop", size = "sm", variant = "primary", actions = { click = "start-loop=" .. dir } }),
+			tern.ui.node("field", { label = "Slots" }, {
+				tern.ui.node("input", { key = "slots " .. dir, text = tostring(st.slots), stepper = true, unit = "slots", aria = "Slots" }),
+			}),
+			tern.ui.button("Start loop", { key = "start-loop", size = "sm", variant = if primary then "primary" else "default", actions = { click = "start-loop=" .. dir } }),
 			tern.ui.button("Cancel", { key = "start-cancel", size = "sm", variant = "quiet", actions = { click = "start-cancel=" .. dir } }),
 		}),
 	}
@@ -751,6 +755,31 @@ local function answering(state: any): any
 	return if type(t.asked) == "string" or (state.drafts[key] or "") ~= "" or state.failed[key] then t else nil
 end
 
+-- What the one primary button is: "confirm", "send" (the selected reply or answer field's) or "start=<dir>".
+local function primary(state: any): string?
+	local sel = state.sel
+	if state.confirm then
+		return "confirm"
+	elseif sel and ((string.find(sel, "#", 1, true) and not state.hidden[sel]) or answering(state)) then
+		return "send"
+	elseif state.startDir and state.starts[state.startDir] then
+		return "start=" .. state.startDir
+	end
+	return nil
+end
+
+-- Send, inside a reply or answer editor.
+local function sendButton(state: any, key: string, empty: string): any
+	return {
+		act = "send=" .. key,
+		text = "Send",
+		variant = if primary(state) == "send" then "primary" else "default",
+		keys = { "⌘", "↵" },
+		busy = state.sending[key] ~= nil,
+		disabled = if trim(state.drafts[key] or "") == "" then empty else nil,
+	}
+end
+
 -- key: "run <run id>", the session's row id. The window answers with an `answered` action (event below);
 -- with no answer in 10 s (no window has this plugin) the field says so and Send works again.
 local function answerSend(state: any, cx: BlockCx, key: string)
@@ -789,16 +818,8 @@ local function answerField(state: any, t: any): { any }
 		if said then tern.ui.md(t.asked)
 			elseif type(t.asked) == "string" then tern.ui.text(tern.ui.span("It said nothing before waiting: its tab has the whole conversation.", "muted"))
 			else tern.ui.text(tern.ui.span("Send tries again; its tab has the whole conversation.", "muted")),
-		tern.ui.node("editor", { key = "answer", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8 }),
+		tern.ui.node("editor", { key = "answer", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8, buttons = { sendButton(state, key, "Type an answer first") } }),
 		tern.ui.row({
-			tern.ui.button("Send", {
-				key = "send",
-				variant = "primary",
-				keys = { "⌘", "↵" },
-				busy = state.sending[key] ~= nil,
-				disabled = if trim(draft) == "" then "Type an answer first" else nil,
-				actions = { click = "send=" .. key },
-			}),
 			tern.ui.button("Show its tab", { key = "reveal", variant = "quiet", actions = { click = "reveal" } }),
 		}),
 	}
@@ -919,7 +940,7 @@ local function confirmStrip(state: any): any?
 				table.insert(lines, tern.ui.text({ tern.ui.span(x.label .. "  ", "strong"), tern.ui.span(x.what, "muted") }))
 				table.insert(buttons, tern.ui.button(x.label, {
 					key = x.act,
-					variant = if x.danger then "danger" else "default",
+					variant = if x.act == want.act then "primary" else "default",
 					keys = if x.act == want.act then { "enter" } else nil,
 					actions = { click = `confirm={x.act} {s.dir}` },
 				}))
@@ -953,17 +974,7 @@ local function replyField(state: any, w: any): { any }
 	local nodes = {
 		tern.ui.text({ tern.ui.span(w.id, "code"), tern.ui.span(if w.from ~= "" then "  " .. w.from else "", "muted") }),
 		if w.question then tern.ui.md(w.question) else tern.ui.text(tern.ui.span("No question asked", "muted")),
-		tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Reply to {w.id}`, maxLines = 8 }),
-		tern.ui.row({
-			tern.ui.button("Send", {
-				key = "send",
-				variant = "primary",
-				keys = { "⌘", "↵" },
-				busy = state.sending[key] == true,
-				disabled = if trim(draft) == "" then "Type a reply first" else nil,
-				actions = { click = "send=" .. key },
-			}),
-		}),
+		tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Reply to {w.id}`, maxLines = 8, buttons = { sendButton(state, key, "Type a reply first") } }),
 	}
 	if state.failed[key] then
 		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
@@ -1159,7 +1170,7 @@ tern.block.define("loops", {
 			end
 			local st = state.starts[s.dir]
 			if st and offered then
-				table.insert(body, tern.ui.col(startPanel(st, s.dir)))
+				table.insert(body, tern.ui.col(startPanel(st, s.dir, primary(state) == "start=" .. s.dir)))
 			end
 			table.insert(buttons, tern.ui.button(if state.project == s.dir then "Hide feed" else "Feed", {
 				key = "feed",
@@ -1295,11 +1306,13 @@ tern.block.define("loops", {
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "start" and type(ev.value) == "string" then
 			openStart(state, cx, ev.value)
-		elseif ev.ev == "action" and (ev.act == "fewer" or ev.act == "more") and type(ev.value) == "string" then
-			local st = state.starts[ev.value]
-			if st then
-				st.slots = math.max(1, st.slots + (if ev.act == "more" then 1 else -1))
-				preview(state, cx, ev.value)
+		elseif ev.ev == "action" and (ev.act == "inc" or ev.act == "dec") and type(ev.id) == "string" then
+			local dir = string.match(ev.id, "%.slots (.+)$")
+			local st = dir and state.starts[dir]
+			local n = st and math.max(1, st.slots + (if ev.act == "inc" then 1 else -1))
+			if st and n ~= st.slots then
+				st.slots, state.startDir = n, dir
+				preview(state, cx, dir :: string)
 				cx:render()
 			end
 		elseif ev.ev == "action" and ev.act == "start-loop" and type(ev.value) == "string" then
