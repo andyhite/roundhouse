@@ -161,22 +161,25 @@ atomicWrite(waitFile, me(since));
 const deadline = since + Number(timeout) * 1000;
 const position = () => verifyState(dir).waiting.find((w) => w.pid === process.pid)?.position;
 let got = null;
+// Asks for the lock (first in line only): 0 once it's ours and we're still first, null to keep waiting.
+const take = async () => {
+	const r = await lock(0);
+	if (r === 0 && position() === 1) return 0;
+	if (r === 0) { closeSync(fd); fd = openSync(lockFile, "a"); return null; } // a merge got ahead while we asked: its turn
+	return r === 75 ? null : r;
+};
 while (got === null) {
 	const place = position();
 	if (!place) { atomicWrite(waitFile, me(since)); continue; } // someone deleted our ticket: it keeps its place
-	if (place === 1) {
-		const r = await lock(0);
-		if (r === 0 && position() === 1) { got = 0; break; } // silent when nobody was ahead and the lock was free
-		if (r === 0) { closeSync(fd); fd = openSync(lockFile, "a"); } // a merge got ahead while we asked: its turn
-		else if (r !== 75) { got = r; break; }
-	}
+	if (place === 1 && said === null && (got = await take()) !== null) break; // nobody ahead and the lock free: taken silently
 	const now = position() ?? place;
-	if (now !== said) {
+	if (now !== said) { // every new place is said before the lock is asked for in it
 		const text = `waiting for verification: ${inLine(now)}, held by ${verifyHolder(verifyState(dir).holder)}`;
 		feed("info", `${label}: ${text}`);
 		console.error(`roundhouse verify: ${text}${said === null ? `; giving up after ${timeout}s` : ""}.`);
 		said = now;
 	}
+	if (now === 1 && (got = await take()) !== null) break;
 	if (deadline - Date.now() <= 0) got = 75;
 	else await new Promise((r) => setTimeout(r, 200));
 }

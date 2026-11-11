@@ -247,6 +247,17 @@ export const exited = async (fx, loop, what, ms = 25_000) => {
 	try { return await within(loop.p.exited, ms, what); } catch (e) { throw new Error(`${e.message}${fx.dump()}`); } finally { await Promise.race([loop.pumped, Bun.sleep(500)]); }
 };
 
+// ── what the loop tests read and set (test/cli.test.js, test/loop.test.js) ──────────────────
+export const status = async (fx) => JSON.parse((await cli(fx, ["status", "--json"])).out);
+export const runsDir = (fx) => join(fx.repo, ".git/roundhouse/runs");
+export const setKata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
+export const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx), name), "utf8"));
+// Async: Bun.spawnSync can return exit 0 with no output under load, an empty sha (roundhouse#3rn5).
+export const gitIn = async (fx, ...args) => { const r = await runCommand(["git", ...args], { cwd: fx.repo, env: fx.env }); if (r.code) throw new Error(`git ${args}: ${r.err}`); return r.out; };
+export const checksFile = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/checks.json"), "utf8")); } catch { return null; } };
+export const owned = (token, labels = ["generating"]) => ({ owner: "generator", labels, metadata: { "work.run": token } });
+export const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue one", role: "generator", token: "t1", session: "g1-t1", state: "claiming", start: Date.now(), wt: join(fx.repo, ".worktrees/g1"), tab: null, statusFile: join(runsDir(fx), "t1.status"), done: {}, notes: [], launch: {}, ...over });
+
 // SIGKILLs roots and everything under them, from one ps snapshot taken before any dies (an orphan is reparented
 // and lost to the tree): a killed loop's kata, tern or check children would otherwise run on, and once the
 // fixture is removed find the real kata, tern and omp on PATH. Roots are only this fixture's live spawns, never a

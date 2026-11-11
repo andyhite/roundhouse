@@ -1,21 +1,19 @@
 // The loop in-process: src/loop.js's startLoop with fake commands and a fake clock, for the tests of what the
 // loop decides (test/loop.test.js). A fixture is test/loop-fixture.js's (its temp repo, fake dir and the fake
 // commands on PATH, which `roundhouse status`, `reply` and the main check's `roundhouse verify` still run as
-// processes), plus: fx.clock, the loop's fake clock; fx.run and fx.spawn, the loop's commands. kata runs
+// processes), plus: fx.clock, the loop's fake clock; fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
 // test/fake-loop-kata.js on the fixture's files; tern, omp, next-issue, pgrep, ioreg, osascript and caffeinate
 // are answered here as the fixture's fake commands answer them, a tab's typed command running its fake agent
 // in-process on the fake clock; anything else (git, roundhouse verify, a project's lock or notify hook) is
 // the real command. No real time passes for the loop: waitFor and exited move the clock to its next timer
 // whenever the loop isn't waiting on a command, until what they wait for is true.
-import { appendFileSync, existsSync, readFileSync, readdirSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { startLoop as start } from "../src/loop.js";
 import { kataCall } from "./fake-loop-kata.js";
-import { fixture as base, patient, within } from "./loop-fixture.js";
-
-export { cli, concurrent, onCleanup, patient } from "./loop-fixture.js";
+import { fixture as base, patient } from "./loop-fixture.js";
 
 // ── the fake clock ──────────────────────────────────────────────────────────────────────────
 // Timers run only when next() runs the earliest one (setTimeout and setInterval in order of when they're due).
@@ -41,7 +39,6 @@ export function fakeClock(now = Date.now()) {
 			t.fn();
 			return true;
 		},
-		advance(ms) { const until = now + ms; for (;;) { const due = [...timers.values()].some((t) => t.at <= until); if (!due || !clock.next()) break; } now = Math.max(now, until); },
 	};
 	return clock;
 }
@@ -185,7 +182,7 @@ export function fixture(config, opts) {
 	fx.errors = [];
 	fx.inproc = [];
 	const track = async (p) => { fx.inflight++; try { return await p; } finally { fx.inflight--; } };
-	fx.run = (cmd, opts = {}) => track((async () => {
+	fx.loopRun = (cmd, opts = {}) => track((async () => {
 		const env = opts.env ?? fx.env;
 		switch (basename(cmd[0])) {
 			case "kata": return kataCall(cmd.slice(1), env).then((r) => result(r.code, r.out, r.err));
@@ -197,7 +194,7 @@ export function fixture(config, opts) {
 			default: return runCommand(cmd, opts);
 		}
 	})());
-	fx.spawn = (cmd, opts = {}) => {
+	fx.loopSpawn = (cmd, opts = {}) => {
 		if (cmd[0] === "osascript") appendFileSync(fx.f("osascript.log"), `${cmd.slice(1).join(" ")}\n`);
 		if (cmd[0] === "osascript" || cmd[0] === "caffeinate") return { exited: Promise.resolve(0) };
 		const p = Bun.spawn(cmd, { env: fx.env, ...opts });
@@ -226,11 +223,14 @@ export function fixture(config, opts) {
 // p.kill(signal) (a signal to the loop), stop() (drains, as --stop does); and handle, startLoop's.
 export function startLoop(fx, args = ["--slots", "1"]) {
 	const file = join(fx.repo, ".git/roundhouse/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
-	const errors = [];
-	const handle = start({ argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: fx.run, spawn: fx.spawn, clock: fx.clock, exit: () => {} });
+	const loop = { printed: "", err: "" };
+	const handle = start({
+		argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, clock: fx.clock, exit: () => {},
+		stdout: (text) => { loop.printed += `${text}\n`; }, stderr: (text) => { loop.err += `${text?.stack ?? text}\n`; },
+	});
 	const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");
-	const loop = { handle, err: "", get out() { return fed(); }, p: { exited: handle.exited, kill: (signal = "SIGTERM") => handle.signal(signal) }, stop: () => handle.signal("SIGTERM") };
-	handle.ready.then(() => { if (handle.error) loop.err += `${handle.error.stack ?? handle.error}\n`; });
+	Object.assign(loop, { handle, p: { exited: handle.exited, kill: (signal = "SIGTERM") => handle.signal(signal) }, stop: () => handle.signal("SIGTERM") });
+	Object.defineProperty(loop, "out", { get: () => loop.printed + fed() });
 	fx.inproc.push(loop);
 	fx.loops.push(loop);
 	return loop;
@@ -250,10 +250,13 @@ export async function exited(fx, loop, what, ms = 25_000) {
 	await waitFor(fx, what, () => code !== undefined, ms);
 	return code;
 }
-// Real time for the loop's clock too, as a spawned loop's would pass: for a test that shows a wait, not a value.
-export const settle = (fx, ms) => waitFor(fx, `${ms} ms of the loop's clock`, ((until) => () => fx.clock.now() >= until)(fx.clock.now() + ms));
-
-// `roundhouse reply` signals the lock's pid, this process, with SIGUSR2: every live in-process loop gets it, as a
-// spawned loop would get its own; one with nothing to clear just looks for work again.
+// `roundhouse reply` signals the lock's pid, this process, with SIGUSR2, once it asked for a clear in the repo's
+// replied/: the loops of a fixture with one waiting get it, as only that repo's spawned loop would. (A test that
+// wants a tick signals its own loop: loop.p.kill("SIGUSR2").)
 const live = new Set();
-process.on("SIGUSR2", () => { for (const fx of live) for (const l of fx.inproc) l.handle.signal("SIGUSR2"); });
+process.on("SIGUSR2", () => {
+	for (const fx of live) {
+		const replied = join(fx.repo, ".git/roundhouse/replied");
+		if (existsSync(replied) && readdirSync(replied).length) for (const l of fx.inproc) l.handle.signal("SIGUSR2");
+	}
+});

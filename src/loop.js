@@ -51,12 +51,13 @@ import { acquireLock, applyClears, atomicWrite, CONFIG, claimState, clashReason,
 //     project lock, cache copies), with runCommand's options and result;
 //   spawn(cmd, opts): what it starts and doesn't wait for (notifications, the notify hook, caffeinate), as Bun.spawn;
 //   clock: { now, setTimeout, clearTimeout, setInterval, clearInterval, sleep }; pid: the pid its lock names;
-//   exit(code): called once when it ends, after its cleanup (the script's process exits with that code).
+//   exit(code): called once when it ends, after its cleanup (the script's process exits with that code);
+//   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default.
 // The handle: exited (a promise of that code), ready (settles once startup is done or failed), signal(name)
 // (SIGTERM/SIGHUP drain, SIGINT interrupts, SIGUSR1 detaches, SIGUSR2 is a reply), stop() (drain), pause(),
 // resume(), tick(), state() (what it holds now) and cleanup() (what an exit releases: the lock, start-error.json).
 export const realClock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval, sleep: (n) => Bun.sleep(n) };
-export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, exit = (code) => process.exit(code) }) {
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
@@ -69,17 +70,17 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 		resolveExit(code);
 		exit(code);
 	};
-	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid }, handle).catch((e) => {
+	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, stdout, stderr }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		handle.error = e;
-		console.error(e);
+		stderr(e);
 		handle.end(1);
 	});
 	return handle;
 }
 const STOPPED = Symbol("stopped"); // what a startup exit throws, so nothing after it runs (process.exit doesn't return)
 
-async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid }, handle) {
+async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout, stderr }, handle) {
 	// Once it has exited nothing more happens, as with a process that's gone: no output, timers or commands.
 	const gone = () => handle.code !== undefined;
 	const exit = (code) => handle.end(code);
@@ -89,8 +90,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid }, hand
 	const after = (fn, n) => { if (gone()) return; const t = time.setTimeout(() => { timers.delete(t); fn(); }, n); timers.add(t); };
 	const repeat = (fn, n) => { if (gone()) return; timers.add(time.setInterval(fn, n)); };
 	const args = parseArgs(argv);
-	if (args.error) { console.error(args.error); quit(2); }
-	if (args.help) { console.log(usage); quit(0); }
+	if (args.error) { stderr(args.error); quit(2); }
+	if (args.help) { stdout(usage); quit(0); }
 	const slots = args.slots;
 	const tool = resolve(import.meta.dir, "..");
 	// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
@@ -103,8 +104,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid }, hand
 	// Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
 	// lock, records and feed under ./roundhouse, where no reader (status, --stop, the block) looks.
 	const gitDir = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-	if (gitDir.code) { console.error("Run roundhouse inside the project's git repository."); quit(1); }
-	if (!isAbsolute(gitDir.out)) { console.error(`git rev-parse --git-common-dir printed ${JSON.stringify(gitDir.out)}, not a path; start the loop again.`); quit(1); }
+	if (gitDir.code) { stderr("Run roundhouse inside the project's git repository."); quit(1); }
+	if (!isAbsolute(gitDir.out)) { stderr(`git rev-parse --git-common-dir printed ${JSON.stringify(gitDir.out)}, not a path; start the loop again.`); quit(1); }
 	const common = gitDir.out;
 	const root = dirname(common); // the main checkout, wherever in the repo this was started: every command runs there
 	const name = basename(root);
@@ -156,7 +157,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid }, hand
 	// block shows it on a stopped project), until a loop gets through startup or a running one exits.
 	function fail(text) {
 		if (args.session) feed([text], "error");
-		console.error(text);
+		stderr(text);
 		if (!(args.stop || args.pause || args.resume)) saveStartError(text);
 		quit(1);
 	}
@@ -201,14 +202,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid }, hand
 		if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No loop is running.");
 		if (args.stop) {
 			process.kill(owner.pid, args.now ? "SIGUSR1" : "SIGTERM");
-			console.log(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
+			stdout(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
 		} else if (args.resume) {
 			rmSync(pauseFile, { force: true });
-			console.log(`Resumed loop ${owner.pid}.`);
+			stdout(`Resumed loop ${owner.pid}.`);
 		} else if (owner.run == null) fail(`Loop ${owner.pid} predates --pause; it understands it once it restarts onto new code.`);
 		else {
 			atomicWrite(pauseFile, JSON.stringify({ run: owner.run }));
-			console.log(`Paused loop ${owner.pid}: no new sessions or hand-offs; running ones finish and are finalized. roundhouse --resume resumes it.`);
+			stdout(`Paused loop ${owner.pid}: no new sessions or hand-offs; running ones finish and are finalized. roundhouse --resume resumes it.`);
 		}
 		quit(0);
 	}
@@ -219,7 +220,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid }, hand
 	// headless in the Tern session that holds their tabs (src/supervise.js), whose startup recovery picks them up.
 	if (!args.session) {
 		const text = `This loop ran in a Tern pane, and roundhouse no longer runs loops there, so it stopped when it restarted onto new code. Its running sessions keep running: add ${root} in the Roundhouse block (Add project) and Start it, and the loop picks them up.`;
-		console.error(`${text}\n${paneless}`);
+		stderr(`${text}\n${paneless}`);
 		saveStartError(text);
 		quit(0);
 	}

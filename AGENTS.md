@@ -3,7 +3,7 @@
 Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install.
 
 - `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, tower) and `libexec/` (next, merge).
-- `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane). `src/core.js`: pure-ish logic the tests cover directly.
+- `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot).
 - `host.luau`, `window.luau`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
   toast when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
@@ -31,6 +31,13 @@ fixture). It prints nothing: read what it reports in the temp repo's `.git/round
 `roundhouse status --json`, and stop it with `roundhouse --stop` (drain) or `--stop --now` (detach). Keep
 the transcript or output of that run in `.evidence/<id>/`. Shell scripts in `libexec/` are covered the
 same way by `test/next-issue.test.js` and `test/merge.test.js`.
+
+What the loop decides (admission, budget, limits, waiting and replies, main checks, config, models, notify,
+dry run) is tested in-process in `test/loop.test.js`: `test/loop-harness.js` runs `startLoop` on a
+`test/loop-fixture.js` fixture with its fake commands answered in-process and a fake clock, which `waitFor` and
+`exited` move only while the loop waits on no command. A new decision test goes there; `test/cli.test.js` keeps
+what only a process shows (signals, drains, `--stop --now`, self-restart, supervise, a loop killed mid-claim, lock
+takeover, relaunched tabs across restarts).
 
 ### The Tern plugin
 

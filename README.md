@@ -189,6 +189,6 @@ Tests that show something didn't happen wait on a positive signal, not a fixed s
 
 Test waits are harness deadlines, not latency contracts: `patient()` in `test/loop-fixture.js` gives each 3x what it names, times `slack()`, the machine's 1-minute load per core; a test's own timeout (`backstop()`) is 4x what it names. The block's update bounds (5 s for a change, 2 s for a newly opened block) are contracts: they stretch by `slack()` alone. `roundhouse tower`'s own deadlines on each repo's reads (3 s for `status --json`) are multiplied by `ROUNDHOUSE_DEADLINE_SCALE`, which `test/tower.test.js` sets to 10: it checks what the tower shows, and a parallel check can make a healthy read late.
 
-CLI integration tests reuse `test/loop-fixture.js`'s `cli` helper for completed commands and `spawn` for live processes. Tern tests share scoped tree selectors; add assertions without copying subprocess or tree-walking plumbing.
+CLI integration tests reuse `test/loop-fixture.js`'s `cli` helper for completed commands and `spawn` for live processes. The loop's decisions are tested in-process (`test/loop.test.js`, through `test/loop-harness.js`: `startLoop` with the fixture's fake commands answered in-process and a fake clock); `test/cli.test.js` keeps the process contracts. Tern tests share scoped tree selectors; add assertions without copying subprocess or tree-walking plumbing.
 
 See [AGENTS.md](AGENTS.md) for how to exercise changes without touching a real loop, including a throwaway Tern instance for the plugin.
