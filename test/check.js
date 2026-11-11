@@ -1,9 +1,40 @@
 #!/usr/bin/env bun
-// The project's check (.roundhouse.json): `bun test --no-orphans --timeout 60000` plus any arguments. It takes no
-// lock of its own: every check of this repo queues through `roundhouse verify` (sessions, `roundhouse merge` and the
-// loop's main check run it that way), so there is one queue. Tests that name no timeout get 60 s: bun's 5 s is a
-// harness deadline too tight for a busy machine (see patient() in test/loop-fixture.js).
-const p = Bun.spawn([process.execPath, "test", "--no-orphans", "--timeout", "60000", ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] });
-// A Ctrl-C or kill of this process reaches bun test too.
-for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => p.kill(s));
-process.exit(await p.exited);
+// The project's check (.roundhouse.json). A full check runs test/tern-plugin.test.js in a bun test process of its
+// own (it drives a real Tern, which shares the machine badly with others in one worker pool) beside one
+// `bun test --parallel=N` of every other file: N workers, min(4, half the cores), each file in one; either
+// failing fails the check. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every file
+// serially in one bun test, as before. Arguments (files, filters) pass through to a single bun test.
+// It takes no lock of its own: every check of this repo queues through `roundhouse verify` (sessions,
+// `roundhouse merge` and the loop's main check run it that way), so there is one queue. Tests without a
+// timeout get 60 s (see patient() in test/loop-fixture.js).
+import { availableParallelism } from "node:os";
+
+const args = process.argv.slice(2);
+const setting = process.env.ROUNDHOUSE_TEST_PARALLEL;
+const parallel = setting === undefined ? Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))) : Number(setting);
+if (setting !== undefined && (!/^\d+$/.test(setting) || !Number.isSafeInteger(parallel) || parallel < 1)) {
+	console.error("check: ROUNDHOUSE_TEST_PARALLEL must be a positive integer");
+	process.exit(1);
+}
+
+// Let Bun own argument parsing, filtering and shared output files; only split an unfiltered full check.
+const groups = parallel === 1 || args.length ? [args] : [
+	["./test/tern-plugin.test.js"],
+	[`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin.test.js"],
+];
+
+// core.fsmonitor off for every git the tests and what they start run, whatever the user's ~/.gitconfig says:
+// on, a git status in a test's temp repo starts a `git fsmonitor--daemon` that outlives the repo by hours.
+const n = Number(process.env.GIT_CONFIG_COUNT) || 0;
+const env = { ...process.env, GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: "core.fsmonitor", [`GIT_CONFIG_VALUE_${n}`]: "false" };
+const runners = [];
+// A Ctrl-C or kill of this process reaches every runner.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
+	for (const runner of runners) runner.kill(signal);
+});
+const started = Date.now();
+for (const group of groups) runners.push(Bun.spawn([process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group], { env, stdio: ["inherit", "inherit", "inherit"] }));
+const codes = await Promise.all(runners.map((runner) => runner.exited));
+// its own run time, without any wait in roundhouse verify's queue: what the check's speed is measured by
+console.error(`check: ${((Date.now() - started) / 1000).toFixed(1)} s, ${groups.length > 1 ? `the plugin test beside ${parallel} workers` : "one bun test"}`);
+process.exit(codes.find((code) => code !== 0) ?? 0);

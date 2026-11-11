@@ -180,7 +180,11 @@ If a loop stops partway through claiming an issue, it blocks that run instead of
 roundhouse verify
 ```
 
-The check (`test/check.js`) runs `bun test --no-orphans --timeout 60000`. It takes no lock of its own: `roundhouse verify` queues it behind this repo's other checks, so run the check that way; run one file with `bun test/check.js test/cli.test.js`, which doesn't queue. Bun's `--no-orphans` guard makes sure an early exit (including `--bail`) cannot leave temporary Tern or CLI processes running; arguments pass through to `bun test`.
+A full check runs `test/tern-plugin.test.js` (a real Tern) in a `bun test` process of its own, beside one `bun test --parallel=N` of every other file: N workers, half the cores up to 4, each file in one. Either failing fails the check. `ROUNDHOUSE_TEST_PARALLEL=N` sets N; `ROUNDHOUSE_TEST_PARALLEL=1 bun test/check.js` runs every file serially in one `bun test`, as before. Arguments pass through to a single `bun test --no-orphans --timeout 60000`, so `bun test/check.js test/cli.test.js` checks one file under the same guard.
+
+The check takes no lock of its own: `roundhouse verify` queues it behind this repo's other checks, so run the full check that way; one file with `bun test/check.js test/cli.test.js` doesn't queue. Signals reach every runner. Bun's `--no-orphans` guard makes sure an early exit (including `--bail`) cannot leave temporary Tern or CLI processes running. Every git the tests start runs with `core.fsmonitor=false`, so no `git fsmonitor--daemon` outlives a test's temp repo.
+
+Tests that show something didn't happen wait on a positive signal, not a fixed sleep: `fx.rounds(name, n)` waits for n of the loop's rounds (an admission, a status read, a pause, window or restart check; the loop logs them to `$ROUNDHOUSE_ROUNDS`), and the plugin test's `polls(n)` for n of the host half's polls (each rewrites `tower.json` in the plugin's data dir).
 
 Test waits are harness deadlines, not latency contracts: `patient()` in `test/loop-fixture.js` gives each 3x what it names, times `slack()`, the machine's 1-minute load per core; a test's own timeout (`backstop()`) is 4x what it names. The block's update bounds (5 s for a change, 2 s for a newly opened block) are contracts: they stretch by `slack()` alone.
 

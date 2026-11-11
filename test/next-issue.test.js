@@ -1,29 +1,32 @@
-import { test, expect, afterEach } from "bun:test";
+import { expect } from "bun:test";
 import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { concurrent as test, onCleanup } from "./loop-fixture.js";
 
 // Runs roundhouse next in a scratch git repo against a fake `kata`. Nothing touches the real tracker.
 
 const toolBin = join(import.meta.dir, "../bin/roundhouse");
-const roots = [];
-afterEach(() => {
-  while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });
-});
-
-const iso = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const sh = (cwd, cmd, env = {}) => {
-  const p = Bun.spawnSync(cmd, { cwd, env: { ...process.env, ...iso, ...env } });
-  return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
-};
+const iso = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const bin = (path, body) => { writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); };
 
-function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "next-"));
-  roots.push(root);
-  const repo = join(root, "repo"), fake = join(root, "fake"), fb = join(root, "bin");
-  for (const d of [repo, fb, ...["claimed", "claimerr", "labels", "meta"].map((n) => join(fake, n))]) mkdirSync(d, { recursive: true });
-  sh(repo, ["git", "init", "-q", "-b", "main"]);
+async function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "next-")), procs = [];
+  onCleanup(async () => {
+    for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch {}
+    await Promise.all(procs.map((p) => p.exited));
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo"), fake = join(root, "fake"), fb = join(root, "bin"), home = join(root, "home");
+  for (const d of [repo, fb, home, ...["claimed", "claimerr", "labels", "meta"].map((n) => join(fake, n))]) mkdirSync(d, { recursive: true });
+  const env = { ...process.env, ...iso, HOME: home, PATH: `${fb}:${process.env.PATH}`, FAKE: fake };
+  const sh = async (cmd) => {
+    const p = Bun.spawn(cmd, { cwd: repo, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+    procs.push(p);
+    const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    return { code, out, err };
+  };
+  await sh(["git", "init", "-q", "-b", "main"]);
   writeFileSync(join(fake, "ready.json"), "[]");
   bin(join(fb, "kata"), `
 [ "$1" = --as ] && { role=$2; shift 2; }
@@ -37,14 +40,12 @@ label) [ "$2" = add ] && { [ -e "$FAKE/labelfail" ] && exit 1; echo "$4" >>"$FAK
 meta) [ -e "$FAKE/metafail" ] && exit 1; mkdir -p "$FAKE/meta/$3"; echo "$5" >"$FAKE/meta/$3/$4" ;;
 unassign) [ -e "$FAKE/unassignfail" ] && exit 1; rm -rf "$FAKE/claimed/$2" ;;
 esac`);
-  const env = { ...iso, PATH: `${fb}:${process.env.PATH}`, FAKE: fake };
   return {
     repo, fake, env,
     set: (name, v = "") => { mkdirSync(join(fake, name, ".."), { recursive: true }); writeFileSync(join(fake, name), v); },
     read: (name) => readFileSync(join(fake, name), "utf8"),
     has: (name) => existsSync(join(fake, name)),
-    nextCmd: [toolBin, "next"],
-    next: (...a) => sh(repo, [toolBin, "next", ...a], env),
+    next: (...a) => sh([toolBin, "next", ...a]),
   };
 }
 
@@ -52,20 +53,20 @@ const issue = (id, o = {}) => ({ short_id: id, owner: null, labels: [], priority
 
 // --- next-issue ---
 
-test("selector: priority beats review; review wins within a priority; read-only", () => {
-  const f = fixture();
+test("selector: priority beats review; review wins within a priority; read-only", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify({ issues: [
     issue("rev2", { priority: 2, labels: ["needs-review"] }),
     issue("gen1", { priority: 1, n: 3 }),
     issue("rev1", { priority: 1, labels: ["needs-review"], n: 4 }),
   ] }));
-  expect(f.next().out).toBe("evaluator rev1\n");
-  expect(f.next("--exclude", "rev1").out).toBe("generator gen1\n");
+  expect((await f.next()).out).toBe("evaluator rev1\n");
+  expect((await f.next("--exclude", "rev1")).out).toBe("generator gen1\n");
   expect(readdirSync(join(f.fake, "claimed"))).toEqual([]);
 });
 
-test("selector skips owned and lane-labelled issues, --only included", () => {
-  const f = fixture();
+test("selector skips owned and lane-labelled issues, --only included", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([
     issue("owned", { owner: "generator", labels: ["needs-review"] }),
     issue("gen", { labels: ["generating"] }),
@@ -73,15 +74,15 @@ test("selector skips owned and lane-labelled issues, --only included", () => {
     issue("acc", { labels: ["acceptance"] }),
     issue("free", { n: 5 }),
   ]));
-  expect(f.next().out).toBe("generator free\n");
-  for (const id of ["owned", "gen", "evl"]) expect(f.next("--only", id).out).toBe("");
-  expect(f.next("--only", "free").out).toBe("generator free\n");
+  expect((await f.next()).out).toBe("generator free\n");
+  for (const id of ["owned", "gen", "evl"]) expect((await f.next("--only", id)).out).toBe("");
+  expect((await f.next("--only", "free")).out).toBe("generator free\n");
 });
 
-test("--claim owns the issue as its role with lane label and attention ok", () => {
-  const f = fixture();
+test("--claim owns the issue as its role with lane label and attention ok", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("rev", { labels: ["needs-review"] })]));
-  const r = f.next("--claim");
+  const r = (await f.next("--claim"));
   expect(r.code).toBe(0);
   expect(r.out).toBe("evaluator rev\n");
   expect(f.read("claimed/rev/owner")).toBe("evaluator\n");
@@ -90,110 +91,109 @@ test("--claim owns the issue as its role with lane label and attention ok", () =
   expect(f.read("meta/rev/work.run")).toMatch(/^[0-9A-Fa-f-]{36}\n$/);
 });
 
-test("each claim of an issue gets a fresh work.run token", () => {
-  const f = fixture();
+test("each claim of an issue gets a fresh work.run token", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a")]));
-  expect(f.next("--claim").out).toBe("generator a\n");
+  expect((await f.next("--claim")).out).toBe("generator a\n");
   const first = f.read("meta/a/work.run");
   rmSync(join(f.fake, "claimed/a"), { recursive: true }); // released, e.g. after a crash
-  expect(f.next("--claim").out).toBe("generator a\n");
+  expect((await f.next("--claim")).out).toBe("generator a\n");
   expect(f.read("meta/a/work.run")).not.toBe(first);
 });
 
-test("--claim conflict tries the next eligible issue", () => {
-  const f = fixture();
+test("--claim conflict tries the next eligible issue", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a"), issue("b", { n: 2 })]));
   mkdirSync(join(f.fake, "claimed/a"));
-  const r = f.next("--claim");
+  const r = (await f.next("--claim"));
   expect(r.out).toBe("generator b\n");
   expect(r.code).toBe(0);
 });
 
-test("--claim with every issue taken prints nothing", () => {
-  const f = fixture();
+test("--claim with every issue taken prints nothing", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a")]));
   mkdirSync(join(f.fake, "claimed/a"));
-  const r = f.next("--claim");
+  const r = (await f.next("--claim"));
   expect(r.code).toBe(0);
   expect(r.out).toBe("");
 });
 
 test("concurrent --claim sessions: exactly one gets the issue", async () => {
-  const f = fixture();
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a")]));
-  const procs = Array.from({ length: 8 }, () => Bun.spawn([...f.nextCmd, "--claim"], { cwd: f.repo, env: { ...process.env, ...f.env }, stdout: "pipe", stderr: "pipe" }));
-  const outs = await Promise.all(procs.map(async (p) => ({ code: await p.exited, out: await new Response(p.stdout).text() })));
+  const outs = await Promise.all(Array.from({ length: 8 }, async () => (await f.next("--claim"))));
   expect(outs.every((o) => o.code === 0)).toBe(true);
   expect(outs.filter((o) => o.out === "generator a\n").length).toBe(1);
   expect(outs.filter((o) => o.out === "").length).toBe(7);
 });
 
-test("--claim reports non-conflict kata errors instead of skipping", () => {
-  const f = fixture();
+test("--claim reports non-conflict kata errors instead of skipping", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a"), issue("b", { n: 2 })]));
   f.set("claimerr/a");
-  const r = f.next("--claim");
+  const r = (await f.next("--claim"));
   expect(r.code).toBe(1);
   expect(r.err).toContain("daemon unavailable");
   expect(f.has("claimed/b")).toBe(false);
 });
 
-test("--claim setup failure releases the claim and the lane label", () => {
-  const f = fixture();
+test("--claim setup failure releases the claim and the lane label", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a")]));
   f.set("metafail");
-  const r = f.next("--claim");
+  const r = (await f.next("--claim"));
   expect(r.code).toBe(1);
   expect(r.out).toBe("");
   expect(f.has("claimed/a")).toBe(false);
   expect(f.has("labels/a")).toBe(false);
 });
 
-test("--claim setup failure that can't release says how to recover", () => {
-  const f = fixture();
+test("--claim setup failure that can't release says how to recover", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a")]));
   f.set("labelfail");
   f.set("unassignfail");
-  const r = f.next("--claim");
+  const r = (await f.next("--claim"));
   expect(r.code).toBe(1);
   expect(r.err).toContain("unassign a --expect-owner generator");
   expect(f.has("claimed/a")).toBe(true);
 });
 
-test("--claim --run stamps the caller's token, which is how a loop recognises its own claim", () => {
-  const f = fixture();
+test("--claim --run stamps the caller's token, which is how a loop recognises its own claim", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a")]));
-  const r = f.next("--claim", "--only", "a", "--role", "generator", "--run", "tok-123");
+  const r = (await f.next("--claim", "--only", "a", "--role", "generator", "--run", "tok-123"));
   expect(r.out).toBe("generator a\n");
   expect(f.read("meta/a/work.run")).toBe("tok-123\n");
 });
 
-test("--role skips picks of the other role and claims nothing", () => {
-  const f = fixture();
+test("--role skips picks of the other role and claims nothing", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("rev", { labels: ["needs-review"] })]));
-  expect(f.next("--only", "rev", "--role", "generator").out).toBe("");
-  const r = f.next("--claim", "--only", "rev", "--role", "generator", "--run", "t");
+  expect((await f.next("--only", "rev", "--role", "generator")).out).toBe("");
+  const r = (await f.next("--claim", "--only", "rev", "--role", "generator", "--run", "t"));
   expect(r.code).toBe(0);
   expect(r.out).toBe("");
   expect(f.has("claimed/rev")).toBe(false);
-  expect(f.next("--only", "rev", "--role", "evaluator").out).toBe("evaluator rev\n");
+  expect((await f.next("--only", "rev", "--role", "evaluator")).out).toBe("evaluator rev\n");
 });
 
-test("--role rejects anything but generator|evaluator with exit 2 and claims nothing", () => {
-  const f = fixture();
+test("--role rejects anything but generator|evaluator with exit 2 and claims nothing", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a")]));
-  for (const r of [f.next("--role", "generater"), f.next("--claim", "--role", "evaluater"), f.next("--role")]) {
+  for (const r of [(await f.next("--role", "generater")), (await f.next("--claim", "--role", "evaluater")), (await f.next("--role"))]) {
     expect(r.code).toBe(2);
     expect(r.err).toContain("--role needs generator or evaluator");
   }
   expect(f.has("claimed/a")).toBe(false);
 });
 
-test("--claim --only on an issue someone else owns prints nothing, so the loop skips it", () => {
-  const f = fixture();
+test("--claim --only on an issue someone else owns prints nothing, so the loop skips it", async () => {
+  const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("a")]));
   mkdirSync(join(f.fake, "claimed/a"));
-  const r = f.next("--claim", "--only", "a", "--role", "generator", "--run", "t");
+  const r = (await f.next("--claim", "--only", "a", "--role", "generator", "--run", "t"));
   expect(r.code).toBe(0);
   expect(r.out).toBe("");
   expect(f.has("meta/a/work.run")).toBe(false);

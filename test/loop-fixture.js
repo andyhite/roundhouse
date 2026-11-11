@@ -37,6 +37,8 @@ export const patient = (ms) => ms * 3 * slack();
 export const backstop = (ms) => ms * 4;
 export const concurrent = (name, fn, timeout = 30_000) =>
 	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { await cleanup(mine.getStore()); } }), backstop(timeout));
+// Register any fixture's synchronous or asynchronous teardown with the active concurrent test.
+export const onCleanup = (fn) => mine.getStore().push(fn);
 
 // ── fake commands ───────────────────────────────────────────────────────────────────────────
 // kata: state in $FAKE_DIR/kata.json, every call logged to kata.log. While hold-claim exists a
@@ -301,6 +303,7 @@ async function killTrees(roots) {
 }
 export async function cleanup(list = fixtures) {
 	for (const fx of list.splice(0)) {
+		if (typeof fx === "function") { await fx(); continue; }
 		if (fixtures.includes(fx)) fixtures.splice(fixtures.indexOf(fx), 1);
 		await killTrees(fx.procs.filter((p) => p.exitCode === null && p.signalCode === null).map((p) => p.pid));
 		fx.kill9({ p: { kill() {} } }); // a loop the tree missed: its wrapper is gone, or it was never a spawn's
