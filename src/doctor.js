@@ -9,7 +9,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSy
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, readJson, readModelRoles, resolveModel, resolveModels, stepLines } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, userConfigFile } from "./core.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
@@ -78,17 +78,51 @@ if (root) {
 		if (!config) return add("models", "unknown", `the role models can't be resolved until ${CONFIG} is valid.`);
 		const c = typeof config.model === "string" ? { default: config.model } : config.model ?? {};
 		const models = resolveModels({}, config.model);
-		const source = (role) => role === "judge" ? (c.judge ? "model.judge" : null)
-			: c[role] ? `model.${role}` : c.default ? (typeof config.model === "string" ? "model" : "model.default") : null;
+		// The file a value comes from: the project's wins, then the user's. A string where the path goes deeper
+		// (route.roles: "heavy") sets everything below it. The project file reads as CONFIG, the user file by path.
+		const projectFile = join(root, CONFIG), userFile = userConfigFile();
+		const docs = [[CONFIG, readJson(projectFile, {})], [userFile, readJson(userFile, {})]];
+		const isSet = (doc, path) => {
+			let v = doc;
+			for (const k of path) { if (v === null || v === undefined) return false; if (typeof v !== "object") return true; v = v[k]; }
+			return v !== undefined;
+		};
+		const fileOf = (...path) => docs.find(([, doc]) => isSet(doc, path))?.[0] ?? null;
+		const modelPath = (role) => role === "judge" ? (c.judge ? ["model", "judge"] : null)
+			: c[role] ? ["model", role] : c.default ? (typeof config.model === "string" ? ["model"] : ["model", "default"]) : null;
+		const routed = Boolean(config.route);
+		const named = (path) => `${path.join(".")} in ${fileOf(...path)}`;
+		const sourced = (path) => `${fileOf(...path)} ${path.join(".")}`;
 		// The one omp call doctor makes (read-only: it reads omp's config, no model or provider). null: omp can't say.
 		const roles = await readModelRoles(runCommand, root);
 		for (const [role, selector] of Object.entries(models)) {
-			const from = source(role);
+			const path = modelPath(role);
 			const { modelRole, resolved } = resolveModel(selector, roles);
 			const fallback = role === "judge" ? "roundhouse's default" : "omp's default role";
 			// no selector: omp runs its default role; a role selector (pi/smol) names that role; either way the model is what omp maps it to
 			const shown = modelRole === null ? selector : resolved ? `${selector ?? `@${modelRole}`} → ${resolved}` : `@${modelRole}${selector ? ` (${selector})` : ""}, which model that is can't be read from omp's modelRoles`;
-			add("models", "ok", `${role}: ${shown}${from ? ` (${from} in ${CONFIG})` : selector ? ` (${fallback})` : ""}`, null, { role, selector, modelRole, resolved, source: from ? `${CONFIG} ${from}` : fallback });
+			if (routed && role === "judge" && config.route.judge) {
+				const p = ["route", "judge"];
+				add("models", "ok", `judge: ${config.route.judge} (${named(p)}); it answers the tier, clash, question and intake checks, in place of pi/smol`, null, { role, selector: config.route.judge, source: sourced(p), routed: true });
+				continue;
+			}
+			if (routed && role !== "judge") {
+				const routing = routeRoles(config.route)[role], tier = routing === "auto" ? null : routing;
+				const p = typeof config.route.roles === "string" ? ["route", "roles"] : ["route", "roles", role];
+				const file = fileOf(...p); // null: left out, so "auto"
+				const fallbackText = `${shown}${path ? ` (${named(path)})` : ""}`;
+				const setting = file ? `${p.join(".")} in ${file}` : "route.roles default";
+				add("models", "ok", tier
+					? `${role}: pinned to the ${tier} tier, ${config.route.tiers[tier]} (${setting}); falls back to ${fallbackText} if routing fails`
+					: `${role}: auto, the judge picks a tier (${setting}); falls back to ${fallbackText} if the judgment fails`,
+					null, { role, routing, selector: tier ? config.route.tiers[tier] : null, fallback: selector, source: file ? `${file} ${p.join(".")}` : "default", routed: true });
+				continue;
+			}
+			add("models", "ok", `${role}: ${shown}${path ? ` (${named(path)})` : selector ? ` (${fallback})` : ""}`, null, { role, selector, modelRole, resolved, source: path ? sourced(path) : fallback });
+		}
+		if (routed) for (const tier of TIERS) {
+			const p = ["route", "tiers", tier];
+			add("models", "ok", `${tier} tier: ${config.route.tiers[tier]} (${named(p)})`, null, { tier, selector: config.route.tiers[tier], source: sourced(p), routed: true });
 		}
 		add("models", "unknown", "selectors are as configured; --model flags to roundhouse run override them, and the loop probes each one when it starts. Provider credentials aren't tested here.");
 	});

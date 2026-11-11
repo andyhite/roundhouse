@@ -114,6 +114,26 @@ concurrent("doctor shows a role selector's resolved model, or the role name when
 	expect(unresolved.report.findings.filter((f) => f.area === "models").some((f) => f.text.includes("omp default") || f.text.includes("omp's default,"))).toBe(false);
 });
 
+concurrent("doctor lists a route's judge, tiers and roles, each sourced to the file that sets it, and not pi/smol", async () => {
+	const { fx } = healthy(); // project: model.generator and model.judge; user config: the route, roles pinned in the project
+	const userFile = join(fx.env.HOME, ".config/roundhouse/config.json");
+	mkdirSync(dirname(userFile), { recursive: true });
+	writeFileSync(userFile, JSON.stringify({ route: { judge: "typesafe/jev", tiers: { light: "t/l", standard: "t/s", heavy: "t/h" } } }));
+	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model" }, route: { roles: { evaluator: "heavy" } } }));
+	const { human, report } = await doctor(fx);
+	const data = report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data);
+	expect(data).toEqual([
+		{ role: "generator", routing: "auto", selector: null, fallback: "g/model", source: "default", routed: true },
+		{ role: "evaluator", routing: "heavy", selector: "t/h", fallback: null, source: ".roundhouse.json route.roles.evaluator", routed: true },
+		{ role: "judge", selector: "typesafe/jev", source: `${userFile} route.judge`, routed: true },
+		{ tier: "light", selector: "t/l", source: `${userFile} route.tiers.light`, routed: true },
+		{ tier: "standard", selector: "t/s", source: `${userFile} route.tiers.standard`, routed: true },
+		{ tier: "heavy", selector: "t/h", source: `${userFile} route.tiers.heavy`, routed: true },
+	]);
+	expect(human).not.toContain("pi/smol (");
+	expect(human).toContain(`judge: typesafe/jev (route.judge in ${userFile})`);
+});
+
 concurrent("doctor isolates each broken prerequisite with its own next step, read-only", async () => {
 	const { fx, sha, state } = healthy();
 	rmSync(join(fx.dir, "bin/tern"));
