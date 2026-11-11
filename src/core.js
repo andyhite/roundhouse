@@ -1439,11 +1439,18 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
 //   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
 //   positive count. An unknown cost cell reads "?".
-// - views: the block's tabs, [{id, label, count, counts?}]: Sessions (session rows), Needs you (needs rows), Projects
-//   (sections), Recent (dock rows), Feed (feed entries). counts, on every view but Projects: { [filter id]: rows the
-//   Project filter leaves }, count being All's.
-// - filters: the Project filter the Sessions, Needs you, Recent and Feed views share, [{ id, label }]: All (id "all"),
-//   then each section (id its dir, label its name). Every row in those views carries `dir`, its project's.
+// - views: the block's tabs, [{id, label, count, counts?}]: Sessions (session rows), Needs you (needs rows), Queue
+//   (queue rows), Projects (sections), Recent (dock rows), Feed (feed entries). counts, on every view but Projects:
+//   { [filter id]: rows the Project filter leaves }, count being All's.
+// - filters: the Project filter the Sessions, Needs you, Queue, Recent and Feed views share, [{ id, label }]: All (id
+//   "all"), then each section (id its dir, label its name). Every row in those views carries `dir`, its project's.
+// - queue: the Queue view, every running loop's (status queue: next-issue --queue, which the loop writes on each
+//   admission) in section order; a loop that isn't running shows none. rows, in pick order per loop, under #, project,
+//   issue (title, then its id muted), role, priority (P0-P4) and status: a dot, `next` for the first not held back,
+//   `held back: waits for <running issue's title> (<why>)` for one clash detection holds back, else `queued`. notReady,
+//   in the same order, under project, issue, priority and why (blocked by, scheduled for, someday, waits for intake),
+//   all muted. Neither is selectable. Its view's count is the ready rows; empty: `Nothing is ready`, or
+//   `No loop is running` while none runs.
 // - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
 //   activity, time, cost.
 // - needs: the Needs you view's one table, every condition waiting on you across projects, under kind (a dot:
@@ -1609,7 +1616,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, path: homePath(dir), name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [], live: null };
+			return { dir, path: homePath(dir), name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -1733,8 +1740,21 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const ctl = s.running ? controls(name, s, active) : [];
 		// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
 		const live = s.running && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
+		// the Queue view's rows, a running loop's only (a stopped one's would be a guess): its picks in order, the first
+		// not held back `next`; then what isn't ready yet, muted
+		const q = s.running ? s.queue : null;
+		const titleOf = (id) => s.active.find((r) => r.id === id)?.title ?? id;
+		const issueCell = (i, tone) => [{ t: i.title ?? i.id, ...(tone ? { s: tone } : {}) }, { t: `  ${i.id}`, s: "muted" }];
+		const prio = (p) => (p == null ? "" : `P${p}`);
+		let next = true;
+		const queued = (q?.ready ?? []).map((i, n) => {
+			const st = i.held ? { dot: "warning", text: `held back: waits for ${titleOf(i.held.with)} (${i.held.why})` }
+				: next ? (next = false, { dot: "success", text: "next" }) : { dot: "muted", text: "queued" };
+			return { id: `queue ${dir} ${i.id}`, dir, cells: [String(n + 1), projectTag(name), issueCell(i), role(i.role), prio(i.priority), stale || partialRepo ? { ...st, dot: "muted" } : st] };
+		});
+		const notReady = (q?.notReady ?? []).map((i) => ({ id: `later ${dir} ${i.id}`, dir, cells: [projectTag(name), issueCell(i, "muted"), [{ t: prio(i.priority), s: "muted" }], [{ t: i.why, s: "muted" }]] }));
 		return { dir, path: homePath(dir), name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
-			buttons: buttonsOf(ctl), facts, rows, errors, controls: ctl, live };
+			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
@@ -1800,11 +1820,14 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const pagesBy = (list, size) => Object.fromEntries(filters.map((f) => [f.id, paged(inFilter(list, f.id), size)]));
 	const feed = { size: FEED_PAGE, pages: pagesBy(feedRows, FEED_PAGE) };
 	const recent = { size: DOCK_PAGE, pages: pagesBy(dock, DOCK_PAGE) };
+	// the Queue view: every running loop's picks in order (its count: the ready issues), then what isn't ready yet
+	const queue = { rows: sections.flatMap((s) => s.queued), notReady: sections.flatMap((s) => s.notReady) };
 	// each table view's `empty`: the line its table shows with no rows; `counts` the rows each filter leaves (Projects has no filter)
 	const selectable = rows.filter((r) => targets[r.id]);
 	const views = [{ id: "sessions", label: "Sessions", count: selectable.length, counts: countsBy(selectable), empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: needList.length, counts: countsBy(needList), empty: "Nothing needs you" },
+		{ id: "queue", label: "Queue", count: queue.rows.length, counts: countsBy(queue.rows), empty: loops ? "Nothing is ready" : "No loop is running" },
 		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
-	return { title, head, stats, views, filters, rows, needs: needList, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
+	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.

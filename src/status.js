@@ -131,7 +131,7 @@ async function status() {
 		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),
 		// the hash of the code the running loop started with (toolHash): roundhouse tower compares it with its own install's
 		hash: live(owner?.hash),
-		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), waits: live(board?.waits), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
+		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), waits: live(board?.waits), queue: live(board?.queue), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope
 		// the main checkout's .roundhouse.json gives (another repo's too, in machine scope)

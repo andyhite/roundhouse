@@ -50,23 +50,38 @@ export function fakeClock(now = Date.now()) {
 const result = (code = 0, out = "", err = "") => ({ code, out: out.trim(), err: err.trim(), signal: null, timedOut: false });
 
 // next-issue (libexec/next-issue) on the fake kata: the same calls, in the same order, so kata.log reads the same.
+// --queue lists the picks as its JSON does (test/next-issue.test.js checks the real one: its order is the picks').
 async function nextIssue(argv, env) {
 	const exclude = [];
-	let only = "", claim = false, role = "", token = "";
+	let only = "", claim = false, role = "", token = "", queue = false;
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--exclude") exclude.push(argv[++i]);
 		else if (argv[i] === "--only") only = argv[++i];
 		else if (argv[i] === "--role") role = argv[++i];
 		else if (argv[i] === "--run") token = argv[++i];
 		else if (argv[i] === "--claim") claim = true;
+		else if (argv[i] === "--queue") queue = true;
 	}
 	const ready = await kataCall(["ready", "--no-label", "needs-human", "--limit", "0", "--json"], env);
 	if (ready.code) return result(1, "", ready.err);
-	const json = JSON.parse(ready.out), lab = (i, l) => i.labels.includes(l);
-	let picks = (Array.isArray(json) ? json : json.issues)
+	const json = JSON.parse(ready.out), lab = (i, l) => (i.labels ?? []).includes(l);
+	const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || (lab(a, "needs-review") ? 0 : 1) - (lab(b, "needs-review") ? 0 : 1) || a.created_at.localeCompare(b.created_at);
+	const readyIssues = Array.isArray(json) ? json : json.issues;
+	const ordered = readyIssues
 		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only) && i.owner == null && !(lab(i, "generating") || lab(i, "evaluating")) && i.metadata?.["intake.done"] != null)
-		.sort((a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || (lab(a, "needs-review") ? 0 : 1) - (lab(b, "needs-review") ? 0 : 1) || a.created_at.localeCompare(b.created_at))
-		.flatMap((i) => (lab(i, "needs-review") ? [["evaluator", i.short_id]] : lab(i, "acceptance") ? [] : [["generator", i.short_id]]));
+		.sort(rank)
+		.flatMap((i) => (lab(i, "needs-review") ? [{ role: "evaluator", i }] : lab(i, "acceptance") ? [] : [{ role: "generator", i }]));
+	if (queue) {
+		const open = await kataCall(["list", "--limit", "0", "--json"], env);
+		if (open.code) return result(1, "", open.err);
+		const picked = new Set(ordered.map((p) => p.i.short_id)), readyIds = new Set(readyIssues.map((i) => i.short_id));
+		const notReady = JSON.parse(open.out).issues
+			.filter((i) => !picked.has(i.short_id) && i.owner == null && !["generating", "evaluating", "acceptance", "needs-human"].some((l) => lab(i, l)))
+			.sort(rank)
+			.map((i) => ({ id: i.short_id, title: i.title ?? null, priority: i.priority ?? null, why: readyIds.has(i.short_id) ? "waits for intake" : "blocked" }));
+		return result(0, JSON.stringify({ ready: ordered.map(({ role: r, i }) => ({ role: r, id: i.short_id, title: i.title ?? null, priority: i.priority ?? null })), notReady }));
+	}
+	let picks = ordered.map(({ role: r, i }) => [r, i.short_id]);
 	if (role) picks = picks.filter(([r]) => r === role);
 	if (!picks.length) return result();
 	if (!claim) return result(0, `${picks[0].join(" ")}\n`);

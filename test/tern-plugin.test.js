@@ -134,7 +134,7 @@ const region = (re, all = false) => {
 };
 const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
 const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
-// The block's tabs (Sessions, Projects, Recent, Feed): the active one's label, and showView clicks one and waits for
+// The block's tabs (Sessions, Needs you, Queue, Projects, Recent, Feed): the active one's label, and showView clicks one and waits for
 // it to be active. The tabs show once a project is listed. Several blocks can show at once: the focused
 // pane's tabs, else the first block's.
 const isTab = (n) => /\bsf-tab\b/.test(n.class ?? "");
@@ -148,7 +148,7 @@ const tabs = () => {
 		walk(n.children, on);
 	};
 	walk(ctl("tree").tree, false);
-	return own.length ? own : nodes(MAIN).filter(isTab).slice(0, 4);
+	return own.length ? own : nodes(MAIN).filter(isTab).slice(0, 6);
 };
 const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
 const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
@@ -320,7 +320,8 @@ const shellIn = async (dir, open = ["plugins", "run", "new_tab"]) => {
 };
 
 // Alpha runs 2 of 3 slots (one wanting approval), a blocked run, a session waiting on another and a
-// failing main with its repair issue; beta runs none of 2, its free slots idle because nothing is ready;
+// failing main with its repair issue, and queues three issues (the waiting one held back) with one not ready;
+// beta runs none of 2, its free slots idle because nothing is ready;
 // gamma has a torn run record and delta a runs/ that isn't a directory. All are listed projects. The open
 // block then follows changes to that state.
 test("the block shows a section per loop with its slots, sessions, waits and errors, and follows changes", async () => {
@@ -330,7 +331,14 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	alpha.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: now - 60 * 60_000 }); // its run: the budget line
 	const held = "held back: Update the docs waits for Parse the config (both touch the parser)"; // alpha's a4 is held back, so it has no row: its free slot says why
 	const holds = [{ id: "a4", title: "Update the docs", with: "a1", withTitle: "Parse the config", why: "both touch the parser" }];
-	board(alpha, { idle: { slots: 1, reason: null }, waits: holds, alerts: { r2: "approval" } });
+	board(alpha, { idle: { slots: 1, reason: null }, waits: holds, alerts: { r2: "approval" }, queue: {
+		ready: [
+			{ role: "generator", id: "a4", title: "Update the docs", priority: 1, held: { with: "a1", why: "both touch the parser" } },
+			{ role: "evaluator", id: "a5", title: "Review the cache", priority: 2, held: null },
+			{ role: "generator", id: "a6", title: "Docs pass", priority: 3, held: null },
+		],
+		notReady: [{ id: "a7", title: "Lexer rewrite", priority: 1, why: "blocked by a4" }],
+	} });
 	running(alpha, { runId: "r1", id: "a1", title: "Parse the config", ompFile: alpha.state("runs/r1.omp.json") });
 	alpha.put("runs/r1.omp.json", { id: "s1", file: join(alpha.dir, "s1.jsonl") });
 	writeFileSync(join(alpha.dir, "s1.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 2.25 } } } }) + "\n");
@@ -362,7 +370,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	]) expect(s).toContain(t);
 	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 1]);
 	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
-	expect(tabs).toEqual(["Sessions 3", "Needs you 4", "Projects 4", "Recent 0", "Feed 0"]);
+	expect(tabs).toEqual(["Sessions 3", "Needs you 4", "Queue 3", "Projects 4", "Recent 0", "Feed 0"]);
 	// sessions that need you come first, alpha's rows then beta's, each naming its project
 	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
@@ -394,6 +402,24 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(cardsIn(/\bsf-main\b/)).toBe(0);
 	for (const p of ["gamma", "delta"]) expect(rowNode(p).class).toMatch(/\bdis\b/); // nothing to act on: its reason is its tooltip
 	shot("needs-you-unknown");
+	// Queue: alpha's picks in its loop's order, a4 held back in its place with what it waits for, a5 next, a6 queued;
+	// then, under a Not ready rule, a7 and why, muted. Nothing in it is selectable, so no card opens.
+	await showView("Queue");
+	await until("the queue", () => block().includes("Not ready") && block().includes("Docs pass"), 5_000);
+	const tbls = nodes(MAIN).filter((n) => classed(n, "sf-tbl") && !classed(n, "sf-tbl-probe"));
+	const rowsOf = (tbl) => within(tbl, "sf-tbl-row").filter((r) => !classed(r, "head")).map((r) => textsIn(r).map((t) => t.trim()).filter(Boolean).join(" "));
+	expect(tbls.map(rowsOf)).toEqual([
+		[
+			"1 alpha Update the docs a4 generator P1 held back: waits for Parse the config (both touch the parser)",
+			"2 alpha Review the cache a5 evaluator P2 next",
+			"3 alpha Docs pass a6 generator P3 queued",
+		],
+		["alpha Lexer rewrite a7 P1 blocked by a4"],
+	]);
+	ctl("key", "Down");
+	await Bun.sleep(300);
+	expect(cardsIn(/\bsf-main\b/)).toBe(0);
+	shot("queue");
 	// Projects: one table of the four projects and no card (none selected yet): no project cards, and no
 	// sessions table
 	await showView("Projects");
@@ -450,11 +476,15 @@ return table.concat(out, "; ")`));
 	ctl("key", "Shift+Tab");
 	await until("⇧Tab back to Projects", () => activeView() === "Projects" && block().includes("2/3 busy"), 5_000);
 	ctl("type", '"["');
-	await until("[ to Needs you", () => activeView() === "Needs you" && block().includes("wants approval for a tool in its tab") && !block().includes("2/3 busy"), 5_000);
+	await until("[ to Queue", () => activeView() === "Queue" && block().includes("Docs pass") && !block().includes("2/3 busy"), 5_000);
+	ctl("type", '"["');
+	await until("[ to Needs you", () => activeView() === "Needs you" && block().includes("wants approval for a tool in its tab") && !block().includes("Docs pass"), 5_000);
 	ctl("type", '"["');
 	await until("[ to Sessions", () => activeView() === "Sessions" && block().includes("Parse the config") && !block().includes("2/3 busy"), 5_000);
 	ctl("type", '"]"');
 	await until("] to Needs you", () => activeView() === "Needs you", 5_000);
+	ctl("type", '"]"');
+	await until("] to Queue", () => activeView() === "Queue", 5_000);
 	ctl("type", '"]"');
 	await until("] to Projects", () => activeView() === "Projects", 5_000);
 	ctl("key", "Tab");
@@ -2334,9 +2364,9 @@ test("columns stay put while the data changes: each table keeps its columns at o
 }, 120_000);
 
 // Two projects with a running session, a finished one and a feed entry each, each session alerting (approval in the
-// first, stuck in the second): Sessions, Needs you, Recent and Feed each carry the one Project select; its choice leaves only that
+// first, stuck in the second): Sessions, Needs you, Queue, Recent and Feed each carry the one Project select; its choice leaves only that
 // project's rows and counts in each of them, holds when the view changes, and Projects has no select.
-test("the Project filter: one select in Sessions, Needs you, Recent and Feed leaves only the chosen project's rows and counts, the same choice in all four; Projects has none", async () => {
+test("the Project filter: one select in Sessions, Needs you, Queue, Recent and Feed leaves only the chosen project's rows and counts, the same choice in all five; Projects has none", async () => {
 	const pa = repo("pfa"), pb = repo("pfb"), now = Date.now();
 	const done = (id) => JSON.stringify({ runId: `${id}d`, id, title: `${id} finished`, role: "generator", start: now - 40 * 60_000, end: new Date(now - 30 * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null }) + "\n";
 	for (const [r, id] of [[pa, "pa"], [pb, "pb"]]) {
@@ -2345,8 +2375,9 @@ test("the Project filter: one select in Sessions, Needs you, Recent and Feed lea
 		r.put("log.jsonl", done(`${id}2`));
 		r.put("feed.jsonl", JSON.stringify({ time: new Date(now - 60_000).toISOString(), level: "info", issue: `${id}1`, text: `${id} feed entry` }) + "\n");
 	}
-	board(pa, { alerts: { pa1: "approval" } });
-	board(pb, { alerts: { pb1: "stuck" } });
+	const queued = (id) => ({ ready: [{ role: "generator", id: `${id}3`, title: `${id} queued work`, priority: 2, held: null }], notReady: [{ id: `${id}4`, title: `${id} later work`, priority: 3, why: "waits for intake" }] });
+	board(pa, { alerts: { pa1: "approval" }, queue: queued("pa") });
+	board(pb, { alerts: { pb1: "stuck" }, queue: queued("pb") });
 	setProjects(pa.dir, pb.dir);
 	ctl("resize", "5800", "800"); // room for the tables' fixed-width columns in their pane beside the inspector's: earlier tests' blocks stay open beside this one
 	ctl("plugins", "run", "plugin.roundhouse.loops");
@@ -2366,6 +2397,10 @@ test("the Project filter: one select in Sessions, Needs you, Recent and Feed lea
 	await until("only pfb's alert", () => shown().includes("looks stuck: no activity from its agent for a while"), 5_000);
 	expect([filterValue(), tags(), shown().includes("wants approval"), count("Needs you")]).toEqual(["pfb", ["pfb"], false, "Needs you 1"]);
 	shot("filter-needs-pfb");
+	await showView("Queue");
+	await until("only pfb's queue", () => shown().includes("pb queued work") && shown().includes("pb later work"), 5_000);
+	expect([filterValue(), tags(), shown().includes("pa queued work") || shown().includes("pa later work"), count("Queue")]).toEqual(["pfb", ["pfb", "pfb"], false, "Queue 1"]);
+	shot("filter-queue-pfb");
 	await showView("Recent");
 	await until("only pfb's finished session", () => shown().includes("pb2 finished") && !shown().includes("pa2 finished"), 5_000);
 	expect([filterValue(), tags(), count("Recent")]).toEqual(["pfb", ["pfb"], "Recent 1"]);
@@ -2385,7 +2420,7 @@ test("the Project filter: one select in Sessions, Needs you, Recent and Feed lea
 	await showView("Feed");
 	await chooseProject("All");
 	await until("both entries", () => shown().includes("pa feed entry") && shown().includes("pb feed entry"), 5_000);
-	for (const [view, texts2] of [["Sessions", ["pa session", "pb session"]], ["Needs you", ["wants approval for a tool in its tab", "looks stuck: no activity from its agent for a while"]], ["Recent", ["pa2 finished", "pb2 finished"]]]) {
+	for (const [view, texts2] of [["Sessions", ["pa session", "pb session"]], ["Needs you", ["wants approval for a tool in its tab", "looks stuck: no activity from its agent for a while"]], ["Queue", ["pa queued work", "pb queued work"]], ["Recent", ["pa2 finished", "pb2 finished"]]]) {
 		await showView(view);
 		await until(`${view} under All`, () => texts2.every((t) => shown().includes(t)), 5_000);
 		expect(filterValue()).toBe("All");

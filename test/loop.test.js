@@ -53,6 +53,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (name === "omp" && cmd.at(-1) === "Reply with OK.") return ok("OK");
 			if (name === "omp" && cmd.slice(1).join(" ") === "config get modelRoles --json") return ok(JSON.stringify({ key: "modelRoles", value: { default: "anthropic/claude-opus-5-5:medium" } }));
 			if (name === "next-issue") {
+				if (cmd.includes("--queue")) return ok(JSON.stringify({ ready: [], notReady: [] }));
 				if (!cmd.includes("--claim")) return ok("generator g1");
 				const token = cmd[cmd.indexOf("--run") + 1];
 				for (const a of [["claim", "g1"], ["meta", "set", "g1", "work.run", token], ["label", "add", "g1", "generating"]]) await kataCall(["--as", "generator", ...a], env);
@@ -933,7 +934,7 @@ describe("intake", () => {
 
 // ── status --json: the running loop's board, saved for readers ─────────────────────────────
 describe("status --json", () => {
-	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "waits", "checking", "waitingOnYou", "lock", "infra", "done"];
+	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "waits", "queue", "checking", "waitingOnYou", "lock", "infra", "done"];
 
 	test("reports slots, session, waits, a main check, issues waiting on you, the lock holder and draining while running; null once stopped", async () => {
 		const check = `while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done`;
@@ -951,11 +952,13 @@ describe("status --json", () => {
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx, ["--slots", "3"]);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-		const s = await until(fx, "the board", (s) => s.waits?.length && s.idle?.slots === 2 && s.checking && s.waitingOnYou?.length); // once g2's claim is given back
+		const s = await until(fx, "the board", (s) => s.waits?.length && s.queue?.ready[0]?.held && s.idle?.slots === 2 && s.checking && s.waitingOnYou?.length); // once g2's claim is given back
 		expect(s).toMatchObject({
 			running: true, slots: 3, session: "pane", draining: false, paused: false, checking: sha, lock: { holder: "g1-run" }, infra: 0, done: 0,
 			idle: { slots: 2, reason: null }, // g2 waits for g1, so two slots are free with something still to admit
 			waits: [{ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "no changed files to compare and the model didn't answer" }],
+			// what the loop picks next, in order: g2, held back in its place (g1 is running, h1 waits on you)
+			queue: { ready: [{ role: "generator", id: "g2", title: "Issue two", held: { with: "g1", why: "no changed files to compare and the model didn't answer" } }], notReady: [] },
 			waitingOnYou: [{ id: "h1", title: "Question", why: "pick a name" }],
 		});
 		// what the block draws from it: the hold has no row, the free slots' idle row names it

@@ -336,7 +336,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			checkSlots();
 			clashes.clear(); // this fill says again what still waits
 			releaseHolds();
-			try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
+			try { await fill(); if (!draining) await refreshQueue(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
 		} finally { round("admit done"); }
 	}
 
@@ -920,6 +920,19 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 
 	// ── admission ───────────────────────────────────────────────────────────────────────────────
 	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why, title, withTitle} from the latest fill
+	// What the loop would pick next, in order (next-issue --queue: the order its picks come in), after each fill, for
+	// board.json's queue and the block's Queue tab. null until read, or when the last read failed (said once per run of failures).
+	let queue = null, queueFailed = false;
+	async function refreshQueue() {
+		try {
+			queue = JSON.parse(await must([join(tool, "libexec/next-issue"), "--queue"]));
+			queueFailed = false;
+		} catch (e) {
+			if (!queueFailed) say(red(`${clock()}  queue: ${e.message}`));
+			queue = null;
+			queueFailed = true;
+		}
+	}
 	async function branchFiles(branch) {
 		if (!branch || (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code) return [];
 		return (await must(["git", "diff", "--name-only", `main...${branch}`])).split("\n").filter((f) => f && !f.startsWith("docs/"));
@@ -1175,6 +1188,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait ? "waiting for a Tern window" : idle && !clashes.size ? "nothing is ready" : null } : null, // a hold is why slots are empty: the block says which, so never "nothing is ready"
 			waitingForWindow: windowWait,
 			waits: [...clashes].map(([id, c]) => ({ id, title: c.title, with: c.with, withTitle: c.withTitle, why: c.why })),
+			// held: what clash detection holds the issue back for in the latest fill, else null
+			queue: queue && { ready: queue.ready.map((i) => ({ ...i, held: clashes.has(i.id) ? { with: clashes.get(i.id).with, why: clashes.get(i.id).why } : null })), notReady: queue.notReady },
 			alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
 			checking: checkingSha,
 			waitingOnYou: waiting.map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),

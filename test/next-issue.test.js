@@ -28,10 +28,12 @@ async function fixture() {
   };
   await sh(["git", "init", "-q", "-b", "main"]);
   writeFileSync(join(fake, "ready.json"), "[]");
+  writeFileSync(join(fake, "list.json"), "[]");
   bin(join(fb, "kata"), `
 [ "$1" = --as ] && { role=$2; shift 2; }
 case $1 in
 ready) cat "$FAKE/ready.json" ;;
+list) cat "$FAKE/list.json" ;;
 claim) [ -e "$FAKE/claimerr/$2" ] && { echo "kata: daemon unavailable" >&2; exit 1; }
        mkdir "$FAKE/claimed/$2" 2>/dev/null || { echo "kata: issue is already assigned to someone" >&2; exit 5; }
        echo "$role" >"$FAKE/claimed/$2/owner" ;;
@@ -199,4 +201,70 @@ test("--claim --only on an issue someone else owns prints nothing, so the loop s
   expect(r.code).toBe(0);
   expect(r.out).toBe("");
   expect(f.has("meta/a/work.run")).toBe(false);
+});
+
+// --- next-issue --queue ---
+
+const queue = async (f) => JSON.parse((await f.next("--queue")).out);
+// The picks one after another, as a loop with free slots takes them: each pick excludes the earlier ones.
+const picks = async (f) => {
+  const out = [];
+  for (let p; (p = (await f.next(...out.flatMap(([, id]) => ["--exclude", id]))).out.trim()); ) out.push(p.split(" "));
+  return out;
+};
+
+test("--queue lists every pick in the order the picks come, with role, title and priority, and claims nothing", async () => {
+  const f = (await fixture());
+  f.set("ready.json", JSON.stringify({ issues: [
+    issue("low", { priority: 3, title: "Low" }),
+    issue("mid", { priority: 2, title: "Mid", n: 2 }),
+    issue("top", { priority: 1, title: "Top", n: 3 }),
+    issue("rev", { priority: 2, title: "Review me", labels: ["needs-review"], n: 4 }),
+  ] }));
+  const q = await queue(f);
+  expect(q.ready).toEqual([
+    { role: "generator", id: "top", title: "Top", priority: 1 },
+    { role: "evaluator", id: "rev", title: "Review me", priority: 2 },
+    { role: "generator", id: "mid", title: "Mid", priority: 2 },
+    { role: "generator", id: "low", title: "Low", priority: 3 },
+  ]);
+  expect(q.ready.map((i) => [i.role, i.id])).toEqual(await picks(f));
+  expect(readdirSync(join(f.fake, "claimed"))).toEqual([]);
+});
+
+test("one fixture: changing an issue's priority moves it in the queue and in the pick together", async () => {
+  const f = (await fixture());
+  const issues = [issue("a", { priority: 1 }), issue("b", { priority: 2, n: 2 }), issue("c", { priority: 3, n: 3 })];
+  f.set("ready.json", JSON.stringify(issues));
+  expect((await queue(f)).ready.map((i) => i.id)).toEqual(["a", "b", "c"]);
+  expect((await f.next()).out).toBe("generator a\n");
+  issues[2].priority = 0;
+  f.set("ready.json", JSON.stringify(issues));
+  const q = await queue(f);
+  expect(q.ready.map((i) => i.id)).toEqual(["c", "a", "b"]);
+  expect(q.ready.map((i) => [i.role, i.id])).toEqual(await picks(f));
+});
+
+test("--queue's notReady: open issues no role picks yet, in pick order, with why", async () => {
+  const f = (await fixture());
+  const ready = [issue("go", { title: "Go" }), issue("new", { title: "New", priority: 0, metadata: {} })];
+  f.set("ready.json", JSON.stringify(ready));
+  f.set("list.json", JSON.stringify({ issues: [
+    ...ready,
+    issue("blk", { title: "Blocked", priority: 2, blocked_by: [{ short_id: "go", status: "open" }, { short_id: "old", status: "closed" }] }),
+    issue("later", { title: "Later", priority: 1, n: 2, scheduled_on: "2999-01-01T09:00:00Z" }),
+    issue("idea", { title: "Idea", priority: 4, metadata: { someday: true } }),
+    issue("mine", { owner: "andy", priority: 0 }),
+    issue("ask", { labels: ["needs-human"], priority: 0 }),
+    issue("acc", { labels: ["acceptance"], priority: 0 }),
+    issue("gen", { labels: ["generating"], priority: 0 }),
+  ] }));
+  const q = await queue(f);
+  expect(q.ready.map((i) => i.id)).toEqual(["go"]);
+  expect(q.notReady).toEqual([
+    { id: "new", title: "New", priority: 0, why: "waits for intake" },
+    { id: "later", title: "Later", priority: 1, why: "scheduled for 2999-01-01" },
+    { id: "blk", title: "Blocked", priority: 2, why: "blocked by go" },
+    { id: "idea", title: "Idea", priority: 4, why: "someday" },
+  ]);
 });

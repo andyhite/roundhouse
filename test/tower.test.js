@@ -107,7 +107,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"running beta generator b1 Left over no recorded activity 0m ?",
 	]);
 	const none = { all: 0, [a.dir]: 0, [b.dir]: 0 };
-	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1 }, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, counts: { all: 2, [a.dir]: 2, [b.dir]: 0 }, empty: "Nothing needs you" }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0, counts: none, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, counts: none, empty: "No loop events yet" }]);
+	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1 }, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, counts: { all: 2, [a.dir]: 2, [b.dir]: 0 }, empty: "Nothing needs you" }, { id: "queue", label: "Queue", count: 0, counts: none, empty: "Nothing is ready" }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0, counts: none, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, counts: none, empty: "No loop events yet" }]);
 	// Needs you: the stuck session's alert and the run in recovery, each issue by its title, its id after it; nothing else waits on you
 	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
 		"alert alpha Second  a2 looks stuck: no activity from its agent for a while 2m",
@@ -928,6 +928,45 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	expect(tower(x.dir).sections[0].live).toBeNull();
 	x.put("loop.lock/owner.json", { pid: 99_999, protocol: 2, slots: 6 }); // never alive: stopped
 	expect(tower(x.dir).sections[0].live).toBeNull();
+});
+
+// 20zq: the Queue view, from each running loop's board queue (next-issue --queue, its picks' order).
+test("the Queue lists each running loop's ready issues in pick order: the first not held back next, a held one what it waits for, the rest queued; then what isn't ready, muted", () => {
+	const r = root(), now = Date.now();
+	const a = repo(r, "alpha"), b = repo(r, "beta"), off = repo(r, "off");
+	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+	const board = (x, queue) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, queue });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Parse the config", state: "running", start: now });
+	board(a, {
+		ready: [
+			{ role: "generator", id: "a2", title: "Config loader", priority: 1, held: { with: "a1", why: "both change src/config.js" } },
+			{ role: "evaluator", id: "a3", title: "Review the cache", priority: 2, held: null },
+			{ role: "generator", id: "a4", title: "Docs", priority: 3, held: null },
+		],
+		notReady: [{ id: "a5", title: "Later work", priority: 1, why: "blocked by a2" }, { id: "a6", title: "New idea", priority: null, why: "waits for intake" }],
+	});
+	board(b, { ready: [{ role: "generator", id: "b1", title: "Beta thing", priority: 0, held: null }], notReady: [] });
+	off.put("loop.lock/board.json", { queue: { ready: [{ role: "generator", id: "o1", title: "Off", priority: 0, held: null }], notReady: [] } }); // no loop: never shown
+	const v = tower(a.dir, b.dir, off.dir);
+	const line = (row) => row.cells.map(cell).filter(Boolean).join(" | ");
+	expect(v.queue.rows.map(line)).toEqual([
+		"1 | alpha | Config loader  a2 | generator | P1 | held back: waits for Parse the config (both change src/config.js)",
+		"2 | alpha | Review the cache  a3 | evaluator | P2 | next",
+		"3 | alpha | Docs  a4 | generator | P3 | queued",
+		"1 | beta | Beta thing  b1 | generator | P0 | next",
+	]);
+	expect(v.queue.rows.map((row) => row.cells[5].dot)).toEqual(["warning", "success", "muted", "success"]);
+	expect(v.queue.rows[0].cells[2]).toEqual([{ t: "Config loader" }, { t: "  a2", s: "muted" }]);
+	expect(v.queue.notReady.map(line)).toEqual(["alpha | Later work  a5 | P1 | blocked by a2", "alpha | New idea  a6 | waits for intake"]);
+	expect(v.queue.notReady.every((row) => row.cells.slice(1).every((c) => c.every((s) => s.s === "muted" || !s.t)))).toBe(true);
+	// the Project filter applies: every row carries its project's dir, and the tab counts per choice
+	expect([...v.queue.rows, ...v.queue.notReady].map((row) => row.dir)).toEqual([a.dir, a.dir, a.dir, b.dir, a.dir, a.dir]);
+	expect(v.views.find((x) => x.id === "queue")).toEqual({ id: "queue", label: "Queue", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1, [off.dir]: 0 }, empty: "Nothing is ready" });
+	expect(Object.keys(v.ids).some((id) => id.startsWith("queue ") || id.startsWith("later "))).toBe(false); // nothing to select
+	// no loop running anywhere: nothing queued, and the empty line says why
+	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: 99_999, protocol: 2, slots: 2 });
+	const stopped = tower(a.dir, b.dir);
+	expect([stopped.queue, stopped.views.find((x) => x.id === "queue")]).toEqual([{ rows: [], notReady: [] }, { id: "queue", label: "Queue", count: 0, counts: { all: 0, [a.dir]: 0, [b.dir]: 0 }, empty: "No loop is running" }]);
 });
 
 // b3aa: a loop runs the code it started with (owner.json hash); the tower tells it from the code it runs from itself.

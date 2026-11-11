@@ -2,13 +2,13 @@
    least as tall as its content unless it clips (overflow), and grow/basis size only across a row. So the active
    view takes the height left under the head, stats and tabs, its table (a `scroll` node) or its split of table
    and inspector (host.luau's beside) fills it, each scrolling on its own, and the block's own page never scrolls. */
-.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.projects'], [data-id='main.recent'], [data-id='main.feed']) {
+.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.queue'], [data-id='main.projects'], [data-id='main.recent'], [data-id='main.feed']) {
 	flex: 1 1 0px !important;
 	min-height: 0;
 	overflow: hidden;
 }
-/* the Feed's entries under its toolbar */
-.sf-main[data-surface='plugin.roundhouse.loops'] > [data-id='main.feed'] > .sf-scroll {
+/* the Feed's entries and the Queue's tables under their toolbar */
+.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.feed'], [data-id='main.queue']) > .sf-scroll {
 	flex: 1 1 0px !important;
 	overflow: hidden;
 }
@@ -23,6 +23,13 @@
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll {
 	flex: 1 1 0px !important;
+	overflow: hidden;
+}
+/* six view tabs in a narrow block: each gives up width (clipping its end) rather than the last ones falling off
+   the edge, where nothing can click them */
+.sf-main[data-surface='plugin.roundhouse.loops'] > [data-id='main.nav'] > .sf-tab {
+	flex: 0 1 auto;
+	min-width: 0;
 	overflow: hidden;
 }
 /* the inspector is a pane of the view's split (host.luau's beside), which frames and pads it: its card draws no

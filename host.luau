@@ -9,12 +9,14 @@
 --   views with their counts; Tab/⇧Tab, [ and ] or a click switch) and only the active view: Sessions, one table
 --   of every project's sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you,
 --   one table of every question, waiting agent, alert and blocked run across projects (and a project that
---   can't be read, as unknown) beside the selected one's card; Projects, one table of the projects (state, busy,
+--   can't be read, as unknown) beside the selected one's card; Queue, each running loop's ready issues in the
+--   order it picks them (towerView's queue, which the loop's own next-issue --queue gives) and, muted, what isn't
+--   ready yet and why; Projects, one table of the projects (state, busy,
 --   main, needs you) beside the selected one's card, its buttons in the card's head; Recent, the latest
 --   finished sessions (towerView's recent pages, a range pager under them) beside the selected one's card; Feed,
---   every loop's feed entries newest first with a range pager. Sessions, Needs you, Recent and Feed carry one
+--   every loop's feed entries newest first with a range pager. Sessions, Needs you, Queue, Recent and Feed carry one
 --   Project filter (towerView's filters), a quiet select of All and each project in a toolbar over the table (the
---   inspector stays beside it): one choice for all four, Projects has none. ←/→ page Recent and Feed. A bar pinned under the view (the
+--   inspector stays beside it): one choice for all five, Projects has none. ←/→ page Recent and Feed. A bar pinned under the view (the
 --   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title: its toasts),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
@@ -237,6 +239,22 @@ local FEED_COLS = {
 	{ id = "level", head = "Level", priority = 3 },
 	{ id = "issue", head = "Issue", grow = 1, priority = 3 },
 	{ id = "text", head = "Text", grow = 2, priority = 4 },
+} :: { any }
+-- The Queue view's tables (towerView's queue): its ready rows in pick order, title taking the spare width and status
+-- what a held-back one waits for; under them, muted, what isn't ready yet and why.
+local QUEUE_COLS = {
+	{ id = "n", head = "#", align = "end", mono = true, priority = 2 },
+	{ id = "project", head = "Project", priority = 3 },
+	{ id = "issue", head = "Issue", grow = 1, priority = 5 },
+	{ id = "role", head = "Role", priority = 2 },
+	{ id = "priority", head = "Priority", mono = true, priority = 1 },
+	{ id = "status", head = "Status", grow = 1, priority = 4 },
+} :: { any }
+local NOT_READY_COLS = {
+	{ id = "project", head = "Project", priority = 3 },
+	{ id = "issue", head = "Issue", grow = 1, priority = 5 },
+	{ id = "priority", head = "Priority", mono = true, priority = 1 },
+	{ id = "why", head = "Why", grow = 1, priority = 4 },
 } :: { any }
 -- An issue's Attempts table in the selected row's card (towerView's history part with rows): oldest first, its
 -- Total last. A card too narrow for all six hides #, then Ran, then Started, then Role; Outcome and Cost stay.
@@ -1388,12 +1406,12 @@ local function pagesOf(state: any): ({ any }?, number)
 end
 
 -- The active view's row ids ↑/↓ step through, in the order they're drawn: Sessions', Needs you's, Projects' or
--- Recent's page (Feed's rows aren't selectable). Disabled rows (idle slots, waits, unknown projects)
+-- Recent's page (Queue's and Feed's rows aren't selectable). Disabled rows (idle slots, waits, unknown projects)
 -- are skipped: nothing acts on them.
 local function order(state: any): { string }
 	local ids = {}
 	local data = state.data
-	if not data or state.view == "feed" then
+	if not data or state.view == "feed" or state.view == "queue" then
 		return ids
 	end
 	if state.view == "projects" then
@@ -1413,7 +1431,7 @@ end
 
 -- The views, in tab order. Each keeps its own selection: switching puts the one left aside and takes up
 -- the one the view had, if its row is still there.
-local VIEWS = { "sessions", "needs", "projects", "recent", "feed" }
+local VIEWS = { "sessions", "needs", "queue", "projects", "recent", "feed" }
 local function switch(state: any, to: string)
 	if to == state.view or not table.find(VIEWS, to) then
 		return
@@ -1675,6 +1693,20 @@ local function feedView(state: any): any
 	})
 end
 
+-- The Queue view: the Project filter's toolbar over each running loop's ready issues in pick order, then a muted Not
+-- ready section (under a rule) while the filter leaves something there. Nothing is selectable; its tables scroll under
+-- the toolbar (styles.css).
+local function queueView(state: any): any
+	local q = state.data.queue
+	local list = { tern.ui.table(QUEUE_COLS, inProject(state, q.rows), { empty = emptyLine(state, "queue") }) }
+	local later = inProject(state, q.notReady)
+	if #later > 0 then
+		table.insert(list, keyed(tern.ui.rule("Not ready"), "rule"))
+		table.insert(list, keyed(tern.ui.table(NOT_READY_COLS, later), "later"))
+	end
+	return tern.ui.node("col", { key = "queue" }, { filterBar(state, "queue", nil), tern.ui.node("scroll", { key = "list" }, list) })
+end
+
 -- The Projects view: one table of the projects (towerView's sections' rows) beside the selected one's card (none
 -- while none is selected):
 -- head its name, meta its path (with ~), then the action row (towerView's buttons: the one primary, its loop controls, Add
@@ -1839,6 +1871,7 @@ tern.block.define("loops", {
 				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, data.dock, nil)
 				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, inProject(state, needRows(state)), asking)
 				elseif state.view == "feed" then feedView(state)
+				elseif state.view == "queue" then queueView(state)
 				else tableView(state, "sessions", COLS, inProject(state, data.rows), asking))
 		elseif not data and not state.error then
 			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
