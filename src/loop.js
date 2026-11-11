@@ -249,7 +249,7 @@ const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanS
 // proven idle: the loop's main check when it isn't running, else the main checkout when nothing
 // matching config busy runs. Otherwise the worktree builds from scratch.
 const mainCheck = join(wtDir, ".main-check");
-let checking = false, checkingSha = null, seeding = 0, stopCheck = null; // stopCheck: aborts the running main check
+let checking = false, checkingSha = null, seeding = 0, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
 async function idleSource(dir) {
 	if (dir === mainCheck) return !checking;
 	if (!config.busy) return false; // nothing says what a build looks like: never assume it's idle
@@ -356,10 +356,37 @@ async function refreshMainCheck(sha) {
 	const drift = await mainCheckDrift(sha);
 	if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
 }
+// While a check (or its wait for the verification lock) runs at X, main moving on stops it: X's result no
+// longer says anything about main. Asked on each tick and after each finalize, which call checkMain().
+async function stopIfMainMoved() {
+	const sha = checkingSha, stop = stopCheck;
+	if (!sha || !stop || stop.signal.aborted) return;
+	const tip = await run(["git", "rev-parse", "main"]);
+	if (tip.code || tip.out === sha || stop !== stopCheck) return;
+	movedTo = tip.out;
+	stop.abort();
+}
+// Main passes at sha while a repair issue filed for an earlier SHA is open: with no run on it (no saved run
+// record, no owner) it's closed; a session working on it is left to finish and told.
+async function settleRepair(repair, sha) {
+	const shown = await showIssue(repair.issue);
+	if (shown.issue.status !== "open") return;
+	const { records: saved, unreadable } = records.load();
+	const worked = unreadable.length || shown.issue.owner || saved.some((r) => r.id === repair.issue);
+	if (worked) {
+		await kataDo(["comment", repair.issue, "-m", `Main now passes the check at ${sha.slice(0, 12)}; this issue was filed for ${repair.sha.slice(0, 12)}. Left open for the session working on it.`], "roundhouse");
+		return say(dim(`${clock()}  main passes at ${sha.slice(0, 8)}: ${repair.issue} has a session on it, so it stays open (commented)`));
+	}
+	await kataDo(["close", repair.issue, "--done", "-m", `Main passes the check at ${sha.slice(0, 12)}, after it failed at ${repair.sha.slice(0, 12)}, the commit this issue was filed for.`, "--commit", sha], "roundhouse");
+	say(`${clock()}  ${green("✓")} closed ${repair.issue}: main passes the check at ${sha.slice(0, 8)}`);
+}
 async function checkMain() {
-	if (checking || seeding || draining || restartPending) return; // a draining or restarting loop exits; the next one checks main
+	if (checking) return void stopIfMainMoved().catch((e) => say(red(`${clock()}  checking whether main moved: ${e.message}`)));
+	if (seeding || draining || restartPending) return; // a draining or restarting loop exits; the next one checks main
 	checking = true;
 	stopCheck = new AbortController();
+	movedTo = null;
+	let again = false; // main moved on: check its new tip at once
 	try {
 		await ensureRepair();
 		const sha = await must(["git", "rev-parse", "main"]);
@@ -380,7 +407,9 @@ async function checkMain() {
 				const { ROUNDHOUSE_SESSION: _, ...env } = process.env;
 				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK], { cwd: mainCheck, env, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
 				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
-				if (stopCheck.signal.aborted) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
+				if (stopCheck.signal.aborted && (draining || !movedTo)) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
+				// Main moved on: record nothing for this SHA and check the new tip.
+				if (stopCheck.signal.aborted) return void (again = true, say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped because main is now ${movedTo.slice(0, 8)}`)));
 				if (!r.code) {
 					const drift = await mainCheckDrift(sha);
 					if (drift) say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`));
@@ -392,16 +421,23 @@ async function checkMain() {
 		} catch (e) {
 			say(red(`${clock()}  checking main: ${e.message}`));
 		}
-		const wasBroken = !!checks.state.broken;
+		// A result for a SHA main has left says nothing about main: nothing is recorded, filed or narrowed.
+		const tip = await must(["git", "rev-parse", "main"]);
+		if (tip !== sha) return void (again = true, say(yellow(`${clock()}  the check at ${sha.slice(0, 8)} ended ${status}, but main is now ${tip.slice(0, 8)}: not recorded; checking ${tip.slice(0, 8)}`)));
+		const wasBroken = !!checks.state.broken, repair = checks.state.repair;
 		checks.record(sha, status, check);
 		if (status === "fail") await ensureRepair(detail);
-		else if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick
+		else {
+			if (status === "ok" && repair?.issue && repair.sha !== sha) await settleRepair(repair, sha).catch((e) => say(red(`${clock()}  settling repair issue ${repair.issue}: ${e.message}`)));
+			if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick
+		}
 	} catch (e) {
 		say(red(`${clock()}  checking main: ${e.message}`));
 	} finally {
 		checking = false;
 		checkingSha = null;
 		stopCheck = null;
+		if (again) void checkMain();
 		finishIfDone();
 	}
 }

@@ -1225,6 +1225,93 @@ describe("main check", () => {
 		expect(JSON.parse(readFileSync(kata, "utf8")).issues.fix0.status).toBe("open");
 		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
 	}, 60_000);
+
+	// Main moves on while its check runs at X: X's check is killed and nothing is recorded for it.
+	const supersededCheck = async (verified) => {
+		const fx = fixture();
+		const log = fx.f("checks.log"), pid = fx.f("x.pid");
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `echo x >> ${log}; echo $$ > ${pid}; while :; do sleep 0.05; done` }));
+		const x = await commit(fx, "a check that never ends");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the check at X", () => existsSync(pid) && readFileSync(pid, "utf8").trim());
+		const xpid = Number(readFileSync(pid, "utf8"));
+		const yCheck = `echo y >> ${log}`;
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: yCheck }));
+		const y = await commit(fx, "move main");
+		if (verified) writeFileSync(join(fx.repo, ".git/roundhouse/verified.json"), JSON.stringify({ sha: y, check: yCheck }));
+		process.kill(fx.loopPid(), "SIGUSR2"); // stands in for the 60 s tick
+		const state = await verdict(fx, y);
+		expect(state.results[y].status).toBe("ok");
+		expect(state.results[x]).toBeUndefined();
+		await waitFor(fx, "X's check process to be gone", () => { try { process.kill(xpid, 0); return false; } catch { return true; } });
+		expect(loop.out).toContain(`checking main at ${x.slice(0, 8)} stopped because main is now ${y.slice(0, 8)}`);
+		return { fx, loop, x, y };
+	};
+
+	test("a main check on a commit main has left is stopped, records nothing, and the check runs at the new tip", async () => {
+		const { fx } = await supersededCheck(false);
+		expect(fx.lines("checks.log")).toEqual(["x", "y"]);
+	}, 60_000);
+
+	test("main moving to a commit roundhouse merge verified stops the check and runs no other", async () => {
+		const { fx, loop, y } = await supersededCheck(true);
+		expect(loop.out).toContain(`main passes the check at ${y.slice(0, 8)} (roundhouse merge ran it)`);
+		await Bun.sleep(1000);
+		expect(fx.lines("checks.log")).toEqual(["x"]);
+	}, 60_000);
+
+	test("a check that fails at a commit main has since left files nothing and doesn't narrow admission", async () => {
+		const fx = fixture();
+		const ySha = fx.f("y.sha");
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `git update-ref refs/heads/main "$(cat ${ySha})"; exit 1` }));
+		const x = await commit(fx, "a check that moves main, then fails");
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+		const y = await commit(fx, "the next commit");
+		writeFileSync(ySha, y);
+		await gitIn(fx, "reset", "-q", "--hard", x);
+		const loop = startLoop(fx);
+		const state = await verdict(fx, y);
+		expect(state.results[y].status).toBe("ok");
+		expect(state.results[x]).toBeUndefined();
+		expect(state.broken).toBeNull();
+		expect(state.repair).toBeNull();
+		expect(loop.out).toContain(`the check at ${x.slice(0, 8)} ended fail, but main is now ${y.slice(0, 8)}: not recorded`);
+		await waitFor(fx, "g1 to be claimed", () => fx.count("kata.log", /\bclaim g1\b/) > 0);
+		expect(fx.count("kata.log", /^(create|reopen) /)).toBe(0);
+	}, 60_000);
+
+	// Main failed at X and repair issue fix0 was filed; main is now Y, which passes.
+	const earlierRepair = async (fix0) => {
+		const fx = fixture();
+		const x = await gitIn(fx, "rev-parse", "main");
+		await gitIn(fx, "commit", "-q", "--allow-empty", "-m", "fix main");
+		const y = await gitIn(fx, "rev-parse", "main");
+		const kata = join(fx.dir, "fake/kata.json"), s = JSON.parse(readFileSync(kata, "utf8"));
+		// needs-human keeps admission from launching it before the check ends
+		s.issues.fix0 = { short_id: "fix0", title: "Fix main", status: "open", labels: ["harness", "needs-human"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: {}, ...fix0 };
+		writeFileSync(kata, JSON.stringify(s));
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [x]: { status: "fail", at: 1 } }, broken: { sha: x, at: 1, check: "exit 1" }, repair: { sha: x, issue: "fix0" } }));
+		const loop = startLoop(fx);
+		await verdict(fx, y);
+		return { fx, loop, y, fix0: () => JSON.parse(readFileSync(kata, "utf8")).issues.fix0 };
+	};
+
+	test("an open repair issue for an earlier commit with no run on it is closed when main passes", async () => {
+		const { fx, y, fix0 } = await earlierRepair({});
+		await waitFor(fx, "fix0 to be closed", () => fix0().status === "closed");
+		const close = fx.lines("kata.log").find((l) => /\bclose fix0 /.test(l));
+		expect(close).toContain("--done");
+		expect(close).toContain(`Main passes the check at ${y.slice(0, 12)}`);
+		expect(close).toContain(`--commit ${y}`);
+	}, 60_000);
+
+	test("an open repair issue for an earlier commit with a session on it stays open and is told main passes", async () => {
+		const { fx, y, fix0 } = await earlierRepair({ owner: "generator" });
+		await waitFor(fx, "the comment on fix0", () => fix0().comments?.some((c) => c.body.includes(`Main now passes the check at ${y.slice(0, 12)}`)));
+		expect(fix0().status).toBe("open");
+		expect(fx.count("kata.log", /\bclose fix0\b/)).toBe(0);
+	}, 60_000);
 });
 
 // ── failures while launching ────────────────────────────────────────────────────────────────
