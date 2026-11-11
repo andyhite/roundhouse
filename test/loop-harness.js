@@ -68,7 +68,7 @@ async function nextIssue(argv, env) {
 	if (ready.code) return result(1, "", ready.err);
 	const json = JSON.parse(ready.out), lab = (i, l) => i.labels.includes(l);
 	let picks = (Array.isArray(json) ? json : json.issues)
-		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only) && i.owner == null && !(lab(i, "generating") || lab(i, "evaluating")))
+		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only) && i.owner == null && !(lab(i, "generating") || lab(i, "evaluating")) && i.metadata?.["intake.done"] != null)
 		.sort((a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || (lab(a, "needs-review") ? 0 : 1) - (lab(b, "needs-review") ? 0 : 1) || a.created_at.localeCompare(b.created_at))
 		.flatMap((i) => (lab(i, "needs-review") ? [["evaluator", i.short_id]] : lab(i, "acceptance") ? [] : [["generator", i.short_id]]));
 	if (role) picks = picks.filter(([r]) => r === role);

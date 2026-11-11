@@ -148,6 +148,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // limits: { noProgress?, rounds?, infra? }, positive integers merged over LIMITS.
 // notify: a command run with sh -c for every loop notification, the message as $1; null means none.
 // route: null (no routing), or { judge, tiers, roles } that picks each session's model, see makeRouter and routeRoles.
+// intake: { defaultPriority } (0-4, default 2): the priority intake gives an issue that has none when no judge is set.
 export const CONFIG = ".roundhouse.json";
 export function loadConfig(root) {
 	const raw = readJson(join(root, CONFIG), null);
@@ -167,9 +168,11 @@ export function loadConfig(root) {
 		!validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer",
 		c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null",
 		routeProblem(c.route),
+		intakeProblem(c.intake),
 	].filter(Boolean);
 	if (bad.length) throw new Error(`${join(root, CONFIG)}: ${bad.join("; ")}`);
 	c.limits = { ...LIMITS, ...c.limits };
+	c.intake = { defaultPriority: 2, ...c.intake };
 	return c;
 }
 
@@ -178,6 +181,15 @@ const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
 const validModel = (m) => selector(m) || (typeof m === "object" && !Array.isArray(m) && Object.entries(m).every(([k, v]) => ROLE_KEYS.includes(k) && selector(v)));
 const validBudget = (b) => b === null || (typeof b === "object" && !Array.isArray(b) && Object.entries(b).every(([k, v]) => ["issue", "run"].includes(k) && (v === null || (Number.isFinite(v) && v > 0))));
 const validLimits = (l) => l === undefined || (l !== null && typeof l === "object" && !Array.isArray(l) && Object.entries(l).every(([k, v]) => k in LIMITS && Number.isInteger(v) && v > 0));
+function intakeProblem(i) {
+	if (i === undefined) return null;
+	if (!i || typeof i !== "object" || Array.isArray(i)) return "intake must be an object with only defaultPriority";
+	const extra = Object.keys(i).filter((k) => k !== "defaultPriority");
+	if (extra.length) return `intake has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only defaultPriority`;
+	if (i.defaultPriority !== undefined && !(Number.isInteger(i.defaultPriority) && i.defaultPriority >= 0 && i.defaultPriority <= 4))
+		return `intake.defaultPriority ${JSON.stringify(i.defaultPriority)} must be an integer from 0 to 4`;
+	return null;
+}
 
 // USD the sessions in log.jsonl spent (their omp.cost): one issue's (id), or those that ended at or
 // after since (ms). A session whose cost is unknown adds nothing; torn lines are skipped.
@@ -346,6 +358,101 @@ export function makeRouter(route, gateway, warn, opts) {
 			return null;
 		}
 	};
+}
+
+// ── intake ──────────────────────────────────────────────────────────────────────────────────
+// Every open issue passes intake once before next-issue may pick it (its intake.done meta: done, asked or exempt).
+// What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: acceptance
+// children, the main-check repair issue, and work already in flight), "wait" (needs-human: until it leaves it), or "check".
+export const IN_FLIGHT = [...WORKING, "needs-review", "needs-work"];
+export function intakeKind(issue, repairId) {
+	const labels = issue.labels ?? [];
+	if (labels.includes("acceptance") || issue.short_id === repairId || issue.owner || labels.some((l) => IN_FLIGHT.includes(l))) return "exempt";
+	return labels.includes("needs-human") ? "wait" : "check";
+}
+// SystemOne levels are positions from 0: a priority level's position is the kata priority (0 = highest).
+const PRIORITY_LEVELS = [
+	"Urgent: something is broken for users, or it blocks other work right now",
+	"High: important work that should come next",
+	"Normal: an ordinary feature, fix or improvement",
+	"Low: a nice-to-have, polish or cleanup",
+	"Someday: an idea or wish with no need for it yet",
+];
+const SIZE_LEVELS = ["One coding session can build it", "A few coding sessions' worth", "Several issues' worth of work: it should be split"];
+// The questions of one intake request: priority only when the issue has none, duplicate only when kata search found candidates
+// ({ short_id, title, body }; "none" is the no-duplicate answer, so an issue with that id can't be offered).
+export function intakeQuestions({ needsPriority, candidates }) {
+	const q = {};
+	if (needsPriority) q.priority = { type: "score", instructions: "How urgent is this issue for its project?", criteria: PRIORITY_LEVELS };
+	q.buildable = { type: "noul", instructions: "Does the issue state criteria a coding agent can build to and a reviewer can check, in its own text or its acceptance entries?" };
+	q.size = { type: "score", instructions: "How much work is this issue?", criteria: SIZE_LEVELS };
+	if (candidates.length) q.duplicate = { type: "choice", instructions: "Which of these other open issues asks for the same work as this one?", criteria: {
+		...Object.fromEntries(candidates.map((c) => [c.short_id, `${c.title}${c.body ? `: ${String(c.body).slice(0, 500)}` : ""}`])),
+		none: "None of them: this is different work",
+	} };
+	return q;
+}
+// The answers to intakeQuestions as { priority: { value, p } | null, buildable, oversized, duplicate: { id, p } | null },
+// or throws when one is out of shape. oversized: the top size level's probability; duplicate: the judge's pick unless "none".
+export function readIntake(answers, questions) {
+	const prob = (v) => typeof v === "number" && v >= 0 && v <= 1;
+	const bad = (what) => { throw new Error(`answered out of shape: ${what}`); };
+	let priority = null, duplicate = null;
+	if (questions.priority) {
+		const a = answers?.priority, value = Math.round(a?.score);
+		if (!(value >= 0 && value <= 4)) bad("no answers.priority.score from 0 to 4");
+		const p = a.probabilities?.[String(value)];
+		priority = { value, p: prob(p) ? p : null };
+	}
+	const buildable = answers?.buildable?.noul;
+	if (!prob(buildable)) bad("no answers.buildable.noul in 0..1");
+	const oversized = answers?.size?.probabilities?.[String(SIZE_LEVELS.length - 1)];
+	if (!prob(oversized)) bad(`no answers.size.probabilities["${SIZE_LEVELS.length - 1}"] in 0..1`);
+	if (questions.duplicate) {
+		const a = answers?.duplicate;
+		if (!(a?.choice in questions.duplicate.criteria)) bad("no answers.duplicate.choice among the candidates and none");
+		const p = a.probabilities?.[a.choice];
+		if (a.choice !== "none") duplicate = { id: a.choice, p: prob(p) ? p : null };
+	}
+	return { priority, buildable, oversized, duplicate };
+}
+// One intake request through the gateway: readIntake's result, or throws why.
+export async function judgeIntake(gateway, judge, state, questions, opts) {
+	const r = await gateway.request("/v1/systemone", { model: judge, state, questions }, opts);
+	if (r.status < 200 || r.status > 299) throw new Error(failure(r));
+	return readIntake(r.body?.answers, questions);
+}
+// What intake does with a judged issue (judged: readIntake's result, null without a judge): the kata writes and the
+// one comment and feed line. Thresholds: unbuildable below 0.5, a split at 0.7 or more, a duplicate at 0.8 or more.
+export function intakeOutcome(issue, judged, defaultPriority) {
+	const out = { priority: null, source: null, related: null, ask: false, notes: [], feed: [] };
+	const f2 = (p) => (typeof p === "number" ? p.toFixed(2) : "?");
+	if (issue.priority != null) out.feed.push(`priority ${issue.priority} (kept)`);
+	else if (judged) {
+		Object.assign(out, { priority: judged.priority.value, source: "judge" });
+		out.notes.push(`Priority ${judged.priority.value}: the issue had none, and the intake judge rates it ${PRIORITY_LEVELS[judged.priority.value].split(":")[0].toLowerCase()} (${f2(judged.priority.p)}).`);
+		out.feed.push(`priority ${judged.priority.value} (judge ${f2(judged.priority.p)})`);
+	} else {
+		Object.assign(out, { priority: defaultPriority, source: "default" });
+		out.notes.push(`Priority ${defaultPriority}: the issue had none, and with no judge configured intake gives intake.defaultPriority.`);
+		out.feed.push(`priority ${defaultPriority} (default)`);
+	}
+	if (!judged) return out;
+	if (judged.buildable < 0.5) {
+		out.ask = true;
+		out.notes.push(`Not admitted yet: neither the issue's text nor acceptance children state criteria a generator can build to and an evaluator can check (judge ${f2(judged.buildable)}). Add what it should do and how to check it (in the body, or as children labelled acceptance), then reply; intake won't ask again.`);
+		out.feed.push(`needs-human: no checkable criteria (${f2(judged.buildable)})`);
+	}
+	if (judged.oversized >= 0.7) {
+		out.notes.push(`This looks like several issues' worth of work (judge ${f2(judged.oversized)}): consider splitting it into issues one session can finish each. It is admitted as it is.`);
+		out.feed.push(`split suggested (${f2(judged.oversized)})`);
+	}
+	if (judged.duplicate && judged.duplicate.p >= 0.8) {
+		out.related = judged.duplicate.id;
+		out.notes.push(`This looks like the same work as ${judged.duplicate.id} (judge ${f2(judged.duplicate.p)}): linked as related. Neither is closed; close one if they are duplicates.`);
+		out.feed.push(`related to ${judged.duplicate.id}`);
+	}
+	return out;
 }
 
 // omp reads kata's contract from each checkout's .omp/extensions/kata.js (never user-level, so only
@@ -1243,6 +1350,7 @@ export function skipReason(issue, c) {
 	if (working.length) return `labelled ${working.join(", ")} with no owner`;
 	if (has("needs-human")) return "needs-human: waiting on you";
 	if (has("acceptance") && !has("needs-review")) return "acceptance criterion: its parent's evaluator checks it";
+	if (issue.metadata?.["intake.done"] == null) return "waiting for intake";
 	if (!c.ready.has(id)) {
 		const by = c.open.filter((o) => o.blocks?.some((b) => b.short_id === id)).map((o) => o.short_id);
 		return `not ready: ${by.length ? `blocked by ${by.join(", ")}` : issue.metadata?.someday ? "someday" : "scheduled for later"}`;

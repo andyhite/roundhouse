@@ -1481,7 +1481,7 @@ const reopenBlock = async () => {
 // xi has three ready issues, one needing you and one blocked: the preview names what each slot count launches.
 test("Start's panel shows what the loop would launch with the chosen slots and why the rest is skipped, and follows the slot count", async () => {
 	loopTools();
-	const issue = (id, more = {}) => ({ short_id: id, title: `Xi ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: {}, comments: [], ...more });
+	const issue = (id, more = {}) => ({ short_id: id, title: `Xi ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: { "intake.done": "done" }, comments: [], ...more });
 	const xi = project("xi", {}, { x1: issue("x1"), x2: issue("x2"), x3: issue("x3"), x4: issue("x4", { labels: ["needs-human"] }), x5: issue("x5", { blocked: true }) });
 	await restartTern();
 	ctl("plugins", "run", "plugin.roundhouse.loops");

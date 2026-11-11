@@ -23,10 +23,12 @@
 // hand-offs or repair launch; running ones finish and are finalized) until `--resume`. When its own files
 // change it restarts onto them at a safe moment (see self-restart below); bin/roundhouse runs it and starts
 // it again. Each start first probes every distinct omp model selector it will use (with a route, every tier's
-// too) and, with a route, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
+// too) and, with route.judge set, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
 // if one fails. With a route, each launch of a role no flag pins asks the judge, through that gateway, how hard the
 // issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
-// to a tier runs that tier's selector with no judgment.
+// to a tier runs that tier's selector with no judgment. Before each admission pass, intake marks every new open issue
+// (intake.done) once, giving it a priority if it has none and, with route.judge, checking that it is buildable, not
+// oversized and not a duplicate; next-issue skips an issue until intake has marked it (see intake below).
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
@@ -42,7 +44,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, CONFIG, checkJudges, claimState, clashReason, clearSteps as clearPlan, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readReported, releaseLock, resolveModels, retry, routableRoles, routeRoles, sessionAlert, snapshot, stepLines, toolHash, usage, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -244,6 +246,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const routed = config.route ? routableRoles(args).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
 	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
 	let judge = null; // askModel's calls (clashes, agents' questions): route.judge through the gateway if it is set, else omp -p
+	let gateway = null; // route.judge's `omp auth-gateway stdio` child: routing's judgments and intake's
 	const wtDir = resolve(root, config.worktrees);
 	const runStart = Number(env.ROUNDHOUSE_RUN_START) || time.now(); // bin/roundhouse keeps it across self-restarts
 	const usd = (n) => `$${n.toFixed(2)}`;
@@ -273,11 +276,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	{
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel])) : {};
 		const warn = (line) => say(yellow(line));
-		// With route.judge set, one `omp auth-gateway stdio` child serves every judgment and askModel's questions for
-		// the loop's life (it ends with the loop). Before anything is claimed, its omp has to serve judge models and the
-		// judge has to answer one tiny judgment. Without it the judge model (pi/smol) answers askModel through omp -p.
+		// With route.judge set, one `omp auth-gateway stdio` child serves every judgment (routing's and intake's) and
+		// askModel's questions for the loop's life (it ends with the loop). Before anything is claimed, its omp has to
+		// serve judge models and the judge has to answer one tiny judgment. Without it the judge model (pi/smol) answers
+		// askModel through omp -p.
 		const s1 = config.route?.judge ? { judge: config.route.judge, gateway: makeGateway({ spawn, env, cwd: tmpdir(), after }) } : null;
 		if (s1) handle.cleanups.push(() => s1.gateway.close());
+		gateway = s1?.gateway ?? null;
 		const judged = !s1 ? null : (async () => {
 			try {
 				await checkJudges(s1.gateway);
@@ -322,6 +327,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		round("admit");
 		try {
 			if (initializing || restartPending) return; // recovery is still registering the earlier loop's records, or a restart waits: don't start anything beside it
+			if (!draining && !checkPause()) await intake().catch((e) => say(red(`${clock()}  intake: ${e.message}`)));
 			admitting++;
 			clashes.clear(); // this fill says again what still waits
 			try { await fill(); } finally { admitting--; detachIfAsked(); finishIfDone(); }
@@ -981,6 +987,64 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		allowed,
 		launch,
 	});
+
+	// ── intake ──────────────────────────────────────────────────────────────────────────────────
+	// Before each admission pass, every open issue without intake.done goes through intake once (next-issue skips it
+	// until then; see intakeKind, intakeQuestions and intakeOutcome in core.js): with route.judge, one SystemOne request
+	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
+	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. Intake never
+	// edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an admission that
+	// finds one running admits without waiting for it.
+	let intaking = false, intakeFailing = false;
+	async function intake() {
+		if (intaking) return;
+		intaking = true;
+		try {
+			const listed = await kata("list", "--status", "open", "--limit", "0");
+			let judgeDown = false;
+			for (const i of (listed.issues ?? listed).filter((i) => i.metadata?.["intake.done"] == null)) {
+				if (draining || gone()) return;
+				const id = i.short_id, kind = intakeKind(i, checks.state.repair?.issue);
+				if (kind === "wait") continue;
+				if (kind === "exempt") { await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); continue; }
+				if (judgeDown) continue;
+				let judged = null;
+				if (gateway) {
+					try {
+						judged = await judgeIssue(i);
+						intakeFailing = false;
+					} catch (e) {
+						if (!intakeFailing) say(yellow(`${clock()}  The intake judge ${config.route.judge} failed on ${id} (${e.message}); new issues wait for intake until it answers.`));
+						intakeFailing = judgeDown = true;
+						continue;
+					}
+				}
+				const o = intakeOutcome(i, judged, config.intake.defaultPriority);
+				if (o.priority != null) {
+					await kataDo(["edit", id, "--priority", String(o.priority)], "roundhouse");
+					await kataDo(["meta", "set", id, "priority.source", o.source], "roundhouse");
+				}
+				if (o.related) await kataDo(["edit", id, "--related", o.related], "roundhouse");
+				if (o.notes.length) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
+				if (o.ask) await kataDo(["label", "add", id, "needs-human"], "roundhouse");
+				await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
+				say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);
+			}
+		} finally { intaking = false; }
+	}
+	// The judge's one request for an issue: its text and acceptance children, and up to 5 open, non-acceptance issues
+	// kata search finds by its title as duplicate candidates. ponytail: body cut at a fixed length, as routeState's; and
+	// kata's lexical search (no embeddings configured) matches every word of the title, so it finds few candidates.
+	async function judgeIssue(i) {
+		const shown = await showIssue(i.short_id);
+		const found = JSON.parse(await must(["kata", "search", "--json", "--status", "open", "--no-label", "acceptance", "--limit", "6", "--", i.title]));
+		const candidates = (found.results ?? []).map((r) => r.issue).filter((c) => c?.short_id && c.short_id !== i.short_id && c.short_id !== "none").slice(0, 5);
+		const state = {
+			title: i.title, body: String(shown.issue.body ?? "").slice(0, 8000),
+			acceptance: shown.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ title: c.title, body: String(c.body ?? "").slice(0, 1000) })),
+		};
+		return judgeIntake(gateway, config.route.judge, state, intakeQuestions({ needsPriority: i.priority == null, candidates }));
+	}
 
 	// ── waiting on you ──────────────────────────────────────────────────────────────────────────
 	let waiting = [], seen = new Set(), waitingBusy = false;

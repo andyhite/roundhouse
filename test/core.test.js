@@ -305,9 +305,10 @@ describe("counters", () => {
 
 describe("dry-run skip reasons", () => {
 	const c = (over = {}) => ({ open: [], ready: new Set(["x"]), gate: null, limit: () => null, slots: 1, inUse: 1, ...over });
-	const x = (more = {}) => ({ short_id: "x", labels: null, owner: null, metadata: {}, ...more });
+	const x = (more = {}) => ({ short_id: "x", labels: null, owner: null, metadata: { "intake.done": "done" }, ...more });
 	test("not ready says why; the gate comes before limits; the evaluator's limit is asked for review", () => {
-		expect(skipReason(x({ metadata: { someday: true } }), c({ ready: new Set() }))).toBe("not ready: someday");
+		expect(skipReason(x({ metadata: { someday: true, "intake.done": "done" } }), c({ ready: new Set() }))).toBe("not ready: someday");
+		expect(skipReason(x({ metadata: {} }), c({ ready: new Set() }))).toBe("waiting for intake");
 		expect(skipReason(x(), c({ ready: new Set() }))).toBe("not ready: scheduled for later");
 		expect(skipReason(x(), c({ gate: { block: true }, limit: () => "over" }))).toBe("main fails the check and its repair issue isn't filed yet");
 		expect(skipReason(x(), c({ gate: { only: "x" } }))).toBe("no free slot (1 slot, 1 in use)"); // the repair issue itself isn't gated
@@ -634,7 +635,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
@@ -661,6 +662,13 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", limits: { rounds: 5 } })).limits).toEqual({ noProgress: 3, rounds: 5, infra: 3 });
 		for (const bad of [null, 3, [], { rounds: 0 }, { infra: -1 }, { noProgress: 1.5 }, { rounds: "5" }, { retries: 2 }])
 			expect(() => loadConfig(at({ check: "x", limits: bad }))).toThrow(/limits must be/);
+	});
+	test("intake.defaultPriority takes 0 to 4 over the default 2; other values and keys are refused, named", () => {
+		expect(loadConfig(at({ check: "x", intake: { defaultPriority: 0 } })).intake).toEqual({ defaultPriority: 0 });
+		expect(loadConfig(at({ check: "x", intake: {} })).intake).toEqual({ defaultPriority: 2 });
+		for (const bad of [5, -1, 1.5, "2", null]) expect(() => loadConfig(at({ check: "x", intake: { defaultPriority: bad } }))).toThrow(`intake.defaultPriority ${JSON.stringify(bad)} must be an integer from 0 to 4`);
+		expect(() => loadConfig(at({ check: "x", intake: { defaultPriority: 1, judge: "a", size: 3 } }))).toThrow("intake has unknown keys judge, size: only defaultPriority");
+		for (const bad of [null, 3, []]) expect(() => loadConfig(at({ check: "x", intake: bad }))).toThrow("intake must be an object with only defaultPriority");
 	});
 	test("notify is a command or null", () => {
 		expect(loadConfig(at({ check: "x", notify: null })).notify).toBeNull();

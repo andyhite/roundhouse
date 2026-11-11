@@ -156,7 +156,8 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 	put(join(bin, "osascript"), `#!/bin/sh\necho "$*" >> "$FAKE_DIR/osascript.log"\n`);
 	put(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
 	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", ...config }));
-	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: {} };
+	// g1 has passed intake (intake.done): the tests that predate intake admit it at once, as before; intake's own tests clear it.
+	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" } };
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
 	const env = {

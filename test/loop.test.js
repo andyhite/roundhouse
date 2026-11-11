@@ -242,7 +242,7 @@ describe("routing", () => {
 	test("each launch runs the tier the judge picks, every judgment a line to one omp gateway; status, history and log.jsonl show the tier", async () => {
 		const fx = fixture({ model: "cfg/fallback", route: { judge: "typesafe/jev-1.14.0", tiers } });
 		twoIssues(fx);
-		setKata(fx, (s) => { s.issues.g2.metadata = { "work.branch": "g2-branch" }; });
+		setKata(fx, (s) => { s.issues.g2.metadata = { "intake.done": "done", "work.branch": "g2-branch" }; });
 		await gitIn(fx, "checkout", "-q", "-b", "g2-branch");
 		writeFileSync(join(fx.repo, "feature.txt"), "x\n");
 		await gitIn(fx, "add", "feature.txt");
@@ -530,6 +530,268 @@ describe("routing", () => {
 			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 			expect(loop.err + loop.out).toContain(why);
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		}, 30_000);
+	}
+});
+
+// ── intake: every open issue once, before admission ─────────────────────────────────────────
+describe("intake", () => {
+	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
+	const judged = { judge: "typesafe/j", tiers, roles: "light" }; // route.judge set, no role routed: intake alone asks it
+	// Open issues the tests start from (no g1): fresh ones have no priority and no intake.done.
+	const fresh = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, body: `Build ${short_id}; a test shows it works.`, status: "open", labels: [], owner: null, created_at: "2026-01-02T00:00:00Z", metadata: {}, ...more });
+	// The clash judge (omp -p) answers no overlap, so generators run side by side.
+	const seed = (fx, list) => {
+		writeFileSync(fx.f("kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	};
+	const issues = (fx) => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+	// A fake SystemOne behind the fake gateway: the startup judgment gets a tier; the clash and question checks (which
+	// route.judge answers since roundhouse#qz5y) get 0 on every noul, so generators run side by side; each intake
+	// request is kept and answered by answer(body) → answers, or a Response.
+	const intakeServer = (fx, answer) => {
+		const seen = [];
+		const server = Bun.serve({ port: 0, async fetch(req) {
+			const body = await req.json();
+			if (body.questions.tier) return Response.json({ answers: { tier: { type: "choice", choice: "light", probabilities: { light: 1 } } } });
+			if (!body.questions.buildable) return Response.json({ answers: Object.fromEntries(Object.keys(body.questions).map((k) => [k, { type: "noul", noul: 0 }])) });
+			seen.push(body);
+			const a = await answer(body);
+			return a instanceof Response ? a : Response.json({ model: "jev", answers: a });
+		} });
+		fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${server.port}`;
+		fx.stopServer = () => server.stop(true);
+		return seen;
+	};
+	// SystemOne's answers to intake's questions: a priority level (score) and its probability, buildable (noul), the top
+	// size level's probability, and the duplicate pick and its probability (asked only when there are candidates).
+	const answers = ({ priority = 2, pp = 0.81, buildable = 0.9, big = 0.1, dup = "none", dp = 0.95 } = {}) => (body) => ({
+		...(body.questions.priority ? { priority: { type: "score", score: priority, probabilities: { [priority]: pp } } } : {}),
+		buildable: { type: "noul", noul: buildable },
+		size: { type: "score", score: 2 * big, probabilities: { 0: 1 - big, 1: 0, 2: big } },
+		...(body.questions.duplicate ? { duplicate: { type: "choice", choice: dup, probabilities: { [dup]: dp } } } : {}),
+	});
+	const launched = (fx, id) => existsSync(fx.f(`omp-${id}.argv`));
+	const done = (fx, id) => issues(fx)[id]?.metadata["intake.done"];
+	// xea7: intake changes no title, body or status (only priority when unset, meta, needs-human, related links, comments).
+	const unchanged = (fx, before) => {
+		const now = issues(fx);
+		for (const [id, i] of Object.entries(before)) expect([id, now[id].title, now[id].body, now[id].status]).toEqual([id, i.title, i.body, "open"]);
+		expect(fx.lines("kata.log").filter((l) => /^(close|reopen)\b|--title|--body/.test(l))).toEqual([]);
+	};
+	const finish = async (fx, loop, ids) => { loop.stop(); for (const id of ids) fx.release(id); expect(await exited(fx, loop, "the loop to exit")).toBe(0); };
+
+	test("an issue without intake.done isn't admitted until intake marks it, --dry-run says it waits for intake, then the usual order holds", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => { s.issues.n1 = fresh("n1", { priority: 0 }); });
+		const dry = await cli(fx, ["--dry-run", "--slots", "1"], 30_000);
+		expect(dry.out).toContain("Would launch:\n  generator g1  Issue one\n");
+		expect(dry.out).toContain("  n1  waiting for intake\n");
+		const before = issues(fx);
+		const loop = startLoop(fx);
+		await waitFor(fx, "n1's session", () => launched(fx, "n1"));
+		expect(launched(fx, "g1")).toBe(false); // priority 0 goes first once marked
+		const log = fx.lines("kata.log");
+		expect(log.findIndex((l) => l.startsWith("meta set n1 intake.done done"))).toBeLessThan(log.findIndex((l) => /\bclaim n1\b/.test(l)));
+		expect(loop.out).toContain("intake n1: priority 0 (kept)");
+		expect([issues(fx).n1.priority, issues(fx).n1.comments]).toEqual([0, undefined]);
+		unchanged(fx, before);
+		await finish(fx, loop, ["n1", "g1"]);
+	}, 60_000);
+
+	test("acceptance children and in-flight issues are marked exempt untouched; a broken main still admits only its exempt repair issue", async () => {
+		const fx = fixture({ check: "exit 1", route: judged });
+		const seen = intakeServer(fx, answers());
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const list = [
+			fresh("a1", { labels: ["acceptance"] }),
+			fresh("o1", { ...owned("tok", ["generating"]), metadata: { "work.run": "tok" } }),
+			fresh("e1", { labels: ["evaluating"] }),
+			fresh("r1", { labels: ["needs-review"], priority: 3 }),
+			fresh("w1", { labels: ["needs-work"] }),
+			fresh("fix0", { labels: ["harness"], priority: 0 }),
+		];
+		seed(fx, list);
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "fix0" } }));
+		try {
+			const before = issues(fx);
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await waitFor(fx, "the repair issue's session", () => launched(fx, "fix0"));
+			for (const i of list) expect([i.short_id, done(fx, i.short_id)]).toEqual([i.short_id, "exempt"]);
+			const now = issues(fx);
+			for (const i of list) {
+				expect(now[i.short_id].priority).toBe(i.priority);
+				expect(now[i.short_id].comments).toBeUndefined();
+				expect(now[i.short_id].metadata["priority.source"]).toBeUndefined();
+			}
+			expect(now.r1.labels).toEqual(["needs-review"]);
+			expect(seen).toEqual([]); // no judgment for any of them
+			expect(fx.count("kata.log", /\bclaim (r1|w1)\b/)).toBe(0); // only the repair issue is admitted
+			unchanged(fx, before);
+			await finish(fx, loop, ["fix0"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	for (const [config, value] of [[{}, 2], [{ intake: { defaultPriority: 4 } }, 4]]) {
+		test(`no judge: an issue without a priority gets intake.defaultPriority (${value}) and priority.source default; a set priority stays`, async () => {
+			const fx = fixture(config);
+			seed(fx, [fresh("n1"), fresh("n2", { priority: 3 })]);
+			const before = issues(fx);
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => launched(fx, "n1") && launched(fx, "n2"));
+			const now = issues(fx);
+			expect(now.n1).toMatchObject({ priority: value, metadata: { "priority.source": "default", "intake.done": "done" } });
+			expect(now.n1.comments.map((c) => [c.author, c.body])).toEqual([["roundhouse", `roundhouse intake: Priority ${value}: the issue had none, and with no judge configured intake gives intake.defaultPriority.`]]);
+			expect(now.n2.priority).toBe(3);
+			expect(now.n2.metadata["priority.source"]).toBeUndefined();
+			expect(now.n2.comments).toBeUndefined();
+			expect(loop.out).toContain(`intake n1: priority ${value} (default)`);
+			expect(loop.out).toContain("intake n2: priority 3 (kept)");
+			expect(existsSync(fx.f("gateway.log"))).toBe(false); // without route.judge no request is made
+			unchanged(fx, before);
+			await finish(fx, loop, ["n1", "n2"]);
+		}, 60_000);
+	}
+
+	test("with the judge: its score becomes the priority with priority.source judge and a comment; a set priority stays exactly", async () => {
+		const fx = fixture({ route: judged });
+		seed(fx, [fresh("n1"), fresh("n2", { priority: 3 })]);
+		const seen = intakeServer(fx, answers({ priority: 1, pp: 0.77 }));
+		try {
+			const before = issues(fx);
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => launched(fx, "n1") && launched(fx, "n2"));
+			const now = issues(fx);
+			expect(now.n1).toMatchObject({ priority: 1, metadata: { "priority.source": "judge", "intake.done": "done" } });
+			expect(now.n1.comments.map((c) => c.body)).toEqual(["roundhouse intake: Priority 1: the issue had none, and the intake judge rates it high (0.77)."]);
+			expect(now.n2.priority).toBe(3);
+			expect(now.n2.metadata["priority.source"]).toBeUndefined();
+			expect(now.n2.comments).toBeUndefined();
+			const asked = Object.fromEntries(seen.map((b) => [b.state.title, Object.keys(b.questions)]));
+			expect(asked["Issue n1"]).toContain("priority");
+			expect(asked["Issue n2"]).not.toContain("priority");
+			expect(loop.out).toContain("intake n1: priority 1 (judge 0.77)");
+			expect(loop.out).toContain("intake n2: priority 3 (kept)");
+			unchanged(fx, before);
+			await finish(fx, loop, ["n1", "n2"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("an issue the judge finds unbuildable gets one comment on what's missing and needs-human; after a reply it's admitted without asking again", async () => {
+		const fx = fixture({ route: judged });
+		seed(fx, [fresh("n1", { priority: 2 })]);
+		const seen = intakeServer(fx, answers({ buildable: 0.2 }));
+		try {
+			const before = issues(fx);
+			const loop = startLoop(fx);
+			await waitFor(fx, "intake to ask", () => done(fx, "n1") === "asked");
+			let n1 = issues(fx).n1;
+			expect(n1.labels).toEqual(["needs-human"]);
+			expect(n1.comments).toHaveLength(1);
+			expect(n1.comments[0].body).toContain("neither the issue's text nor acceptance children state criteria a generator can build to and an evaluator can check (judge 0.20)");
+			expect(loop.out).toContain("intake n1: priority 2 (kept) · needs-human: no checkable criteria (0.20)");
+			const m = fx.mark();
+			await fx.rounds("admit", 2, m);
+			expect(fx.count("kata.log", /\bclaim n1\b/)).toBe(0);
+			const r = await cli(fx, ["reply", "n1", "-m", "Done when `bun test` covers it."]);
+			expect(r.code).toBe(0);
+			await waitFor(fx, "n1's session", () => launched(fx, "n1"));
+			expect(seen).toHaveLength(1); // not asked again
+			n1 = issues(fx).n1;
+			expect(n1.metadata["intake.done"]).toBe("asked");
+			expect(n1.comments.filter((c) => c.author === "roundhouse")).toHaveLength(1);
+			unchanged(fx, before);
+			await finish(fx, loop, ["n1"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("an oversized issue gets a split suggestion and is still admitted", async () => {
+		const fx = fixture({ route: judged });
+		seed(fx, [fresh("n1", { priority: 2 })]);
+		intakeServer(fx, answers({ big: 0.75 }));
+		try {
+			const before = issues(fx);
+			const loop = startLoop(fx);
+			await waitFor(fx, "n1's session", () => launched(fx, "n1"));
+			const n1 = issues(fx).n1;
+			expect(n1.comments.map((c) => c.body)).toEqual(["roundhouse intake: This looks like several issues' worth of work (judge 0.75): consider splitting it into issues one session can finish each. It is admitted as it is."]);
+			expect(n1.labels).toEqual(["generating"]);
+			expect(n1.metadata["intake.done"]).toBe("done");
+			expect(loop.out).toContain("intake n1: priority 2 (kept) · split suggested (0.75)");
+			unchanged(fx, before);
+			await finish(fx, loop, ["n1"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("a likely duplicate among kata search's candidates is linked related with a comment, never closed; none or below 0.8 links nothing", async () => {
+		const fx = fixture({ route: judged });
+		seed(fx, [fresh("n1", { priority: 1 }), fresh("n2", { priority: 1 }), fresh("n3", { priority: 1 }), fresh("a1", { labels: ["acceptance"] })]);
+		const picks = { "Issue n1": ["n2", 0.9], "Issue n2": ["n1", 0.6], "Issue n3": ["none", 0.99] };
+		const seen = intakeServer(fx, (body) => { const [dup, dp] = picks[body.state.title]; return answers({ dup, dp })(body); });
+		try {
+			const before = issues(fx);
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await waitFor(fx, "every session", () => ["n1", "n2", "n3"].every((id) => launched(fx, id)));
+			const forN1 = seen.find((b) => b.state.title === "Issue n1").questions.duplicate;
+			expect(Object.keys(forN1.criteria).sort()).toEqual(["n2", "n3", "none"]); // open, not acceptance, not itself
+			expect(fx.lines("kata.log").filter((l) => /^edit .*--related/.test(l))).toEqual(["edit n1 --related n2"]);
+			const now = issues(fx);
+			expect([now.n1.related, now.n2.related, now.n3.related]).toEqual([["n2"], ["n1"], undefined]);
+			expect(now.n1.comments.map((c) => c.body)).toEqual(["roundhouse intake: This looks like the same work as n2 (judge 0.90): linked as related. Neither is closed; close one if they are duplicates."]);
+			expect([now.n2.comments, now.n3.comments]).toEqual([undefined, undefined]);
+			expect(loop.out).toContain("intake n1: priority 1 (kept) · related to n2");
+			unchanged(fx, before);
+			await finish(fx, loop, ["n1", "n2", "n3"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("one request per issue carries all four questions over one state; an HTTP error or an answer out of shape leaves it for the next tick, warned once", async () => {
+		const fx = fixture({ route: judged });
+		seed(fx, [fresh("n1", { children: [{ short_id: "c1", title: "It prints hi", body: "Run it and see hi.", labels: ["acceptance"] }] })]);
+		let calls = 0;
+		const good = answers({ dup: "none" });
+		const seen = intakeServer(fx, (body) => (++calls === 1 ? new Response("{}", { status: 503 }) : calls === 2 ? { buildable: { noul: 0.9 } } : good(body)));
+		try {
+			const before = issues(fx);
+			const loop = startLoop(fx);
+			await waitFor(fx, "a second failed request", () => seen.length >= 2);
+			expect(done(fx, "n1")).toBeUndefined();
+			expect(fx.count("kata.log", /\bclaim n1\b/)).toBe(0);
+			await waitFor(fx, "n1's session", () => launched(fx, "n1"));
+			expect(seen).toHaveLength(3);
+			expect(Object.keys(seen[2].questions)).toEqual(["priority", "buildable", "size"]); // no candidates: no duplicate question
+			expect(seen[2].state).toEqual({ title: "Issue n1", body: "Build n1; a test shows it works.", acceptance: [{ title: "It prints hi", body: "Run it and see hi." }] });
+			expect(loop.out.split("The intake judge typesafe/j failed").length - 1).toBe(1);
+			expect(loop.out).toContain("The intake judge typesafe/j failed on n1 (HTTP 503)");
+			expect(issues(fx).n1.metadata["intake.done"]).toBe("done");
+			unchanged(fx, before);
+			await finish(fx, loop, ["n1"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("with candidates the one request asks priority, buildable, size and duplicate together", async () => {
+		const fx = fixture({ route: judged });
+		seed(fx, [fresh("n1"), fresh("n2", { priority: 1 })]);
+		const seen = intakeServer(fx, answers());
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => launched(fx, "n1") && launched(fx, "n2"));
+			const n1 = seen.filter((b) => b.state.title === "Issue n1");
+			expect(n1).toHaveLength(1);
+			expect(n1[0].model).toBe("typesafe/j");
+			expect(Object.fromEntries(Object.entries(n1[0].questions).map(([k, q]) => [k, q.type]))).toEqual({ priority: "score", buildable: "noul", size: "score", duplicate: "choice" });
+			await finish(fx, loop, ["n1", "n2"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	for (const [intake, why] of [[{ defaultPriority: 7 }, "intake.defaultPriority 7 must be an integer from 0 to 4"], [{ defaultPriority: 1, judge: "x" }, "intake has unknown key judge: only defaultPriority"]]) {
+		test(`intake ${JSON.stringify(intake)} stops the loop at startup, naming it`, async () => {
+			const fx = fixture({ intake });
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+			expect(loop.err + loop.out).toContain(why);
+			expect(fx.count("kata.log", /\b(claim|meta)\b/)).toBe(0);
 		}, 30_000);
 	}
 });
@@ -1279,7 +1541,7 @@ describe("notify hook", () => {
 });
 
 describe("dry run", () => {
-	const issue = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: {}, ...more });
+	const issue = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" }, ...more });
 	const seed = (fx, list) => writeFileSync(fx.f("kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
 	// Every file under .git/roundhouse with its bytes (null when the folder doesn't exist).
 	const stateOf = (fx) => {
@@ -1304,6 +1566,7 @@ describe("dry run", () => {
 			issue("h1", { labels: ["needs-human"] }),
 			issue("a1", { labels: ["acceptance"] }),
 			issue("b1"),
+			issue("i0", { priority: 0, metadata: {} }), // first in order, but intake hasn't marked it
 		]);
 		const r = await dryRun(fx, ["--slots", "2"]);
 		expect(r).toMatchObject({ code: 0, err: "" });
@@ -1316,6 +1579,7 @@ describe("dry run", () => {
 			"h1  needs-human: waiting on you",
 			"a1  acceptance criterion: its parent's evaluator checks it",
 			"b1  not ready: blocked by g1",
+			"i0  waiting for intake",
 		]) expect(r.out).toContain(`  ${line}\n`);
 		readOnly(fx);
 		expect(stateOf(fx)).toBeNull(); // .git/roundhouse isn't created
@@ -1411,7 +1675,7 @@ describe("dry run", () => {
 
 	test("with no loop running, leftover records count as startup recovery leaves them: claimed frees its slot and issue, claiming holds neither slot nor launch", async () => {
 		const fx = fixture();
-		seed(fx, [issue("x1", { priority: 1, ...owned("t1") }), issue("c1", { priority: 1 }), issue("y1", { priority: 2 })]);
+		seed(fx, [issue("x1", { priority: 1, ...owned("t1"), metadata: { "work.run": "t1", "intake.done": "exempt" } }), issue("c1", { priority: 1 }), issue("y1", { priority: 2 })]);
 		mkdirSync(runsDir(fx), { recursive: true });
 		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { id: "x1", state: "claimed" })));
 		writeFileSync(join(runsDir(fx), "t2.json"), JSON.stringify(claimRecord(fx, { runId: "t2", token: "t2", id: "c1", state: "claiming" })));

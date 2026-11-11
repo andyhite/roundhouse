@@ -49,7 +49,7 @@ esac`);
   };
 }
 
-const issue = (id, o = {}) => ({ short_id: id, owner: null, labels: [], priority: 1, created_at: `2026-01-0${o.n ?? 1}T00:00:00Z`, ...o });
+const issue = (id, o = {}) => ({ short_id: id, owner: null, labels: [], priority: 1, created_at: `2026-01-0${o.n ?? 1}T00:00:00Z`, metadata: { "intake.done": "done" }, ...o });
 
 // --- next-issue ---
 
@@ -65,17 +65,19 @@ test("selector: priority beats review; review wins within a priority; read-only"
   expect(readdirSync(join(f.fake, "claimed"))).toEqual([]);
 });
 
-test("selector skips owned and lane-labelled issues, --only included", async () => {
+test("selector skips owned, lane-labelled and not yet intaken issues, --only included", async () => {
   const f = (await fixture());
   f.set("ready.json", JSON.stringify([
     issue("owned", { owner: "generator", labels: ["needs-review"] }),
     issue("gen", { labels: ["generating"] }),
     issue("evl", { labels: ["needs-review", "evaluating"] }),
     issue("acc", { labels: ["acceptance"] }),
+    issue("new", { priority: 0, metadata: {} }),
+    issue("bare", { priority: 0, metadata: null }),
     issue("free", { n: 5 }),
   ]));
   expect((await f.next()).out).toBe("generator free\n");
-  for (const id of ["owned", "gen", "evl"]) expect((await f.next("--only", id)).out).toBe("");
+  for (const id of ["owned", "gen", "evl", "new", "bare"]) expect((await f.next("--only", id)).out).toBe("");
   expect((await f.next("--only", "free")).out).toBe("generator free\n");
 });
 

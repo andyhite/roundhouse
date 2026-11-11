@@ -1,8 +1,9 @@
 #!/bin/sh
 # roundhouse next: prints the role and kata issue the next build session takes, such as
 # "evaluator 4xr6", or nothing when no issue is ready. /roundhouse-next and the loop both pick through it.
-# Highest priority first; within a priority, issues awaiting review come first. Owned issues and
-# ones labelled generating/evaluating are skipped. kata's project is the one bound at the cwd.
+# Highest priority first; within a priority, issues awaiting review come first. Owned issues, ones
+# labelled generating/evaluating, and ones intake hasn't passed yet (no intake.done meta) are skipped.
+# kata's project is the one bound at the cwd.
 # --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
 # --only <id> asks what comes next for that one issue (the loop, between sessions);
 #   owned and generating/evaluating issues are skipped for it too.
@@ -34,7 +35,7 @@ picks=$(printf '%s\n' "$json" | jq -r --argjson ex "$exclude" --argjson rel "$re
 	[(if type == "array" then . else .issues end)[]
 	 | select(.short_id as $id | ($ex | index($id) | not) and ($only == "" or $id == $only))
 	 | if (.short_id as $id | $rel | index($id)) then .owner = null | .labels = ((.labels // []) - ["generating", "evaluating"]) else . end
-	 | select(.owner == null and (lab("generating") or lab("evaluating") | not))]
+	 | select(.owner == null and (lab("generating") or lab("evaluating") | not) and .metadata["intake.done"] != null)]
 	| sort_by([(.priority // 1e9), (if lab("needs-review") then 0 else 1 end), .created_at])[]
 	| if lab("needs-review") then "evaluator " + .short_id
 	  elif lab("acceptance") then empty
