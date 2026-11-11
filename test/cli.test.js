@@ -805,7 +805,7 @@ describe("a relaunched tab", () => {
 		await waitFor(fx, "the relaunched tab to be closed and the run logged", () => existsSync(fx.f("closed-101")) && fx.jsonl().length === 1);
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", interrupted: true, notes: [expect.stringContaining("the loop stopped that agent and closed the tab")] }]);
 		expect(loop.out).toContain("g1: Tern relaunched its tab 101 without the loop's command or env (it runs omp --restore /sessions/g1.jsonl): stopping that agent and closing the tab, then launching g1 again");
-		expect(loop.out).toContain("↻ interrupted");
+		await waitFor(fx, "the loop to print the interrupted run", () => loop.out.includes("↻ interrupted")); // printed after the record is written
 		await waitFor(fx, "g1 to launch again in a new tab", () => fx.count("tern.log", /^tern run 102 /) === 1 && existsSync(fx.f("omp-g1.env")) && envOf(fx)[2] !== first[2]);
 		const [cwd, managed, session] = envOf(fx);
 		expect([cwd, managed]).toEqual([first[0], "1"]);
