@@ -1687,7 +1687,7 @@ local function tableView(state: any, key: string, cols: { any }, rows: { any }, 
 	end
 	local list = {}
 	for _, g in groups do
-		table.insert(list, keyed(tern.ui.rule(names[g.dir] or g.dir), "rule " .. g.dir))
+		table.insert(list, keyed(tern.ui.rule({ tern.ui.span(names[g.dir] or g.dir, "strong") }), "rule " .. g.dir))
 		table.insert(list, keyed(tern.ui.table(cols, g.rows, { selectable = true, selected = state.sel }), "rows " .. g.dir))
 	end
 	if #list == 0 then
