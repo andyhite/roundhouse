@@ -1334,9 +1334,9 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	mkdirSync(outside);
 	ctl("plugins", "run", "new_tab");
 	await until("a new tab's shell", () => ctl("state").focused.prompt);
-	if (!ctl("state").status_bar) ctl("plugins", "run", "status_bar");
-	expect(ctl("state").status_bar).toBe(true);
-	const line = () => texts(/\bsl-plugins\b/).join(" | ");
+	if (!ctl("state").widgets?.shown) ctl("widgets", "classic");
+	expect(ctl("state").widgets.shown).toBe(true);
+	const line = () => texts(/\bwg-status-text\b/).join(" | ");
 	const shows = async (dir, want) => {
 		const end = Date.now() + patient(5_000);
 		do {

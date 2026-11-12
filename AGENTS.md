@@ -75,7 +75,7 @@ plugin, so it gets the checkout through `plugins fixtures` (`$STENCIL_FIXTURE_RO
 `$C tree` and `$C state` read what it shows. `tern plugin list` in the user's Tern stays as it was.
 In `serve`, the window half's timers run only while something draws, so a status line that should follow
 a change made while the pane sits idle is checked after a command in that pane (the test retypes its `cd`).
-`$C plugins run status_bar` shows the status line; its plugin segments are the `.sl-plugins` elements.
+`$C widgets classic` shows the status line (`$C state` `.widgets.shown`); its plugin segments are the `.wg-status-text` elements.
 A loop's session tab runs omp as its program (`tern new tab … --keep-open -- env … omp …`); Tern lists it as an agent
 under that tab's pane, so the block's rows, Tern's own banner and the needs-you count follow it. `tern serve`'s in-process
 session can't make such a tab (its `tern` CLI reaches no daemon) and lists only a typed `omp` as an agent, so the plugin
