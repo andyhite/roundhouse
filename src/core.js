@@ -1405,12 +1405,11 @@ export const tabName = (title, role) => `${title} · ${role}`;
 // - stats: the strip under the head row, four tiles ({label, value, sub, tone?}): Busy (busy/slots across
 //   running loops), Needs you (issues waiting on you plus sessions needing you), Blocked (blocked runs) and
 //   Main (running loops whose main fails, named in sub). null while no project is listed.
-// - sections: one per repo, its header in the Sessions view as `row` ({id: "project <dir>", cells, menu?}: its name
-//   (strong), State (running, paused, draining, stopped, not set up, starting, unknown, error, with a dot; a stale or partly
-//   read one muted and saying so; `state` is the word alone), Busy (busy/slots while it runs; with more sessions than slots, after `--slots N`
+// - sections: one per repo, its row in the Projects view's table as `row` ({id: "project <dir>", cells}: Project,
+//   State (running, paused, draining, stopped, not set up, starting, unknown, error, with a dot; a stale or partly
+//   read one muted and saying so), Busy (busy/slots while it runs; with more sessions than slots, after `--slots N`
 //   lowered them, "6/4" and a muted "shrinking"), Main (its state word, ok, failing, checking or
-//   not verified, in its tone), an empty spacer, then a running loop's controls as button cells (Pause or Resume, Stop in the danger
-//   tone; acts as `controls`); menu: its card's buttons and Remove as Tern action names (HEAD_MENU, projectActs)), and its rows as Tern table rows ({id, cells})
+//   not verified, in its tone), Needs you (sessions needing you plus issues waiting on you)), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
 //   "retrying anthropic/claude-x (429 …) · 3 min", "idle"; its state cell "retrying" until the watch's provider alert),
@@ -1439,9 +1438,9 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
 //   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
 //   positive count. An unknown cost cell reads "?".
-// - views: the block's tabs, [{id, label, count, counts}]: Sessions (session rows), Needs you (needs rows), Queue
-//   (queue rows), Recent (dock rows), Feed (feed entries). counts: { [filter id]: rows the Project filter leaves },
-//   count being All's.
+// - views: the block's tabs, [{id, label, count, counts?}]: Sessions (session rows), Needs you (needs rows), Queue
+//   (queue rows), Projects (sections), Recent (dock rows), Feed (feed entries). counts, on every view but Projects:
+//   { [filter id]: rows the Project filter leaves }, count being All's.
 // - filters: the Project filter the Sessions, Needs you, Queue, Recent and Feed views share, [{ id, label }]: All (id
 //   "all"), then each section (id its dir, label its name). Every row in those views carries `dir`, its project's.
 // - queue: the Queue view, every running loop's (status queue: next-issue --queue, which the loop writes on each
@@ -1453,8 +1452,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   `No loop is running` while none runs.
 // - rows, needs and each Recent page come grouped by project, in section order, each project's rows in their own
 //   order: the block draws them one table per project under its name (host.luau), so they (dock's too) carry no project cell.
-// - rows: the Sessions view's rows: every section's, under state, role, model, issue, title, activity, time, cost; a
-//   section whose loop isn't running ("off <dir>", disabled, muted) first says so and what its header offers (LOOP_OFF).
+// - rows: the Sessions view's rows: every section's, under state, role, model, issue, title, activity, time, cost.
 // - needs: the Needs you view's rows, every condition waiting on you, each project's by rank, under kind (a dot:
 //   question and agent asks pending, alert warning, blocked error, unknown muted), issue (its title, the id
 //   muted after it; the id alone while no read names a title), reason, age:
@@ -1477,8 +1475,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   Tern action names: Sessions: show-tab (↵), open-evidence (e), open-issue (i: kata's web UI for it), pause-loop or
 //   resume-loop (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field), show-tab,
 //   open-issue; Recent: open-evidence, open-issue. An action its key can't run on that row (no tab, no evidence folder,
-//   no running loop, a draining one) is left out. menuKeys: { [action]: the key it runs, or reply }. A project header's
-//   menu (sections' row) names its card's buttons instead: projectActs: { [action]: the button's act, or remove }.
+//   no running loop, a draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
 // - targets: per selectable row id (unique across rows, needs and dock), what its row actions act on:
 //   { name, dir (its repo's main checkout, where `kata ui <id>` runs), id, pane (its Tern pane while it runs), evidence (path) and evidenceShown (with ~), hasEvidence,
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
@@ -1494,7 +1491,7 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise),
 //   history: the issue's history in its own project (issueHistory: Handoff, Attempts as table rows, Acceptance,
 //   Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now) }.
-// - ids: { [row id]: true } for every row the block can select (rows, needs, dock and project headers, not disabled). A selection a
+// - ids: { [row id]: true } for every row the block can select (rows, needs, dock and projects' rows, not disabled). A selection a
 //   restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
@@ -1615,18 +1612,12 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			return e ? [{ t: `${age(now - at)} ago · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
 				: [{ t: "no recorded activity", s: "muted" }];
 		};
-		// the project's header row over its rows in Sessions: its name, State, Busy, Main (each its fixed width, so they line
-		// up from header to header), an empty spacer, then its loop's Pause or Resume and Stop as button cells (Stop opens
-		// the confirm strip); its right-click menu offers its card's actions
-		const headRow = (busyText, mainCell, ctl) => {
-			const pause = ctl.find((c) => !c.confirm), stop = ctl.find((c) => c.confirm);
-			const menu = [...buttonsOf(ctl).map((b) => HEAD_MENU[b.act]), ...(listed ? ["remove"] : [])];
-			return { id: `project ${dir}`, ...(menu.length ? { menu } : {}), cells: fitRow([[{ t: name, s: "strong" }], stateCell, busyText, mainCell, "",
-				pause ? { button: { text: pause.label, act: pause.act } } : "", stop ? { button: { text: stop.label, act: stop.act, variant: "danger" } } : ""], HEAD_W) };
-		};
+		// the Projects view's row: Project, State, Busy, Main, Needs you. Its name stays plain text: every row there is a
+		// project, and a tag's padding would hide State in a narrow block.
+		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, path: homePath(dir), name, listed, setup, state: loopState, row: headRow("", "", []), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
+			return { dir, path: homePath(dir), name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -1763,7 +1754,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			return { id: `queue ${dir} ${i.id}`, dir, cells: [String(n + 1), projectTag(name), queueIssue(i), role(i.role), prio(i.priority), stale || partialRepo ? { ...st, dot: "muted" } : st] };
 		});
 		const notReady = (q?.notReady ?? []).map((i) => ({ id: `later ${dir} ${i.id}`, dir, cells: [projectTag(name), queueIssue(i, "muted"), [{ t: prio(i.priority), s: "muted" }], [{ t: i.why, s: "muted" }]] }));
-		return { dir, path: homePath(dir), name, listed, setup, state: loopState, row: headRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], ctl),
+		return { dir, path: homePath(dir), name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live };
 	});
 	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
@@ -1812,11 +1803,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// project in section order (a stable sort keeps each project's own order), and its rows carry no project cell
 	const place = new Map(sections.map((s, i) => [s.dir, i]));
 	const byProject = (list) => list.toSorted((a, b) => place.get(a.dir) - place.get(b.dir));
-	// the Sessions view's rows: every section's, in section order; a project whose loop isn't running leads with one
-	// disabled, muted row saying so (its header, selected, offers Start or Set up)
-	const off = (s) => (s.controls.length ? [] : [{ id: `off ${s.dir}`, disabled: LOOP_OFF[s.state], cells: [{ dot: "muted", text: s.state }, "", "", "", full(LOOP_OFF[s.state]), "", "", ""] }]);
-	const rows = sections.flatMap((s) => [...off(s), ...s.rows].map((r) => withMenu({ ...r, dir: s.dir, cells: fitRow(r.cells, SESSION_W) },
-		r.disabled ? [] : [...showTab(targets[r.id]), ...targetActs(targets[r.id]), ...loopActs(loopFor(r.id))])));
+	// the Sessions view's rows: every section's, in section order
+	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, dir: s.dir, cells: fitRow(r.cells, SESSION_W) },
+		[...showTab(targets[r.id]), ...targetActs(targets[r.id]), ...loopActs(loopFor(r.id))])));
 	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read. Reply is
 	// for a question or an agent waiting for input (its answer field).
 	const needList = byProject([...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => row)).map((row) => {
@@ -1825,8 +1814,6 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	});
 	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
 	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
-	// a project header's menu choices: the card button each runs (host.luau runs it on the header's project)
-	const projectActs = Object.fromEntries([...Object.entries(HEAD_MENU).map(([act, name]) => [name, act]), ["remove", "remove"]]);
 	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row)].filter((r) => !r.disabled).map((r) => [r.id, true]));
 	// the Feed view: newest first (an entry with a bad date last)
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -1841,12 +1828,12 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const recent = { size: DOCK_PAGE, pages: Object.fromEntries(Object.entries(pagesBy(dock, DOCK_PAGE)).map(([id, pages]) => [id, pages.map(byProject)])) };
 	// the Queue view: every running loop's picks in order (its count: the ready issues), then what isn't ready yet
 	const queue = { rows: sections.flatMap((s) => s.queued), notReady: sections.flatMap((s) => s.notReady) };
-	// each table view's `empty`: the line its table shows with no rows; `counts` the rows each filter leaves
+	// each table view's `empty`: the line its table shows with no rows; `counts` the rows each filter leaves (Projects has no filter)
 	const selectable = rows.filter((r) => targets[r.id]);
 	const views = [{ id: "sessions", label: "Sessions", count: selectable.length, counts: countsBy(selectable), empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: needList.length, counts: countsBy(needList), empty: "Nothing needs you" },
 		{ id: "queue", label: "Queue", count: queue.rows.length, counts: countsBy(queue.rows), empty: loops ? "Nothing is ready" : "No loop is running" },
-		{ id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
-	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, projectActs, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
+		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
+	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.
@@ -1862,18 +1849,8 @@ function carlyContext(loops) {
 }
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };
-// A loop state's dot on its project's header.
+// A loop state's dot in the Projects table.
 const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", "not set up": "warning", starting: "info", unknown: "muted", error: "error" };
-// What the muted row under a project's header in Sessions says while its loop isn't running, by state.
-const LOOP_OFF = {
-	stopped: "The loop isn't running: select the project to start it",
-	"not set up": "The loop isn't running: select the project to set it up",
-	starting: "The loop isn't running yet: it's starting",
-	error: "The loop isn't running: select the project to see why",
-	unknown: "Can't tell whether the loop runs: select the project to see why",
-};
-// A card button's act and the name its header menu choice has (Tern labels a choice from its name: set-up reads Set up).
-const HEAD_MENU = { start: "start", setup: "set-up", pause: "pause-loop", resume: "resume-loop", stop: "stop-loop", unwant: "cancel-start", add: "add" };
 function hintKeys(sections, dock, targets, tabs) {
 	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act])) : []);
 	const running = sections.filter((s) => s.controls.length);
@@ -1938,11 +1915,11 @@ const issueCell = (id, title) => (!id ? "" : title && title !== id ? [{ t: title
 const DOT = 3, BADGE = 2, GROW = 40;
 // Each table's column widths in characters, in host.luau's column order: [n, DOT | BADGE] for a column whose cells
 // carry one (a cell without it gets that many more spaces), GROW for its grow column, null for one left as it is:
-// button cells.
+// Projects' names, which change only as projects are added or removed, not from poll to poll.
 const SESSION_W = [[24, DOT], [9, BADGE], 22, 5, GROW, 28, 7, 7];
 const NEED_W = [[10, DOT], GROW, GROW, 7];
 const DOCK_W = [10, 5, GROW, [9, BADGE], 22, [11, DOT], 5, [22, DOT], 7];
-const HEAD_W = [24, [16, DOT], 14, 12, null, null, null];
+const PROJECT_W = [null, [16, DOT], 14, 12, 4];
 const FEED_W = [10, [12, BADGE], [5, BADGE], GROW, GROW];
 const spanText = (s) => (typeof s === "string" ? s : s.t);
 const chars = (s) => [...s].length;

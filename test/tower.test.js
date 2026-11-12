@@ -31,7 +31,7 @@ const tower = (...args) => {
 };
 // a cell's text as it reads: its whole text where its column cuts it (its hover title), without the padding that
 // keeps the column's width (fitCell)
-const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => (typeof s === "string" ? s : s.t)).join("") : c.badge ? c.badge.title ?? c.badge.text : c.button ? c.button.text : c.title ?? cell(c.text)).trim();
+const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => (typeof s === "string" ? s : s.t)).join("") : c.badge ? c.badge.title ?? c.badge.text : c.title ?? cell(c.text)).trim();
 // a cell as built, without the padding fitCell adds: its shape and tones as they were; a row with its cells so
 const unpad = (c) => {
 	if (typeof c === "string") return c.trimEnd();
@@ -47,7 +47,7 @@ const tag = (name) => ({ badge: { text: name, tone: expect.any(String) } });
 const texts = (section) => section.rows.map((r) => r.cells.map(cell).filter(Boolean).join(" "));
 // a Sessions, Needs you or Recent row as "<its project>: <its cells>", the order the block groups them in
 const grouped = (v, rows) => rows.map((row) => `${v.filters.find((f) => f.id === row.dir).label}: ${row.cells.map(cell).filter(Boolean).join(" ")}`);
-// a section's header row in Sessions (its buttons by label), and its card's kv as "Label: value · …"
+// a section's row in the Projects table, and its card's kv as "Label: value · …"
 const projectRow = (section) => section.row.cells.map(cell).filter(Boolean).join(" ");
 const facts = (section) => section.facts.map(([k, spans]) => `${k}: ${spans.map((s) => s.t).join("")}`).join(" · ");
 const err = (section) => section.errors.map((l) => l.map((s) => (typeof s === "string" ? s : s.t)).join("")).join("\n");
@@ -73,11 +73,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(v.title).toBe("Roundhouse · 2/4 busy · 1 needs you");
 	expect(v.sections.map((s) => s.name)).toEqual(["alpha", "beta"]);
 	const [alpha, beta] = v.sections;
-	expect(projectRow(alpha)).toBe("alpha running 2/4 failing Pause Stop");
-	// its header's buttons run its loop's controls; its menu offers its card's buttons and Remove
-	expect(alpha.row.cells.slice(5)).toEqual([{ button: { text: "Pause", act: "pause" } }, { button: { text: "Stop", act: "stop", variant: "danger" } }]);
-	expect([alpha.row.menu, beta.row.menu]).toEqual([["set-up", "pause-loop", "stop-loop", "remove"], ["start", "remove"]]);
-	expect(Object.fromEntries(alpha.row.menu.map((m) => [m, v.projectActs[m]]))).toEqual({ "set-up": "setup", "pause-loop": "pause", "stop-loop": "stop", remove: "remove" });
+	expect(projectRow(alpha)).toBe("alpha running 2/4 failing 1");
 	expect(facts(alpha)).toBe("Slots: 2/4 busy · Main: main failing · repair fix1 · Infra failures: 0 · Done this run: 0");
 	expect(texts(alpha)).toEqual([
 		"looks stuck evaluator a2 Second no recorded activity 2m ?",
@@ -104,21 +100,16 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(projectRow(beta)).toBe("beta stopped not verified");
 	expect(facts(beta)).toBe("Slots: loop not running · Without a loop: 1 running · Main: main not verified · Infra failures: 0");
 	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m ?"]);
-	// the Sessions view: both projects' rows grouped by project, in section order, with no project cell; beta's loop
-	// isn't running, so a muted row says so first; its tab counts the sessions
+	// the Sessions view: both projects' rows grouped by project, in section order, with no project cell; its tab counts the sessions
 	expect(grouped(v, v.rows)).toEqual([
 		"alpha: looks stuck evaluator a2 Second no recorded activity 2m ?",
 		"alpha: running generator a1 First no recorded activity 5m $1.50",
 		"alpha: 2 idle held back: Fourth waits for First (same files)",
 		"alpha: recovery generator a3 tab vanished 0m",
-		"beta: stopped The loop isn't running: select the project to start it",
 		"beta: running generator b1 Left over no recorded activity 0m ?",
 	]);
-	const off = v.rows.find((x) => x.id === `off ${b.dir}`);
-	expect([off.disabled, off.cells[0].dot, off.menu]).toEqual(["The loop isn't running: select the project to start it", "muted", undefined]); // nothing selects it
 	const none = { all: 0, [a.dir]: 0, [b.dir]: 0 };
-	// no Projects tab: a project's header in Sessions does what its row there did
-	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1 }, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, counts: { all: 2, [a.dir]: 2, [b.dir]: 0 }, empty: "Nothing needs you" }, { id: "queue", label: "Queue", count: 0, counts: none, empty: "Nothing is ready" }, { id: "recent", label: "Recent", count: 0, counts: none, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, counts: none, empty: "No loop events yet" }]);
+	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1 }, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, counts: { all: 2, [a.dir]: 2, [b.dir]: 0 }, empty: "Nothing needs you" }, { id: "queue", label: "Queue", count: 0, counts: none, empty: "Nothing is ready" }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0, counts: none, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, counts: none, empty: "No loop events yet" }]);
 	// Needs you: the stuck session's alert and the run in recovery, each issue by its title, its id after it; nothing else waits on you
 	expect(grouped(v, v.needs)).toEqual([
 		"alpha: alert Second  a2 looks stuck: no activity from its agent for a while 2m",
@@ -270,7 +261,7 @@ test("a repo whose state can't be read names the file or the error; the others s
 	const [b, o, t] = v.sections;
 	// the message leads; Node's code and syscall go; a path in the project is relative to it, muted
 	expect(b.errors).toEqual([[{ t: "not a directory", s: "error" }, " ", { t: ".git/roundhouse/runs", s: "mono muted" }]]);
-	expect(projectRow(o)).toBe("ok draining 0/2 checking Stop");
+	expect(projectRow(o)).toBe("ok draining 0/2 checking");
 	expect(facts(o)).toContain(`Main: checking ${ok.sha.slice(0, 8)}`);
 	expect(t.errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]);
 });
@@ -309,7 +300,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -2).join(" "))).toEqual([
 		"needs you generator ar3 Tr3 no recorded activity", "wants approval generator ar4 Tr4 no recorded activity", "running generator ar1 Tr1 no recorded activity", "working generator ar2 Tr2 no recorded activity",
 	]);
-	expect(projectRow(v.sections[0])).toBe("alpha running 4/4 ok Pause Stop");
+	expect(projectRow(v.sections[0])).toBe("alpha running 4/4 ok 2");
 	expect(v.sections[0].row.cells.slice(1, 4).map(unpad)).toEqual([{ dot: "success", text: "running" }, "4/4", [{ t: "ok", s: "success" }]]);
 	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m ?"]);
 	expect(v.sections[1].rows[0].cells[0]).toEqual({ dot: "muted", text: "idle" }); // idle: nothing to act on
@@ -353,7 +344,7 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const v = tower(a.dir, b.dir, broken.dir);
 	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 waiting on you");
 	const [alpha, beta, br] = v.sections;
-	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified Pause Stop"); // what waits on you is Needs you's, not its header's
+	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs.map(unpadRow)).toEqual([
 		{ id: `${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "open-issue"] },
 		{ id: `${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "open-issue"] },
@@ -447,13 +438,13 @@ test("every table's cells keep their column's width whatever their text, the gro
 	const width = (c) => (typeof c === "string" ? [...c].length : Array.isArray(c) ? c.reduce((n, s) => n + [...(typeof s === "string" ? s : s.t)].length, 0)
 		: c.badge ? [...c.badge.text].length + 2 : width(c.text) + (c.dot ? 3 : 0));
 	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name");
-	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: v.feed.pages.all[0], headers: v.sections.map((s) => s.row) });
+	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: v.feed.pages.all[0], projects: v.sections.map((s) => s.row) });
 	const grow = { sessions: [4], needs: [1, 2], recent: [2], feed: [3, 4] }; // Needs you's and Feed's Issue grow too (roundhouse#rgz5)
 	for (const [name, rows] of Object.entries(tables(short))) {
 		const all = [...rows, ...tables(long)[name]];
 		expect(all.length).toBeGreaterThan(1);
 		all[0].cells.forEach((_, i) => {
-			if (name === "headers" && i > 4) return; // its buttons
+			if (name === "projects" && i === 0) return; // the project's name: it changes only as projects are added or removed
 			const widths = new Set(all.map((r) => width(r.cells[i])));
 			if (grow[name]?.includes(i)) expect(Math.min(...widths)).toBeGreaterThanOrEqual(40); // Tern counts a grow column's to about 24
 			else expect([name, i, widths.size]).toEqual([name, i, 1]);
@@ -754,7 +745,7 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 		"It starts nothing new, lets its 2 running sessions a1 (generator) and a2 (evaluator) finish first, then exits.",
 		"It exits at once; its 2 running sessions a1 (generator) and a2 (evaluator) keep running without a loop until a loop is started again.",
 	]);
-	expect(projectRow(sb)).toBe("beta paused 0/1 not verified Resume Stop");
+	expect(projectRow(sb)).toBe("beta paused 0/1 not verified");
 	// beta has no .roundhouse.json: Set up stays its card's primary while its loop runs
 	expect(sb.buttons.map((b) => [b.label, b.variant])).toEqual([["Set up", "primary"], ["Resume", "default"], ["Stop", "danger"]]);
 	expect(sb.controls.map((c) => c.act)).toEqual(["resume", "stop"]);
@@ -874,11 +865,11 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	expect([projectRow(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["fresh not set up", true, { check: "scripts/check" }, ["Set up (primary)"]]);
 	expect(unpad(by.fresh.row.cells[1])).toEqual({ dot: "warning", text: "not set up" });
 	expect([projectRow(by.ready), by.ready.setup, acts(by.ready), by.ready.rows, by.ready.facts]).toEqual(["ready stopped", null, ["Start (primary)"], [], []]);
-	expect(unpadRow(by.ready.row)).toEqual({ id: `project ${ready.dir}`, menu: ["start", "remove"], cells: [[{ t: "ready", s: "strong" }], { dot: "muted", text: "stopped" }, "", "", "", "", ""] });
+	expect(unpadRow(by.ready.row)).toEqual({ id: `project ${ready.dir}`, cells: ["ready", { dot: "muted", text: "stopped" }, "", "", ""] });
 	expect([projectRow(by.ran), acts(by.ran)]).toEqual(["ran stopped not verified", ["Start (primary)"]]);
 	expect([by.gone.listed, projectRow(by.gone), acts(by.gone)]).toEqual([true, "gone error", []]);
 	expect(err(by.gone)).toContain(`${gone} isn't a git checkout`);
-	expect([projectRow(by.loose), by.loose.listed, acts(by.loose)]).toEqual(["loose running 0/1 not verified Pause Stop", false, ["Pause", "Add", "Stop"]]); // Stop, the danger button, last
+	expect([projectRow(by.loose), by.loose.listed, acts(by.loose)]).toEqual(["loose running 0/1 not verified", false, ["Pause", "Add", "Stop"]]); // Stop, the danger button, last
 	// one row per project, each selectable
 	for (const s of v.sections) expect(v.ids[s.row.id]).toBe(true);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
@@ -896,7 +887,7 @@ test("a running loop's card head has its controls and it has no pane; a failed s
 	const v = tower("--project", up.dir, "--project", down.dir);
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
 	const acts = (s) => s.buttons.map((b) => b.label);
-	expect([projectRow(by.up), acts(by.up), err(by.up), "pane" in by.up]).toEqual(["up running 0/2 not verified Pause Stop", ["Pause", "Stop"], "", false]);
+	expect([projectRow(by.up), acts(by.up), err(by.up), "pane" in by.up]).toEqual(["up running 0/2 not verified", ["Pause", "Stop"], "", false]);
 	expect([projectRow(by.down), acts(by.down), "pane" in by.down]).toEqual(["down stopped not verified", ["Start"], false]);
 	expect(err(by.down)).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found");
 	// while a loop runs, an error a failed second start left (the lock was held) isn't shown
@@ -906,7 +897,7 @@ test("a running loop's card head has its controls and it has no pane; a failed s
 	// instead, and the last failure is stale (a new one would have stopped it); a running one shows as running
 	const w = Object.fromEntries(tower("--project", up.dir, "--project", down.dir, "--wanted", up.dir, "--wanted", down.dir).sections.map((s) => [s.name, s]));
 	expect([projectRow(w.down), acts(w.down), err(w.down)]).toEqual(["down starting not verified", ["Cancel start"], ""]);
-	expect([projectRow(w.up), acts(w.up)]).toEqual(["up running 0/2 not verified Pause Stop", ["Pause", "Stop"]]);
+	expect([projectRow(w.up), acts(w.up)]).toEqual(["up running 0/2 not verified", ["Pause", "Stop"]]);
 });
 
 test("a running loop's card names its slots, lock holder (or free), infra failures in a row and sessions done this run", () => {
@@ -1064,19 +1055,18 @@ test("the Project filter lists All then each project; every row of Sessions, Nee
 
 	const v = tower(a.dir, b.dir, c.dir);
 	expect(v.filters).toEqual([{ id: "all", label: "All" }, { id: a.dir, label: "alpha" }, { id: b.dir, label: "beta" }, { id: c.dir, label: "gamma" }]);
-	// every row says which project's it is: gamma's loop isn't running, so Sessions has its muted row too
+	// every row says which project's it is
 	for (const [name, rows] of [["rows", v.rows], ["needs", v.needs], ["dock", v.dock], ["feed", v.feed.pages.all.flat()]]) {
 		expect(rows.length, name).toBeGreaterThan(0);
-		expect(rows.every((row) => [a.dir, b.dir, ...(name === "rows" ? [c.dir] : [])].includes(row.dir)), name).toBe(true);
+		expect(rows.every((row) => [a.dir, b.dir].includes(row.dir)), name).toBe(true);
 	}
-	expect(v.rows.filter((row) => row.dir === c.dir).map((row) => row.id)).toEqual([`off ${c.dir}`]);
-	// counts per view and filter
+	// counts per view and filter; Projects has none, its count the projects'
 	const counts = (id) => v.views.find((x) => x.id === id).counts;
 	expect(counts("sessions")).toEqual({ all: 2, [a.dir]: 1, [b.dir]: 1, [c.dir]: 0 });
 	expect(counts("needs")).toEqual({ all: 2, [a.dir]: 1, [b.dir]: 1, [c.dir]: 0 });
 	expect(counts("recent")).toEqual({ all: 3, [a.dir]: 1, [b.dir]: 2, [c.dir]: 0 });
 	expect(counts("feed")).toEqual({ all: 4, [a.dir]: 2, [b.dir]: 2, [c.dir]: 0 });
-	expect(v.views.find((x) => x.id === "projects")).toBeUndefined(); // no Projects tab: each project heads its rows in Sessions
+	expect(v.views.find((x) => x.id === "projects")).toEqual({ id: "projects", label: "Projects", count: 3 });
 	expect(v.views.find((x) => x.id === "feed")).toMatchObject({ count: 4, empty: "No loop events yet" });
 	// the rows each filter leaves, in the Sessions and Needs you tables
 	const mine = (rows, dir) => rows.filter((row) => row.dir === dir).map((row) => row.id);
