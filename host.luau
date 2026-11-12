@@ -6,15 +6,16 @@
 -- Tern can't see (a feed line, a claim, main's check). What that returns feeds:
 -- - the `roundhouse.loops` blocks: a head row (the name, towerView's head meta and freshness, and Add project at its
 --   right), the stats strip under it (towerView's stats, none while no project is listed), then tabs (towerView's
---   views with their counts; Tab/⇧Tab, [ and ] or a click switch) and only the active view: Sessions, one table
---   of every project's sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you,
---   one table of every question, waiting agent, alert and blocked run across projects (and a project that
+--   views with their counts; Tab/⇧Tab, [ and ] or a click switch) and only the active view: Sessions, every
+--   project's sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you,
+--   every question, waiting agent, alert and blocked run (and a project that
 --   can't be read, as unknown) beside the selected one's card; Queue, each running loop's ready issues in the
 --   order it picks them (towerView's queue, which the loop's own next-issue --queue gives) and, muted, what isn't
 --   ready yet and why; Projects, one table of the projects (state, busy,
 --   main, needs you) beside the selected one's card, its buttons in the card's head; Recent, the latest
 --   finished sessions (towerView's recent pages, a range pager under them) beside the selected one's card; Feed,
---   every loop's feed entries newest first with a range pager. Sessions, Needs you, Queue, Recent and Feed carry one
+--   every loop's feed entries newest first with a range pager. Sessions, Needs you and Recent draw one table per
+--   project under a rule naming it (tableView); Queue and Feed one table with a Project column. Sessions, Needs you, Queue, Recent and Feed carry one
 --   Project filter (towerView's filters), a quiet select of All and each project in a toolbar over the table (the
 --   inspector stays beside it): one choice for all five, Projects has none. ←/→ page Recent and Feed. A bar pinned under the view (the
 --   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
@@ -137,13 +138,12 @@ local function roundhouse(args: { string }, cwd: string, timeout: number, done: 
 	end
 	tern.process.run(argv, { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 end
--- The Sessions view's table, towerView's rows. When narrow, the role hides first, then the model and the last
--- event, then time and cost, the project, state and issue; Title, its one grow column, last.
+-- The Sessions view's tables, towerView's rows, one per project (see tableView). When narrow, the role hides first,
+-- then the model and the last event, then time and cost, state and issue; Title, its one grow column, last.
 -- Each table's cells come cut and padded to its columns' widths (core.js fitCell, SESSION_W and its siblings, in
 -- these columns' order), so which columns show depends only on the block's width and the inspector.
 local COLS = {
 	{ id = "state", head = "State", priority = 4 },
-	{ id = "project", head = "Project", priority = 3 },
 	{ id = "role", head = "Role" },
 	{ id = "model", head = "Model", mono = true, priority = 1 },
 	{ id = "issue", head = "Issue", mono = true, priority = 4 },
@@ -152,11 +152,10 @@ local COLS = {
 	{ id = "time", head = "Time", align = "end", mono = true, priority = 2 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
 } :: { any }
--- The Needs you view's table, towerView's needs. Issue (a title, its id after it) and Reason share the spare width,
+-- The Needs you view's tables, towerView's needs, one per project. Issue (a title, its id after it) and Reason share the spare width,
 -- cut rather than hidden; they hide last.
 local NEEDS_COLS = {
 	{ id = "kind", head = "Kind", priority = 4 },
-	{ id = "project", head = "Project", priority = 3 },
 	{ id = "issue", head = "Issue", grow = 1, priority = 5 },
 	{ id = "reason", head = "Reason", grow = 2, priority = 5 },
 	{ id = "age", head = "Age", align = "end", mono = true, priority = 2 },
@@ -210,11 +209,10 @@ local function editorId(n: any, id: string): string?
 	end
 	return nil
 end
--- The Recent view's table, towerView's dock. Title takes the spare width; Project hides last.
+-- The Recent view's tables, towerView's dock, one per project. Title takes the spare width.
 -- Narrow: role, then model, criteria and commit hide first.
 local DOCK_COLS = {
 	{ id = "ended", head = "Ended", mono = true, priority = 3 },
-	{ id = "project", head = "Project", priority = 5 },
 	{ id = "issue", head = "Issue", mono = true, priority = 4 },
 	{ id = "title", head = "Title", grow = 1, priority = 2 },
 	{ id = "role", head = "Role" },
@@ -1665,14 +1663,39 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A view's table beside the selected row's card (see beside); key names the view's root. Its pane is the Project
--- filter's toolbar over the table (with a paged view's pager under it: Recent).
+-- A view's tables beside the selected row's card (see beside); key names the view's root. Its pane is the Project
+-- filter's toolbar over the tables (with a paged view's pager under them: Recent). The rows come grouped by project
+-- (towerView): each project's run of rows is a table of its own under a rule naming it, so the headers are no rows
+-- and nothing selects them, while ↑/↓ (order) walks the rows across the tables as drawn. No rows: one empty table.
 local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
 	local pages, p = pagesOf(state)
-	local opts = { selectable = true, selected = state.sel, empty = emptyLine(state, key) }
-	local list = if pages
-		then { tern.ui.table(cols, pages[p], opts), pager(p, viewCount(state, key), state.data.recent.size, "sessions") }
-		else { tern.ui.table(cols, rows, opts) }
+	if pages then
+		rows = pages[p]
+	end
+	local names = {}
+	for _, f in state.data.filters do
+		names[f.id] = f.label
+	end
+	local groups = {}
+	for _, r in rows do
+		local g = groups[#groups]
+		if not (g and g.dir == r.dir) then
+			g = { dir = r.dir, rows = {} }
+			table.insert(groups, g)
+		end
+		table.insert(g.rows, r)
+	end
+	local list = {}
+	for _, g in groups do
+		table.insert(list, keyed(tern.ui.rule(names[g.dir] or g.dir), "rule " .. g.dir))
+		table.insert(list, keyed(tern.ui.table(cols, g.rows, { selectable = true, selected = state.sel }), "rows " .. g.dir))
+	end
+	if #list == 0 then
+		table.insert(list, tern.ui.table(cols, {}, { empty = emptyLine(state, key) }))
+	end
+	if pages then
+		table.insert(list, pager(p, viewCount(state, key), state.data.recent.size, "sessions"))
+	end
 	return beside(state, key, tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
 		filterBar(state, key, nil),
 		tern.ui.node("scroll", { key = "list" }, list),

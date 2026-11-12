@@ -2352,7 +2352,7 @@ describe("asking you", () => {
 	const overlay = (fx) => { const argv = fx.lines("omp-g1.argv"); return JSON.parse(readFileSync(argv[argv.indexOf("--config") + 1], "utf8")); };
 	// the block's Needs you rows as [kind, issue cell's text (its title, then its id)], with Tern reporting agents (by pane) as given
 	const text = (c) => [c].flat().map((s) => s.t ?? s).join("").trim();
-	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).needs.map((row) => [text(row.cells[0].text), text(row.cells[2])]);
+	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).needs.map((row) => [text(row.cells[0].text), text(row.cells[1])]);
 	const alerts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert");
 	const untouched = (fx) => {
 		expect(fx.issue().labels).not.toContain("needs-human");

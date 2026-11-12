@@ -115,6 +115,10 @@ const texts = (under = null) => nodes(under).map((n) => n.text).filter(Boolean);
 const textOf = (n) => [n.text ?? "", ...(n.children ?? []).map(textOf)].join("").trim();
 // The project tags (badges) in the block's tables, in order.
 const projectTags = (names) => nodes(MAIN).filter((n) => /\bsf-badge\b/.test(n.class ?? "") && names.includes(textOf(n))).map(textOf);
+// In the focused block: the project headings (rules) over Sessions', Needs you's and Recent's tables, in order, and
+// every table head's column names.
+const groupHeads = () => region(MAIN, true).filter((n) => classed(n, "sf-rule")).map(textOf);
+const heads = () => region(MAIN, true).filter((n) => classed(n, "sf-tbl-h")).map(textOf);
 // The first node in the plugin blocks matching ok.
 const node = (ok) => nodes(MAIN).find(ok) ?? null;
 const click = (n, how = "click") => ctl(how, String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
@@ -356,25 +360,25 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	ctl("resize", "5200", "900"); // the block opens beside, at half the width, its table in the split's first pane: room for every column, the model's too
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const block = () => texts(MAIN), shown = () => block().join("\n");
-	// the block opens on Sessions: one table of every project's sessions, with a Project column, and no card
+	// the block opens on Sessions: a table per project under a rule naming it, no Project column, and no card
 	// beside it (none selected yet), and the tabs counting each view
 	await until("the sessions", () => activeView() === "Sessions" && ["alpha", "beta"].every((n) => block().includes(n)), 10_000);
 	expect(ctl("state").focused.label).toBe("Roundhouse · 2/5 busy · 1 needs you");
 	let s = shown();
 	for (const t of [
-		"Project", "Title",
+		"Title",
 		"wants approval", "evaluator", "a2", "Check the parser", "3m",
 		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
 		"1 idle", held, "2 idle", "nothing is ready",
 		"blocked", "a3", "claim intent left by a crashed loop",
 	]) expect(s).toContain(t);
-	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 1]);
+	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 2]);
 	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
 	expect(tabs).toEqual(["Sessions 3", "Needs you 4", "Queue 3", "Projects 4", "Recent 0", "Feed 0"]);
-	// sessions that need you come first, alpha's rows then beta's, each naming its project
+	// sessions that need you come first, alpha's rows then beta's, each project's under its own heading
 	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
-	expect(projectTags(["alpha", "beta"])).toEqual(["alpha", "alpha", "alpha", "alpha", "beta"]);
+	expect([groupHeads(), projectTags(["alpha", "beta"]), heads().includes("Project")]).toEqual([["alpha", "beta"], [], false]);
 	// only the active view is drawn: no project card and none of their errors; no card holds a table
 	for (const t of ["Unreadable state:", "main failing · repair fix1", "Pause"]) expect(s).not.toContain(t);
 	expect(cardsWithTables()).toBe(0);
@@ -400,7 +404,8 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	s = shown();
 	for (const t of ["alert", "a2", "wants approval for a tool in its tab", "blocked", "a3", "unknown", "gamma", "delta"]) expect(s).toContain(t);
 	expect(cardsIn(/\bsf-main\b/)).toBe(0);
-	for (const p of ["gamma", "delta"]) expect(rowNode(p).class).toMatch(/\bdis\b/); // nothing to act on: its reason is its tooltip
+	expect(groupHeads()).toEqual(["alpha", "delta", "gamma"]); // in the Projects table's order
+	for (const p of ["gamma", "delta"]) expect(nodes(MAIN).find((n) => n.role === "row" && n.title?.startsWith(`${p} can't be read`)).class).toMatch(/\bdis\b/); // nothing to act on: its reason is its tooltip
 	shot("needs-you-unknown");
 	// Queue: alpha's picks in its loop's order, a4 held back in its place with what it waits for, a5 next, a6 queued;
 	// then, under a Not ready rule, a7 and why, muted. Nothing in it is selectable, so no card opens.
@@ -793,11 +798,11 @@ test("rows act: selecting a session shows its card beside the table with its act
 		return out;
 	};
 	const mine = () => laid().map((n) => n.text.trim());
-	// Title takes the spare width; Project a fixed twelve characters of tag whatever its names (core.js DOCK_W)
+	// Title takes the spare width; Issue a fixed five characters whatever its ids (core.js DOCK_W)
 	const head = (t) => laid().filter((n) => n.text.trim() === t && /\bsf-tbl-h\b/.test(n.class)).at(-1).rect;
-	const [project, title] = ["Project", "Title"].map(head);
-	expect(project[2]).toBeLessThan(140);
-	expect(title[2]).toBeGreaterThan(project[2] * 2);
+	const [issue, title] = ["Issue", "Title"].map(head);
+	expect(issue[2]).toBeLessThan(140);
+	expect(title[2]).toBeGreaterThan(issue[2] * 2);
 	// a narrow block hides Criteria and Commit before Title
 	ctl("resize", "2400", "900"); // the block is the window's right half, its table in the split's first pane
 	await until("Criteria and Commit hidden", () => !mine().includes("Criteria") && !mine().includes("Commit"), 5_000);
@@ -2307,7 +2312,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 	await until("the block", () => ctl("state").focused.label.startsWith("Roundhouse"), 10_000);
 	// s1b2: texts of 5, 90, 5 and 40 characters, the same columns at the same widths every poll
 	const first = await read("p0");
-	expect(first.Sessions.length).toBeLessThan(9); // a width that hides some: one where they could flap
+	expect(first.Sessions.length).toBeLessThan(8); // a width that hides some: one where they could flap
 	shot("columns-short");
 	let texts40;
 	for (const [tag, n] of [["p1", 90], ["p2", 5], ["p3", 40]]) {
@@ -2319,8 +2324,8 @@ test("columns stay put while the data changes: each table keeps its columns at o
 	// yed9: narrowing hides Sessions' columns in priority order (host.luau's COLS: the lowest first, the later of a
 	// tie first), widening brings them back as they went
 	await showView("Sessions");
-	const order = ["Role", "Activity", "Model", "Cost", "Time", "Project", "Issue", "State", "Title"];
-	const all = ["State", "Project", "Role", "Model", "Issue", "Title", "Activity", "Time", "Cost"];
+	const order = ["Role", "Activity", "Model", "Cost", "Time", "Issue", "State", "Title"];
+	const all = ["State", "Role", "Model", "Issue", "Title", "Activity", "Time", "Cost"];
 	const mainWidth = () => focusedNodes().find((n) => classed(n, "sf-main"))?.rect[2];
 	const at = async (w) => {
 		const was = mainWidth();
@@ -2398,17 +2403,17 @@ test("the Project filter: one select in Sessions, Needs you, Queue, Recent and F
 	const tags = () => projectTags(["pfa", "pfb"]);
 	const count = (view) => `${tabOf(view).text.trim()} ${tabOf(view).children.map((c) => c.text).join("")}`;
 	await until("both sessions", () => activeView() === "Sessions" && shown().includes("pa session") && shown().includes("pb session"), 10_000);
-	expect([filterValue(), tags(), count("Sessions")]).toEqual(["All", ["pfa", "pfb"], "Sessions 2"]);
+	expect([filterValue(), groupHeads(), count("Sessions")]).toEqual(["All", ["pfa", "pfb"], "Sessions 2"]);
 	shot("filter-sessions-all");
 
 	// pfb: only its session; the other three views keep the choice
 	await chooseProject("pfb");
 	await until("only pfb's session", () => shown().includes("pb session") && !shown().includes("pa session"), 5_000);
-	expect([tags(), count("Sessions")]).toEqual([["pfb"], "Sessions 1"]);
+	expect([groupHeads(), count("Sessions")]).toEqual([["pfb"], "Sessions 1"]);
 	shot("filter-sessions-pfb");
 	await showView("Needs you");
 	await until("only pfb's alert", () => shown().includes("looks stuck: no activity from its agent for a while"), 5_000);
-	expect([filterValue(), tags(), shown().includes("wants approval"), count("Needs you")]).toEqual(["pfb", ["pfb"], false, "Needs you 1"]);
+	expect([filterValue(), groupHeads(), shown().includes("wants approval"), count("Needs you")]).toEqual(["pfb", ["pfb"], false, "Needs you 1"]);
 	shot("filter-needs-pfb");
 	await showView("Queue");
 	await until("only pfb's queue", () => shown().includes("pb queued work") && shown().includes("pb later work"), 5_000);
@@ -2416,7 +2421,7 @@ test("the Project filter: one select in Sessions, Needs you, Queue, Recent and F
 	shot("filter-queue-pfb");
 	await showView("Recent");
 	await until("only pfb's finished session", () => shown().includes("pb2 finished") && !shown().includes("pa2 finished"), 5_000);
-	expect([filterValue(), tags(), count("Recent")]).toEqual(["pfb", ["pfb"], "Recent 1"]);
+	expect([filterValue(), groupHeads(), count("Recent")]).toEqual(["pfb", ["pfb"], "Recent 1"]);
 	shot("filter-recent-pfb");
 	await showView("Feed");
 	await until("only pfb's entry", () => shown().includes("pb feed entry") && !shown().includes("pa feed entry"), 5_000);
@@ -2438,6 +2443,76 @@ test("the Project filter: one select in Sessions, Needs you, Queue, Recent and F
 		await until(`${view} under All`, () => texts2.every((t) => shown().includes(t)), 5_000);
 		expect(filterValue()).toBe("All");
 	}
+	ctl("close");
+	setProjects();
+	ctl("resize", "3600", "900");
+}, 90_000);
+
+// roundhouse#yp2p: gra and grb each run two sessions (the first alerting) and finished two, grb's ending between gra's;
+// grc runs nothing. Sessions, Needs you and Recent draw each project's rows as a table of its own under a rule naming
+// it, with no Project column; the rules select nothing, ↑/↓ moves across the tables, and the Project filter leaves
+// the chosen project's one group, or none.
+test("Sessions, Needs you and Recent group rows under each project's heading; a heading selects nothing, ↑/↓ moves across groups, and the Project filter shows one group or none", async () => {
+	const [ga, gb, gc] = ["gra", "grb", "grc"].map((n) => repo(n)), now = Date.now();
+	const done = (id, ago) => JSON.stringify({ runId: `${id}d`, id, title: `${id} finished`, role: "generator", start: now - (ago + 10) * 60_000, end: new Date(now - ago * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null }) + "\n";
+	for (const [r, p, ends] of [[ga, "ga", [30, 50]], [gb, "gb", [20, 40]]]) {
+		owner(r, 2);
+		for (const n of [1, 2]) running(r, { runId: `${p}${n}`, id: `${p}${n}`, title: `${p}${n} work` });
+		board(r, { alerts: { [`${p}1`]: "stuck" } });
+		r.put("log.jsonl", done(`${p}3`, ends[0]) + done(`${p}4`, ends[1]));
+	}
+	setProjects(ga.dir, gb.dir, gc.dir);
+	ctl("resize", "5800", "800");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	// all in this, the focused, block: earlier tests' blocks may stay open beside it, listing the same projects
+	const shown = () => region(MAIN).map((n) => n.text).join("\n");
+	const selected = () => focusedNodes().filter((n) => n.role === "row" && n["aria-selected"] === "true").map((n) => n.children.find((c) => c.title)?.title ?? "?");
+	const ungrouped = () => [focusedNodes().filter((n) => classed(n, "sf-badge") && ["gra", "grb", "grc"].includes(textOf(n))).length, heads().includes("Project")];
+	await until("both projects' sessions", () => activeView() === "Sessions" && ["ga1 work", "gb2 work"].every((t) => shown().includes(t)), 10_000);
+	expect([groupHeads(), tablesIn(/\bsf-main\b/), ungrouped()]).toEqual([["gra", "grb"], 2, [0, false]]);
+	expect(shown().indexOf("ga2 work")).toBeLessThan(shown().indexOf("gb1 work"));
+	shot("grouped-sessions");
+
+	// a click on a heading selects nothing: the inspector still says so
+	click(focusedNodes().find((n) => classed(n, "sf-rule") && textOf(n) === "grb"));
+	await polls(1);
+	expect([selected(), shown().includes("No session selected")]).toEqual([[], true]);
+	// ↓ from nothing: gra's rows, then on into grb's table; ↑ back across
+	const moves = [];
+	for (const k of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp"]) {
+		const before = selected().join();
+		ctl("key", k);
+		await until(`${k} to move`, () => selected().join() !== before, 5_000);
+		moves.push(selected().join());
+	}
+	expect(moves).toEqual(["ga1 work", "ga2 work", "gb1 work", "gb2 work", "gb1 work", "ga2 work"]);
+	shot("grouped-arrows");
+
+	await showView("Needs you");
+	await until("both alerts", () => shown().includes("ga1 work") && shown().includes("gb1 work"), 5_000);
+	expect([groupHeads(), ungrouped()]).toEqual([["gra", "grb"], [0, false]]);
+	shot("grouped-needs");
+	// Recent: gra's two then grb's, each newest first, though grb's ended between gra's
+	await showView("Recent");
+	await until("the finished sessions", () => ["ga3", "ga4", "gb3", "gb4"].every((t) => shown().includes(`${t} finished`)), 5_000);
+	expect([groupHeads(), ungrouped()]).toEqual([["gra", "grb"], [0, false]]);
+	const at = ["ga3", "ga4", "gb3", "gb4"].map((t) => shown().indexOf(`${t} finished`));
+	expect(at).toEqual(at.toSorted((x, y) => x - y));
+	shot("grouped-recent");
+
+	// the filter on grb: its one group in each view; on grc, which has no rows: none, the empty line instead
+	await chooseProject("grb");
+	for (const [view, t] of [["Recent", "gb3 finished"], ["Needs you", "gb1 work"], ["Sessions", "gb2 work"]]) {
+		await showView(view);
+		await until(`only grb in ${view}`, () => shown().includes(t) && !/\bga\d/.test(shown()), 5_000);
+		expect([view, groupHeads()]).toEqual([view, ["grb"]]);
+	}
+	shot("grouped-filter-one");
+	await chooseProject("grc");
+	await until("grc's empty Sessions", () => shown().includes("Nothing is running"), 5_000);
+	expect(groupHeads()).toEqual([]);
+	shot("grouped-filter-none");
+	await chooseProject("All");
 	ctl("close");
 	setProjects();
 	ctl("resize", "3600", "900");

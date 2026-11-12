@@ -1451,23 +1451,25 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   in the same order, under project, issue, priority and why (blocked by, scheduled for, someday, waits for intake),
 //   all muted. Neither is selectable. Its view's count is the ready rows; empty: `Nothing is ready`, or
 //   `No loop is running` while none runs.
-// - rows: the Sessions view's one table: every section's rows, under state, project, role, model, issue, title,
-//   activity, time, cost.
-// - needs: the Needs you view's one table, every condition waiting on you across projects, under kind (a dot:
-//   question and agent asks pending, alert warning, blocked error, unknown muted), project, issue (its title, the id
+// - rows, needs and each Recent page come grouped by project, in section order, each project's rows in their own
+//   order: the block draws them one table per project under its name (host.luau), so they (dock's too) carry no project cell.
+// - rows: the Sessions view's rows: every section's, under state, role, model, issue, title, activity, time, cost.
+// - needs: the Needs you view's rows, every condition waiting on you, each project's by rank, under kind (a dot:
+//   question and agent asks pending, alert warning, blocked error, unknown muted), issue (its title, the id
 //   muted after it; the id alone while no read names a title), reason, age:
 //   issues waiting on you (row id "<dir>#<issue>", reason its question), agents waiting for input and sessions the
 //   loop's watch alerts about (approval, stuck, provider; their session row's id), blocked runs (theirs), then one disabled
 //   unknown row per project that can't be read (no fresh status: none of its stale rows show; a partial read or
 //   failed waiting list: beside what was read). Each condition is listed once (one issue in two clones of its
 //   kata project too) and only while its source says it holds.
-// - dock: the latest DOCK finished sessions across the repos, newest first, as rows under ended, project, issue,
+// - dock: the latest DOCK finished sessions across the repos, newest first, as rows under ended, issue,
 //   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
-// - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [filter id]: dock's rows (that filter's) cut into pages of size, [[]] for none } }.
+// - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [filter id]: dock's rows (that filter's) cut into pages
+//   of size, each page then grouped by project, [[]] for none } }.
 // - feed: the Feed view: every repo's feed entries in one list, newest first, as rows under time (muted), project,
 //   level (a badge: alert and error in the error tone, warn warning, ok success, info info), issue (as Needs you's: the title a read of its repo gives, from its sessions, recent ones and what waits
 //   on you), text (tinted
-//   its level's tone for alert, error and warn). The Sessions, Needs you, Recent and Feed tables' project cell is
+//   its level's tone for alert, error and warn). The Queue and Feed tables' project cell is
 //   projectTag's badge, one tone per name. { size (FEED_PAGE), pages: { [filter id]: that filter's entries cut into
 //   pages of size } }.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
@@ -1521,8 +1523,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
-	const need = (key, rank, id, [kind, dot], project, dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
-		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, projectTag(project), issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""], NEED_W),
+	const need = (key, rank, id, [kind, dot], dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
+		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""], NEED_W),
 	} });
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
@@ -1570,7 +1572,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// partial read or a failed waiting list adds one beside what was read.
 		const unreadAll = !fresh && error ? error.split("\n")[0] : null;
 		const cant = unreadAll ?? (partialRepo ? (error ? error.split("\n")[0] : `${unread}${fresh.unreadable[0]}`) : waitingError ? `Can't list what's waiting on you: ${waitingError}` : null);
-		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, name, dir, "", cant, NaN, `${name} can't be read: ${cant}`);
+		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, dir, "", cant, NaN, `${name} can't be read: ${cant}`);
 		const waiting = w ?? [];
 		// what this repo's reads call each issue: Needs you and Feed rows and the toasts name an issue by it
 		const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
@@ -1579,7 +1581,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			const question = i.question?.body ?? null, id = `${dir}#${i.id}`;
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(`question ${i.id} ${i.title} ${question}`)) {
-				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, name, dir, issueCell(i.id, i.title), question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
+				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, dir, issueCell(i.id, i.title), question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
 				targets[id] = { name, dir, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
 					asked: null, alert: null, reason: null, clear: null, question, from, detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : [])], agent: null,
@@ -1631,9 +1633,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		if (!unreadAll) {
 			for (const r of active) if (needs(r)) {
 				const at = Date.parse(r.reported?.activity ?? "");
-				need(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, r.alert ? NEED.alert : NEED.asks, name, dir, issueCell(r.id, r.title), ALERT_WHY[r.alert] ?? (asked[r.tab] || "waiting for an answer"), Number.isFinite(at) ? at : r.start);
+				need(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, r.alert ? NEED.alert : NEED.asks, dir, issueCell(r.id, r.title), ALERT_WHY[r.alert] ?? (asked[r.tab] || "waiting for an answer"), Number.isFinite(at) ? at : r.start);
 			}
-			for (const r of s.pending) need(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, name, dir, issueCell(r.id, r.title), r.reason ?? r.lockPending ?? r.state, r.start);
+			for (const r of s.pending) need(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, dir, issueCell(r.id, r.title), r.reason ?? r.lockPending ?? r.state, r.start);
 		}
 		const repair = s.main.repair?.issue;
 		// roundhouse verify's checks: a session's shows on its row, main's on main, and the rest (another repo's too, in
@@ -1764,7 +1766,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
 		return { id, dir: repo.dir, cells: fitRow([
-			when, projectTag(repo.name), r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
+			when, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
 		], DOCK_W) };
@@ -1798,12 +1800,16 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		return [...(pause ? [`${pause.act}-loop`] : []), ...(stop ? ["stop-loop"] : [])];
 	};
 	const withMenu = (r, menu) => (r.disabled || !menu.length ? r : { ...r, menu });
-	// the Sessions view's one table: every section's rows, its project's name after the state
-	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, dir: s.dir, cells: fitRow([r.cells[0], projectTag(s.name), ...r.cells.slice(1)], SESSION_W) },
+	// the block draws Sessions, Needs you and Recent one table per project, under its name: each list comes grouped by
+	// project in section order (a stable sort keeps each project's own order), and its rows carry no project cell
+	const place = new Map(sections.map((s, i) => [s.dir, i]));
+	const byProject = (list) => list.toSorted((a, b) => place.get(a.dir) - place.get(b.dir));
+	// the Sessions view's rows: every section's, in section order
+	const rows = sections.flatMap((s) => s.rows.map((r) => withMenu({ ...r, dir: s.dir, cells: fitRow(r.cells, SESSION_W) },
 		[...showTab(targets[r.id]), ...targetActs(targets[r.id]), ...loopActs(loopFor(r.id))])));
 	// the Needs you view's: questions, agents asking, alerts, blocked runs, then projects that can't be read. Reply is
 	// for a question or an agent waiting for input (its answer field).
-	const needList = [...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => {
+	const needList = byProject([...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => row)).map((row) => {
 		const t = targets[row.id];
 		return withMenu(row, [...(row.id.includes("#") || t?.asked != null ? ["reply"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
 	});
@@ -1819,7 +1825,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const countsBy = (list) => Object.fromEntries(filters.map((f) => [f.id, inFilter(list, f.id).length]));
 	const pagesBy = (list, size) => Object.fromEntries(filters.map((f) => [f.id, paged(inFilter(list, f.id), size)]));
 	const feed = { size: FEED_PAGE, pages: pagesBy(feedRows, FEED_PAGE) };
-	const recent = { size: DOCK_PAGE, pages: pagesBy(dock, DOCK_PAGE) };
+	// each page newest first, then grouped by project
+	const recent = { size: DOCK_PAGE, pages: Object.fromEntries(Object.entries(pagesBy(dock, DOCK_PAGE)).map(([id, pages]) => [id, pages.map(byProject)])) };
 	// the Queue view: every running loop's picks in order (its count: the ready issues), then what isn't ready yet
 	const queue = { rows: sections.flatMap((s) => s.queued), notReady: sections.flatMap((s) => s.notReady) };
 	// each table view's `empty`: the line its table shows with no rows; `counts` the rows each filter leaves (Projects has no filter)
@@ -1910,9 +1917,9 @@ const DOT = 3, BADGE = 2, GROW = 40;
 // Each table's column widths in characters, in host.luau's column order: [n, DOT | BADGE] for a column whose cells
 // carry one (a cell without it gets that many more spaces), GROW for its grow column, null for one left as it is:
 // Projects' names, which change only as projects are added or removed, not from poll to poll.
-const SESSION_W = [[24, DOT], [12, BADGE], [9, BADGE], 22, 5, GROW, 28, 7, 7];
-const NEED_W = [[10, DOT], [12, BADGE], GROW, GROW, 7];
-const DOCK_W = [10, [12, BADGE], 5, GROW, [9, BADGE], 22, [11, DOT], 5, [22, DOT], 7];
+const SESSION_W = [[24, DOT], [9, BADGE], 22, 5, GROW, 28, 7, 7];
+const NEED_W = [[10, DOT], GROW, GROW, 7];
+const DOCK_W = [10, 5, GROW, [9, BADGE], 22, [11, DOT], 5, [22, DOT], 7];
 const PROJECT_W = [null, [16, DOT], 14, 12, 4];
 const FEED_W = [10, [12, BADGE], [5, BADGE], GROW, GROW];
 const spanText = (s) => (typeof s === "string" ? s : s.t);

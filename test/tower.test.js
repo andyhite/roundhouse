@@ -45,6 +45,8 @@ const unpadRow = (row) => ({ ...row, cells: row.cells.map(unpad) });
 // a project's cell: its tag, a badge in its tone
 const tag = (name) => ({ badge: { text: name, tone: expect.any(String) } });
 const texts = (section) => section.rows.map((r) => r.cells.map(cell).filter(Boolean).join(" "));
+// a Sessions, Needs you or Recent row as "<its project>: <its cells>", the order the block groups them in
+const grouped = (v, rows) => rows.map((row) => `${v.filters.find((f) => f.id === row.dir).label}: ${row.cells.map(cell).filter(Boolean).join(" ")}`);
 // a section's row in the Projects table, and its card's kv as "Label: value · …"
 const projectRow = (section) => section.row.cells.map(cell).filter(Boolean).join(" ");
 const facts = (section) => section.facts.map(([k, spans]) => `${k}: ${spans.map((s) => s.t).join("")}`).join(" · ");
@@ -98,20 +100,20 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(projectRow(beta)).toBe("beta stopped not verified");
 	expect(facts(beta)).toBe("Slots: loop not running · Without a loop: 1 running · Main: main not verified · Infra failures: 0");
 	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m ?"]);
-	// the Sessions view: one table of both projects' rows, each project's name after the state; its tab counts the sessions
-	expect(v.rows.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
-		"looks stuck alpha evaluator a2 Second no recorded activity 2m ?",
-		"running alpha generator a1 First no recorded activity 5m $1.50",
-		"2 idle alpha held back: Fourth waits for First (same files)",
-		"recovery alpha generator a3 tab vanished 0m",
-		"running beta generator b1 Left over no recorded activity 0m ?",
+	// the Sessions view: both projects' rows grouped by project, in section order, with no project cell; its tab counts the sessions
+	expect(grouped(v, v.rows)).toEqual([
+		"alpha: looks stuck evaluator a2 Second no recorded activity 2m ?",
+		"alpha: running generator a1 First no recorded activity 5m $1.50",
+		"alpha: 2 idle held back: Fourth waits for First (same files)",
+		"alpha: recovery generator a3 tab vanished 0m",
+		"beta: running generator b1 Left over no recorded activity 0m ?",
 	]);
 	const none = { all: 0, [a.dir]: 0, [b.dir]: 0 };
 	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1 }, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, counts: { all: 2, [a.dir]: 2, [b.dir]: 0 }, empty: "Nothing needs you" }, { id: "queue", label: "Queue", count: 0, counts: none, empty: "Nothing is ready" }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0, counts: none, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, counts: none, empty: "No loop events yet" }]);
 	// Needs you: the stuck session's alert and the run in recovery, each issue by its title, its id after it; nothing else waits on you
-	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual([
-		"alert alpha Second  a2 looks stuck: no activity from its agent for a while 2m",
-		"blocked alpha Third  a3 tab vanished 0m",
+	expect(grouped(v, v.needs)).toEqual([
+		"alpha: alert Second  a2 looks stuck: no activity from its agent for a while 2m",
+		"alpha: blocked Third  a3 tab vanished 0m",
 	]);
 });
 
@@ -344,9 +346,9 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, tag("alpha"), [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "open-issue"] },
-		{ id: `${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, tag("alpha"), [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "open-issue"] },
-		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, tag("broken"), "", expect.anything(), ""] },
+		{ id: `${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "open-issue"] },
+		{ id: `${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "open-issue"] },
+		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""] },
 	]);
 	// each question's card: its question and who asked, for the reply field
 	expect(v.targets[`${a.dir}#h1`]).toMatchObject({ name: "alpha", id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", detail: { meta: "alpha · waiting on you" } });
@@ -370,15 +372,16 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	b.put("runs/r1.json", { runId: "r1", id: "b1", role: "generator", title: "Claimed", state: "blocked", reason: "claim intent left by a crashed loop", start: ago(9) });
 	c.put("runs/r2.json", { runId: "r2", id: "c1", role: "evaluator", title: "Checking", state: "running", start: ago(20), tab: "5" });
 	c.put("loop.lock/board.json", board({ r2: "approval" }));
-	const rowText = (v) => v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "));
+	const rowText = (v) => grouped(v, v.needs);
 
+	// grouped by project in the order they're listed, not by kind
 	let v = tower(a.dir, b.dir, c.dir, clone.dir);
 	expect(rowText(v)).toEqual([
-		"question alpha Name it  q1 Which name? 4m",
-		"alert gamma Checking  c1 wants approval for a tool in its tab 20m",
-		"blocked beta Claimed  b1 claim intent left by a crashed loop 9m",
+		"alpha: question Name it  q1 Which name? 4m",
+		"beta: blocked Claimed  b1 claim intent left by a crashed loop 9m",
+		"gamma: alert Checking  c1 wants approval for a tool in its tab 20m",
 	]);
-	expect(v.needs.map((row) => row.cells[0].dot)).toEqual(["pending", "warning", "error"]);
+	expect(v.needs.map((row) => row.cells[0].dot)).toEqual(["pending", "error", "warning"]);
 	expect(v.views.find((x) => x.id === "needs").count).toBe(3);
 	// the cards: the blocked run's clear steps, the alert's text
 	expect(v.targets["run r1"].clear.steps.length).toBeGreaterThan(0);
@@ -386,8 +389,8 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	// the agent asking instead of alerting is an agent asks row with what it asked
 	c.put("loop.lock/board.json", board({}));
 	v = tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "waiting_input" }), "--asked", JSON.stringify({ 5: "Merge now?" }));
-	expect(rowText(v)[1]).toBe("agent asks gamma Checking  c1 Merge now? 20m");
-	expect(v.needs[1].cells[0]).toEqual({ dot: "pending", text: "agent asks" });
+	expect(rowText(v)[2]).toBe("gamma: agent asks Checking  c1 Merge now? 20m");
+	expect(v.needs[2].cells[0]).toEqual({ dot: "pending", text: "agent asks" });
 
 	// resolved: the question answered (needs-human off), the blocked run cleared, the agent back at work
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { ...asked, labels: [] } } }));
@@ -403,11 +406,11 @@ test("a project whose data can't be read is one unknown row in Needs you, never 
 	mkdirSync(gone); // listed, but not a repo any more
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	let v = tower(a.dir, gone);
-	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, tag("gone"), "", expect.anything(), ""] }]);
+	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""] }]);
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
 	v = tower(a.dir, gone, "--outage", "tower timed out");
-	expect(v.needs.map((row) => [cell(row.cells[1]), cell(row.cells[3])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
+	expect(v.needs.map((row) => [v.filters.find((f) => f.id === row.dir).label, cell(row.cells[2])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
 });
 
 test("a stale project shows only its unknown row in Needs you, not what it last held", () => {
@@ -415,7 +418,7 @@ test("a stale project shows only its unknown row in Needs you, not what it last 
 	const s = { running: true, slots: 1, active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now, alert: "stuck" }], pending: [{ runId: "r2", id: "a2", role: "generator", state: "blocked", reason: "why", start: now }], main: { status: "ok" } };
 	const waiting = [{ id: "q1", title: "T", question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } }];
 	const repo = { dir: "/x/alpha", name: "alpha", listed: true, status: null, last: { at: now - 60_000, status: s }, error: "status timed out", waiting };
-	expect(towerView([repo], now).needs.map((row) => [cell(row.cells[0]), cell(row.cells[3])])).toEqual([["unknown", "status timed out"]]);
+	expect(towerView([repo], now).needs.map((row) => [cell(row.cells[0]), cell(row.cells[2])])).toEqual([["unknown", "status timed out"]]);
 	// read fresh: the stuck session, the blocked run, the question; the question twice is one row
 	const v = towerView([{ ...repo, status: s, last: null, error: null, waiting: [...waiting, ...waiting] }], now);
 	expect(v.needs.map((row) => cell(row.cells[0]))).toEqual(["question", "alert", "blocked"]);
@@ -436,7 +439,7 @@ test("every table's cells keep their column's width whatever their text, the gro
 		: c.badge ? [...c.badge.text].length + 2 : width(c.text) + (c.dot ? 3 : 0));
 	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name");
 	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: v.feed.pages.all[0], projects: v.sections.map((s) => s.row) });
-	const grow = { sessions: [5], needs: [2, 3], recent: [3], feed: [3, 4] }; // Needs you's and Feed's Issue grow too (roundhouse#rgz5)
+	const grow = { sessions: [4], needs: [1, 2], recent: [2], feed: [3, 4] }; // Needs you's and Feed's Issue grow too (roundhouse#rgz5)
 	for (const [name, rows] of Object.entries(tables(short))) {
 		const all = [...rows, ...tables(long)[name]];
 		expect(all.length).toBeGreaterThan(1);
@@ -449,11 +452,11 @@ test("every table's cells keep their column's width whatever their text, the gro
 	}
 	// long text cut at its column's width: … at the cut, the whole text its title; a grow column's isn't cut
 	const [stuck] = long.rows;
-	expect(stuck.cells[3]).toEqual({ text: `${"m".repeat(21)}…`, title: "m".repeat(60) });
-	expect(stuck.cells[1].badge).toMatchObject({ text: "a-long-proj…", title: "a-long-project-name" });
-	expect(stuck.cells[6].title).toBe(`1m ago · ${"x ".repeat(120)}`);
-	expect([stuck.cells[6].text[0], stuck.cells[6].text.map((s) => (typeof s === "string" ? s : s.t)).join("")]).toEqual([{ t: "1m ago · ", s: "muted" }, expect.stringMatching(/^1m ago · x x .*x… *$/)]);
-	expect(stuck.cells[5]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) });
+	expect(stuck.cells[2]).toEqual({ text: `${"m".repeat(21)}…`, title: "m".repeat(60) });
+	expect(long.feed.pages.all[0][0].cells[1].badge).toMatchObject({ text: "a-long-proj…", title: "a-long-project-name" });
+	expect(stuck.cells[5].title).toBe(`1m ago · ${"x ".repeat(120)}`);
+	expect([stuck.cells[5].text[0], stuck.cells[5].text.map((s) => (typeof s === "string" ? s : s.t)).join("")]).toEqual([{ t: "1m ago · ", s: "muted" }, expect.stringMatching(/^1m ago · x x .*x… *$/)]);
+	expect(stuck.cells[4]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) });
 });
 
 test("a session omp is retrying shows retrying with its provider's error, then provider failing once the watch alerts; a fallback shows in its model", () => {
@@ -470,7 +473,7 @@ test("a session omp is retrying shows retrying with its provider's error, then p
 		"retrying generator claude-x a1 First retrying anthropic/claude-x (429 Rate limit exceeded) · 3 min 1m ?",
 	]);
 	expect(alpha.rows.map((r) => r.cells[0].dot)).toEqual(["error", "warning"]); // failing: an alert; retrying: omp handles it, no alert yet
-	expect(v.needs.map((row) => row.cells.map(cell).filter(Boolean).join(" "))).toEqual(["alert alpha Second  a2 its model provider keeps failing: omp has retried it for a while 0m"]);
+	expect(grouped(v, v.needs)).toEqual(["alpha: alert Second  a2 its model provider keeps failing: omp has retried it for a while 0m"]);
 });
 
 test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", () => {
@@ -574,15 +577,18 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 
 	const v = tower(a.dir, b.dir);
 	const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t ?? s).join("") : c.badge ? c.badge.text : cell(c.text)).trim();
-	expect(v.dock.map((row) => row.cells.map(cell).join(" "))).toEqual([
-		"5m ago alpha a3 Title a3 generator @default needs-human   ?",
-		"10m ago beta b1 Title b1 generator  sent back 1/2  ?",
-		"20m ago beta b2 Title b2 generator  blocked 0/1  ?",
-		"30m ago alpha a2 Title a2 evaluator claude-sonnet-5-5:low closed 3/3 abcdef01 push failed $1.25",
-		"40m ago beta b3 b3 generator  closed  cccccccc push unknown ?",
-		"50m ago alpha a4 Title a4 generator  failed   ?",
+	const project = (row) => v.filters.find((f) => f.id === row.dir).label;
+	expect(v.dock.map((row) => `${project(row)}: ${row.cells.map(cell).join(" ")}`)).toEqual([
+		"alpha: 5m ago a3 Title a3 generator @default needs-human   ?",
+		"beta: 10m ago b1 Title b1 generator  sent back 1/2  ?",
+		"beta: 20m ago b2 Title b2 generator  blocked 0/1  ?",
+		"alpha: 30m ago a2 Title a2 evaluator claude-sonnet-5-5:low closed 3/3 abcdef01 push failed $1.25",
+		"beta: 40m ago b3 b3 generator  closed  cccccccc push unknown ?",
+		"alpha: 50m ago a4 Title a4 generator  failed   ?",
 	]);
-	expect(v.dock[3].cells[8].dot).toBe("error");
+	expect(v.dock[3].cells[7].dot).toBe("error");
+	// Recent's page: the same rows grouped by project, newest first within each
+	expect(v.recent.pages.all[0].map((row) => `${project(row)} ${cell(row.cells[1])}`)).toEqual(["alpha a3", "alpha a2", "alpha a4", "beta b1", "beta b2", "beta b3"]);
 	// a running session's model cell: selector without its provider, no tier even when routed; the role name when nothing resolved it; a pinned one
 	const modelOf = (s, id) => s.rows.find((row) => row.cells[3] === id).cells[2];
 	expect([modelOf(v.sections[0], "a1"), modelOf(v.sections[1], "b9"), modelOf(v.sections[1], "b8")]).toEqual(["claude-opus-5-5:high", "@default", "model"]);
@@ -1083,8 +1089,8 @@ test("the Project filter lists All then each project; every row of Sessions, Nee
 	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual(["10m ago alpha info Title a2  a2 alpha second", "30m ago alpha info Alpha work  a1 alpha first"]);
 	expect(texts({ rows: v.feed.pages[b.dir][0] })).toEqual(["5m ago beta info Title b2  b2 beta second", "20m ago beta info Beta work  b1 beta first"]);
 	expect(v.feed.pages[c.dir]).toEqual([[]]);
-	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[2]))).toEqual(["b2", "b3", "a2"]);
-	expect(v.recent.pages[b.dir].flat().map((row) => cell(row.cells[2]))).toEqual(["b2", "b3"]);
+	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[1]))).toEqual(["a2", "b2", "b3"]); // grouped by project, newest first within each
+	expect(v.recent.pages[b.dir].flat().map((row) => cell(row.cells[1]))).toEqual(["b2", "b3"]);
 	expect(v.recent.pages[c.dir]).toEqual([[]]);
 
 	// 120 of alpha's entries: pages of 50 under All and under alpha, beta's own page unchanged
@@ -1105,11 +1111,11 @@ test("with 60 finished sessions Recent holds all 60 in three pages of 20; past 1
 	const v = tower(a.dir);
 	expect(v.views.find((x) => x.id === "recent").count).toBe(60);
 	expect([v.recent.size, v.recent.pages.all.map((p) => p.length)]).toEqual([20, [20, 20, 20]]);
-	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[2]))).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
+	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[1]))).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
 	expect(v.recent.pages.all.flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
 	log(130);
 	const w = tower(a.dir);
-	expect([w.views.find((x) => x.id === "recent").count, w.recent.pages.all.length, cell(w.recent.pages.all[0][0].cells[2]), cell(w.recent.pages.all[4][19].cells[2])]).toEqual([100, 5, "i129", "i30"]);
+	expect([w.views.find((x) => x.id === "recent").count, w.recent.pages.all.length, cell(w.recent.pages.all[0][0].cells[1]), cell(w.recent.pages.all[4][19].cells[1])]).toEqual([100, 5, "i129", "i30"]);
 });
 
 // A session's activity is its issue's newest feed entry since it started: the feed is sparse, so it's the
