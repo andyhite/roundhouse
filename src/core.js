@@ -841,7 +841,6 @@ export function makeCounters(file, limits = LIMITS) {
 // An issue waiting on you asks its newest comment that isn't yours. When your comment is already the
 // newest, an earlier reply went out (needs-human may have stayed): it's never posted again.
 export const questionOf = (comments, human) => comments.findLast((c) => c.author !== human) ?? null;
-export const replied = (comments, human) => comments.at(-1)?.author === human;
 // A reply from outside the loop (roundhouse reply) puts the issue back in the queue by asking the loop,
 // counters.json's only writer, to clear its retry counters: one empty file per issue in <dir>/replied.
 // The loop applies them before every admission check, so the clear lands before needs-human's removal can count.

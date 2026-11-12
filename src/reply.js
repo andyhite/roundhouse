@@ -3,13 +3,13 @@
 //   [{ id, title, why, question: { author, at, body } | null }], why being work.attention_msg and
 //   question the newest comment that isn't yours (core questionOf).
 // roundhouse reply <id> [-m <text>]: posts the reply (stdin without -m) as your comment, then takes
-//   needs-human off. When your comment is already the newest (an earlier reply went out but the label
+//   needs-human off. When your comment with this same text is already the newest (an earlier reply went out but the label
 //   stayed) it posts nothing and only takes the label off; its output says which. Before the label
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
 //   running loop (SIGUSR2), which launches the issue again; with no loop running, the next one applies it.
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { lockOwner, normalizeShow, pidAlive, questionOf, replied, requestClear } from "./core.js";
+import { lockOwner, normalizeShow, pidAlive, questionOf, requestClear } from "./core.js";
 
 const [command, ...rest] = process.argv.slice(2);
 const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [-m <text>]";
@@ -44,10 +44,13 @@ try {
 		const shown = normalizeShow(await kata("show", id));
 		const short = shown.issue.short_id ?? id;
 		if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
-		const posted = !replied(shown.comments, human);
+		const text = (message ?? (await Bun.stdin.text())).replace(/\s+$/, "");
+		if (!text.trim()) fail("Empty reply: nothing posted.", 2);
+		// the retry case (reply went out, label removal failed): same author and same text. Author alone isn't
+		// enough: a question filed by the same actor must not swallow the answer.
+		const last = shown.comments.at(-1);
+		const posted = !(last?.author === human && last.body.replace(/\s+$/, "") === text);
 		if (posted) {
-			const text = (message ?? (await Bun.stdin.text())).replace(/\s+$/, "");
-			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
 			await must(["kata", "comment", short, "-m", text]);
 		}
 		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);

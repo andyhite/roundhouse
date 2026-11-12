@@ -1591,6 +1591,17 @@ describe("waiting and reply from another terminal", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a reply is posted when the newest comment is yours but says something else", async () => {
+		const fx = fixture();
+		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("human", "which one?", 2)]); });
+		const r = await cli(fx, ["reply", "h1", "-m", "the second"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("Posted your reply on h1;");
+		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
+		expect(h1.comments.map((x) => x.body)).toEqual(["which one?", "the second"]);
+		expect(h1.labels).toEqual([]);
+	}, 60_000);
+
 	test("a retried reply whose needs-human removal failed posts nothing, says so, and the next loop launches the issue", async () => {
 		const fx = fixture();
 		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("generator", "which one?", 2)]); });
