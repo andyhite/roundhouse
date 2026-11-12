@@ -2237,12 +2237,37 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 	expect(carded.at("Inspect 29")).toEqual(listed.at("Inspect 29")); // the table stayed
 	expect(still(carded)).toEqual(still(before));
 	shot("inspector-card-scrolled");
+	// a sideways wheel over the card moves nothing: the inspector never scrolls sideways
+	for (let i = 0; i < 3; i++) ctl("wheel", "400", "0");
+	await Bun.sleep(300);
+	expect([box().content[0], box().card[0]]).toEqual([carded.content[0], carded.card[0]]);
 	const top = before.at("Roundhouse");
 	ctl("move", String(top[0] + top[2] / 2), String(top[1] + top[3] / 2));
 	ctl("wheel", "0", "400");
 	await Bun.sleep(300);
 	const atHead = box();
 	expect([still(atHead), head(atHead), atHead.at("Inspect 29")]).toEqual([still(before), head(carded), carded.at("Inspect 29")]);
+	// the inspector keeps its size whatever the block's: a wider block widens only the table
+	for (const w of ["7000", "4600"]) {
+		ctl("resize", w, "800");
+		await until(`the block at ${w}`, () => box().main[2] !== before.main[2], 5_000);
+		const b = box();
+		expect(b.side[2]).toBe(before.side[2]);
+		expect(b.list[2]).not.toBe(before.list[2]);
+	}
+	// a narrow block stacks it under the table, the table as wide, at one height whatever the block's
+	const stacked = [];
+	for (const h of ["800", "1000"]) {
+		ctl("resize", "1500", h);
+		await until(`stacked at ${h}`, () => { const b = box(); return b.side && b.side[1] > b.list[1]; }, 5_000);
+		await Bun.sleep(300);
+		const b = box();
+		expect([b.side[0], b.side[2]]).toEqual([b.list[0], b.list[2]]);
+		expect(b.side[1]).toBeGreaterThanOrEqual(b.list[1] + b.list[3]);
+		stacked.push(b.side[3]);
+	}
+	expect(stacked[0]).toBe(stacked[1]);
+	shot("inspector-stacked");
 	ctl("close");
 	setProjects();
 	ctl("resize", "3600", "900");

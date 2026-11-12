@@ -62,3 +62,14 @@
 	padding-left: 0;
 	padding-right: 0;
 }
+/* the inspector's size is fixed (host.luau's beside): its divider takes no drag and shows no grip, only its hairline;
+   its pane scrolls only down (a card's table measures itself wider than the pane, which let it scroll sideways) */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-pane:last-child > .sf-split-body {
+	overflow-x: hidden;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-handle {
+	pointer-events: none;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-handle > :is(.sf-split-grip, .sf-split-tip) {
+	display: none;
+}

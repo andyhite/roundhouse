@@ -1576,15 +1576,18 @@ end
 -- useful columns first in a narrow pane: ATTEMPT_COLS' priorities).
 --
 -- The inspector: the card is the second pane of a split with the table, as tall as the view (styles.css), each pane
--- scrolling on its own. The divider is the user's to drag: the shares it leaves (the split's `change`) are kept
--- in state.split for every view and across reloads; a double click on it goes back to SPLIT. With no row of the
--- view selected the pane stays, holding an empty state that says what to select (NOTHING), so the view's frame
--- and the table's width don't change with the selection.
-local SPLIT = { 0.62, 0.38 }
+-- scrolling on its own. Its size is fixed (INSPECTOR, whatever the block's width): the split's shares only ask for
+-- the least of it, which its minimum then holds, and styles.css takes the divider's drag away. A block narrower
+-- than STACK_COLS stacks it under the table instead, at a fixed height. With no row of the view selected the pane
+-- stays, holding an empty state that says what to select (NOTHING), so the view's frame and the table's width don't
+-- change with the selection.
+local INSPECTOR = { row = { "30ch", "56ch" }, col = { "6lines", "16lines" } }
+local STACK_COLS = 110
 local NOTHING = { sessions = "No session selected", needs = "Nothing selected", projects = "No project selected", recent = "No session selected" }
 local function beside(state: any, key: string, list: any, card: any): any
 	card = card or tern.ui.node("empty", { key = "detail", grow = 1, icon = "info", title = NOTHING[key], text = "Select a row to see its details here." })
-	return tern.ui.node("split", { key = key, grow = 1, sizes = state.split or SPLIT, min = { "30ch", "40ch" } }, { list, card })
+	local dir = if state.cols < STACK_COLS then "col" else "row"
+	return tern.ui.node("split", { key = key, grow = 1, dir = dir, sizes = { 0.999, 0.001 }, min = INSPECTOR[dir] }, { list, card })
 end
 
 local function detailCard(state: any, asking: any): any
@@ -1820,8 +1823,6 @@ tern.block.define("loops", {
 			state.view = if type(saved.view) == "string" and table.find(VIEWS, saved.view) then saved.view else "sessions"
 			state.sel = if type(saved.sel) == "string" then saved.sel else nil
 			state.filter = if type(saved.filter) == "string" then saved.filter else "all"
-			local s = saved.split
-			state.split = if type(s) == "table" and type(s[1]) == "number" and type(s[2]) == "number" and s[1] > 0 and s[2] > 0 then { s[1], s[2] } else nil
 			state.restoring = true
 			restored(state)
 		end
@@ -1846,13 +1847,14 @@ tern.block.define("loops", {
 				drafts[key], cursors[key] = d, state.cursors[key]
 			end
 		end
-		return { drafts = drafts, cursors = cursors, view = state.view, sel = state.sel, filter = state.filter, split = state.split }
+		return { drafts = drafts, cursors = cursors, view = state.view, sel = state.sel, filter = state.filter }
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"
 	end,
 	view = function(state, cx)
 		local data = state.data
+		state.cols = cx.cols -- beside's split stacks in a narrow block
 		local add = tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } })
 		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
 		-- with its error card, and its old freshness isn't drawn
@@ -2061,8 +2063,6 @@ tern.block.define("loops", {
 		elseif ev.ev == "toggle" and type(ev.id) == "string" and string.match(ev.id, "%.bar%.filter$") then
 			state.filterOpen = ev.open == true
 			cx:render()
-		elseif ev.ev == "change" and type(ev.value) == "table" and #ev.value == 2 and type(ev.value[1]) == "number" and type(ev.value[2]) == "number" then
-			state.split = { ev.value[1], ev.value[2] } -- the inspector's divider, dragged (a double click: back to SPLIT)
 		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.pager$") and type(ev.value) == "number" then
 			state.pages[state.view] = ev.value
 			cx:render()
