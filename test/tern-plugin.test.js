@@ -2300,15 +2300,11 @@ test("columns stay put while the data changes: each table keeps its columns at o
 	write("p0", 5);
 	setProjects(col.dir);
 	ctl("resize", "2900", "900");
-	const opened = () => ctl("state").focused.label.startsWith("Roundhouse");
+	// fixtures loads the plugin when this test runs alone (-t) and reloads it after the others; one run, then a patient
+	// wait: a run retried while a slow machine is still opening the first block leaves two (the next tests see both)
+	ctl("plugins", "fixtures");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	if (!(await until("the block", opened, 3_000).then(() => true, () => false))) {
-		ctl("plugins", "fixtures"); // this test runs alone (-t): the plugin isn't loaded yet
-		for (const end = Date.now() + patient(10_000); !opened(); await Bun.sleep(500)) {
-			if (Date.now() > end) throw new Error("timed out waiting for the block");
-			ctl("plugins", "run", "plugin.roundhouse.loops"); // until the load has the command
-		}
-	}
+	await until("the block", () => ctl("state").focused.label.startsWith("Roundhouse"), 10_000);
 	// s1b2: texts of 5, 90, 5 and 40 characters, the same columns at the same widths every poll
 	const first = await read("p0");
 	expect(first.Sessions.length).toBeLessThan(9); // a width that hides some: one where they could flap
