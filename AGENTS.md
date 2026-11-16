@@ -73,8 +73,9 @@ $C quit; kill %1
 `tern serve` always runs an ephemeral in-process session that attaches to no daemon and loads no linked
 plugin, so it gets the checkout through `plugins fixtures` (`$STENCIL_FIXTURE_ROOT/../plugins/fixtures`).
 `$C tree` and `$C state` read what it shows. `tern plugin list` in the user's Tern stays as it was.
-In `serve`, the window half's timers run only while something draws, so a status line that should follow
-a change made while the pane sits idle is checked after a command in that pane (the test retypes its `cd`).
+In `serve`, both halves' timers (the host's polls and supervise rounds too) run on its app clock, which passes only
+while something draws or a command lets it (`$C wait MS`, at once): by hand, the block follows nothing while it sits
+idle. The plugin test keeps that clock up with real time (`keepTime`), as a real Tern's daemon clock always is.
 `$C widgets classic` shows the status line (`$C state` `.widgets.shown`); its plugin segments are the `.wg-status-text` elements.
 A loop's session tab runs omp as its program (`tern new tab … --keep-open -- env … omp …`); Tern lists it as an agent
 under that tab's pane, so the block's rows, Tern's own banner and the needs-you count follow it. `tern serve`'s in-process

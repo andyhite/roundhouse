@@ -65,6 +65,21 @@ const ctl = (...args) => {
 	if (!reply.ok) throw new Error(`tern ctl ${args.join(" ")}: ${r.out}${r.err}`);
 	return reply;
 };
+// serve keeps app time, and the plugin's halves in it run their timers on it (the host's polls and supervise
+// rounds, the window's): it passes only while something draws or a command lets it pass (`wait MS`, at once), and
+// runs ahead while a command settles. A real Tern's daemon runs them on real time, the time this test's bounds are
+// in, so while serve runs keepTime lets app time pass to keep up with the test's clock; ahead, it counts from there.
+let clock = null, timeKeeper = null; // clock { serve, real, app }: a point where app time had kept up with real time
+const keepTime = () => {
+	try {
+		const app = ctl("stats").now, real = performance.now();
+		const behind = clock?.serve === serve ? clock.app + (real - clock.real) - app : -1; // a new serve starts its own clock
+		if (behind < 0) clock = { serve, real, app };
+		else if (behind > 20) ctl("wait", String(Math.round(behind)));
+	} catch {
+		clock = null; // serve is restarting
+	}
+};
 // The window's primary buttons (inset ones in editors and inputs included): the design guide allows one.
 const primaries = () => ctl("tree", ".sf-button[data-variant='primary']").nodes.map((n) => n.text);
 // Every shot first checks that it shows at most one primary button.
@@ -224,9 +239,11 @@ beforeAll(async () => {
 	serve = ternProc(["tern", "serve", "--control", control, "--out", shots]);
 	await until("tern serve's control socket", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
 	await until("the temp daemon's socket", () => run(["test", "-S", env.TERN_DAEMON_SOCKET]).code === 0);
+	timeKeeper = setInterval(keepTime, 100);
 });
 
 afterAll(async () => {
+	clearInterval(timeKeeper);
 	try { ctl("quit"); } catch {}
 	for (const p of [serve, daemon]) if (p) { p.kill(); await p.exited; }
 	rmSync(tmp, { recursive: true, force: true });
@@ -1659,6 +1676,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await rightClick("Issue two");
 		await choose("Pause loop"); // as p
 		await until("paused from the menu", () => existsSync(join(lf.repo, ".git/roundhouse/paused")), 5_000);
+		await polls(2); // one started after the pause: the menu is drawn from what the last poll saw
 		expect(await rightClick("Issue two")).toContain("Resume loop");
 		await choose("Resume loop");
 		await until("resumed from the menu", () => !existsSync(join(lf.repo, ".git/roundhouse/paused")), 5_000);
@@ -2936,17 +2954,15 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	setProjects(kappa.dir);
 	const idle = 5_000; // the backstop at this scale; polls come every 1 s for 5 s after a block opens
 	await restartTern({ ROUNDHOUSE_TIME_SCALE: "0.5" });
-	// serve's clock runs only while something draws: a shell ticking once a second keeps it going, as a
-	// real Tern's daemon clock always does
 	await shellIn(kappa.dir);
-	ctl("type", JSON.stringify("while :; do date; sleep 1; done"));
-	ctl("key", "Enter");
 	const kv = join(tmp, "config/plugin-data/roundhouse/kv.json");
 	const busy = () => {
 		try { return JSON.parse(readFileSync(kv, "utf8")).tower?.status?.find((s) => s.dirs.includes(kappa.dir))?.segments[0].text ?? null; } catch { return null; }
 	};
 	await until("kappa in the tower", () => busy() === "kappa 0/2 busy", 15_000);
-	// each change lands a whole idle period after the poll that showed the last one
+	// each change lands a whole idle period after the poll that showed the last one: the first right after a poll,
+	// not after the setup above, whose commands let app time run ahead of the test's
+	await polls(1);
 	const gaps = [];
 	for (const [n, change] of [[1, () => running(kappa, { runId: "k1", id: "k1", title: "Kappa one" })], [0, () => unlinkSync(kappa.state("runs/k1.json"))]]) {
 		change();
