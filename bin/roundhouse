@@ -10,6 +10,8 @@ const cmd = process.argv[2];
 const script = { next: "libexec/next-issue", merge: "libexec/merge-to-main" }[cmd];
 if (script) {
 	const p = Bun.spawn([join(tool, script), ...process.argv.slice(3)], { stdio: ["inherit", "inherit", "inherit"] });
+	// Forward every termination signal: merge-to-main ends a wait or check on them and publishes nothing, but only if it receives them.
+	for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => p.kill(s));
 	process.exit(await p.exited);
 }
 if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower" || cmd === "project" || cmd === "supervise" || cmd === "verify" || cmd === "doctor") await import(join(tool, { init: "src/init.js", tower: "src/tower.js", project: "src/project.js", supervise: "src/supervise.js", verify: "src/verify.js", doctor: "src/doctor.js" }[cmd] ?? "src/status.js"));

@@ -440,6 +440,34 @@ test("a merge killed during its check frees the publish lock, and the next merge
   expect(git(h.f.root, "rev-parse", "main")).toBe(h.sha);
 }, backstop(30_000));
 
+// Killing the bin/roundhouse wrapper (not the script) must still stop the script.
+test("killing the roundhouse merge wrapper with SIGTERM during the check leaves no merge running and main unpublished", async () => {
+  const h = holding();
+  const before = git(h.f.root, "rev-parse", "main");
+  const a = spawnTracked([toolBin, "merge", "feat", "--verified", h.sha], { cwd: h.f.root, env: { ...cleanEnv, ROUNDHOUSE_SESSION: "" }, stdout: "pipe", stderr: "pipe" });
+  await h.started();
+  a.kill("SIGTERM");
+  await a.exited;
+  await until("the lock to be free", () => lockFree(h.f));
+  expect(run(h.f.root, ["pgrep", "-f", "merge-to-main feat"]).code).not.toBe(0);
+  writeFileSync(h.go, "");
+  await Bun.sleep(500);
+  expect(git(h.f.root, "rev-parse", "main")).toBe(before);
+}, backstop(30_000));
+
+test("killing the roundhouse merge wrapper with SIGHUP while it waits for the publish lock ends the merge script", async () => {
+  const h = holding();
+  const sha2 = second(h, h.sha);
+  const a = h.start(); await h.started();
+  const b = spawnTracked([toolBin, "merge", "feat2", "--verified", sha2], { cwd: h.f.root, env: { ...cleanEnv, ROUNDHOUSE_SESSION: "" }, stdout: "pipe", stderr: "pipe" });
+  await until("the waiter to start", () => run(h.f.root, ["pgrep", "-f", "merge-to-main feat2"]).code === 0);
+  b.kill("SIGHUP");
+  await b.exited;
+  await until("the waiting script to end", () => run(h.f.root, ["pgrep", "-f", "merge-to-main feat2"]).code !== 0);
+  writeFileSync(h.go, "");
+  expect(await a.exited).toBe(0);
+}, backstop(30_000));
+
 // The merge's main-owned check runs through roundhouse verify: the same boundary as sessions' and the loop's checks.
 // verify runs only a committed check, so the holder runs main's from the root checkout, which waits for go when HOLD is set.
 const holdCheck = 'if [ -n "$HOLD" ]; then until [ -e "$HOLD" ]; do sleep 0.02; done; fi';
