@@ -206,8 +206,10 @@ export const loadConfig = (root, env) => readConfig(root, env).config;
 // The effective config and where each top-level key came from: user, project or default (a key both files set is project).
 export function readConfig(root, env = process.env) {
 	const projectFile = join(root, CONFIG), userFile = userConfigFile(env);
-	const raw = readJson(projectFile, null);
-	if (!raw) throw new Error(`${CONFIG} is missing in ${root}: run roundhouse init`);
+	let raw;
+	try { raw = readJson(projectFile, null); } catch (e) { throw new Error(`${projectFile} isn't valid JSON: ${e.message}`); }
+	if (raw === null) throw new Error(`${CONFIG} is missing in ${root}: run roundhouse init`);
+	if (!isObject(raw)) throw new Error(`${projectFile} must be a JSON object`);
 	let user;
 	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
@@ -792,7 +794,9 @@ export function makeRecords(dir) {
 // escalated: issues the loop gave needs-human for reaching a limit. Such an issue back in kata ready lost the label
 // to someone (roundhouse reply, the kata board, kata label rm): that is the answer, so its counters clear.
 export function makeCounters(file, limits = LIMITS) {
-	const s = readJson(file, null) ?? {}; // only a missing file starts empty; corrupt JSON throws
+	let s;
+	try { s = readJson(file, null) ?? {}; } catch (e) { throw new Error(`${file} isn't valid JSON: ${e.message}`); } // only a missing file starts empty
+	if (!isObject(s)) throw new Error(`${file} must be a JSON object`);
 	s.infra ??= 0; s.noProgress ??= {}; s.rounds ??= {}; s.counted ??= [];
 	// A file from before escalated was kept: every issue at a limit was escalated or about to be, so it counts as
 	// escalated. At worst one never escalated gets one session past its limit, instead of bouncing an answered one.

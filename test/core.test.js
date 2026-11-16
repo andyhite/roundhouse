@@ -271,6 +271,18 @@ describe("supervision", () => {
 const rmSyncDir = (d) => Bun.spawnSync(["rm", "-r", d]);
 
 describe("counters", () => {
+	test("a corrupt or non-object counters.json and .roundhouse.json fail naming the file", () => {
+		const d = tmp(), f = join(d, "c.json");
+		writeFileSync(f, "{bad");
+		expect(() => makeCounters(f)).toThrow(`${f} isn't valid JSON`);
+		writeFileSync(f, "5");
+		expect(() => makeCounters(f)).toThrow(`${f} must be a JSON object`);
+		const p = join(d, ".roundhouse.json");
+		writeFileSync(p, "{bad");
+		expect(() => loadConfig(d, { HOME: d })).toThrow(`${p} isn't valid JSON`);
+		writeFileSync(p, "[]");
+		expect(() => loadConfig(d, { HOME: d })).toThrow(`${p} must be a JSON object`);
+	});
 	test("a run counts once, even if replayed after a crash, and survives a reload", () => {
 		const f = join(tmp(), "c.json");
 		let c = makeCounters(f);
