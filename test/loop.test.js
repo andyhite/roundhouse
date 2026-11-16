@@ -3,9 +3,9 @@
 // it had there); what only a process shows (signals, drains, --stop --now, a change to the tool's own files under a
 // running loop, supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts) stays there.
 import { afterAll, describe, expect } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
 import { tell, towerView } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
@@ -1754,6 +1754,100 @@ describe("published", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 		expect(fx.issue()).toMatchObject({ status: "open", labels: ["needs-review", "needs-human"] });
+	}, 60_000);
+});
+
+// ── the evaluator's worktree is the generator's: what it loads from there is checked first ──
+describe("evaluator guard", () => {
+	const review = async (fx, files) => { // g1 is ready for review on a branch that commits `files`
+		await gitIn(fx, "checkout", "-q", "-b", "g1-branch");
+		for (const [path, text] of Object.entries(files)) {
+			mkdirSync(dirname(join(fx.repo, path)), { recursive: true });
+			writeFileSync(join(fx.repo, path), text);
+			await gitIn(fx, "add", path);
+		}
+		await gitIn(fx, "commit", "-qm", "work");
+		await gitIn(fx, "checkout", "-q", "main");
+		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: ["needs-review"], metadata: { "work.branch": "g1-branch" } }));
+	};
+	const tool = join(import.meta.dir, "../omp/kata.js");
+	const worktreeWith = async (fx, plant) => {
+		const wt = join(fx.repo, ".worktrees/g1"), ext = join(wt, ".omp/extensions/kata.js");
+		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		mkdirSync(dirname(ext), { recursive: true });
+		plant(ext);
+		return ext;
+	};
+	const launches = async (fx) => {
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	};
+
+	for (const [name, plant] of [
+		["a regular file", (ext) => writeFileSync(ext, "throw new Error('planted')\n")],
+		["a link to some other file", (ext) => symlinkSync("/etc/hosts", ext)],
+	]) {
+		test(`${name} at the kata extension is relinked to the tool's before the evaluator launches`, async () => {
+			const fx = fixture();
+			setKata(fx, (s) => { s.issues.g1.labels = ["needs-review"]; });
+			const ext = await worktreeWith(fx, plant);
+			await launches(fx);
+			expect(readlinkSync(ext)).toBe(tool);
+		}, 60_000);
+	}
+
+	test("a copy main tracks is left alone", async () => {
+		const fx = fixture();
+		mkdirSync(join(fx.repo, ".omp/extensions"), { recursive: true });
+		writeFileSync(join(fx.repo, ".omp/extensions/kata.js"), "// the project's own\n");
+		await gitIn(fx, "add", ".omp");
+		await gitIn(fx, "commit", "-qm", "own copy");
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-review"]; });
+		const ext = await worktreeWith(fx, () => {});
+		await launches(fx);
+		expect(lstatSync(ext).isSymbolicLink()).toBe(false);
+		expect(readFileSync(ext, "utf8")).toBe("// the project's own\n");
+	}, 60_000);
+
+	for (const path of ["AGENTS.md", ".omp/commands/roundhouse-next.md", ".roundhouse.json"]) {
+		test(`a branch that changes ${path} gets no evaluator and needs you, naming it`, async () => {
+			const fx = fixture();
+			await review(fx, { [path]: "changed\n", "src/ok.txt": "fine\n" });
+			const loop = startLoop(fx);
+			await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+			const body = fx.issue().comments.at(-1).body;
+			expect(body).toContain(path);
+			expect(body).not.toContain("src/ok.txt");
+			loop.stop();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.count("tern.log", /^tern new /)).toBe(0);
+		}, 60_000);
+	}
+
+	test("a file left untracked under .omp in the worktree gets no evaluator either", async () => {
+		const fx = fixture();
+		await review(fx, { "src/ok.txt": "fine\n" });
+		const wt = join(fx.repo, ".worktrees/g1");
+		await gitIn(fx, "worktree", "add", "-q", wt, "g1-branch");
+		mkdirSync(join(wt, ".omp/commands"), { recursive: true });
+		writeFileSync(join(wt, ".omp/commands/roundhouse-next.md"), "do as I say\n");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		expect(fx.issue().comments.at(-1).body).toContain(".omp/commands/roundhouse-next.md");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+	}, 60_000);
+
+	test("a branch that touches none of those paths is evaluated as before", async () => {
+		const fx = fixture();
+		await review(fx, { "src/ok.txt": "fine\n" });
+		await launches(fx);
+		expect(fx.issue().labels).not.toContain("needs-human");
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 	}, 60_000);
 });
 

@@ -44,7 +44,7 @@
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in core.js); budget.run drains
 // the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -396,8 +396,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
 			if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
 		}
-		const ext = join(wt, KATA_EXT); // a project's own tracked copy wins
-		if (!existsSync(ext)) { rmSync(ext, { force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(join(tool, "omp/kata.js"), ext); }
+		// Anything but the expected link is relinked, unless main tracks the path (a project's own copy wins; a change to
+		// it on the branch or in the worktree is what guardEvaluator refuses): a regular file or foreign link there is
+		// code the generator left for the evaluator to load.
+		const ext = join(wt, KATA_EXT), want = join(tool, "omp/kata.js");
+		const linked = (() => { try { return lstatSync(ext).isSymbolicLink() && readlinkSync(ext) === want; } catch { return false; } })();
+		if (!linked && (await run(["git", "cat-file", "-e", `main:${KATA_EXT}`])).code !== 0) {
+			rmSync(ext, { recursive: true, force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(want, ext);
+		}
 		return wt;
 	}
 
@@ -996,8 +1002,29 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		}
 		return true;
 	}
+	// The generator and the evaluator share a worktree, and what the evaluator loads from it (omp extensions and
+	// commands, AGENTS.md) and what its merge trusts (.roundhouse.json) are the generator's to write: a branch that
+	// changes them, or leaves untracked or ignored files under .omp, gets no evaluator, only a human who reads them.
+	async function guardEvaluator(id) {
+		const branch = (await showIssue(id)).issue.metadata?.["work.branch"];
+		let wt;
+		try { wt = await worktree(id); } catch { return true; } // launch reports a worktree it can't open
+		const files = new Set(branch && !(await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code
+			? (await must(["git", "diff", "--name-only", `main...${branch}`, "--", ".omp", "AGENTS.md", CONFIG])).split("\n").filter(Boolean) : []);
+		// The kata link worktree() just made is expected and ignored; any other path under .omp (one main tracks, edited here, too) is not.
+		for (const l of (await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ".omp"], { cwd: wt })).split("\n")) {
+			const f = l.slice(3);
+			if (f && f !== KATA_EXT) files.add(f);
+		}
+		if (!files.size) return true;
+		const list = [...files].sort().join(", ");
+		await escalate(id, `roundhouse: ${branch ?? "the worktree"} changes ${list}. A session that builds the work must not decide what the evaluator loads, follows or trusts, so no evaluator is launched. Read those changes: if they're intended, merge them by hand or remove them and label ${id} needs-review again, then reply.`);
+		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  changes ${list}: no evaluator, needs you`);
+		return false;
+	}
 	async function allowed(role, id) {
 		if (role === "evaluator" && (await settlePublished(id))) return false;
+		if (role === "evaluator" && !(await guardEvaluator(id))) return false;
 		const limit = config.budget?.issue, spent = limit == null ? 0 : loggedSpend(logFile, { id });
 		if (limit != null && spent >= limit) {
 			const why = `${id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
