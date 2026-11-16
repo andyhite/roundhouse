@@ -913,10 +913,11 @@ export const sessionIssue = (session) => session?.replace(/-[0-9a-f]{8}-[0-9a-f]
 // The simple commands of a shell line, each its words with quotes removed, redirections and leading NAME=value
 // assignments and wrappers (env, command, exec, nohup, time) dropped. Quoted text never splits or starts a command,
 // so a commit message or comment naming one isn't one.
-// ponytail: text inside sh -c '…', eval, "$(…)" or a heredoc isn't parsed; a guard against forgetting, not evasion.
+// ponytail: text inside sh -c '…', eval or "$(…)" isn't parsed; a guard against forgetting, not evasion. A heredoc's body is skipped, up to its delimiter line.
 export function shellCommands(line) {
 	const cmds = [];
 	let words = [], word = null, q = null, target = false; // target: the next word is a redirection's file or fd
+	const heredocs = []; // {delim, strip}: bodies that start after the current line
 	const endWord = () => { if (word !== null && !target) words.push(word); else if (word !== null) target = false; word = null; };
 	const endCmd = () => { endWord(); target = false; if (words.length) cmds.push(words); words = []; };
 	for (let i = 0; i < line.length; i++) {
@@ -926,6 +927,29 @@ export function shellCommands(line) {
 		if (c === "\\") { if (line[i + 1] !== "\n") word = (word ?? "") + (line[i + 1] ?? ""); i++; continue; }
 		if (c === "'" || c === '"') { q = c; word ??= ""; continue; }
 		if (c === "#" && word === null) { while (i + 1 < line.length && line[i + 1] !== "\n") i++; continue; }
+		if (c === "<" && line[i + 1] === "<" && line[i + 2] !== "<") { // heredoc (<<<, a here-string, falls through)
+			endWord();
+			let j = i + 2, strip = false, delim = "";
+			if (line[j] === "-") { strip = true; j++; }
+			while (line[j] === " " || line[j] === "\t") j++;
+			for (let dq = null; j < line.length && (dq || !/[\s;&|()<>]/.test(line[j])); j++) {
+				const d = line[j];
+				if (dq) { if (d === dq) dq = null; else delim += d; } else if (d === "'" || d === '"') dq = d; else if (d === "\\") delim += line[++j] ?? ""; else delim += d;
+			}
+			heredocs.push({ delim, strip });
+			i = j - 1;
+			continue;
+		}
+		if (c === "\n" && heredocs.length) {
+			endCmd();
+			for (const { delim, strip } of heredocs.splice(0)) {
+				for (i++; i < line.length; i = line.indexOf("\n", i) < 0 ? line.length : line.indexOf("\n", i) + 1) {
+					const nl = line.indexOf("\n", i), text = line.slice(i, nl < 0 ? line.length : nl);
+					if ((strip ? text.replace(/^\t+/, "") : text) === delim) { i = nl < 0 ? line.length : nl; break; }
+				}
+			}
+			continue;
+		}
 		if (c === ">" || c === "<" || (c === "&" && line[i + 1] === ">")) {
 			if (word !== null && /^\d+$/.test(word)) word = null; // 2>…: the fd belongs to the operator
 			endWord();

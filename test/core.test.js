@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, skipReason, snapshot, supervision, tell } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -859,6 +859,17 @@ describe("session guard", () => {
 			expect(bashRefusal(c, gen)).toBeNull();
 			expect(bashRefusal(c, ev)).toBeNull();
 		}
+	});
+	test("a heredoc body is text; commands after its delimiter are still checked", () => {
+		expect(bashRefusal("git commit -F - <<EOF\nroundhouse verify\nEOF", ev)).toBeNull();
+		expect(bashRefusal("git commit -F - <<EOF\nroundhouse merge x\nEOF", gen)).toBeNull();
+		expect(bashRefusal("kata comment c4 -F - <<'EOF'\nroundhouse next --claim\nEOF", gen)).toBeNull();
+		expect(bashRefusal("cat <<-'EOF'\n\troundhouse next --claim\n\tEOF", ev)).toBeNull();
+		expect(bashRefusal("cat <<EOF\nbun test/check.js\nEOF", gen)).toBeNull();
+		expect(shellCommands("cat <<EOF\nbody\nEOF\nroundhouse next --claim")).toEqual([["cat"], ["roundhouse", "next", "--claim"]]);
+		expect(bashRefusal("cat <<EOF\nbody\nEOF\nroundhouse next --claim", gen)).toContain("(c4)");
+		expect(shellCommands("cat <<A <<B | wc\nx\nA\ny\nB\nls")).toEqual([["cat"], ["wc"], ["ls"]]);
+		expect(shellCommands("cat <<<roundhouse; ls")).toEqual([["cat"], ["ls"]]);
 	});
 	test("the configured check is refused only as typed; with file arguments it runs", () => {
 		for (const c of ["bun test/check.js", "cd x && ROUNDHOUSE_TEST_PARALLEL=1 bun test/check.js 2>&1 | tail -5", "bun 'test/check.js' > out.txt"]) {
