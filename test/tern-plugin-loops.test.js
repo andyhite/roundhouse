@@ -492,6 +492,61 @@ test("a loop that exits at startup shows its error on the stopped project and is
 	shot("start-failed");
 }, 120_000);
 
+// omega's loop is started by this load of the plugin; the plugin reloads (the loop runs on, its pid in omega's kv
+// entry); then the loop dies the way a crash does, with a known line on stderr. A bun wrapper stands in for mise's so
+// the test can make it: on SIGUSR1 it kills the loop (SIGKILL, so no stopped.json) and exits 3 with the line. Only
+// Tern's process_exit tells the new VM that status and stderr: without them supervise sees a loop that died with no
+// exit and starts it again; with them it fails fast, shows the error and doesn't.
+test("a loop that exits after a plugin reload reaches supervise with its status and stderr: the block shows its error, not a plain stop", async () => {
+	loopTools();
+	const omega = project("omega");
+	const bun = join(env.HOME, ".local/share/mise/installs/bun/1.0.0/bin/bun");
+	const line = "omega loop crashed: known stderr line";
+	await restartTern(); // reads $HOME/.local/bin and the mise folder as it loads
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("the block", () => button("Add project"), 10_000);
+	await addTyped(omega.dir);
+	await until("omega listed with Start", () => button("Start", "omega"), 10_000);
+	// serve's clock runs only while something draws: a stopped loop's card draws nothing, as a real Tern's daemon clock always does
+	let pump = null;
+	try {
+		await startPanel("omega", 1);
+		unlinkSync(bun);
+		writeFileSync(bun, `#!/bin/sh\n"${process.execPath}" "$@" &\nc=$!\ntrap 'pkill -9 -P $c; kill -9 $c; echo "${line}" >&2; exit 3' USR1\nwait $c\nexit $?\n`, { mode: 0o755 });
+		press("Start loop", "omega");
+		await until("omega's loop running", () => statusOf(omega.dir).running === true, 15_000);
+		const owner = ownerOf(omega);
+		const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).projects.find((p) => p.path === omega.dir);
+		const pid = kv().pid;
+		expect(typeof pid).toBe("number");
+		expect(pidAlive(pid)).toBe(true);
+
+		const before = ctl("state").focused.id;
+		ctl("plugins", "fixtures"); // a plugin reload: the VM that started the loop is gone
+		await until("the reloaded block", () => ctl("state").focused.id === before && button("Add project"), 10_000);
+		await polls(2);
+		expect(ownerOf(omega)).toEqual(owner); // adopted, not started again
+		expect(pidAlive(pid)).toBe(true);
+		expect(keptRunning(omega.dir)).toBe(true);
+
+		pump = setInterval(() => ctl("wait", "100"), 200);
+		process.kill(pid, "SIGUSR1");
+		await until("omega's error", () => cardText("omega").includes(`The loop exited at startup: ${line}`), 15_000);
+		expect(cardText("omega").split("\n")).toContain("stopped");
+		expect(JSON.parse(readFileSync(omega.state("start-error.json"), "utf8")).error).toBe(line);
+		await until("omega no longer kept running", () => !keptRunning(omega.dir), 5_000);
+		await polls(2);
+		expect(pidAlive(owner.pid)).toBe(false); // not started again
+		expect(statusOf(omega.dir).running).toBe(false);
+		shot("exit-after-reload");
+	} finally {
+		clearInterval(pump);
+		stopLoop(omega.dir);
+		unlinkSync(bun);
+		symlinkSync(process.execPath, bun);
+	}
+}, 120_000);
+
 // roundhouse#jvww: cs's loop process is launched but held before it takes its lock (a bun first on the host's PATH that
 // waits for a file before `run --session`): its card says starting and offers no Cancel start, since the block can't
 // cancel a launched loop, only Stop it once it's up.

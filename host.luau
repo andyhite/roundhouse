@@ -135,13 +135,17 @@ end
 local PATH = buildPath()
 -- The plugin package is the whole repo, linked or installed, so the tool is always beside this file.
 local BIN = tern.plugin.dir .. "/bin/roundhouse"
--- Runs `bun BIN <args>` in cwd and calls done with the process result; run errors throw (callers that must survive pcall it).
-local function roundhouse(args: { string }, cwd: string, timeout: number, done: (any) -> ())
+-- The argv of `bun BIN <args>`.
+local function roundhouseArgv(args: { string }): { string }
 	local argv = { "/usr/bin/env", "bun", BIN }
 	for _, a in args do
 		table.insert(argv, a)
 	end
-	tern.process.run(argv, { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
+	return argv
+end
+-- Runs `bun BIN <args>` in cwd and calls done with the process result; run errors throw (callers that must survive pcall it).
+local function roundhouse(args: { string }, cwd: string, timeout: number, done: (any) -> ())
+	tern.process.run(roundhouseArgv(args), { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 end
 -- The Sessions view's tables, towerView's rows, one per project (see tableView). When narrow, the role hides first,
 -- then the model and the last event, then time and cost, state and issue; Title, its one grow column, last.
@@ -355,12 +359,15 @@ end
 -- lock's owner lives: one this VM started, one an earlier load of the plugin or daemon left running, or one
 -- started by hand) is adopted: watched through its lock, never started twice. The entry's `since` is when
 -- its loop was last launched, or first adopted (supervise's clock), so a loop that stops after it, a reload in between or not, isn't
--- taken for a crash. What only this VM can know (its process, how it ended, the backoff) is lost on reload.
+-- taken for a crash. The loop is a tern.process.spawn child, never stopped by this VM going away; the entry's `pid` is
+-- that child's, so a loop that ends after a reload (Tern reports that as a process_exit event, its exit callback having
+-- gone with the old VM) is matched to its project and reaches supervise with its status and stderr, as one this VM
+-- watched does. What only this VM can know (its process while it runs, the backoff) is lost on reload.
 -- Supervise rounds come every SUPERVISE_MS, the backstop for a loop this VM didn't start, and at once when a loop
 -- this VM started exits or a start's delay falls due.
 local SUPERVISE_MS = 10000 * SCALE
 local pollNow: () -> () -- below: a loop launched or exited changes what the block shows
-local RUN_LIMIT_MS = 7 * 24 * 3600 * 1000 -- tern.process.run kills only by timeout; a killed loop is started again
+local STDERR_KEEP = 4000 -- bytes of a loop's stderr kept for supervise
 local procs: { [string]: boolean } = {} -- dirs whose loop process this VM started and that still runs
 local exits: { [string]: any } = {} -- how that process ended ({ status, ms, stderr, timedOut }), until the next launch
 local backoff: { [string]: number } = {} -- the delay its last restart waited
@@ -404,19 +411,44 @@ local function launch(p: any, args: { string }, since: number, delay: number)
 	for cx in blocks do -- its card stops offering Cancel start now, not a poll later
 		cx:render()
 	end
-	setEntry(dir, { since = since })
-	local ok, err = pcall(roundhouse, args, dir, RUN_LIMIT_MS, function(r)
+	setEntry(dir, { since = since, pid = false })
+	local said = ""
+	local ok, child = pcall(tern.process.spawn, roundhouseArgv(args), {
+		cwd = dir,
+		env = { PATH = PATH },
+		stderr = function(line: string)
+			said = string.sub(said .. line .. "\n", -STDERR_KEEP)
+			tern.log.warn(`roundhouse: {dir}: {line}`) -- as it arrives, not once the loop ends
+		end,
+		exit = function(r: any)
+			procs[dir] = nil
+			exits[dir] = { status = r.status, ms = tern.now() - started, stderr = said, timedOut = false }
+			setEntry(dir, { pid = false })
+			supervise()
+			pollNow()
+		end,
+	})
+	if ok then
+		setEntry(dir, { pid = child.pid })
+	else
 		procs[dir] = nil
-		exits[dir] = { status = r.status, ms = tern.now() - started, stderr = string.sub(r.stderr, -4000), timedOut = r.timed_out }
-		supervise()
-		pollNow()
-	end)
-	if not ok then
-		procs[dir] = nil
-		exits[dir] = { status = 127, ms = 0, stderr = tostring(err), timedOut = false }
+		exits[dir] = { status = 127, ms = 0, stderr = tostring(child), timedOut = false }
 	end
 	pollNow()
 end
+
+-- A loop an earlier load of this plugin launched ended after it: its exit callback went with that VM, so Tern says so
+-- here, and its project is the entry holding its pid. It ran from the entry's `since` (epoch ms) until now.
+tern.on("process_exit", function(ev: any)
+	for _, p in entries() do
+		if type(p) == "table" and type(p.path) == "string" and p.pid == ev.pid then
+			exits[p.path] = { status = ev.status, ms = math.max(0, os.time() * 1000 - (p.since or 0)), stderr = string.sub(ev.stderr, -STDERR_KEEP), timedOut = ev.timed_out }
+			setEntry(p.path, { pid = false })
+			supervise()
+			pollNow()
+		end
+	end
+end)
 
 function supervise()
 	local want = wanted()
