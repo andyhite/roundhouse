@@ -132,6 +132,8 @@ A bar pinned to the block's bottom holds hints for the keys that act on what's s
 
 Select an issue waiting on you in Needs you to open a reply field in its card, focused and ready to type. A click places the caret, and with Tern's Native composer editing on (Settings › Terminal), selecting part of the draft and typing replaces just that part. Send it with ⌘↵ or the Send button; Esc closes it. The reply is posted as your kata comment, `needs-human` is removed, and the issue goes back into the queue and off the list. Select a session whose agent is waiting for input (in Sessions or Needs you) to see its question and an answer field that edits the same way; your answer goes to the agent as its next message.
 
+Each open block also reports its own status to Tern (`cx:status`), so the block's tab, Tern's inbox and the Agents widget show it: `blocked` (a question) with `N issues wait on your reply` while issues wait on you, `error` naming each project whose loop exited at startup or whose main fails its check (with the waiting count after it), and nothing otherwise. Sessions whose agent waits for input aren't counted: Tern reports those itself. The block is never `working`, but Tern asks before closing a `blocked` or `working` pane, so closing a block that reports a question asks first; the headless loops keep running either way.
+
 A plugin reload or Tern restart keeps the block's unsent drafts with their cursors, its view and selected row, and the Project filter. A selection whose row is gone by then is dropped, and a filter whose project is gone shows All.
 
 The plugin also adds the following, which work whether or not the block is open:

@@ -464,6 +464,26 @@ test("a stale or unreadable project adds nothing to the title, the stats or the 
 	expect([v.title, v.head.meta]).toEqual(["Roundhouse · 0/1 busy", "2 projects · 1 loop running"]);
 	expect(v.stats).toEqual([{ label: "Busy", value: "0/1", sub: "1 loop running" }, nothing[1], nothing[2], { label: "Main", value: "all ok", tone: "success" }]); });
 
+test("blockStatus: an error names the project whose loop didn't start or whose main fails, else the issues waiting on you are a blocked question, else nothing", () => {
+	const now = Date.now();
+	const q = (id) => ({ id, title: id, question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } });
+	const s = (extra = {}) => ({ running: true, slots: 1, active: [], pending: [], main: { status: "ok" }, ...extra });
+	const repo = (name, status, extra = {}) => ({ dir: `/x/${name}`, name, listed: true, status, last: null, error: null, waiting: [], ...extra });
+	const status = (...repos) => towerView(repos, now).blockStatus;
+	expect(status(repo("alpha", s()))).toBeNull();
+	// an agent waiting for input is Tern's own to report; it isn't counted
+	const active = [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now, tab: "7" }];
+	expect(towerView([repo("alpha", s({ active }))], now, { 7: "waiting_input" }).blockStatus).toBeNull();
+	expect(status(repo("alpha", s(), { waiting: [q("q1")] }))).toEqual({ state: "blocked", kind: "question", msg: "1 issue waits on your reply" });
+	// two clones of one project asking the same question are one issue; another project's is another
+	expect(status(repo("alpha", s(), { waiting: [q("q1")] }), repo("alpha2", s(), { waiting: [q("q1")] }), repo("beta", s(), { waiting: [q("q2")] }))).toEqual({ state: "blocked", kind: "question", msg: "2 issues wait on your reply" });
+	expect(status(repo("alpha", s({ main: { status: "fail" } })))).toEqual({ state: "error", msg: "alpha: main fails its check" });
+	expect(status(repo("alpha", s({ running: false, startError: { error: "boom" } })), repo("beta", s({ main: { status: "fail" } }), { waiting: [q("q1")] })))
+		.toEqual({ state: "error", msg: "alpha: the loop exited at startup · beta: main fails its check · 1 issue waits on your reply" });
+	// a loop the plugin is starting again isn't a startup failure yet
+	expect(status(repo("alpha", s({ running: false, startError: { error: "boom" } }), { wanted: true }))).toBeNull();
+});
+
 // Tern sizes a column by its cells' text (characters; a status dot 3 more, a badge 2 more) and hides columns until
 // those fit, so a cell's text length must never move a column (roundhouse#a9s9).
 test("every table's cells keep their column's width whatever their text, the grow column's past Tern's cap; a cut cell ends in … and carries its whole text", async () => { const now = NOW, at = (min) => new Date(now - min * 60_000).toISOString();

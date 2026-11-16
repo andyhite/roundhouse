@@ -1615,6 +1615,10 @@ export const tabName = (title, role, id) => `${title || id} · ${role}`;
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
 //   under any of dirs: loop, main, who needs you, then `updated just now` (muted; `partly read`, warning, for a
 //   partial status), or while stale the muted loop and `stale · updated <age> ago` (warning).
+// - blockStatus: what the block reports to Tern (cx:status; host.luau passes it on and clears it when null): { state: "error",
+//   msg } naming each project whose loop exited at startup or whose main fails its check, else { state: "blocked", kind:
+//   "question", msg } counting the issues waiting on your reply, else null. Never `working`; agents waiting for input
+//   are Tern's own to report.
 // - carly: what window.luau hands Carly. context: `N loops running; M need you: <project issue, …>` over the
 //   listed projects, cut to CARLY_MAX characters. loops (the `loops` export): per listed project { project, dir,
 //   state (running, paused, draining, stopped, starting, not set up, unknown, error), busy, slots, needsYou:
@@ -1637,7 +1641,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 	agents ??= {}; asked ??= {}; // null from a caller is no map, as undefined is
 	let busy = 0, slots = 0, loops = 0, oldest = null;
 	const partial = [], unavailable = [];
-	const failing = [];
+	const failing = [], startFailed = [];
+	let questions = 0;
 	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
@@ -1675,6 +1680,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 		const partialRepo = Boolean(fresh && (error || fresh.unreadable?.length));
 		if (partialRepo) partial.push(name); else if (!s && error) unavailable.push(name);
 		const staleAt = !fresh && s ? last.at : null;
+		if (!wanted && s?.startError) startFailed.push(name);
 		if (staleAt !== null && (oldest === null || staleAt < oldest.at)) oldest = { at: staleAt, name };
 		const stale = staleAt !== null ? `stale · updated ${ago(now, staleAt, { secs: true })}` : null;
 		// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
@@ -1707,6 +1713,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 			const question = i.question?.body ?? null, id = `${dir}#${i.id}`;
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(`question ${i.id} ${i.title} ${question}`)) {
+				questions++;
 				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, dir, issueCell(i.id, i.title), question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
 				targets[id] = { name, dir, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
 					asked: null, alert: null, reason: null, clear: null, question, from, detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
@@ -1920,6 +1927,12 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 		{ label: "Blocked", value: String(blocked), sub: count(blocked, "blocked run"), ...(blocked ? { tone: "error" } : {}) },
 		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : loops ? { label: "Main", value: "all ok", tone: "success" } : { label: "Main", value: "none running" },
 	] : null;
+	// what the block tells Tern (host.luau's cx:status): an error before a question, nothing while neither holds. Never
+	// `working`: Tern asks before closing a working or blocked pane, and the headless loops outlive the block.
+	const broken = [...startFailed.map((n) => `${n}: the loop exited at startup`), ...failing.map((n) => `${n}: main fails its check`)];
+	const waits = questions ? `${count(questions, "issue")} wait${questions === 1 ? "s" : ""} on your reply` : null;
+	const blockStatus = broken.length ? { state: "error", msg: [...broken, waits].filter(Boolean).join(" · ") }
+		: waits ? { state: "blocked", kind: "question", msg: waits } : null;
 	// Right-click menus. Tern (0.9.16) takes a table row's menu as action names only, labelled from the name
 	// (show-tab reads Show tab): no keys, disabled rows or danger tone, so an action its key can't run on that row is
 	// left out. menuKeys maps each name to the key the block runs on the row (`reply` selects it, showing its reply or
@@ -1970,7 +1983,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 	const views = [{ id: "sessions", label: "Sessions", count: selectable.length, counts: countsBy(selectable), empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: neededRows.length, counts: countsBy(neededRows), empty: "Nothing needs you" },
 		{ id: "queue", label: "Queue", count: queue.rows.length, counts: countsBy(queue.rows), empty: loops ? "Nothing is ready" : "No loop is running" },
 		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
-	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };
+	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.

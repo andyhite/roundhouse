@@ -1036,6 +1036,42 @@ return "no h4"`));
 	}
 }, 120_000);
 
+// phi's loop has one issue waiting on you. The block reports it to Tern (cx:status) as blocked: Tern's inbox gets an
+// entry naming one issue for the block's pane (when it isn't the focused one), and its tab is busy, which is also what
+// makes Tern ask before closing it. Answering clears that. A failing main is an error entry naming the project.
+test("the block reports to Tern: a question waiting on you as blocked until it's answered, a failing main as an error", async () => {
+	const phi = repo("phi"), now = Date.now();
+	const fakeLoop = Bun.spawn(["sh", "-c", `while [ -d "$0" ]; do sleep 0.1; done`, phi.dir]); // ends with its repo
+	try {
+		phi.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
+		const kataFile = join(phi.dir, "fake-kata.json");
+		const asked = { short_id: "p1", title: "Name the p1 thing", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "evaluator", body: "Which name?", created_at: new Date(now - 60_000).toISOString() }] };
+		const relabel = (labels) => writeFileSync(kataFile, JSON.stringify({ issues: { p1: { ...asked, labels } } }));
+		relabel(["needs-human"]);
+		setProjects(phi.dir);
+		await shellIn(phi.dir);
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		const pane = ctl("state").focused.id;
+		await shellIn(phi.dir); // the inbox lists what a block in the background reports, not the focused one
+		const reported = () => ctl("state").inbox.entries.filter((e) => e.pane === pane).map((e) => `${e.kind}: ${e.detail}`);
+		// every open block reports the same, so all the Roundhouse tabs agree on busy
+		const busy = () => [...new Set(ctl("state").tabs.filter((t) => t.title.startsWith("Roundhouse")).map((t) => t.busy))];
+		await until("the question reported", () => reported().includes("waiting: 1 issue waits on your reply"), 10_000);
+		expect(busy()).toEqual([true]);
+		shot("status-blocked");
+		relabel([]);
+		await polls(2); // a poll that started after the label went
+		await until("the question answered", () => busy().join() === "false", 10_000);
+		phi.put("checks.json", { results: { [phi.sha]: { status: "fail", at: now } } });
+		await polls(2); // `ctl state` in a tight loop starves the host's polls, so let two go first
+		await until("the error reported", () => reported().includes("failed: phi: main fails its check"), 10_000);
+		expect(busy()).toEqual([false]);
+		shot("status-error");
+	} finally {
+		fakeLoop.kill();
+	}
+}, 120_000);
+
 // tau's loop has issues t1 and t2 waiting on you, upsilon's nothing. Across a plugin reload the block keeps
 // t1's half-typed reply, its selection and the Feed view's filter (tau), but not t2's reply sent before it.
 // Saved state naming a row and a project that are gone by the next reload opens the block with nothing

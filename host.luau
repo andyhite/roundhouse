@@ -22,6 +22,7 @@
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title, tab: its waiting-agent picks and tab titles),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
+-- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
 -- What to show, in what order, what each row's actions act on and what deserves a toast are decided
 -- there, where `bun test` covers it. A poll whose `roundhouse tower` fails runs it again with --outage: its
 -- kept snapshot drawn stale (towerView's head, rows and status-line segments). If that fails too the old
@@ -582,6 +583,14 @@ local function publish(at: number)
 					state.confirm = nil
 				end
 				notify(state, cx, latest.data)
+			end
+			if latest.data then
+				local bs = latest.data.blockStatus
+				if bs then
+					cx:status(bs.state, { msg = bs.msg, kind = bs.kind })
+				else
+					cx:status(nil)
+				end
 			end
 			cx:render()
 		else
