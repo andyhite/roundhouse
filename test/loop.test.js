@@ -924,6 +924,50 @@ describe("intake", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
+	test("a failing intake write on one issue doesn't stop intake of the issues after it, and is warned once", async () => {
+		const fx = fixture();
+		seed(fx, [fresh("n1", { created_at: "2026-01-01T00:00:00Z" }), fresh("n2")]);
+		writeFileSync(fx.f("fail-meta-n1"), "");
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "n2's session", () => launched(fx, "n2"));
+		await fx.rounds("admit", 3);
+		expect([done(fx, "n1"), done(fx, "n2")]).toEqual([undefined, "done"]);
+		expect(fx.count("kata.log", /^meta set n1\b/)).toBeGreaterThan(1); // tried again each pass
+		expect(loop.out.split("intake n1: ").length - 1).toBe(1);
+		rmSync(fx.f("fail-meta-n1"));
+		await waitFor(fx, "n1 marked once its write works", () => done(fx, "n1") === "done");
+		await finish(fx, loop, ["n1", "n2"]);
+	}, 60_000);
+
+	test("a drain requested mid-intake waits for the issue being written: the loop exits only after its intake.done", async () => {
+		const fx = fixture();
+		seed(fx, [fresh("n1")]);
+		writeFileSync(fx.f("hold-comment-n1"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "intake's comment on n1", () => existsSync(fx.f("comment-started")));
+		loop.stop();
+		let code;
+		loop.p.exited.then((c) => { code = c; });
+		for (let n = 0; n < 40; n++) await fx.step();
+		expect([code, done(fx, "n1")]).toEqual([undefined, undefined]);
+		rmSync(fx.f("hold-comment-n1"));
+		await waitFor(fx, "the loop to exit", () => code !== undefined);
+		expect([code, done(fx, "n1")]).toEqual([0, "done"]);
+		expect(launched(fx, "n1")).toBe(false); // draining: nothing is admitted
+	}, 60_000);
+
+	test("an issue that already has a roundhouse intake comment and no intake.done gets no second one", async () => {
+		const fx = fixture();
+		const posted = { author: "roundhouse", body: "roundhouse intake: Priority 2: posted by the loop that was killed before it marked the issue.", created_at: "2026-01-03T00:00:00Z" };
+		seed(fx, [fresh("n1", { comments: [posted] })]);
+		const loop = startLoop(fx);
+		await waitFor(fx, "n1's session", () => launched(fx, "n1"));
+		expect(done(fx, "n1")).toBe("done");
+		expect(issues(fx).n1.comments).toEqual([posted]);
+		expect(fx.count("kata.log", /^comment n1\b/)).toBe(0);
+		await finish(fx, loop, ["n1"]);
+	}, 60_000);
+
 	test("with candidates the one request asks priority, buildable, size and duplicate together", async () => {
 		const fx = fixture({ route: judged });
 		seed(fx, [fresh("n1"), fresh("n2", { priority: 1 })]);

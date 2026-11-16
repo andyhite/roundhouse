@@ -334,14 +334,19 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		round("admit");
 		try {
 			if (initializing) return; // recovery is still registering the earlier loop's records: don't start anything beside it
-			// seen: the open issues intake read this round, null when it didn't. With what runs after the fill (a claim
-			// that list predates), refreshQueue skips its kata calls while it's what the last read saw.
-			const seen = !draining && !checkPause() ? await intake().catch((e) => { say(red(`${clock()}  intake: ${e.message}`)); return null; }) : null;
+			// intake's writes count as in flight too: a drain or --stop --now lands after the issue being written has its
+			// intake.done, never between its comment and that mark.
 			admitting++;
-			checkSlots();
-			clashes.clear(); // this fill says again what still waits
-			releaseHolds();
-			try { await fill(); if (!draining) await refreshQueue(seen && `${seen} ${ids().join(" ")}`); } finally { admitting--; detachIfAsked(); finishIfDone(); }
+			try {
+				// seen: the open issues intake read this round, null when it didn't. With what runs after the fill (a claim
+				// that list predates), refreshQueue skips its kata calls while it's what the last read saw.
+				const seen = !draining && !checkPause() ? await intake().catch((e) => { say(red(`${clock()}  intake: ${e.message}`)); return null; }) : null;
+				checkSlots();
+				clashes.clear(); // this fill says again what still waits
+				releaseHolds();
+				await fill();
+				if (!draining) await refreshQueue(seen && `${seen} ${ids().join(" ")}`);
+			} finally { admitting--; detachIfAsked(); finishIfDone(); }
 		} finally { round("admit done"); }
 	}
 
@@ -1094,8 +1099,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
 	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. Intake never
 	// edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an admission that
-	// finds one running admits without waiting for it.
+	// finds one running admits without waiting for it. A write that fails for one issue is warned once per issue and
+	// leaves it for the next pass; the others still go through.
 	let intaking = false, intakeFailing = false;
+	const intakeWarned = new Set();
 	// Returns what it listed (with which schedules have come due, the one change in readiness no edit makes), for
 	// refreshQueue; null when another pass is running.
 	async function intake() {
@@ -1107,31 +1114,39 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			let judgeDown = false;
 			for (const i of (listed.issues ?? listed).filter((i) => i.metadata?.["intake.done"] == null)) {
 				if (draining || gone()) return seen;
-				const id = i.short_id, kind = intakeKind(i, checks.state.repair?.issue);
-				if (kind === "wait") continue;
-				if (kind === "exempt") { await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); continue; }
-				if (judgeDown) continue;
-				let judged = null;
-				if (gateway) {
-					try {
-						judged = await judgeIssue(i);
-						intakeFailing = false;
-					} catch (e) {
-						if (!intakeFailing) say(yellow(`${clock()}  The intake judge ${config.route.judge} failed on ${id} (${e.message}); new issues wait for intake until it answers.`));
-						intakeFailing = judgeDown = true;
-						continue;
+				const id = i.short_id;
+				try {
+					const kind = intakeKind(i, checks.state.repair?.issue);
+					if (kind === "wait") continue;
+					if (kind === "exempt") { await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); intakeWarned.delete(id); continue; }
+					if (judgeDown) continue;
+					let judged = null;
+					if (gateway) {
+						try {
+							judged = await judgeIssue(i);
+							intakeFailing = false;
+						} catch (e) {
+							if (!intakeFailing) say(yellow(`${clock()}  The intake judge ${config.route.judge} failed on ${id} (${e.message}); new issues wait for intake until it answers.`));
+							intakeFailing = judgeDown = true;
+							continue;
+						}
 					}
+					const o = intakeOutcome(i, judged, config.intake.defaultPriority);
+					if (o.priority != null) {
+						await kataDo(["edit", id, "--priority", String(o.priority)], "roundhouse");
+						await kataDo(["meta", "set", id, "priority.source", o.source], "roundhouse");
+					}
+					if (o.related) await kataDo(["edit", id, "--related", o.related], "roundhouse");
+					// A loop that ended between the comment and intake.done (a kill) finds its comment here: never post it twice.
+					if (o.notes.length && !(await showIssue(id)).comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
+					if (o.ask) await kataDo(["label", "add", id, "needs-human"], "roundhouse");
+					await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
+					intakeWarned.delete(id);
+					say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);
+				} catch (e) { // this issue's write failed: the rest still go through intake; it's tried again next pass
+					if (!intakeWarned.has(id)) say(red(`${clock()}  intake ${id}: ${e.message}; it waits for the next pass.`));
+					intakeWarned.add(id);
 				}
-				const o = intakeOutcome(i, judged, config.intake.defaultPriority);
-				if (o.priority != null) {
-					await kataDo(["edit", id, "--priority", String(o.priority)], "roundhouse");
-					await kataDo(["meta", "set", id, "priority.source", o.source], "roundhouse");
-				}
-				if (o.related) await kataDo(["edit", id, "--related", o.related], "roundhouse");
-				if (o.notes.length) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
-				if (o.ask) await kataDo(["label", "add", id, "needs-human"], "roundhouse");
-				await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
-				say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);
 			}
 			return seen;
 		} finally { intaking = false; }
@@ -1351,7 +1366,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	function detachIfAsked() {
 		if (!detachAsked) return;
 		if (!initializing && !admitting) return detach();
-		if (detachAsked !== "told") say(yellow(`${clock()}  Asked to exit now: once the claim or startup recovery in flight is recorded.`));
+		if (detachAsked !== "told") say(yellow(`${clock()}  Asked to exit now: once the claim, intake write or startup recovery in flight is recorded.`));
 		detachAsked = "told";
 	}
 	// --pause / --resume take effect here: on every admission check and once a second.
