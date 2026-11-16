@@ -1551,6 +1551,13 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   state (running, paused, draining, stopped, starting, not set up, unknown, error), busy, slots, needsYou:
 //   [{ kind: session | issue, issue, title, why, question (what it asked, else null), role?, pane? }] }.
 export const CARLY_MAX = 400;
+// Why a status --json read can't be drawn (null when it can): towerView reads active, pending and main without checks, so a
+// repo on an older or newer roundhouse, or a hand-edited file, costs its own section rather than the whole block.
+export const statusShapeError = (s) => {
+	const bad = ["active", "pending"].filter((k) => !Array.isArray(s?.[k]));
+	if (!s?.main || typeof s.main !== "object") bad.push("main");
+	return bad.length ? `roundhouse status --json has no usable ${bad.join(", ")}` : null;
+};
 export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outage = null) {
 	let busy = 0, slots = 0, alerts = 0, asks = 0, loops = 0, blocked = 0, oldest = null;
 	const partial = [], unavailable = [];
@@ -1579,8 +1586,12 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		], agent, history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
 	const sections = repos.map((repo) => {
-		const { dir, name, dirs = [dir], status: fresh, last = null, error, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed: entries = [], update = false } = repo;
-		const s = fresh ?? last?.status ?? null;
+		const { dir, name, dirs = [dir], status: freshRead, last = null, error: readError, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed = [], update = false } = repo;
+		// a status (fresh or kept) of the wrong shape is no read at all: the repo shows as an error section, as for `error`
+		const badFresh = freshRead ? statusShapeError(freshRead) : null, badLast = last?.status ? statusShapeError(last.status) : null;
+		const fresh = badFresh ? null : freshRead, error = readError ?? badFresh ?? (fresh ? null : badLast);
+		const entries = feed.map((e) => (typeof e.level === "string" ? e : { ...e, level: "info" }));
+		const s = fresh ?? (badLast ? null : last?.status) ?? null;
 		const partialRepo = Boolean(fresh && (error || fresh.unreadable?.length));
 		if (partialRepo) partial.push(name); else if (!s && error) unavailable.push(name);
 		const staleAt = !fresh && s ? last.at : null;
@@ -1793,10 +1804,11 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		return { dir, path: homePath(dir), name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live };
 	});
-	const dock = finished.sort((a, b) => Date.parse(b.r.end) - Date.parse(a.r.end)).slice(0, DOCK).map(({ repo, r }) => {
+	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last
+	const dock = finished.sort((a, b) => endMs(b.r) - endMs(a.r)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
 		const commit = landedOf(r) && r.handoff?.commit ? { dot: pushOf(r.publish)[1], text: `${r.handoff.commit.slice(0, 8)} ${pushOf(r.publish)[0]}` } : "";
-		const when = ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : r.end.slice(0, 10);
+		const when = ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : String(r.end ?? "").slice(0, 10);
 		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));

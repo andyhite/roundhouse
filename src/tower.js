@@ -18,7 +18,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "./command.js";
-import { readFeed, toolHash, towerView } from "./core.js";
+import { readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
 const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
@@ -90,11 +90,12 @@ const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]
 	let s = null;
 	try { s = JSON.parse(r.out); } catch {}
 	const old = kept[dir];
-	// no status, a status naming an error, or a partial one (exit 1: its unreadable files): not a clean read.
+	// no status, a status naming an error, a status of the wrong shape, or a partial one (exit 1: its unreadable files): not a clean read.
 	// With one kept, that is drawn, stale, with this read's error; without, a partial status is drawn muted.
 	const partial = s && !s.error && (r.code || s.unreadable?.length);
-	if (!s || s.error || partial) {
-		const error = s?.unreadable?.length ? s.unreadable.map((f) => `Unreadable state: ${f}`).join("\n") : s?.error || r.err || `roundhouse status --json exited ${r.code}`;
+	const shape = s && !s.error ? statusShapeError(s) : null;
+	if (!s || s.error || shape || partial) {
+		const error = s?.unreadable?.length ? s.unreadable.map((f) => `Unreadable state: ${f}`).join("\n") : s?.error || shape || r.err || `roundhouse status --json exited ${r.code}`;
 		if (old) { next[dir] = old; return { ...fromSnapshot(old, error), ...base, ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }; }
 		if (!partial) return { ...base, status: null, error, ...w };
 	}

@@ -1188,3 +1188,33 @@ test("an outage before any successful read is unavailable, not fresh or stuck", 
 	expect(v.sections[0].rows).toEqual([]);
 	expect(v.notices).toEqual([]);
 });
+
+// one repo's misshapen status, feed line or run record costs that repo (or that row), never the whole block
+const goodStatus = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });
+
+test("a repo whose status lacks active, pending or main is an error section while the others render", () => {
+	const good = { dir: "/good", name: "good", status: goodStatus() };
+	for (const key of ["active", "pending", "main"]) {
+		const { [key]: _, ...broken } = goodStatus();
+		const v = towerView([good, { dir: "/bad", name: "bad", status: broken }], 1_000);
+		expect(v.sections.map((s) => s.name)).toEqual(["good", "bad"]);
+		expect(projectRow(v.sections[0])).toBe("good running 0/1 ok");
+		expect(err(v.sections[1])).toContain(`no usable ${key}`);
+		expect(v.sections[1].rows).toEqual([]);
+	}
+	// a kept good read stands in, stale, when a fresh one is misshapen
+	const v = towerView([{ dir: "/bad", name: "bad", status: { running: true }, last: { at: 0, status: goodStatus() } }], 1_000);
+	expect(projectRow(v.sections[0])).toContain("stale");
+});
+
+test("a feed entry without a level is shown with the default info level", () => {
+	const v = towerView([{ dir: "/a", name: "a", status: goodStatus(), feed: [{ time: new Date(1_000).toISOString(), text: "no level here" }] }], 1_000);
+	expect(v.feed.pages.all[0].map((r) => r.cells.map(cell).join(" "))).toEqual([expect.stringContaining("info")]);
+});
+
+test("a recent run record without end renders in the dock with an empty date", () => {
+	const recent = [{ runId: "r1", id: "a1", role: "generator", title: "First", state: "done" }, { runId: "r2", id: "a2", role: "generator", title: "Second", state: "done", end: new Date(500).toISOString() }];
+	const v = towerView([{ dir: "/a", name: "a", status: goodStatus({ recent }) }], 1_000);
+	expect(v.dock.map((r) => r.id)).toEqual(["done r2", "done r1"]);
+	expect(cell(v.dock[1].cells[0])).toBe("");
+});
