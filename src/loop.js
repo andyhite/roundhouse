@@ -276,6 +276,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
 	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	if (slotsAsked() === null) rmSync(slotsFile, { force: true }); // and so did its slot count
+	// Startup awaits probes of up to 60 s with the lock already held: a Stop, hangup or Ctrl-C there has nothing to drain
+	// (nothing is claimed), so it is a clean exit a supervisor reads as asked-for, not a crash. Replaced below once startup's awaits are done.
+	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) handle.handlers[signal] = () => { stopped("drained"); exit(0); };
 	{
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel]))
 			: subagentTier ? { [`tier ${subagentTier}`]: config.route.tiers[subagentTier] } : {};
@@ -323,7 +326,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const finished = [];
 	let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false;
 	let admitting = 0; // no exit until startup is done and no claim is in flight
-	// Drain handlers go in before anything awaits, so a signal never meets the default action.
+	// Drain handlers replace the startup ones; recovery below doesn't await before they matter, so a signal never meets the default action.
 	for (const signal of ["SIGTERM", "SIGHUP"]) handle.handlers[signal] = () => drain(signal);
 	handle.handlers.SIGINT = interrupt;
 	handle.unhandled = (e) => say(red(`${clock()}  ${e?.message ?? e}`)); // the script's process routes its unhandled rejections here

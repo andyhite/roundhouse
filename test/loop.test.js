@@ -168,6 +168,21 @@ describe("worker model", () => {
 		}, 30_000);
 	}
 
+	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) {
+		test(`${signal} during a slow startup probe exits 0 with stopped.json and nothing claimed`, async () => {
+			const fx = fixture({});
+			writeFileSync(fx.f("probe-hold"), "");
+			const loop = startLoop(fx, ["--slots", "1"]);
+			await waitFor(fx, "the loop to hold its lock", () => existsSync(fx.lockDir));
+			loop.p.kill(signal);
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			rmSync(fx.f("probe-hold"));
+			expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8")).how).toBe("drained");
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			expect(existsSync(fx.lockDir)).toBe(false);
+		}, 30_000);
+	}
+
 	// The Tern block shows a stopped project's failed start from status --json; a lock held elsewhere is one too.
 	test("a failed start leaves its error for status --json until a loop gets through startup", async () => {
 		const fx = fixture({ model: "bad/typo" });

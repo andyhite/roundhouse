@@ -303,7 +303,10 @@ export function fixture(config, opts) {
 			case "kata": return kataCall(cmd.slice(1), env).then((r) => result(r.code, r.out, r.err));
 			case "next-issue": return nextIssue(cmd.slice(1), env);
 			case "tern": return tern(fx, cmd.slice(1));
-			case "omp": return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), fx.f("."));
+			case "omp":
+				// probe-hold: a model probe waits (in real time, the clock stopped) until the file goes, as a slow provider's does.
+				while (cmd.at(-1) === "Reply with OK." && existsSync(fx.f("probe-hold"))) await Bun.sleep(5);
+				return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), fx.f("."));
 			case "pgrep": return result(1);
 			case "ioreg": // each watch reads it once (ioreg.log counts them); screen-locked: the screen is locked
 				appendFileSync(fx.f("ioreg.log"), "ioreg\n");
