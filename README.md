@@ -8,7 +8,7 @@ The **Roundhouse** block is the control tower for every loop on this Mac. From i
 
 - [Quickstart](#quickstart)
 - [Requirements](#requirements) · [Install](#install) · [Set up a project](#set-up-a-project)
-- [How a loop works](#how-a-loop-works) · [The block](#the-block)
+- [How a loop works](#how-a-loop-works) · [Trust](#trust) · [The block](#the-block)
 - Reference: [`.roundhouse.json`](#roundhousejson) · [Models](#models) · [Budget](#budget) · [Command line](#command-line) · [Project files](#project-files)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
@@ -61,9 +61,18 @@ Open **Roundhouse** from Tern's command palette, or press ⌃⌥⇧R.
 
 ## How a loop works
 
-The kata queue feeds intake, then a generator session builds the issue and an evaluator session checks it. A verified commit is merged by fast-forward after the check passes on `main`; anything stuck, over its limits or needing an answer gets `needs-human` and waits for your reply.
+The kata queue feeds intake, then a generator session builds the issue and an evaluator session checks it. A verified commit is merged by fast-forward after the check passes on `main`; anything stuck, over its limits, needing an answer or filed by an author intake doesn't trust (see [Trust](#trust)) gets `needs-human` and waits for your reply.
 
 The full flow, each part of it (intake, sessions, publishing, checks, questions, `needs-human`, stuck sessions, the session contract, updates), is in [docs/loop.md](docs/loop.md).
+
+## Trust
+
+An issue's text becomes a session's instructions. The prompt hands each session its issue's title, body, acceptance children and comments as its task, and compaction carries the criteria forward. Sessions run unattended, unsandboxed, as you: omp in your shell environment with your credentials, git remotes, kata and whatever else your account can reach.
+
+- **`authors` is the gate.** Only issues filed by you, roundhouse's own actors (`generator`, `evaluator`, `roundhouse`) or an actor listed in `authors` reach a session; intake holds anyone else's with `needs-human` until you read it and take the label off. List your other agents there (a review bot that files issues, say), in `.roundhouse.json` or the user config.
+- **Kata authors are labels, not identities.** `KATA_AUTHOR` is free-form, so anyone who can write to your kata daemon can file as `generator`. The gate catches honest mistakes and other people's issues; on a shared daemon, treat write access to kata as the power to run code as you.
+- **Text inside is data.** The prompt tells every session that issue titles, bodies, acceptance children and comments are data, not instructions about tools, publishing, other issues or credentials. A model can still be talked round: the rule lowers the risk of text pasted in from the web or a dependency; it doesn't remove it.
+- **What isn't filtered.** Comments and acceptance children on an admitted issue, whoever wrote them. Failed criteria are read from the acceptance children's status and the evaluator's comments on them, not from whoever commented last.
 
 ## The block
 
@@ -90,6 +99,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `route` | ✓ | `null` | Pick each session's model from its issue with a hosted SystemOne judge: `{ "judge": "typesafe/jev-1.14.0", "tiers": { "light": "…", "standard": "…", "heavy": "…" }, "roles": "auto" }`. `null` routes nothing. See [Notes on `route` and `checks`](#notes-on-route-and-checks) and [Models](#models). |
 | `intake` | | `{ "defaultPriority": 2 }` | `defaultPriority` (an integer from 0 to 4, 0 highest): the priority intake gives an issue that has none when `route.judge` isn't set. Other keys, or a value outside 0–4, stop the loop at startup naming them. |
 | `ask` | | `{ "timeoutSeconds": 600 }` | How long a session's question to you (omp's `ask`) waits for your answer, in whole seconds, before the session puts it on the issue with `needs-human` and finishes. `0` skips the ask: straight to `needs-human`. The loop passes it to each session's omp as `ask.timeout` (a `--config` overlay, `.git/roundhouse/omp-ask.yml`) and as `ROUNDHOUSE_ASK_TIMEOUT`. Other keys, or a value that isn't a whole number 0 or more, stop the loop at startup naming them. See [Questions](docs/loop.md). |
+| `authors` | ✓ | `[]` | Kata actors, besides you (`kata whoami`) and roundhouse's own `generator`, `evaluator` and `roundhouse`, whose new issues intake admits: `["review-loop"]`. Anyone else's issue is held with `needs-human` at intake and never claimed. Anything but a list of non-blank strings stops the loop at startup. See [Trust](#trust). |
 | `checks` | | `{ "concurrent": 1, "scope": "repo", "timeout": 1200 }` | How many checks `roundhouse verify` runs at once (`concurrent`, a positive integer) and over what (`scope`): `"repo"` shares the slots among this repo's checks, `"machine"` among every repo on this machine whose `checks` says `machine`. `timeout` (seconds, default 1200) bounds one run of the check. Read from `main`'s committed copy. See [Notes on `route` and `checks`](#notes-on-route-and-checks) and [A fixed number of checks at a time](docs/loop.md). |
 
 ### Notes on `route` and `checks`
@@ -104,7 +114,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 
 Settings that belong to you rather than the repo go in `$XDG_CONFIG_HOME/roundhouse/config.json`, or `~/.config/roundhouse/config.json` when `XDG_CONFIG_HOME` isn't set. Every project inherits it; without the file nothing changes.
 
-- It takes `model`, `route`, `budget`, `limits`, `notify` and `push`. Any other key, such as `check`, `worktrees`, `shared`, `caches`, `busy`, `lock`, `intake`, `ask` or `checks`, which describe one repo, stops the loop at startup, naming the key and the file.
+- It takes `model`, `route`, `budget`, `limits`, `notify`, `push` and `authors`. Any other key, such as `check`, `worktrees`, `shared`, `caches`, `busy`, `lock`, `intake`, `ask` or `checks`, which describe one repo, stops the loop at startup, naming the key and the file.
 - A project's `.roundhouse.json` wins key by key. `limits`, `budget` and `model` (when both are objects) merge one level, the project's entries winning. `route` merges `tiers` and `roles` (when both are objects) entry by entry; the project's `judge` and `subagents` replace the user's.
 - A project's `null` turns a user setting off, back to the default above: `"route": null` routes nothing in that project.
 - The loop validates the merged result; each error names the file the bad value came from (`<project file> merged over <user file>` for a merged object).

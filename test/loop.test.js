@@ -881,6 +881,40 @@ describe("intake", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
+	test("an issue filed by an author outside authors is held with needs-human and a comment naming them, unjudged and unclaimed; the generator's is admitted", async () => {
+		const fx = fixture({ route: judged });
+		seed(fx, [fresh("s1", { author: "stranger", priority: 1 }), fresh("n2", { author: "generator", priority: 2 })]);
+		const seen = intakeServer(fx, answers());
+		try {
+			const before = issues(fx);
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "n2's session", () => launched(fx, "n2"));
+			await waitFor(fx, "intake to hold s1", () => done(fx, "s1") === "asked");
+			const s1 = issues(fx).s1;
+			expect(s1.labels).toEqual(["needs-human"]);
+			expect(s1.comments.map((c) => c.author)).toEqual(["roundhouse"]);
+			expect(s1.comments[0].body).toContain("Not admitted: filed by stranger");
+			expect(s1.comments[0].body).toContain("add stranger to authors in .roundhouse.json");
+			expect(loop.out).toContain("intake s1: priority 1 (kept) · needs-human: filed by stranger, not a trusted author");
+			await fx.rounds("admit", 2, fx.mark());
+			expect(fx.count("kata.log", /\bclaim s1\b/)).toBe(0);
+			expect(launched(fx, "s1")).toBe(false);
+			expect(seen.map((b) => b.state.title)).toEqual(["Issue n2"]); // a stranger's text never reaches the judge
+			unchanged(fx, before);
+			await finish(fx, loop, ["n2"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("authors naming the author lets their issue through intake", async () => {
+		const fx = fixture({ authors: ["stranger"] });
+		seed(fx, [fresh("s1", { author: "stranger", priority: 1 })]);
+		const loop = startLoop(fx);
+		await waitFor(fx, "s1's session", () => launched(fx, "s1"));
+		expect(issues(fx).s1.labels).not.toContain("needs-human");
+		expect(done(fx, "s1")).toBe("done");
+		await finish(fx, loop, ["s1"]);
+	}, 60_000);
+
 	test("an oversized issue gets a split suggestion and is still admitted", async () => {
 		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1", { priority: 2 })]);

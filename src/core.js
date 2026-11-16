@@ -219,14 +219,16 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // route: null (no routing), or { judge, tiers, roles } that picks each session's model, see makeRouter and routeRoles.
 // intake: { defaultPriority } (0-4, default 2): the priority intake gives an issue that has none when no judge is set.
 // ask: { timeoutSeconds } (default 600): how long a session's omp ask waits for you before it escalates to needs-human; 0 skips the ask.
+// authors: kata actors, besides you (kata whoami) and roundhouse's own (generator, evaluator, roundhouse), whose new
+// issues intake admits; anyone else's is held with needs-human, since an issue's text becomes an unattended session's task.
 // The user config (userConfigFile) holds the person's settings, USER_KEYS only, for every project; the project file
 // wins per top-level key, except limits, budget and model (both objects) merge one level and route merges tiers and
 // roles key by key. A project null switches a user setting back to the built-in default. Validation runs on the
 // merged result, each message naming the file(s) its key came from.
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify reads main's committed copy.
 export const CONFIG = ".roundhouse.json";
-export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"];
-const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, holdWhenLocked: false, budget: null, notify: null, route: null });
+export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors"];
+const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
 const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "model", "limits", "intake", "ask", "checks"];
 export const userConfigFile = (env = process.env) =>
 	join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(env.HOME || homedir(), ".config"), "roundhouse/config.json");
@@ -275,6 +277,7 @@ export function readConfig(root, env = process.env) {
 		["limits", !validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer"],
 		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],
 		["route", routeProblem(c.route)],
+		["authors", !(Array.isArray(c.authors) && c.authors.every((a) => typeof a === "string" && a.trim())) && "authors must be a list of kata actors"],
 		["intake", intakeProblem(c.intake)],
 		["ask", askProblem(c.ask)],
 		["checks", checksProblem(c.checks)],
@@ -713,7 +716,8 @@ export async function judgeIntake(gateway, judge, state, questions, opts) {
 }
 // What intake does with a judged issue (judged: readIntake's result, null without a judge): the kata writes and the
 // one comment and feed line. Thresholds: unbuildable below 0.5, a split at 0.7 or more, a duplicate at 0.8 or more.
-export function intakeOutcome(issue, judged, defaultPriority) {
+// stranger: its author isn't trusted (see authors): held with needs-human, and never judged (judged is null).
+export function intakeOutcome(issue, judged, defaultPriority, stranger = false) {
 	const out = { priority: null, source: null, related: null, ask: false, notes: [], feed: [] };
 	const f2 = (p) => (typeof p === "number" ? p.toFixed(2) : "?");
 	if (issue.priority != null) out.feed.push(`priority ${issue.priority} (kept)`);
@@ -725,6 +729,12 @@ export function intakeOutcome(issue, judged, defaultPriority) {
 		Object.assign(out, { priority: defaultPriority, source: "default" });
 		out.notes.push(`Priority ${defaultPriority}: the issue had none, and with no judge configured intake gives intake.defaultPriority.`);
 		out.feed.push(`priority ${defaultPriority} (default)`);
+	}
+	if (stranger) {
+		const who = issue.author || "an unknown author";
+		out.ask = true;
+		out.notes.push(`Not admitted: filed by ${who}, who isn't you or one of the authors this loop takes work from (generator, evaluator, roundhouse and the authors setting). A session would take this issue's text as its instructions and run unattended with your credentials: read it, then take needs-human off to admit it${issue.author ? `, or add ${issue.author} to authors in ${CONFIG}` : ""}.`);
+		out.feed.push(`needs-human: filed by ${who}, not a trusted author`);
 	}
 	if (!judged) return out;
 	if (judged.buildable < 0.5) {

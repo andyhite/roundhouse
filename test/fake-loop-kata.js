@@ -58,7 +58,8 @@ export async function kataCall(argv, env) {
 		switch (a[0]) {
 			// ready: open issues nothing open blocks, without needs-human (what next-issue's --no-label asks for)
 			case "ready": print(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human") && !Object.values(s.issues).some((o) => o.status === "open" && o.blocks?.some((b) => b.short_id === x.short_id)))); break;
-			case "list": { const l = a.includes("--label") ? a[a.indexOf("--label") + 1] : null; print({ issues: Object.values(s.issues).filter((x) => x.status === "open" && (!l || x.labels.includes(l))) }); break; }
+			// list: an issue's author defaults to human (whoami), as real kata always names one
+			case "list": { const l = a.includes("--label") ? a[a.indexOf("--label") + 1] : null; print({ issues: Object.values(s.issues).filter((x) => x.status === "open" && (!l || x.labels.includes(l))).map((x) => ({ author: "human", ...x })) }); break; }
 			// search: every open issue without --no-label's label, up to --limit, whatever the query (the tests pick the candidates)
 			case "search": {
 				const no = a.includes("--no-label") ? a[a.indexOf("--no-label") + 1] : null, limit = a.includes("--limit") ? Number(a[a.indexOf("--limit") + 1]) : 20;

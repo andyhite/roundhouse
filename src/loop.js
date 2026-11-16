@@ -1174,12 +1174,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// Before each admission pass, every open issue without intake.done goes through intake once (next-issue skips it
 	// until then; see intakeKind, intakeQuestions and intakeOutcome in core.js): with route.judge, one SystemOne request
 	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
-	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. Intake never
-	// edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an admission that
-	// finds one running admits without waiting for it. A write that fails for one issue is warned once per issue and
-	// leaves it for the next pass; the others still go through.
+	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. An issue whose
+	// author isn't trusted (you, generator, evaluator, roundhouse or config.authors) is held with needs-human, unjudged.
+	// Intake never edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an
+	// admission that finds one running admits without waiting for it. A write that fails for one issue is warned once per
+	// issue and leaves it for the next pass; the others still go through.
 	let intaking = false, intakeFailing = false;
 	const intakeWarned = new Set();
+	const trusted = new Set([human, "generator", "evaluator", "roundhouse", ...config.authors]);
 	// Returns what it listed (with which schedules have come due, the one change in readiness no edit makes), for
 	// refreshQueue; null when another pass is running.
 	async function intake() {
@@ -1196,9 +1198,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 					const kind = intakeKind(i, checks.state.repair?.issue);
 					if (kind === "wait") continue;
 					if (kind === "exempt") { await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); intakeWarned.delete(id); continue; }
-					if (judgeDown) continue;
+					const stranger = !trusted.has(i.author);
+					if (judgeDown && !stranger) continue;
 					let judged = null;
-					if (gateway) {
+					if (gateway && !stranger) {
 						try {
 							judged = await judgeIssue(i);
 							intakeFailing = false;
@@ -1208,7 +1211,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 							continue;
 						}
 					}
-					const o = intakeOutcome(i, judged, config.intake.defaultPriority);
+					const o = intakeOutcome(i, judged, config.intake.defaultPriority, stranger);
 					if (o.priority != null) {
 						await kataDo(["edit", id, "--priority", String(o.priority)], "roundhouse");
 						await kataDo(["meta", "set", id, "priority.source", o.source], "roundhouse");
