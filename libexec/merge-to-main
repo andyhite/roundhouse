@@ -29,6 +29,8 @@
 # moment this merge dies, however it dies: no stale lock, nothing to remove by hand. The file holds
 # the holder's line, which a waiting merge prints. SIGINT, SIGTERM or SIGHUP end a wait or a check at
 # once (the check is sent SIGTERM) and publish nothing.
+# Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator and `kata list`
+# shows an evaluating issue whose work.branch is <branch>; a human's run has neither check.
 # Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default 3600: the holder's
 # whole check, including its own wait for the verification lock).
 set -eu
@@ -38,6 +40,15 @@ branch=$1 sha=$3
 case $sha in *[!0-9a-f]*) echo "Stopping: --verified needs a full lowercase hex sha. $usage" >&2; exit 2;; esac
 [ ${#sha} -eq 40 ] || [ ${#sha} -eq 64 ] || { echo "Stopping: --verified needs a full sha. $usage" >&2; exit 2; }
 [ "$branch" != main ] || { echo "Stopping: branch must not be main." >&2; exit 2; }
+# A session the loop manages publishes only as the evaluator of an issue that owns this branch. The omp
+# extension refuses a typed generator merge, but it can't see inside sh -c or eval, so the rule lives here,
+# where every route ends. Not a sandbox: a session can still run git by hand. Unmanaged (human) runs skip it.
+if [ "${ROUNDHOUSE_MANAGED-}" = 1 ]; then
+  [ "${KATA_AUTHOR-}" = evaluator ] || { echo "Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is '${KATA_AUTHOR-}'); main untouched. Finish instead: commit, record work.handoff, label the issue needs-review." >&2; exit 1; }
+  issues=$(kata list --limit 0 --json) || { echo "Stopping: can't read kata to check that an evaluating issue owns $branch; main untouched." >&2; exit 1; }
+  printf '%s' "$issues" | jq -e --arg b "$branch" '(if type == "array" then . else .issues end) | any(.[]; (.labels // [] | index("evaluating")) != null and .metadata["work.branch"] == $b)' >/dev/null ||
+    { echo "Stopping: no issue labelled evaluating has work.branch $branch; main untouched." >&2; exit 1; }
+fi
 
 common=$(git rev-parse --path-format=absolute --git-common-dir)
 root=$(dirname "$common")
