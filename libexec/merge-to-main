@@ -15,8 +15,7 @@
 # clean pass at this exact SHA only when main's check matches the branch HEAD's configured check;
 # otherwise it runs under the repo's verification lock (bounded: ROUNDHOUSE_VERIFY_TIMEOUT; a wait
 # that gives up runs nothing and publishes nothing). Then confirms HEAD, working state and main did not
-# change and fast-forwards main to exactly <full-sha>, recording that SHA as
-# verified so the loop doesn't run the same check again. Unless main's config says "push": false,
+# change and fast-forwards main to exactly <full-sha>. Unless main's config says "push": false,
 # it then pushes; a failed push only warns (main stays published) and the output says
 # "UNPUSHED: <sha>" with the command that retries it; the next publication pushes again.
 # Each publication's outcome is saved in .git/roundhouse/published/<sha>.json (one file per SHA,
@@ -151,9 +150,6 @@ if [ -n "$main_wt" ]; then
 else
   git -C "$root" update-ref -m "roundhouse merge $branch" refs/heads/main "$sha" "$base" || fail "could not fast-forward main to $sha (main moved concurrently); main untouched."
 fi
-# The loop's main check skips a SHA recorded here with the same check. Best effort: main has moved.
-v=$common/roundhouse/verified.json
-{ mkdir -p "$common/roundhouse" && jq -n --arg sha "$sha" --arg check "$check" '{$sha, $check}' > "$v.$$" && mv "$v.$$" "$v"; } || true
 echo "Published $branch at $sha to main."
 # Credentials in a URL (scheme://user:token@host) never reach a record or the output.
 clean() { sed 's#://[^/@[:space:]]*@#://#g'; }

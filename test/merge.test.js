@@ -89,7 +89,6 @@ test("verified candidate fast-forwards main, no merge commit, reports unpushed",
   expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
   expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
   expect(git(f.root, "rev-list", "--merges", "main").length).toBe(0);
-  expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/verified.json"), "utf8"))).toEqual({ sha: f.sha, check: "scripts/check" });
 });
 
 test("a branch that changes .roundhouse.json is refused and main stays put", () => {
@@ -151,7 +150,6 @@ test("failing check leaves main untouched", () => {
   expect(r.code).toBe(1);
   expect(r.out).toContain("the check failed");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
-  expect(existsSync(join(f.root, ".git/roundhouse/verified.json"))).toBe(false);
 });
 
 test("a branch can't swap in its own check: changing .roundhouse.json is refused even with a recorded cheap pass", () => {
@@ -256,8 +254,6 @@ test("main fast-forwarding during the check with identical config is refused", (
   expect(r.code).toBe(1);
   expect(r.out).toContain("main changed during the check");
   expect(git(f.root, "rev-parse", "main")).toBe(mid);
-  const common = git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
-  expect(existsSync(join(common, "roundhouse/verified.json"))).toBe(false);
 });
 
 test("main's policy changing during the check is refused: the pinned config is the one that gated", () => {
@@ -489,7 +485,6 @@ test("a merge whose check gives up waiting for the verification lock publishes n
   expect(r.out).toContain("gave up after 1s waiting for verification, held by session check");
   expect(r.out).toContain("the check failed or didn't run");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
-  expect(existsSync(join(f.root, ".git/roundhouse/verified.json"))).toBe(false);
 }, backstop(15_000));
 
 // ── publication outcomes: .git/roundhouse/published/<sha>.json, shown by status and history ──
@@ -531,7 +526,6 @@ test("pushed, push failed and push disabled each keep main published and are rep
   expect(r2.out).toContain("Retry: git push origin main");
   expect(git(bad.root, "rev-parse", "main")).toBe(bad.sha);
   expect(remoteMain(badRemote)).toBe("");
-  expect(JSON.parse(readFileSync(join(bad.root, ".git/roundhouse/verified.json"), "utf8")).sha).toBe(bad.sha);
   expect(pub(bad, bad.sha)).toMatchObject({ sha: bad.sha, remote: "origin", push: "failed", retry: "git push origin main" });
   expect(pub(bad, bad.sha).error).toContain("denied by policy");
 

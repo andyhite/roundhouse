@@ -1361,13 +1361,43 @@ describe("main check", () => {
 		expect(fx.lines("checks.log")).toEqual(["x", "y"]);
 	}, 60_000);
 
-	test("main moving to a commit roundhouse merge verified stops the check and runs no other", async () => {
+	test("main moving to a commit roundhouse merge verified is still checked, and the output doesn't say merge ran it", async () => {
 		const { fx, loop, y } = await supersededCheck(true);
-		expect(loop.out).toContain(`main passes the check at ${y.slice(0, 8)} (roundhouse merge ran it)`);
-		const m = fx.mark();
-		loop.p.kill("SIGUSR2"); // another tick: its main round finds y recorded and runs nothing
-		await fx.rounds("main", 1, m);
-		expect(fx.lines("checks.log")).toEqual(["x"]);
+		expect(loop.out).toContain(`checking main at ${y.slice(0, 8)}…`);
+		expect(loop.out).toContain(`main passes the check at ${y.slice(0, 8)}`);
+		expect(loop.out).not.toContain("roundhouse merge ran it");
+		expect(fx.lines("checks.log")).toEqual(["x", "y"]);
+	}, 60_000);
+
+	test("a pass recorded in verified.json doesn't stand in for the check: it runs once, in the pristine .main-check", async () => {
+		const fx = fixture();
+		const log = fx.f("where.log");
+		const check = `basename "$PWD" >> ${log}`;
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
+		const sha = await commit(fx, "a check that logs where it ran");
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/verified.json"), JSON.stringify({ sha, check }));
+		startLoop(fx);
+		expect((await verdict(fx, sha)).results[sha].status).toBe("ok");
+		expect(fx.lines("where.log")).toEqual([".main-check"]);
+	}, 60_000);
+
+	test("a SHA that passes only with ignored state is recorded as failing on main, and a repair issue is filed", async () => {
+		const fx = fixture();
+		const check = "test -e node_modules";
+		writeFileSync(join(fx.repo, ".gitignore"), "node_modules\n");
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
+		const sha = await commit(fx, "a check that needs ignored state");
+		writeFileSync(join(fx.repo, "node_modules"), ""); // the session worktree's ignored file: git status is clean, a fresh checkout lacks it
+		expect(Bun.spawnSync(["sh", "-c", check], { cwd: fx.repo }).exitCode).toBe(0);
+		expect(await gitIn(fx, "status", "--porcelain", "--untracked-files=all")).toBe("");
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/verified.json"), JSON.stringify({ sha, check })); // what merge recorded
+		startLoop(fx);
+		const state = await verdict(fx, sha);
+		expect(state.results[sha].status).toBe("fail");
+		expect(state.broken).toMatchObject({ sha, check });
+		await waitFor(fx, "the repair issue", () => fx.count("kata.log", /^create .*test -e node_modules/) >= 1);
 	}, 60_000);
 
 	test("a check that fails at a commit main has since left files nothing and doesn't narrow admission", async () => {

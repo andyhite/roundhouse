@@ -522,30 +522,24 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			let status = "unknown", detail, check = null, why = "it couldn't run";
 			try {
 				check = await committedCheck(sha); // missing or invalid is never a pass
-				// roundhouse merge just ran this check on this exact commit (verified.json): don't run it again.
-				const merged = (() => { try { return readJson(join(statusDir, "verified.json")); } catch { return null; } })();
-				if (merged?.sha === sha && merged.check === check) {
-					status = "ok";
-					say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)} (roundhouse merge ran it)`);
-				} else {
-					await refreshMainCheck(sha);
-					checkingSha = sha;
-					say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
-					// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
-					const { ROUNDHOUSE_SESSION: _, ...verifyEnv } = env;
-					const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK], { cwd: mainCheck, env: verifyEnv, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
-					// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
-					if (stopCheck.signal.aborted && (draining || !movedTo)) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
-					// Main moved on: record nothing for this SHA and check the new tip.
-					if (stopCheck.signal.aborted) return void (again = true, say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped because main is now ${movedTo.slice(0, 8)}`)));
-					if (!r.code) {
-						const drift = await mainCheckDrift(sha);
-						if (drift) { why = `it passed but ${drift}`; say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`)); }
-						else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
-					} else if (r.signal) { why = `it was interrupted (${r.signal})`; say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`)); }
-					else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) { why = r.err.split("\n").at(-1).replace(/^roundhouse verify: /, ""); say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${why} It runs again.`)); }
-					else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
-				}
+				// Always in the pristine .main-check, even if roundhouse merge just ran it: merge's worktree can hold ignored files (node_modules, .env) that a fresh checkout lacks.
+				await refreshMainCheck(sha);
+				checkingSha = sha;
+				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
+				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
+				const { ROUNDHOUSE_SESSION: _, ...verifyEnv } = env;
+				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK], { cwd: mainCheck, env: verifyEnv, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
+				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
+				if (stopCheck.signal.aborted && (draining || !movedTo)) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
+				// Main moved on: record nothing for this SHA and check the new tip.
+				if (stopCheck.signal.aborted) return void (again = true, say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped because main is now ${movedTo.slice(0, 8)}`)));
+				if (!r.code) {
+					const drift = await mainCheckDrift(sha);
+					if (drift) { why = `it passed but ${drift}`; say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`)); }
+					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
+				} else if (r.signal) { why = `it was interrupted (${r.signal})`; say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`)); }
+				else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) { why = r.err.split("\n").at(-1).replace(/^roundhouse verify: /, ""); say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${why} It runs again.`)); }
+				else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
 			} catch (e) {
 				why = e.message;
 				say(red(`${clock()}  checking main: ${e.message}`));
