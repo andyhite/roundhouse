@@ -1335,7 +1335,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	// Main moves on while its check runs at X: X's check is killed and nothing is recorded for it.
-	const supersededCheck = async (verified) => {
+	const supersededCheck = async () => {
 		const fx = fixture();
 		const log = fx.f("checks.log"), pid = fx.f("x.pid");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `echo x >> ${log}; echo $$ > ${pid}; while :; do sleep 0.05; done` }));
@@ -1346,7 +1346,6 @@ describe("main check", () => {
 		const yCheck = `echo y >> ${log}`;
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: yCheck }));
 		const y = await commit(fx, "move main");
-		if (verified) writeFileSync(join(fx.repo, ".git/roundhouse/verified.json"), JSON.stringify({ sha: y, check: yCheck }));
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick
 		const state = await verdict(fx, y);
 		expect(state.results[y].status).toBe("ok");
@@ -1357,29 +1356,25 @@ describe("main check", () => {
 	};
 
 	test("a main check on a commit main has left is stopped, records nothing, and the check runs at the new tip", async () => {
-		const { fx } = await supersededCheck(false);
+		const { fx } = await supersededCheck();
 		expect(fx.lines("checks.log")).toEqual(["x", "y"]);
 	}, 60_000);
 
-	test("main moving to a commit roundhouse merge verified is still checked, and the output doesn't say merge ran it", async () => {
-		const { fx, loop, y } = await supersededCheck(true);
-		expect(loop.out).toContain(`checking main at ${y.slice(0, 8)}…`);
-		expect(loop.out).toContain(`main passes the check at ${y.slice(0, 8)}`);
-		expect(loop.out).not.toContain("roundhouse merge ran it");
-		expect(fx.lines("checks.log")).toEqual(["x", "y"]);
-	}, 60_000);
-
-	test("a pass recorded in verified.json doesn't stand in for the check: it runs once, in the pristine .main-check", async () => {
+	// roundhouse merge's own check (verify --main in the session's worktree) records a pass that verify shares by SHA
+	// across worktrees: the loop's main check must not take it.
+	test("a pass roundhouse merge recorded doesn't stand in for the check: it runs again, in the pristine .main-check, and the output doesn't say merge ran it", async () => {
 		const fx = fixture();
 		const log = fx.f("where.log");
 		const check = `basename "$PWD" >> ${log}`;
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "a check that logs where it ran");
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/verified.json"), JSON.stringify({ sha, check }));
-		startLoop(fx);
+		expect((await cli(fx, ["verify", "--main", "--for", "merge feat"])).code).toBe(0);
+		expect(fx.lines("where.log")).toEqual([basename(fx.repo)]);
+		const loop = startLoop(fx);
 		expect((await verdict(fx, sha)).results[sha].status).toBe("ok");
-		expect(fx.lines("where.log")).toEqual([".main-check"]);
+		expect(fx.lines("where.log")).toEqual([basename(fx.repo), ".main-check"]);
+		expect(loop.out).toContain(`checking main at ${sha.slice(0, 8)}…`);
+		expect(loop.out).not.toContain("roundhouse merge ran it");
 	}, 60_000);
 
 	test("a SHA that passes only with ignored state is recorded as failing on main, and a repair issue is filed", async () => {
@@ -1391,8 +1386,7 @@ describe("main check", () => {
 		writeFileSync(join(fx.repo, "node_modules"), ""); // the session worktree's ignored file: git status is clean, a fresh checkout lacks it
 		expect(Bun.spawnSync(["sh", "-c", check], { cwd: fx.repo }).exitCode).toBe(0);
 		expect(await gitIn(fx, "status", "--porcelain", "--untracked-files=all")).toBe("");
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/verified.json"), JSON.stringify({ sha, check })); // what merge recorded
+		expect((await cli(fx, ["verify", "--main", "--for", "merge feat"])).code).toBe(0); // the pass merge records
 		startLoop(fx);
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("fail");

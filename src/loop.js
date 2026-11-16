@@ -36,9 +36,9 @@
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
-// that SHA unless roundhouse merge just ran it there, through roundhouse verify (src/verify.js), so it
-// takes its turn with the sessions' and merges' checks; a wait that gives up runs nothing and records
-// nothing. A failing main admits only its repair issue
+// that SHA in its pristine .main-check, through roundhouse verify --fresh (src/verify.js), so it takes its
+// turn with the sessions' and merges' checks and never reuses a pass recorded in another worktree; a wait
+// that gives up runs nothing and records nothing. A failing main admits only its repair issue
 // until a later SHA passes. Finished sessions are logged to .git/roundhouse/log.jsonl with their
 // handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
@@ -523,12 +523,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			try {
 				check = await committedCheck(sha); // missing or invalid is never a pass
 				// Always in the pristine .main-check, even if roundhouse merge just ran it: merge's worktree can hold ignored files (node_modules, .env) that a fresh checkout lacks.
+				// --fresh: verify shares passes by SHA across worktrees, and merge's would otherwise stand in for this one.
 				await refreshMainCheck(sha);
 				checkingSha = sha;
 				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
 				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
 				const { ROUNDHOUSE_SESSION: _, ...verifyEnv } = env;
-				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--for", MAIN_CHECK], { cwd: mainCheck, env: verifyEnv, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
+				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--fresh", "--for", MAIN_CHECK], { cwd: mainCheck, env: verifyEnv, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
 				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
 				if (stopCheck.signal.aborted && (draining || !movedTo)) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
 				// Main moved on: record nothing for this SHA and check the new tip.
