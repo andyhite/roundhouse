@@ -2323,6 +2323,23 @@ describe("--slots on a running loop", () => {
 	}, 60_000);
 });
 
+// ── admission failures: one bad issue doesn't starve the queue ──────────────────────────────
+test("an issue whose admission throws is skipped within the pass and reported once; the next-ranked issue launches", async () => {
+	const fx = fixture();
+	setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
+	writeFileSync(fx.f("fail-show-g1"), ""); // the claim of g1 can't be confirmed: reserve throws for the first-ranked issue only
+	const loop = startLoop(fx, ["--slots", "2"]);
+	await waitFor(fx, "g2 to launch past g1", () => existsSync(fx.f("omp-g2.started")));
+	const texts = () => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "error" && e.text.includes("g1"));
+	expect(texts()).toHaveLength(1);
+	expect(texts()[0].text).toContain("admission failed");
+	expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+	loop.stop();
+	fx.release("g2");
+	expect(await exited(fx, loop, "the loop to exit")).toBe(1); // g1's blocked claim (the show failed after it) is left for a human, as for any blocked run
+	expect(loop.out).toContain("Left for you: g1");
+}, 60_000);
+
 // ── finalization retries: one pending retry per run, nothing after it finished ──────────────
 test("ticks during repeated finalization failures add no retries; once it succeeds the run says its outcome once and leaves no record", async () => {
 	const fx = fixture();

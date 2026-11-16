@@ -366,7 +366,7 @@ describe("admission", () => {
 			log, slots: () => 2, occupied: () => (d.n ?? 0), busy: () => [], draining: () => false, gate: () => null,
 			nextIssue: async () => "generator abcd", reserve: async (role, id) => (log.push(`reserve ${id}`), { id, role }),
 			unreserve: async (rec) => void log.push(`unreserve ${rec.id}`), clash: async () => null, onClash: () => {},
-			allowed: async () => true, launch: async (rec) => (log.push(`launch ${rec.id}`), d.n = (d.n ?? 0) + 1, true),
+			allowed: async () => true, onSkip: (id, e) => void d.log.push(`skip ${id}: ${e.message}`), launch: async (rec) => (log.push(`launch ${rec.id}`), d.n = (d.n ?? 0) + 1, true),
 			...over,
 		};
 		return d;
@@ -409,6 +409,20 @@ describe("admission", () => {
 		expect(d.log.filter((l) => l.startsWith("unreserve"))).toEqual(["unreserve a1", "unreserve a2"]);
 		expect(d.log).toContain("launch a3");
 		expect(seen[1]).toBe("a1");
+	});
+	test("an issue whose reserve, clash or allowed throws is skipped for the pass, reported once, and the next issue launches", async () => {
+		for (const where of ["reserve", "clash", "allowed"]) {
+			const queue = ["generator a1", "generator a2", ""];
+			const seen = [];
+			const d = deps({ nextIssue: async ({ exclude }) => (seen.push(exclude.join(",")), queue.shift()) });
+			const ok = d[where];
+			d[where] = async (role, id) => { if (where === "reserve") d.log.push(`reserve ${id}`); if (id === "a1") throw new Error(`${where} failed`); return where === "reserve" ? { id, role } : ok(); };
+			await makeFill(d)();
+			expect(d.log.filter((l) => l.startsWith("skip"))).toEqual([`skip a1: ${where} failed`]);
+			expect(d.log).toContain("launch a2");
+			expect(seen[1]).toBe("a1"); // not picked again within the pass
+			expect(d.log.includes("unreserve a1")).toBe(where !== "reserve"); // reserve settles its own claim; later throws are released here
+		}
 	});
 	test("a failed launch releases and stops; \"keep\" holds the claim and continues", async () => {
 		const d = deps({ launch: async () => false });

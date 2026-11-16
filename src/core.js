@@ -2014,7 +2014,9 @@ const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuc
 //   nextIssue({exclude, only}) -> "role id" | "" (read-only: nothing is claimed),
 //   reserve(role, id) -> record | null (saves a "claiming" record with its token, then claims; null: someone else got it),
 //   unreserve(rec) (releases the claim, then drops the record; keeps a blocked record if the release fails),
-//   clash(role, id), onClash(id, clash), allowed(role, id), launch(rec) -> true | false | "keep" | "held" }
+//   clash(role, id), onClash(id, clash), allowed(role, id), onSkip(id, error), launch(rec) -> true | false | "keep" | "held" }
+// reserve, clash or allowed throwing skips just that issue for the rest of the pass (onSkip says why); launch throwing
+// still rejects the fill.
 // false: nothing started. "keep": a blocked record holds the claim. "held": nothing started and the claim goes back,
 // but only this issue waits (its model's provider is failing): the pass goes on. Drain is rechecked after each
 // await; a claim not launched is always released through unreserve.
@@ -2036,15 +2038,20 @@ export function makeFill(d) {
 			const [role, id] = next;
 			if (d.draining()) return; // nothing is claimed yet
 			// The run's token is on disk before the claim; reserve removes it unless the claim holds.
-			const rec = await d.reserve(role, id);
+			// A throw from this issue's admission (a failed show, a refused label, an unexpected claim output) skips only it
+			// for this pass: reserve has already settled or blocked its own claim; the others are released below.
+			let rec;
+			try { rec = await d.reserve(role, id); } catch (e) { later.add(id); d.onSkip(id, e); continue; }
 			if (!rec) { later.add(id); continue; } // someone else got it
 			let outcome = false;
 			try {
 				if (d.draining()) return;
-				const clash = role === "generator" ? await d.clash(role, id) : null;
-				if (d.draining()) return;
-				if (clash) { later.add(id); d.onClash(id, clash); continue; }
-				if (!(await d.allowed(role, id))) { later.add(id); continue; }
+				try {
+					const clash = role === "generator" ? await d.clash(role, id) : null;
+					if (d.draining()) return;
+					if (clash) { later.add(id); d.onClash(id, clash); continue; }
+					if (!(await d.allowed(role, id))) { later.add(id); continue; }
+				} catch (e) { later.add(id); d.onSkip(id, e); continue; }
 				if (d.draining()) return;
 				outcome = await d.launch(rec);
 				if (outcome === false) return;

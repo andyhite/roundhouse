@@ -931,6 +931,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 
 	// ── admission ───────────────────────────────────────────────────────────────────────────────
 	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why, title, withTitle} from the latest fill
+	const toldSkip = new Map(); // id -> the admission failure the feed last reported for it, so one that repeats each pass is said once
 	// What the loop would pick next, in order (next-issue --queue: the order its picks come in), after each fill, for
 	// board.json's queue and the block's Queue tab. null until read, or when the last read failed (said once per run of failures).
 	// queueSeen: the admission's key (see admit) the last good read followed; the same key means kata has shown no change since.
@@ -1090,6 +1091,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			toldClash.add(key);
 		},
 		allowed,
+		onSkip(id, e) {
+			if (toldSkip.get(id) !== e.message) say(red(`${clock()}  ✗ ${bold(id)}  admission failed, skipped for now: ${e.message}`));
+			toldSkip.set(id, e.message);
+		},
 		launch,
 	});
 
