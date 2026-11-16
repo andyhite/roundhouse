@@ -260,6 +260,17 @@ test("main fast-forwarding during the check with identical config is refused", (
   expect(existsSync(join(common, "roundhouse/verified.json"))).toBe(false);
 });
 
+test("main's policy changing during the check is refused: the pinned config is the one that gated", () => {
+  const f = fixture();
+  f.setCheck(f.wt, `cd "${f.root}" && echo '{"check":"true"}' > .roundhouse.json && git commit -qam policy`);
+  git(f.wt, "commit", "-qam", "check edits main's policy");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  const r = f.merge("feat", "--verified", sha);
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("main changed during the check");
+  expect(git(f.root, "rev-parse", "main")).not.toBe(sha);
+});
+
 test("unchecked-out main changed just before update-ref: CAS refuses, no rewind", () => {
   const f = fixture();
   git(f.root, "switch", "-q", "-c", "dev");
