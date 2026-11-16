@@ -861,6 +861,13 @@ export function applyClears(dir, counters) {
 	}
 }
 
+// work.branch is metadata any session can write and reaches git by name: a leading `-` would be an option, `main`
+// would be "in main" trivially (and `branch -d main` would follow), and a name git rejects makes every retry fail.
+// Simple names only: git's own ref-format rules for what the pattern admits (no `..`, `//`, trailing `/` or `.`,
+// `.lock`, or a component starting with `.`), and never main.
+export const validBranch = (b) => typeof b === "string" && /^[A-Za-z0-9][\w./-]*$/.test(b) && b.toLowerCase() !== "main"
+	&& !/\.\.|\/\/|[/.]$|\.lock(\/|$)|(^|\/)\./.test(b);
+
 // ── snapshots and handoffs ──────────────────────────────────────────────────────────────────
 // What "progress" compares: the branch HEAD, the acceptance entries' states, the issue's state and labels.
 export function snapshot(shown, head) {
@@ -1108,6 +1115,7 @@ export async function finalize(ctx, rec) {
 			after.labels = [...new Set([...after.labels, "needs-review"])].sort();
 			rec.notes.push(note);
 		};
+		if (after.branch && !validBranch(after.branch)) return reopen(`the issue was closed with work.branch "${after.branch}", which isn't a usable branch name (main or not a plain git branch name), so nothing shows its work reached main. Evaluator: find the real branch, set work.branch to it, revalidate, and merge with roundhouse merge <branch> --verified <sha>.`, `work.branch "${after.branch}" isn't a usable branch: reopened for the evaluator`);
 		if (!after.branch) { // nothing to merge: fine only if the worktree holds nothing main lacks
 			const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
 			if (head.code === 0) return void (rec.reachable = true);

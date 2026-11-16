@@ -25,7 +25,7 @@
 // idle, and a queued message would keep the idle shutdown below from ever ending the session.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bashRefusal, handoffPlan, handoffRefusal, readInbox, sessionIssue, snapshot } from "../src/core.js";
+import { bashRefusal, handoffPlan, handoffRefusal, readInbox, sessionIssue, snapshot, validBranch } from "../src/core.js";
 
 function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
@@ -69,7 +69,7 @@ function guard(pi) {
 			const plan = handoffPlan(role, id, input, {
 				shown,
 				commit: await git("rev-parse", "--verify", "--quiet", `${input.commit}^{commit}`),
-				head: branch ? await git("rev-parse", "--verify", "--quiet", `${branch}^{commit}`) : null,
+				head: validBranch(branch) ? await git("rev-parse", "--verify", "--quiet", `${branch}^{commit}`) : null,
 				exists: (p) => existsSync(join(ctx.cwd, p)),
 			});
 			if (plan.error) throw new Error(plan.error);

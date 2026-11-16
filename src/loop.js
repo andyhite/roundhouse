@@ -49,7 +49,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -982,7 +982,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// the open ones. Returns whether it was settled (the claim then goes back through unreserve).
 	async function settlePublished(id) {
 		const shown = await showIssue(id), branch = shown.issue.metadata?.["work.branch"];
-		if (!branch) return false;
+		if (!validBranch(branch)) return false;
 		const head = (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
 		if (!head || (await run(["git", "merge-base", "--is-ancestor", head, "main"])).code !== 0) return false;
 		const dir = join(statusDir, "published");

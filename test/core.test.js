@@ -500,6 +500,24 @@ describe("finalize", () => {
 		expect(ctx.calls).toContain("kata reopen abcd as roundhouse");
 		expect(ctx.calls.some((c) => c.startsWith("kata label add abcd needs-review") && c.includes("doesn't exist locally"))).toBe(true);
 	});
+	test("a closed issue whose work.branch is main, -x or not a ref name is reopened in one pass: never landed, never deleted, no git sees it as an option", async () => {
+		for (const branch of ["main", "Main", "--help", "a..b", "x.lock", "a/"]) {
+			const ctx = harness({ shown: show({ issue: { metadata: { "work.branch": branch } } }), run: ranGit });
+			const rec = await finalize(ctx, record());
+			expect(rec.state).toBe("done");
+			expect(rec.landed).toBeFalsy();
+			expect(ctx.calls).toContain("kata reopen abcd as roundhouse");
+			expect(ctx.calls.some((c) => c.startsWith("git branch -d") || c.startsWith("git worktree remove"))).toBe(false);
+			expect(ctx.calls.some((c) => c.startsWith("git merge-base") && !c.includes("HEAD"))).toBe(false);
+			expect(rec.notes.join("\n")).toMatch(/isn't a usable branch/);
+		}
+	});
+	test("a valid feature branch still lands and is deleted", async () => {
+		const ctx = harness({ shown: show({ issue: { metadata: { "work.branch": "feat-x" } } }), run: ranGit });
+		const rec = await finalize(ctx, record());
+		expect(rec.landed).toBe(true);
+		expect(rec.notes).toContain("deleted feat-x");
+	});
 	test("needs-human and open issues keep their worktree", async () => {
 		for (const s of [show({ issue: { status: "open", metadata: { "work.branch": "b1" } }, labels: [{ label: "needs-human" }] }), show({ issue: { status: "open", metadata: {} } })]) {
 			const ctx = harness({ shown: s, run: ranGit });
