@@ -40,6 +40,18 @@ test("without a check it changes nothing and asks for one", async () => {
 	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
 });
 
+test("a blank --check fails naming the check and writes nothing, and a rerun with a real check works", async () => {
+	const f = (await fixture());
+	const r = (await f.init("--check", " "));
+	expect(r.code).not.toBe(0);
+	expect(r.out).toContain("--check");
+	expect(r.out).toContain("blank");
+	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
+	expect(f.kataLog()).toBe("");
+	expect((await f.init("--check", "true")).code).toBe(0);
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).check).toBe("true");
+});
+
 test("binds kata, writes the config and links kata.js into the project and /roundhouse-next once; a second run keeps them", async () => {
 	const f = (await fixture());
 	expect((await f.init("--check", "make test", "--worktrees", "../repo-loop")).code).toBe(0);

@@ -20,6 +20,7 @@ for (let i = 0; i < argv.length; i++) {
 	const key = { "--check": "check", "--project": "project", "--worktrees": "worktrees" }[argv[i]];
 	if (argv[i] === "--help" || argv[i] === "-h") { console.log(usage); process.exit(0); }
 	if (!key || !argv[i + 1] || argv[i + 1].startsWith("--")) fail(usage, 2); // `--check --project x` is a mistake, not a check
+	if (key === "check" && !argv[i + 1].trim()) fail(`--check must be a command, not blank. ${usage}`, 2);
 	opts[key] = argv[++i];
 }
 
