@@ -2691,9 +2691,17 @@ const startPanel = async (name, slots) => {
 };
 const sessions = () => ctl("state").sessions.map((s) => `${s.name}:${s.tabs}${s.current ? "*" : ""}`);
 // In tern serve, a session made after start-up stops the blocks already open from polling (see zeta's test):
-// a new block, opened beside the focused shell, takes over.
+// a new block, opened beside the focused shell, takes over. It's the only one: every Roundhouse block in the
+// session's tabs is closed first, whatever earlier tests left open (a failing one leaves its block).
 const reopenBlock = async () => {
-	if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close");
+	for (let tab = ctl("state").tabs.length; tab > 0; tab--) {
+		ctl("tab", String(tab));
+		// each pane once; a close starts the count again over the panes left
+		for (let left = ctl("state").panes.length; left > 0; left--) {
+			if (!ctl("state").focused.label.startsWith("Roundhouse")) ctl("focus", "next");
+			else left = (ctl("close"), ctl("state").panes.length + 1);
+		}
+	}
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the reopened block", () => button("Add project"), 10_000);
 };
