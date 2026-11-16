@@ -92,6 +92,18 @@ test("verified candidate fast-forwards main, no merge commit, reports unpushed",
   expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/verified.json"), "utf8"))).toEqual({ sha: f.sha, check: "scripts/check" });
 });
 
+test("a branch that changes .roundhouse.json is refused and main stays put", () => {
+  const f = fixture();
+  writeFileSync(join(f.wt, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+  git(f.wt, "commit", "-qam", "weaken");
+  const sha = git(f.wt, "rev-parse", "HEAD");
+  const before = git(f.root, "rev-parse", "main");
+  const r = f.merge("feat", "--verified", sha);
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("changes .roundhouse.json; a human merges that");
+  expect(git(f.root, "rev-parse", "main")).toBe(before);
+});
+
 test("merge reuses a clean configured verification of the exact candidate SHA", () => {
   const f = fixture("exit 0", { push: false });
   const marker = join(f.root, "../check.log");
@@ -142,7 +154,7 @@ test("failing check leaves main untouched", () => {
   expect(existsSync(join(f.root, ".git/roundhouse/verified.json"))).toBe(false);
 });
 
-test("the check comes from main: a branch's recorded cheap pass can't swap in its own", () => {
+test("a branch can't swap in its own check: changing .roundhouse.json is refused even with a recorded cheap pass", () => {
   const f = fixture("exit 0", { check: "test ! -e broken" });
   writeFileSync(join(f.wt, "broken"), "");
   writeFileSync(join(f.wt, ".roundhouse.json"), JSON.stringify({ check: "true" }));
@@ -152,7 +164,7 @@ test("the check comes from main: a branch's recorded cheap pass can't swap in it
   expect(run(f.wt, [toolBin, "verify"]).code).toBe(0);
   const r = f.merge("feat", "--verified", sha);
   expect(r.code).toBe(1);
-  expect(r.out).toContain("the check failed");
+  expect(r.out).toContain("changes .roundhouse.json");
   expect(git(f.root, "rev-parse", "main")).toBe(before);
 }, backstop(15_000));
 
@@ -243,22 +255,6 @@ test("main fast-forwarding during the check with identical config is refused", (
   const r = f.merge("feat", "--verified", sha);
   expect(r.code).toBe(1);
   expect(r.out).toContain("main changed during the check");
-  expect(git(f.root, "rev-parse", "main")).toBe(mid);
-  const common = git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
-  expect(existsSync(join(common, "roundhouse/verified.json"))).toBe(false);
-});
-
-test("main's policy changing during the check is refused even if main stays an ancestor", () => {
-  const f = fixture();
-  writeFileSync(join(f.wt, ".roundhouse.json"), JSON.stringify({ check: "scripts/check", push: false }));
-  git(f.wt, "commit", "-qam", "stricter policy");
-  const mid = git(f.wt, "rev-parse", "HEAD");
-  f.setCheck(f.wt, `git -C "${f.root}" update-ref refs/heads/main ${mid}`);
-  git(f.wt, "commit", "-qam", "moving check");
-  const sha = git(f.wt, "rev-parse", "HEAD");
-  const r = f.merge("feat", "--verified", sha);
-  expect(r.code).toBe(1);
-  expect(r.out).toContain("changed during the check");
   expect(git(f.root, "rev-parse", "main")).toBe(mid);
   const common = git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
   expect(existsSync(join(common, "roundhouse/verified.json"))).toBe(false);

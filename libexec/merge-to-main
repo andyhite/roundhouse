@@ -96,6 +96,8 @@ refuse_unless_current() {
   base=$now
   git -C "$root" merge-base --is-ancestor "$base" "$sha" ||
     fail "main moved past $branch (not an ancestor of $sha). Rebase $branch onto main, then recheck and re-walk affected slices."
+  git -C "$root" diff --quiet "$base" "$sha" -- .roundhouse.json ||
+    fail "$branch changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched."
 }
 
 timeout=${ROUNDHOUSE_MERGE_LOCK_TIMEOUT:-3600}
