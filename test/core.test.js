@@ -794,6 +794,18 @@ describe("loadConfig", () => {
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
 	});
+	test("an unknown top-level key is refused, naming it and the file; every known key still loads", () => {
+		const root = at({ check: "x", budjet: { run: 1 } });
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, caches, busy, lock, push, budget, notify, route, check, model, limits, intake, ask, checks`);
+		expect(() => loadConfig(at({ check: "x", chek: 1, worktree: "y" }))).toThrow(/chek, worktree are not settings/);
+		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], caches: ["b"], busy: "p", lock: "l", push: false, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
+	});
+	test("a shared or caches entry with a .. segment is refused; nested paths and dotted names are fine", () => {
+		expect(() => loadConfig(at({ check: "x", shared: ["../x"] }))).toThrow(/shared entry "\.\.\/x" must not contain a \.\. segment/);
+		expect(() => loadConfig(at({ check: "x", shared: ["a/../../b"] }))).toThrow(/shared entry "a\/\.\.\/\.\.\/b"/);
+		expect(() => loadConfig(at({ check: "x", caches: ["../c"] }))).toThrow(/caches entry "\.\.\/c"/);
+		expect(loadConfig(at({ check: "x", shared: ["a/b", "..env", "a..b/c"] })).shared).toEqual(["a/b", "..env", "a..b/c"]);
+	});
 	test("model is optional; null is unset; bad values are refused", () => {
 		expect(loadConfig(at({ check: "x", model: "a/b" })).model).toBe("a/b");
 		expect(loadConfig(at({ check: "x", model: null })).model).toBeNull();
@@ -990,6 +1002,11 @@ describe("session guard", () => {
 		expect(bashRefusal("roundhouse verify", gen)).toBeNull();
 		for (const r of [gen, ev]) expect(bashRefusal("x=$(roundhouse next --claim)", r)).toContain("(c4)");
 		expect(bashRefusal("roundhouse next --only c4", gen)).toBeNull();
+	});
+	test("compound keywords, ! , { and sudo don't hide a command", () => {
+		for (const c of ["if true; then roundhouse merge x; fi", "sudo roundhouse merge x", "! roundhouse merge x", "{ roundhouse merge x; }", "while true; do roundhouse merge x; done", "if a; then b; elif c; then roundhouse merge x; else d; fi", "if a; then b; else roundhouse merge x; fi", "until x; do roundhouse merge x; done"]) expect(bashRefusal(c, gen)).toContain("generator never runs `roundhouse merge`");
+		for (const c of ["if true; then roundhouse verify; fi", "sudo roundhouse verify", "! roundhouse verify", "{ roundhouse verify; }"]) expect(bashRefusal(c, ev)).toContain("evaluator never runs `roundhouse verify`");
+		expect(bashRefusal("if true; then echo roundhouse merge; fi", gen)).toBeNull();
 	});
 	test("quoted text naming a command is not that command", () => {
 		for (const c of ['git commit -m "roundhouse merge now refuses"', "kata comment c4 -m 'run roundhouse verify; then bun test/check.js'", "grep -n roundhouse\\ merge README.md", "echo hi # roundhouse merge"]) {

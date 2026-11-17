@@ -197,6 +197,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"];
 const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, budget: null, notify: null, route: null });
+const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "model", "limits", "intake", "ask", "checks"];
 export const userConfigFile = (env = process.env) =>
 	join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(env.HOME || homedir(), ".config"), "roundhouse/config.json");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -213,24 +214,28 @@ export function readConfig(root, env = process.env) {
 	try { raw = readJson(projectFile, null); } catch (e) { throw new Error(`${projectFile} isn't valid JSON: ${e.message}`); }
 	if (raw === null) throw new Error(`${CONFIG} is missing in ${root}: run roundhouse init`);
 	if (!isObject(raw)) throw new Error(`${projectFile} must be a JSON object`);
+	const unknown = Object.keys(raw).filter((k) => !PROJECT_KEYS.includes(k));
+	if (unknown.length) throw new Error(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`);
 	let user;
 	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
 	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || ["check", "intake", "ask", "checks"].includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
 	const c = { ...DEFAULTS, ...user }, from = {};
-	for (const k of [...Object.keys(DEFAULTS), "check", "model", "limits", "intake", "ask", "checks"]) from[k] = "default";
+	for (const k of PROJECT_KEYS) from[k] = "default";
 	for (const k of Object.keys(user)) from[k] = "user";
 	for (const [k, v] of Object.entries(raw)) {
 		c[k] = k in user ? (v === null ? DEFAULTS[k] ?? (k === "limits" ? {} : null) : overlay(k, user[k], v)) : v;
 		from[k] = k in user && v !== null && isObject(user[k]) && isObject(v) && c[k] !== v ? "both" : "project";
 	}
 	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
+	// A .. entry would link or ignore something outside the repo.
+	const escaping = (k) => { const e = c[k].find((s) => s.split("/").includes("..")); return e !== undefined && `${k} entry ${JSON.stringify(e)} must not contain a .. segment`; };
 	const bad = [
 		["check", (typeof c.check !== "string" || !c.check.trim()) && "check must be a command"],
 		["worktrees", (typeof c.worktrees !== "string" || !c.worktrees) && "worktrees must be a path"],
-		["shared", !strings(c.shared) && "shared must be a list of relative paths"],
-		["caches", !strings(c.caches) && "caches must be a list of relative paths"],
+		["shared", !strings(c.shared) ? "shared must be a list of relative paths" : escaping("shared")],
+		["caches", !strings(c.caches) ? "caches must be a list of relative paths" : escaping("caches")],
 		["busy", c.busy !== null && typeof c.busy !== "string" && "busy must be a pgrep pattern or null"],
 		["lock", c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null"],
 		["model", !validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors"],
@@ -977,7 +982,7 @@ export function shellCommands(line) {
 		word = (word ?? "") + c;
 	}
 	endCmd();
-	const wrappers = ["env", "command", "exec", "nohup", "time"];
+	const wrappers = ["env", "command", "exec", "nohup", "time", "sudo", "!", "{", "if", "then", "elif", "else", "while", "until", "do"];
 	return cmds.map((w) => { let k = 0; while (k < w.length && (/^[A-Za-z_]\w*=/.test(w[k]) || wrappers.includes(w[k]))) k++; return w.slice(k); }).filter((w) => w.length);
 }
 // Why a managed session's bash command must not run, or null. role is KATA_AUTHOR, check the .roundhouse.json

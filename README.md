@@ -154,14 +154,14 @@ If your keymap preset already binds ⌃⌥⇧R or ⌃⌥⇧N, Tern leaves the pl
 
 ## `.roundhouse.json`
 
-Every key except `check` is optional. The loop reads this file, over the [user config](#user-config), when it starts, so restart the loop to apply changes. The User config column marks the keys the user config also takes.
+Every key except `check` is optional. A key not in this table stops the loop at startup, naming the key and the file, so a typo such as `budjet` can't silently leave a limit unset. The loop reads this file, over the [user config](#user-config), when it starts, so restart the loop to apply changes. The User config column marks the keys the user config also takes.
 
 | Key | User config | Default | Meaning |
 |---|---|---|---|
 | `check` | | required | Command run with `sh -c` at the checkout root; exit 0 means pass. Verify uses the version committed at HEAD; the loop and merge use the version committed on the `main` commit being checked, never your working copy. |
 | `worktrees` | | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
-| `shared` | | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. A missing path is left for whoever creates it; until then its links dangle. The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link. |
-| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders. |
+| `shared` | | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. Relative, without a `..` segment (refused at startup). A missing path is left for whoever creates it; until then its links dangle. The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link. |
+| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders. Relative, without a `..` segment. |
 | `busy` | | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
 | `lock` | | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
 | `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
