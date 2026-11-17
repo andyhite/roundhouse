@@ -893,10 +893,16 @@ local function remove(state: any, cx: BlockCx, dir: string)
 		end
 	end
 	tern.kv.set(PROJECTS, keep)
-	pollNow()
 	state.setups[dir], state.starts[dir], kept[dir] = nil, nil, nil
 	if state.confirm and state.confirm.dir == dir then
 		state.confirm = nil
+	end
+	-- its snapshot entry goes too (tower.json keeps repos a poll didn't read), or an outage would draw it again; the poll follows
+	local asked = pcall(roundhouse, { "tower", "--forget", dir }, tern.plugin.dir, 10000, function(_)
+		pollNow()
+	end)
+	if not asked then
+		pollNow()
 	end
 	cx:render()
 end

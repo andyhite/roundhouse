@@ -2076,6 +2076,8 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	if (earlier === null) rmSync(projectsFile); else writeFileSync(projectsFile, earlier); // as the next test expects it
 	await polls(2); // a poll later, sigma is still gone
 	expect(block()).not.toContain("sigma");
+	const snapshot = JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/tower.json"), "utf8")).repos;
+	expect([sigma.dir in snapshot, kappa.dir in snapshot]).toEqual([false, false]); // a removed project's last read doesn't come back in an outage
 }, 120_000);
 
 // roundhouse#jvww: hm's (fake) loop is asked to stop and exits by itself before an answer; later its project is removed

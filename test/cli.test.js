@@ -285,6 +285,65 @@ describe("roundhouse run (no terminal)", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	// 85a5: tower.json is written whole and merged, never narrowed; any spelling of a project is one section in an outage.
+	test("tower.json survives concurrent towers, keeps repos a run didn't read, and an outage maps symlink, slash and worktree spellings to one section", async () => {
+		const fx = await fixture({}, { name: "alpha" });
+		const dataDir = join(fx.dir, "plugin-data"), snapshotFile = join(dataDir, "tower.json");
+		const beta = join(fx.dir, "beta");
+		mkdirSync(beta);
+		for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect((await runCommand(["git", ...args], { cwd: beta, env: fx.env })).code).toBe(0);
+		for (const r of [fx.repo, beta]) mkdirSync(join(r, ".git/roundhouse"), { recursive: true }); // state present: a read, not "never run"
+		const tower = async (...args) => {
+			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", ...args], { cwd: fx.repo, env: { ...fx.env, TERN_PLUGIN_DATA: dataDir } });
+			expect(p.code).toBe(0);
+			return JSON.parse(p.out);
+		};
+		const snapshot = () => JSON.parse(readFileSync(snapshotFile, "utf8")).repos;
+		const project = (dir) => ["--project", dir];
+
+		// a run with fewer or no projects keeps the others' clean reads
+		await tower(...project(fx.repo), ...project(beta));
+		expect(Object.keys(snapshot()).sort()).toEqual([fx.repo, beta].sort());
+		await tower(...project(fx.repo));
+		expect(Object.keys(snapshot()).sort()).toEqual([fx.repo, beta].sort());
+		await tower();
+		expect(Object.keys(snapshot()).sort()).toEqual([fx.repo, beta].sort());
+
+		// an entry newer than this run's read stays
+		const repos = snapshot(), future = Date.now() + 3_600_000;
+		repos[fx.repo].at = future;
+		writeFileSync(snapshotFile, JSON.stringify({ repos }));
+		await tower(...project(fx.repo));
+		expect(snapshot()[fx.repo].at).toBe(future);
+
+		// concurrent towers over a large snapshot: always whole JSON, no temp file left behind
+		for (let i = 0; i < 300; i++) repos[`/gone/${i}`] = { ...repos[beta], dir: `/gone/${i}`, at: 1, status: { ...repos[beta].status, pad: "x".repeat(2_000) } };
+		writeFileSync(snapshotFile, JSON.stringify({ repos }));
+		await Promise.all(Array.from({ length: 8 }, (_, i) => tower(...project(i % 2 ? fx.repo : beta))));
+		expect(Object.keys(snapshot())).toHaveLength(302);
+		expect(readdirSync(dataDir)).toEqual(["tower.json"]);
+
+		// --forget drops one project's entry (the host's Remove) and nothing else
+		expect((await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", "--forget", `${beta}/`], { cwd: fx.repo, env: { ...fx.env, TERN_PLUGIN_DATA: dataDir } })).code).toBe(0);
+		expect([beta in snapshot(), fx.repo in snapshot(), Object.keys(snapshot()).length]).toEqual([false, true, 301]);
+
+		// outage: the link, the trailing slash and a linked worktree of the project are the one section, with one error
+		const link = join(fx.dir, "alpha-link"), worktree = join(fx.dir, "alpha-wt");
+		symlinkSync(fx.repo, link);
+		expect((await runCommand(["git", "worktree", "add", "-q", "-b", "alpha-wt", worktree], { cwd: fx.repo, env: fx.env })).code).toBe(0);
+		const outage = (...dirs) => tower("--outage", "tower failed", ...dirs.flatMap(project));
+		for (const dirs of [[link], [`${fx.repo}/`], [worktree], [fx.repo, link, `${fx.repo}/`, worktree]]) {
+			const v = await outage(...dirs);
+			expect(v.sections.map((s) => s.name)).toEqual(["alpha"]);
+			expect(v.sections[0].errors).toHaveLength(1);
+		}
+		// never read: still one row per project, whichever spelling
+		const fresh = join(fx.dir, "fresh");
+		mkdirSync(fresh);
+		expect((await runCommand(["git", "init", "-q", "-b", "main"], { cwd: fresh, env: fx.env })).code).toBe(0);
+		expect((await outage(fresh, `${fresh}/`)).sections.map((s) => s.name)).toEqual(["fresh"]);
+	}, 60_000);
+
 	test("an alert goes to the feed (the block's toast) and the notify hook", async () => {
 		const fx = await fixture({ check: "exit 1", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
 		setKata(fx, (s) => { delete s.issues.g1; });

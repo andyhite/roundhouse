@@ -1,4 +1,4 @@
-// roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]: what
+// roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
 // the Tern plugin shows (the roundhouse.loops block, the status line, the toasts for its notices);
 // host.luau runs it at once on what Tern reports and on actions, every 2 s for 10 s after, else every 10 s, with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
@@ -11,39 +11,71 @@
 // Each repo's `waiting` list (what's waiting on you) comes with it, and so does the tail of its loop's
 // feed.jsonl (readFeed). Each repo's last clean status read is kept in $TERN_PLUGIN_DATA/tower.json (the plugin's data dir,
 // set for every process Tern runs; nothing is kept without it) with the dirs its status line covers, so a repo
-// whose next read fails (git, status, or a partial read) shows that one, stale (towerView's `last`). --outage WHY
+// whose next read fails (git, status, or a partial read) shows that one, stale (towerView's `last`). The file is merged,
+// not replaced: a run keeps the entries of listed repos it didn't read, and the newer read of a repo wins; --forget DIR
+// (the host's Remove) deletes a project's entry and nothing else, and no read that started before it brings it back. Project paths are compared resolved (symlinks, trailing
+// slash, a linked worktree for its main checkout). --outage WHY
 // (the host passes it, alone or with --project, when this command itself failed) runs nothing: it draws the kept
 // snapshot, every repo stale with WHY as the error. A running loop whose code (status hash, toolHash at its start)
 // isn't this install's gets `update`: an installed update waits for Stop and Start. Prints towerView's JSON (src/core.js).
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { atomicWrite, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 import { main as reply } from "./reply.js";
 import { main as status } from "./status.js";
 
 // An entry is kept only if fromSnapshot can draw it: a null, torn or old-format one is dropped, not thrown on.
 const usable = (e) => e && typeof e === "object" && typeof e.dir === "string" && typeof e.name === "string" && typeof e.common === "string" && Array.isArray(e.cwds) && e.status && typeof e.status === "object";
 
+// A forgotten dir's mark (its time) outlives every tower run started before it: the host gives a run 10 s.
+const FORGET_MS = 600_000;
+
 // argv as after `roundhouse` (tower …); returns the exit code, printing through stdout/stderr. Every command runs through
 // run with env, and `status --json` and `waiting` run in this process (their mains) on the same run, so tests run it
-// in-process (test/loop-harness.js). Time is Date.now() and ROUNDHOUSE_NOW, as ever.
-export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }) {
+// in-process (test/loop-harness.js). Time is now() (Date.now: snapshot times) and ROUNDHOUSE_NOW, as ever.
+export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, now = Date.now, stdout = console.log, stderr = console.error }) {
 	const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
 	const file = env.TERN_PLUGIN_DATA ? join(env.TERN_PLUGIN_DATA, "tower.json") : null;
-	const kept = (() => { try { return Object.fromEntries(Object.entries(JSON.parse(readFileSync(file, "utf8")).repos).filter(([, e]) => usable(e))); } catch { return {}; } })(); // { [dir]: entry }; no file, bad JSON or no repos object: none
-	const save = (repos) => { if (!file) return; try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify({ repos })); renameSync(`${file}.tmp`, file); } catch {} };
-	const listed = new Set(), keep = new Set(), wanted = new Set();
+	const started = now(); // an entry's `at`: what this run reads is the state as of its start
+	const read = () => { try { const j = JSON.parse(readFileSync(file, "utf8")); return { repos: Object.fromEntries(Object.entries(j.repos).filter(([, e]) => usable(e))), forgot: j.forgot ?? {} }; } catch { return { repos: {}, forgot: {} }; } }; // repos: { [dir]: entry }; no file, bad JSON or no repos object: none
+	const loaded = read(), kept = loaded.repos;
+	// Merged into the file as it is now, not as this run found it: another tower may have saved since, and a run that
+	// read fewer repos (or older ones) mustn't drop or replace theirs. The newer `at` wins per repo. Entries of repos only
+	// --keep named are this run's alone (the host passes them all), so they don't pile up. `drop` names projects to forget:
+	// each gets a mark in `forgot` ({ [dir]: ms }), and an entry whose `at` isn't after its dir's mark is dropped, so a run
+	// that was reading a project when Remove forgot it (the poll before the Remove, still in flight) can't save it back.
+	// ponytail: read-merge-write isn't locked, so two writers in the same instant can still lose one's fresh entry; the next read restores it.
+	// the file as it is now; a FIFO (the plugin test holds the first poll on one) can be read once, so it isn't read again
+	const current = () => { try { return statSync(file).isFile() ? read() : loaded; } catch { return loaded; } };
+	const save = (repos, drop = []) => {
+		if (!file) return;
+		try {
+			mkdirSync(dirname(file), { recursive: true });
+			const t = now(), was = current();
+			const forgot = Object.fromEntries(Object.entries(was.forgot).filter(([, m]) => typeof m === "number" && m > t - FORGET_MS));
+			for (const d of drop) forgot[d] = t;
+			const cur = Object.fromEntries(Object.entries(was.repos).filter(([, e]) => e.listed));
+			for (const [d, e] of Object.entries(repos)) if (!(cur[d]?.at > e.at)) cur[d] = e;
+			for (const [d, e] of Object.entries(cur)) if (forgot[d] >= e.at) delete cur[d];
+			atomicWrite(file, JSON.stringify({ repos: cur, forgot }));
+		} catch {}
+	};
+	// One spelling per dir: symlinks resolved (/var for /private/var), trailing slash gone. A dir that isn't there keeps its path as given.
+	const norm = (p) => { try { return realpathSync(p); } catch { return resolve(p ?? ""); } };
+	const listed = new Set(), keep = new Set(), wanted = new Set(), forget = [];
 	let agents = {}, asked = {}, outage = null;
 	for (let a = argv.slice(1), i = 0; i < a.length; i++) {
-		if (a[i] === "--project") listed.add(a[++i]);
-		else if (a[i] === "--keep") keep.add(a[++i]);
-		else if (a[i] === "--wanted") wanted.add(a[++i]);
+		if (a[i] === "--project") listed.add(norm(a[++i]));
+		else if (a[i] === "--keep") keep.add(norm(a[++i]));
+		else if (a[i] === "--wanted") wanted.add(norm(a[++i]));
 		else if (a[i] === "--outage") outage = a[++i] || "roundhouse tower failed";
 		else if (a[i] === "--agents") { try { agents = JSON.parse(a[++i]) ?? {}; } catch {} } // a torn kv value only costs the live states
 		else if (a[i] === "--asked") { try { asked = JSON.parse(a[++i]) ?? {}; } catch {} }
-		else { stderr("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]"); return 2; }
+		else if (a[i] === "--forget") forget.push(norm(a[++i])); // a removed project's snapshot entry, so an outage doesn't bring it back
+		else { stderr("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR..."); return 2; }
 	}
+	if (forget.length) { save({}, forget); return 0; }
 	const evidenceOf = (dir) => (id) => existsSync(join(dir, ".evidence", id));
 	// The block's refresh deadlines; tests stretch them (ROUNDHOUSE_DEADLINE_SCALE) so a loaded machine can't turn a
 	// slow but healthy git or `status --json` read into a missing section. ROUNDHOUSE_NOW (ms) pins the clock the view's
@@ -58,11 +90,29 @@ export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env,
 	});
 	const next = {}; // the snapshot to keep: this read's clean repos, the old entry of one that failed
 
+	// A checkout's git common dir without running anything (an outage runs nothing): `.git` itself, or what a linked
+	// worktree's or a separate-git-dir checkout's `.git` file points at. null: not a checkout.
+	const commonOf = (p) => {
+		try {
+			const g = join(p, ".git");
+			if (statSync(g).isDirectory()) return norm(g);
+			const m = readFileSync(g, "utf8").match(/^gitdir: (.+)$/m);
+			return m && norm(resolve(p, m[1].trim().replace(/[\\/]worktrees[\\/][^\\/]+$/, "")));
+		} catch { return null; }
+	};
+	// the main checkout of a repo whose common dir is `.git` (a linked worktree's own path isn't the project); else as listed
+	const mainOf = (p, c) => (c && basename(c) === ".git" ? dirname(c) : p);
+
 	if (outage !== null) {
-		// every kept repo (with --project: only the listed ones among the listed); a listed project never read has only the error
-		const shown = Object.values(kept).filter((e) => !listed.size || !e.listed || listed.has(e.dir)).map((e) => fromSnapshot(e, outage));
-		for (const dir of listed) if (!shown.some((r) => r.dir === dir)) shown.push({ dir, name: basename(dir), listed: true, status: null, error: outage, waiting: [] });
-		print(shown);
+		// every kept repo (with --project: only the listed ones among the listed); a listed project never read has only the error.
+		// A listed path is matched to its repo by dir or git common dir, so any spelling of it (symlink, trailing slash,
+		// linked worktree) is the one section.
+		const want = [...listed].map((p) => { const c = commonOf(p); return { c, dir: mainOf(p, c) }; });
+		const is = (e, t) => e.dir === t.dir || (t.c !== null && norm(e.common) === t.c);
+		const rows = new Map();
+		for (const e of Object.values(kept)) if (!listed.size || !e.listed || want.some((t) => is(e, t))) rows.set(e.dir, fromSnapshot(e, outage));
+		for (const t of want) if (!Object.values(kept).some((e) => is(e, t))) rows.set(t.dir, { dir: t.dir, name: basename(t.dir), listed: true, status: null, error: outage, waiting: [] });
+		print([...rows.values()]);
 		return 0;
 	}
 
@@ -99,7 +149,9 @@ export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env,
 		return { waiting: null, waitingError: r.err || `roundhouse waiting exited ${r.code}` };
 	};
 	const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]) => {
-		const dir = dirname(common), name = basename(dir), cwd = cwds[0];
+		const cwd = cwds[0];
+		// a bare or separate-git-dir repo's common dir isn't `<checkout>/.git`: its main worktree is the first one git lists
+		const dir = basename(common) === ".git" ? dirname(common) : ((await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) })).out.match(/^worktree (.+)$/m)?.[1] ?? dirname(common)), name = basename(dir);
 		const setup = !listed || existsSync(join(dir, ".roundhouse.json")) ? null : { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "" };
 		const base = { dir, name, evidence: evidenceOf(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)), feed: readFeed(join(common, "roundhouse/feed.jsonl"), 200) };
 		if (!existsSync(join(common, "roundhouse"))) return { ...base, status: null, error: null, waiting: [] }; // listed, never run
@@ -124,7 +176,7 @@ export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env,
 		const wt = s.running ? await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) }) : { out: "" };
 		const resolved = [dir, ...wt.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))];
 		const dirs = s.running ? [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])] : [];
-		if (!partial) next[dir] = { at: Date.now(), common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
+		if (!partial) next[dir] = { at: started, common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
 		const update = Boolean(s.running && s.hash && installed && s.hash !== installed);
 		return { ...base, dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
 	}));

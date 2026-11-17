@@ -2,7 +2,7 @@
 // The tower's main runs in this process; verify waiters are fake pids that `alive` says live or not.
 import { expect } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mins, toolHash, towerView } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
@@ -1301,3 +1301,31 @@ test("a future time is empty in every ago, and a run with a tab but no title nam
 	expect(v.feed.pages.all[0].map((r) => cell(r.cells[0]))).toEqual(["", ""]);
 	expect(v.sessions["5"].tab).toBe("a1 · generator");
 	expect(JSON.stringify(v)).not.toMatch(/0m ago|-0|undefined/); });
+
+// 85a5: the host's Remove runs `tower --forget` while the poll before it may still be reading the project; that poll's
+// save mustn't bring the entry back (an outage would draw a removed project). Listed again, its next read is kept.
+test("a read that started before tower --forget and saves after it doesn't bring the forgotten project back; a later read does", async () => { const r = root();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
+	for (const x of [a, b]) x.put("runs/ok.json", { runId: "ok", id: "x1", role: "generator", state: "recovery", start: NOW }); // a clean read, kept
+	const data = join(r, "plugin-data"), beta = realpathSync(b.dir), w = current.getStore().w;
+	let clock = 1_000; // the tower's wall clock (an entry's `at`, a forget's mark): each run starts a tick later
+	const run = async (...args) => { const p = await w.main(towerMain, ["tower", ...towerArgs(args)], { env: { ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW), TERN_PLUGIN_DATA: data }, alive, now: () => clock }); expect(p.code).toBe(0); };
+	const snapshot = () => Object.keys(JSON.parse(readFileSync(join(data, "tower.json"), "utf8")).repos).map((d) => d.split("/").pop()).sort();
+	await run(a.dir, b.dir);
+	expect(snapshot()).toEqual(["alpha", "beta"]);
+	// the poll before the Remove, held at beta's first git command until the forget has landed
+	let reached, release, hold = true;
+	const atBeta = new Promise((ok) => { reached = ok; }), gate = new Promise((ok) => { release = ok; });
+	w.override(async (_, opts) => { if (hold && opts.cwd === beta) { hold = false; reached(); await gate; } });
+	clock += 1;
+	const poll = run(a.dir, b.dir);
+	await atBeta;
+	clock += 1;
+	await run("--forget", b.dir);
+	expect(snapshot()).toEqual(["alpha"]);
+	clock += 1;
+	release();
+	await poll;
+	expect(snapshot()).toEqual(["alpha"]);
+	await run(a.dir, b.dir); // listed again: its read started after the forget
+	expect(snapshot()).toEqual(["alpha", "beta"]); });
