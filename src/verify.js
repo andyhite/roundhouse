@@ -64,7 +64,7 @@ import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
-import { runCommand } from "./command.js";
+import { onExit, runCommand } from "./command.js";
 import { atomicWrite, CHECKS, checksProblem, inLine, pidAlive, readJson, repoName, sessionIssue, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]";
@@ -79,16 +79,21 @@ while kill -0 "$c" 2>/dev/null; do sleep 0.2 3>&-; n=$((n+1)); [ $n = 50 ] && ki
 
 // flock(2) on file through lockf(1) on a descriptor of this process (its fd 3), asked once without waiting. The
 // lock is the open file description's: it lasts until every descriptor on it is closed, this one and the guard's.
+// Its exit is read through onExit: a lost exit event would leave a waiter asking for good, its ticket holding its place.
 export function lockf(file) {
 	return new Promise((resolve) => {
 		const fd = openSync(file, "a");
+		let done = false;
+		const end = (r) => {
+			if (done) return;
+			done = true;
+			stop();
+			if (r.code !== 0) closeSync(fd);
+			resolve(r);
+		};
 		const p = nodeSpawn("lockf", ["-s", "-t", "0", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
-		p.on("error", (e) => { closeSync(fd); resolve({ code: 127, error: e.message }); });
-		p.on("close", (code) => {
-			if (code === 0) return resolve({ code, fd, release: () => closeSync(fd) });
-			closeSync(fd);
-			resolve({ code });
-		});
+		const stop = onExit(p, (code, signal) => end(code === 0 ? { code, fd, release: () => closeSync(fd) } : { code: code ?? exitFor(signal) }));
+		p.on("error", (e) => end({ code: 127, error: e.message }));
 	});
 }
 
@@ -335,7 +340,9 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		after(() => { try { kill(-group, "SIGKILL"); } catch {} }, 10_000);
 	}, Math.min(checks.timeout * 1000, 2 ** 31 - 1)); // setTimeout fires at once past 2^31-1 ms (~24 days)
 	child.on("error", (e) => fail(`roundhouse verify: can't run ${cmd[0]}: ${e.message}`, 127));
-	child.on("exit", async (code, sig) => { // not close: a background process of its own may keep our stdio open
+	// onExit, not close: a background process of the check's own may keep our stdio open; nor only the exit event,
+	// which can go missing (src/command.js) and would leave this verify holding its slot with nothing running.
+	handle.cleanups.push(onExit(child, async (code, sig) => {
 		if (gone()) return;
 		const exit = timedOut ? 124 : code ?? exitFor(sig);
 		child = null; // later signals must not target the exited command's process group while we record
@@ -358,5 +365,5 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 			}
 			handle.end(exit);
 		} catch (e) { if (e !== STOPPED) throw e; } // a signal ended it while it recorded
-	});
+	}));
 }

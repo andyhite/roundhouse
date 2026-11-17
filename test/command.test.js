@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { runCommand } from "../src/command.js";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { onExit, runCommand } from "../src/command.js";
 
 test("a deadline kills a shell and its child instead of waiting on inherited pipes", async () => {
 	const r = await runCommand(["sh", "-c", "trap '' TERM; sleep 30 & echo $!; wait"], { timeout: 300 });
@@ -27,4 +29,25 @@ test("signal termination cannot masquerade as a negative Git query result", asyn
 	expect(r.code).toBe(143);
 	expect(r.signal).toBe("SIGTERM");
 	expect(r.timedOut).toBe(false);
+});
+
+// Seen with bun 1.4.4: a child that exited, its streams over and its exitCode set, whose exit and close never came.
+test("a command whose close event never comes still returns its status and output once it has exited", async () => {
+	const child = (status) => (file, args) => {
+		const p = Object.assign(new EventEmitter(), { pid: 4_000_001, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+		queueMicrotask(() => {
+			p.stdout.write(`ran ${file} ${args.join(" ")}`);
+			for (const s of [p.stdout, p.stderr]) { s.end(); s.on("end", () => s.destroy()); }
+			Object.assign(p, status); // and no exit, no close
+		});
+		return p;
+	};
+	expect(await runCommand(["git", "init"], { spawn: child({ exitCode: 3 }) })).toEqual({ code: 3, signal: null, out: "ran git init", err: "", timedOut: false });
+	expect(await runCommand(["git", "init"], { spawn: child({ signalCode: "SIGTERM" }) })).toMatchObject({ code: 143, signal: "SIGTERM", err: "git terminated by SIGTERM" });
+	const seen = new Promise((resolve) => {
+		const p = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+		onExit(p, (code, signal) => resolve([code, signal]));
+		p.exitCode = 5; // a check that ended, by its status alone
+	});
+	expect(await seen).toEqual([5, null]);
 });
