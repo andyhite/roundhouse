@@ -402,6 +402,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			}
 		} finally { seeding--; }
 	}
+	function linkShared(wt) {
+		for (const path of shared()) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
+			const link = join(wt, path);
+			if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
+			if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
+		}
+	}
 	async function worktree(id) {
 		const wt = join(wtDir, id);
 		const fresh = !existsSync(wt);
@@ -411,11 +418,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			await must(["git", "worktree", "add", "-f", "--detach", wt, "main"]);
 		}
 		await seedCaches(wt, fresh);
-		for (const path of shared()) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
-			const link = join(wt, path);
-			if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
-			if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
-		}
+		linkShared(wt);
 		// Anything but the expected link is relinked, unless main tracks the path (a project's own copy wins; a change to
 		// it on the branch or in the worktree is what guardEvaluator refuses): a regular file or foreign link there is
 		// code the generator left for the evaluator to load.
@@ -505,6 +508,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			await git("switch", "--detach", "-q", sha);
 		}
 		await seedCaches(mainCheck, fresh);
+		linkShared(mainCheck); // the check reads shared inputs (fixtures, models' references) like any worktree's
 		const drift = await mainCheckDrift(sha);
 		if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
 	}
