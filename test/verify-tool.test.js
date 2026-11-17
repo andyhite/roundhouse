@@ -18,7 +18,11 @@ function standIn(body, grace) {
 	chmodSync(bin, 0o755);
 	const chain = () => ({ optional: chain, describe: chain });
 	let t;
+	// the tool reads the role when it registers (an evaluator gets none); the check runs in sessions' envs, merge's too
+	const saved = { ...process.env };
+	for (const k of Object.keys(process.env)) if (/^(ROUNDHOUSE_|KATA_)/.test(k)) delete process.env[k];
 	tool({ zod: { object: (o) => o, boolean: chain }, registerTool: (x) => { t = x; } }, { bin, grace });
+	Object.assign(process.env, saved);
 	const run = (signal) => t.execute("t", {}, signal, undefined, { cwd: dir });
 	return { dir, run, pid: () => Number(readFileSync(join(dir, "pid"), "utf8")) };
 }
