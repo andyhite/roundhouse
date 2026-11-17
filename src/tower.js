@@ -76,7 +76,14 @@ export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env,
 		else { stderr("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR..."); return 2; }
 	}
 	if (forget.length) { save({}, forget); return 0; }
-	const evidenceOf = (dir) => (id) => existsSync(join(dir, ".evidence", id));
+	// Evidence is offered (and opened by the block) only for a real directory whose real path lies inside .evidence:
+	// a file, an executable or a symlink out of the folder, which every session can write, never qualifies.
+	const evidenceOf = (dir) => (id) => {
+		try {
+			const root = realpathSync(join(dir, ".evidence")), p = realpathSync(join(root, id));
+			return p.startsWith(`${root}/`) && statSync(p).isDirectory();
+		} catch { return false; }
+	};
 	// The block's refresh deadlines; tests stretch them (ROUNDHOUSE_DEADLINE_SCALE) so a loaded machine can't turn a
 	// slow but healthy git or `status --json` read into a missing section. ROUNDHOUSE_NOW (ms) pins the clock the view's
 	// ages are drawn against, so a test's expected ages don't depend on how long it ran.

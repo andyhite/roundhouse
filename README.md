@@ -254,7 +254,7 @@ Start with `roundhouse doctor` in the project's checkout: it is read-only and pr
 
 **`main`'s check fails.** The loop files a repair issue and holds other work until `main` passes. `roundhouse status` shows main's check; the full output is in `.git/roundhouse/main-fail-<sha>.log` (the issue holds only its path and last 20 lines). Fix `main` through the repair issue, or close the issue once it passes: the loop reruns the check and releases the queue.
 
-**The block shows an Update fact.** The loop is running older code than the installed plugin. Stop the loop, then Start it again; running sessions keep going across that Stop and Start.
+**The block shows an Update fact.** The loop is running older code than the installed plugin. Stop the loop, then Start it again; running sessions keep going across that Stop and Start. Only `src/loop.js` and what it imports (`src/core.js`, `src/command.js`, `src/next.js`) need that restart: they stay as they were when the loop started. A running loop picks up the rest immediately, because it reads them from disk at each use: `bin/roundhouse verify` and `merge` (each check and publish), `omp/` (each session launched from then on) and `prompts/` (each session's prompt from then on). See [Updates](docs/loop.md).
 
 **No Tern window.** The loop launches nothing while no Tern window is open (its slots read `waiting for a Tern window`). Open a Tern window; launches resume by themselves.
 

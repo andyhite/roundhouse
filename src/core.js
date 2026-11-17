@@ -1286,7 +1286,7 @@ export async function finalize(ctx, rec) {
 	// doubt (no local branch, needs-human, a failed session, a git error) keeps it. Never --force.
 	await once("cleanup", async () => {
 		if (code !== 0) {
-			if (code > 0) await ctx.tern.rename(rec.tab, `${rec.title} · ✗ ${rec.role}`).catch(() => {});
+			if (code > 0) await ctx.tern.rename(rec.tab, tabName(rec.title, rec.role, rec.id, true)).catch((e) => rec.notes.push(`couldn't rename its tab: ${e.message}`));
 			return void rec.notes.push(`its tab and ${rec.wt} stay for you to read`);
 		}
 		await ctx.tern.close(rec.tab).catch((e) => rec.notes.push(`couldn't close its tab: ${e.message}`));
@@ -1634,8 +1634,10 @@ function problem(prefix, msg, dir, path = null) {
 	return [{ t: homeText(`${prefix}${msg ?? ""}`), s: "error" }, ...(at ? [" ", { t: at, s: "mono muted" }] : [])];
 }
 
-// The name the loop gives a session's tab.
-export const tabName = (title, role, id) => `${title || id} · ${role}`;
+// The name the loop gives a session's tab. Tern's rename takes NAME as a bare positional and has no `--`, so a
+// title that starts with `-` would parse as a flag; its leading dashes become U+2010 (the same glyph). Every name
+// goes through here, so the window's tab_title formatter still recognizes the tab by this exact name.
+export const tabName = (title, role, id, failed = false) => `${title || id} · ${failed ? "✗ " : ""}${role}`.replace(/^-+/, (d) => "\u2010".repeat(d.length));
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
 // repos = [{ dir, name, dirs, status | null, error | null, last: { at, status } | null (the last clean status

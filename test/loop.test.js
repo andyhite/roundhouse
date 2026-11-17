@@ -1707,6 +1707,31 @@ describe("launch failures", () => {
 		await waitFor(fx, "the close failure", () => loop.out.includes("couldn't close tab 101 (g1): no such block"));
 	}, 30_000);
 
+	// Tern's `rename` has no `--`: it counts it as a third argument, and a NAME starting with `-` is read as a flag
+	// (checked against the real tern), so the leading dashes become U+2010 instead of the name following a `--`.
+	test("a tab for an issue whose title starts with -- is renamed with a name tern accepts, so it carries the session's name", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.title = "--dry-run lists the next issue"; });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const renames = fx.lines("tern.log").filter((l) => l.startsWith("tern rename "));
+		expect(renames).toEqual(["tern rename 101 \u2010\u2010dry-run lists the next issue · generator"]);
+		expect(loop.out).not.toContain("couldn't name");
+		loop.stop();
+	}, 30_000);
+
+	test("a rename tern refuses is reported once, and the session still runs to its end", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("fail-rename"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		fx.release();
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(loop.out.split("\n").filter((t) => t.includes("couldn't name g1's tab"))).toEqual([expect.stringContaining("tern rename: no such block")]);
+		expect(fx.lines("tern.log").filter((l) => l.startsWith("tern rename "))).toHaveLength(1);
+	}, 30_000);
+
 	test("a run record that can't be saved once the tab opened blocks the run, naming its tab, and keeps the claim", async () => {
 		const fx = await fixture();
 		const runs = runsDir(fx), real = fx.loopRun;

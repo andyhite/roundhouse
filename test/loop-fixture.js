@@ -135,6 +135,10 @@ wait)
 		sleep 0.1
 	done
 	exit 1 ;;
+rename)
+	[ $# -ne 3 ] && { echo "tern rename: rename takes other arguments" >&2; exit 1; }
+	case $3 in -*) echo "tern rename: rename takes other arguments" >&2; exit 1 ;; esac
+	[ -e "$FAKE_DIR/fail-rename" ] && { echo "tern rename: no such block" >&2; exit 1; } ;;
 close)
 	[ -e "$FAKE_DIR/fail-close" ] && { echo "no such block" >&2; exit 1; }
 	: > "$FAKE_DIR/closed-$2"; [ -e "$FAKE_DIR/pid-$2" ] && kill "$(cat "$FAKE_DIR/pid-$2")" 2>/dev/null ;;

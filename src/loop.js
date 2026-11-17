@@ -904,15 +904,17 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			return clean(e.message);
 		}
 		// omp runs in rec.tab now: a failure from here never releases the claim under it (fill's unreserve); it blocks.
+		let renamed;
 		try {
 			records.save(rec);
-			await run(["tern", "rename", rec.tab, tabName(rec.title, role, rec.id)]); // a tab left unnamed still runs its session
+			renamed = await run(["tern", "rename", rec.tab, tabName(rec.title, role, rec.id)]); // a tab left unnamed still runs its session
 			rec.state = "running";
 			records.save(rec);
 		} catch (e) {
 			block(rec, `its session runs in tab ${rec.tab} in session ${ternSession}, but its run record couldn't be saved: ${e.message}`);
 			return "keep";
 		}
+		if (renamed.code) say(yellow(`${clock()}  couldn't name ${id}'s tab (${renamed.err.trim() || renamed.out.trim() || `status ${renamed.code}`}); its session runs unnamed`));
 		clashes.delete(id);
 		say(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
 		watchExit(rec);

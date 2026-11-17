@@ -738,6 +738,22 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main, push unknown", ""],
 	]);
 });
+
+test("a session's evidence is offered only for a real directory inside .evidence: not a file, an executable or a link out of it", async () => {
+	const r = root();
+	const a = await repo(r, "alpha"), out = join(r, "elsewhere");
+	const ev = join(a.dir, ".evidence");
+	mkdirSync(join(ev, "dir"), { recursive: true });
+	mkdirSync(out);
+	writeFileSync(join(ev, "file"), "x");
+	writeFileSync(join(ev, "exe"), "#!/bin/sh\n", { mode: 0o755 });
+	symlinkSync(out, join(ev, "out"));
+	mkdirSync(join(ev, "real"));
+	symlinkSync(join(ev, "real"), join(ev, "in")); // inside .evidence: its real path is too
+	log(a, ["dir", "file", "exe", "out", "in", "none"].map((id, i) => logged(`r${i}`, id, i + 1)));
+	const v = await tower(a.dir);
+	expect(Object.fromEntries(["dir", "file", "exe", "out", "in", "none"].map((id, i) => [id, v.targets[`done r${i}`].hasEvidence]))).toEqual({ dir: true, file: false, exe: false, out: false, in: true, none: false });
+});
 // The selected row's issue history (detail.history), as "label: text" lines per kv part and "cell | cell" lines per
 // table part (Attempts).
 const spansText = (c) => (typeof c === "string" ? c : c.map((s) => s.t).join(""));
