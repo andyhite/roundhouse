@@ -49,7 +49,7 @@ const env = {
 	ROUNDHOUSE_TIME_SCALE: "0.1",
 };
 const control = join(tmp, "ctl.sock");
-let daemon, serve, fx; // fx: the loop repos the block test made, for the status-line test after it
+let daemon, serve;
 // Tern's daemon and serve, under a bun --no-orphans parent that passes on SIGTERM/SIGINT: if this test run is
 // killed they exit with it, shells and all, rather than run on in a temp dir that gets removed.
 const ternProc = (args, extraEnv = {}) => Bun.spawn([process.execPath, "--no-orphans", "-e",
@@ -319,15 +319,27 @@ test("the Roundhouse command opens the block on a skeleton until the first poll 
 
 // Fake loop state in temp repos: each repo's .git/roundhouse/ written as the loop writes it.
 const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-// parent: the folder it's made in (repos/, or HOME to see its paths with ~); an object, as map's index isn't one
+// parent: the folder it's made in (repos/, or HOME to see its paths with ~); an object, as map's index isn't one.
+// A name made twice starts over: the old dir's runs, board, feed and log files are gone.
 const repo = (name, { parent = join(tmp, "repos") } = {}) => {
 	const dir = join(parent, name);
+	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
 	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
 	const state = (f) => join(dir, ".git/roundhouse", f);
 	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
 	return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
 };
+test("repo() made twice under one name leaves no run, board, feed or log file of the first", () => {
+	const first = repo("twice");
+	first.put("runs/r1.json", {});
+	first.put("loop.lock/board.json", {});
+	first.put("feed.jsonl", "x\n");
+	first.put("log.jsonl", "x\n");
+	const second = repo("twice");
+	expect(existsSync(second.state("runs"))).toBe(false);
+	for (const f of ["loop.lock/board.json", "feed.jsonl", "log.jsonl"]) expect(existsSync(second.state(f))).toBe(false);
+});
 // The plugin's kv.json, which both halves reread when it changes: `more`'s keys replace theirs.
 const setKv = (more) => {
 	const file = join(tmp, "config/plugin-data/roundhouse/kv.json");
@@ -360,7 +372,6 @@ const shellIn = async (dir, open = ["plugins", "run", "new_tab"]) => {
 test("the block shows a section per loop with its slots, sessions, waits and errors, and follows changes", async () => {
 	const now = Date.now();
 	const [alpha, beta, gamma, delta] = ["alpha", "beta", "gamma", "delta"].map(repo);
-	fx = { alpha, beta, gamma };
 	alpha.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: now - 60 * 60_000 }); // its run: the budget line
 	const held = "held back: Update the docs waits for Parse the config (both touch the parser)"; // alpha's a4 is held back, so it has no row: its free slot says why
 	const holds = [{ id: "a4", title: "Update the docs", with: "a1", withTitle: "Parse the config", why: "both touch the parser" }];
@@ -1355,7 +1366,18 @@ test("the block keeps drafts, the selection and the Project filter across a plug
 // until it holds (a finished command is a new input to the formatter): at most 5 s, the host's poll and
 // the tower run included.
 test("panes in a looped repo or its worktrees show that loop in the status line; others show nothing from the plugin", async () => {
-	const { alpha, beta, gamma } = fx;
+	const [alpha, beta, gamma] = ["alpha", "beta", "gamma"].map(repo);
+	const now = Date.now();
+	alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: now } } });
+	owner(alpha, 3);
+	board(alpha, { alerts: { r2: "approval" } });
+	running(alpha, { runId: "r1", id: "a1", title: "Parse the config" });
+	running(alpha, { runId: "r2", id: "a2", role: "evaluator", title: "Check the parser", start: now - 3 * 60_000 });
+	owner(beta, 2);
+	board(beta, { idle: { slots: 2, reason: "nothing is ready" } });
+	beta.put("checks.json", { results: { [beta.sha]: { status: "ok", at: now } } });
+	gamma.put("runs/torn.json", "{");
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
 	setProjects(alpha.dir, beta.dir);
 	for (const [name, path] of [["w1", join(alpha.dir, ".worktrees/w1")], ["w2", join(tmp, "alpha-w2")]])
 		expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", name, path], { cwd: alpha.dir, env: gitEnv }).exitCode).toBe(0);
@@ -2672,14 +2694,17 @@ test("Set up asks for the check, runs roundhouse init with it, lists what init w
 }, 120_000);
 
 test("Remove forgets the project and leaves its checkout, kata project and running loop alone", async () => {
-	const kappa = repo("kappa"), sigma = join(tmp, "repos/sigma");
-	writeFileSync(join(kappa.dir, ".roundhouse.json"), "{}\n");
+	const kappa = repo("kappa"), sigma = repo("sigma");
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
+	for (const r of [kappa, sigma]) writeFileSync(join(r.dir, ".roundhouse.json"), "{}\n");
 	owner(kappa, 2);
 	board(kappa, {});
-	setProjects(sigma, kappa.dir);
+	setProjects(sigma.dir, kappa.dir);
 	const status = (dir) => Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all"], { cwd: dir }).stdout.toString();
-	const kataProjects = readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8");
-	const before = { sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") };
+	const projectsFile = join(env.HOME, "fake-kata-projects.json"), earlier = existsSync(projectsFile) ? readFileSync(projectsFile, "utf8") : null;
+	writeFileSync(projectsFile, JSON.stringify({ sigma: [sigma.dir], kappa: [kappa.dir] })); // the kata projects Remove must leave alone
+	const kataProjects = readFileSync(projectsFile, "utf8");
+	const before = { sigma: status(sigma.dir), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") };
 	await reopenBlock();
 	await showView("Projects");
 	await until("both listed", () => listed("sigma") && listed("kappa"), 10_000);
@@ -2688,8 +2713,9 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	press("Remove", "kappa");
 	await until("kappa gone", () => !block().includes("kappa"), 10_000);
 	shot("removed");
-	expect({ sigma: status(sigma), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") }).toEqual(before);
-	expect(readFileSync(join(env.HOME, "fake-kata-projects.json"), "utf8")).toBe(kataProjects);
+	expect({ sigma: status(sigma.dir), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") }).toEqual(before);
+	expect(readFileSync(projectsFile, "utf8")).toBe(kataProjects);
+	if (earlier === null) rmSync(projectsFile); else writeFileSync(projectsFile, earlier); // as the next test expects it
 	await polls(2); // a poll later, sigma is still gone
 	expect(block()).not.toContain("sigma");
 }, 120_000);
