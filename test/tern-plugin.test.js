@@ -403,7 +403,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	// the block opens on Sessions: a table per project under a rule naming it, no Project column, and no card
 	// beside it (none selected yet), and the tabs counting each view
 	await until("the sessions", () => activeView() === "Sessions" && ["alpha", "beta"].every((n) => block().includes(n)), 10_000);
-	expect(ctl("state").focused.label).toBe("Roundhouse · 2/5 busy · 1 needs you");
+	expect(ctl("state").focused.label).toBe("Roundhouse · 2/5 busy · 2 need you"); // a2's approval and a3's blocked run, Needs you's two rows
 	let s = shown();
 	for (const t of [
 		"Title",
@@ -414,7 +414,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	]) expect(s).toContain(t);
 	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 2]);
 	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
-	expect(tabs).toEqual(["Sessions 3", "Needs you 4", "Queue 3", "Projects 4", "Recent 0", "Feed 0"]);
+	expect(tabs).toEqual(["Sessions 3", "Needs you 2", "Queue 3", "Projects 4", "Recent 0", "Feed 0"]); // gamma's and delta's unknown rows aren't counted
 	// sessions that need you come first, alpha's rows then beta's, each project's under its own heading
 	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
 	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
@@ -475,7 +475,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	expect(s).not.toContain("Parse the config");
 	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 1]);
 	const rowTexts = (name) => textsIn(projectRow(name)).map((t) => t.trim()).filter(Boolean);
-	expect(rowTexts("alpha")).toEqual(["alpha", "running", "2/3", "failing", "1"]);
+	expect(rowTexts("alpha")).toEqual(["alpha", "running", "2/3", "failing", "2"]); // its Needs you rows: a2's approval, a3's blocked run
 	expect(rowTexts("beta")).toEqual(["beta", "running", "0/2", "ok"]);
 	expect(rowTexts("gamma")).toEqual(["gamma", "not set up (par…", "not verified"]); // cut at State's width, whole on hover
 	expect(rowTexts("delta")).toEqual(["delta", "error"]);
@@ -1130,7 +1130,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		expect(shown()).not.toContain("Which name should the parser use?");
 		await showView("Needs you");
 		await until("epsilon's waiting issues", () => block().includes("Which name should the parser use?"), 10_000);
-		expect(ctl("state").focused.label).toContain("2 waiting on you");
+		expect(ctl("state").focused.label).toContain("2 need you");
 		for (const t of ["question", "epsilon", "h1", "Which name should the parser use?", "7m", "h2", "Keep the old flag?", "3m"]) expect(shown()).toContain(t);
 		shot("waiting");
 
@@ -1184,7 +1184,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		expect(existsSync(eps.state("replied/h1"))).toBe(true); // the loop clears its counters from this
 		await until("the loop woken", () => existsSync(woke) && readFileSync(woke, "utf8").includes("usr2"));
 		// a poll since the reply (one starts as it's sent) turns the title to one; under load that can take a while
-		await until("the title to count one", () => ctl("state").focused.label.includes("1 waiting on you"));
+		await until("the title to count one", () => ctl("state").focused.label.includes("1 needs you"));
 		await until("h1's card gone with it", () => !block().includes("Name the h1 thing"), 10_000); // and that poll left it gone
 
 		// the label removal fails: the error shows and the draft stays; sending again posts nothing twice
@@ -1208,7 +1208,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		expect(calls(/^comment h2 /)).toBe(1);
 		expect(kata().h2.comments.filter((c) => c.author === "human").map((c) => c.body)).toEqual(["Drop it"]);
 		expect(kata().h2.labels).toEqual([]);
-		await until("the waiting count gone", () => !ctl("state").focused.label.includes("waiting on you"));
+		await until("the waiting count gone", () => !/needs? you/.test(ctl("state").focused.label));
 		shot("answered");
 		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "reply-took.json"), JSON.stringify(took, null, 2));
 

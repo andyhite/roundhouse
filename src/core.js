@@ -1468,19 +1468,20 @@ export const tabName = (title, role) => `${title} · ${role}`;
 // time but was before (last) is drawn from that status, stale: its error kept, its meta saying how old it is,
 // its rows' state dots muted and a stale segment on its status line. A status that is partial (an error or
 // unreadable files) is drawn, never called fresh. Returns:
-// - title: sums the running loops' slots and sessions needing you, and every section's issues waiting on you.
+// - title: the running loops' busy/slots (fresh reads only) and how many rows the Needs you tab counts (see views).
 // - head: { meta, updated, stale, error } for the block's head row: how many projects are listed and loops
 //   running; updated: "updated just now", or "stale · <name> updated <age> ago" for the oldest stale section,
 //   or "partial · <names> not fully read", or "unavailable · no data read yet" (stale: true for all but the
 //   first); error: outage, else null.
 // - stats: the strip under the head row, four tiles ({label, value, sub, tone?}): Busy (busy/slots across
-//   running loops), Needs you (issues waiting on you plus sessions needing you), Blocked (blocked runs) and
-//   Main (running loops whose main fails, named in sub). null while no project is listed.
+//   running loops with a fresh read), Needs you (the Needs you tab's questions, agent asks and alerts), Blocked (its
+//   blocked runs; the two tiles sum to the tab's count) and Main (running loops with a fresh read whose main fails,
+//   named in sub; all ok while at least one such loop runs, else none running). null while no project is listed.
 // - sections: one per repo, its row in the Projects view's table as `row` ({id: "project <dir>", cells}: Project,
 //   State (running, paused, draining, stopped, not set up, starting, unknown, error, with a dot; a stale or partly
 //   read one muted and saying so), Busy (busy/slots while it runs; with more sessions than slots, after `--slots N`
 //   lowered them, "6/4" and a muted "shrinking"), Main (its state word, ok, failing, checking or
-//   not verified, in its tone), Needs you (sessions needing you plus issues waiting on you)), and its rows as Tern table rows ({id, cells})
+//   not verified, in its tone), Needs you (the Needs you tab's count under its Project filter)), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
 //   "retrying anthropic/claude-x (429 …) · 3 min", "idle"; its state cell "retrying" until the watch's provider alert),
@@ -1509,9 +1510,9 @@ export const tabName = (title, role) => `${title} · ${role}`;
 //   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
 //   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
 //   positive count. An unknown cost cell reads "?".
-// - views: the block's tabs, [{id, label, count, counts?}]: Sessions (session rows), Needs you (needs rows), Queue
-//   (queue rows), Projects (sections), Recent (dock rows), Feed (feed entries). counts, on every view but Projects:
-//   { [filter id]: rows the Project filter leaves }, count being All's.
+// - views: the block's tabs, [{id, label, count, counts?}]: Sessions (session rows), Needs you (needs rows but the
+//   disabled unknown ones), Queue (queue rows), Projects (sections), Recent (dock rows), Feed (feed entries). counts,
+//   on every view but Projects: { [filter id]: rows the Project filter leaves }, count being All's.
 // - filters: the Project filter the Sessions, Needs you, Queue, Recent and Feed views share, [{ id, label }]: All (id
 //   "all"), then each section (id its dir, label its name). Every row in those views carries `dir`, its project's.
 // - queue: the Queue view, every running loop's (status queue: next-issue --queue, which the loop writes on each
@@ -1594,7 +1595,7 @@ export const statusShapeError = (s) => {
 	return bad.length ? `roundhouse status --json has no usable ${bad.join(", ")}` : null;
 };
 export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outage = null) {
-	let busy = 0, slots = 0, alerts = 0, asks = 0, loops = 0, blocked = 0, oldest = null;
+	let busy = 0, slots = 0, loops = 0, oldest = null;
 	const partial = [], unavailable = [];
 	const failing = [];
 	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
@@ -1603,6 +1604,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const need = (key, rank, id, [kind, dot], dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
 		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, ago(now, at, { bare: true })], NEED_W),
 	} });
+	// a project's Needs you count: its rows there but the unknown one, which says only that nothing is known
+	const needsOf = (dir) => [...needed.values()].filter(({ row }) => row.dir === dir && !row.disabled).length;
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
 	// detail: what the selected row's card shows ({ head: spans, meta, facts: [[label, spans]], agent: agent node props | null })
@@ -1669,7 +1672,6 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 						history: issueHistory(s?.issues?.[i.id] ?? [], null, now) } };
 			}
 		}
-		asks += waiting.length;
 		for (const e of entries.slice(0, ALERTS)) {
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "" });
 		}
@@ -1699,17 +1701,18 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, path: homePath(dir), name, listed, setup, row: projectRow("", "", waiting.length), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
+			return { dir, path: homePath(dir), name, listed, setup, row: projectRow("", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
+		// a stale read is what was, not what is: its loop counts in no total
+		const inTotals = Boolean(fresh && s.running);
 		// more sessions than slots: `roundhouse --slots N` lowered the count and the excess drains as they end
 		const shrinking = Boolean(s.running) && Number.isFinite(s.slots) && active.length > s.slots;
 		const busyText = `${active.length}/${s.slots ?? "?"}`, shrinkNote = { t: "  shrinking", s: "muted" };
 		loopOf(active.length, active.filter(needs).map((r) => ({ kind: "session", issue: r.id, title: r.title ?? r.id, role: r.role, pane: r.tab ? Number(r.tab) : null,
 			why: r.alert ? ALERT_STATE[r.alert]?.text ?? r.alert : "waiting for input", question: asked[r.tab] || null })));
-		if (s.running) { busy += active.length; slots += s.slots ?? 0; alerts += needing; loops++; }
-		blocked += s.pending.length;
+		if (inTotals) { busy += active.length; slots += s.slots ?? 0; loops++; }
 		// a session's alert from the loop's watch (approval, stuck, provider), its agent's question, a blocked run: while they hold
 		if (!unreadAll) {
 			for (const r of active) if (needs(r)) {
@@ -1745,7 +1748,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			: s.checking ? ["checking", { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }]
 			: repair || s.main.status === "fail" ? ["failing", { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }]
 			: s.main.status === "ok" ? ["ok", { t: "main ✓ ok", s: "success" }] : ["not verified", { t: "main not verified", s: "muted" }];
-		if (s.running && main.s === "error") failing.push(name);
+		if (inTotals && main.s === "error") failing.push(name);
 		const run = s.budget?.run;
 		// the selected project's card: a kv of its loop's facts
 		const facts = [
@@ -1836,7 +1839,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			return { id: `queue ${dir} ${i.id}`, dir, cells: [String(n + 1), projectTag(name), queueIssue(i), role(i.role), prio(i.priority), stale || partialRepo ? { ...st, dot: "muted" } : st] };
 		});
 		const notReady = (q?.notReady ?? []).map((i) => ({ id: `later ${dir} ${i.id}`, dir, cells: [projectTag(name), queueIssue(i, "muted"), [{ t: prio(i.priority), s: "muted" }], [{ t: i.why, s: "muted" }]] }));
-		return { dir, path: homePath(dir), name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needing + waiting.length),
+		return { dir, path: homePath(dir), name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live };
 	});
 	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last
@@ -1853,7 +1856,15 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
 		], DOCK_W) };
 	});
-	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(alerts ? [plural(alerts)] : []), ...(asks ? [`${asks} waiting on you`] : [])].join(" · ");
+	// The one counting rule: a number that says what needs you counts Needs you rows, each condition once (two clones'
+	// question is one row) and only where it's drawn (a stale or unreadable project has only its unknown row), leaving
+	// out the disabled unknown rows as Sessions leaves out idle ones. The Needs you tab counts all of them, the title
+	// says the same number, and the stats split it: Needs you (questions, agent asks, alerts) plus Blocked (blocked runs).
+	// A project's row counts its own.
+	const counted = [...needed.values()].filter(({ row }) => !row.disabled);
+	const ranked = (...ranks) => counted.filter((n) => ranks.includes(n.rank)).length;
+	const asks = ranked(0), alerts = ranked(1, 2), blocked = ranked(3);
+	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(counted.length ? [plural(counted.length)] : [])].join(" · ");
 	const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 	const projects = repos.filter((r) => r.listed).length;
 	const bad = [...partial, ...unavailable];
@@ -1865,7 +1876,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		{ label: "Busy", value: `${busy}/${slots}`, sub: `${count(loops, "loop")} running` },
 		{ label: "Needs you", value: String(asks + alerts), sub: `${count(asks, "issue")} · ${count(alerts, "session")}`, ...(asks + alerts ? { tone: "pending" } : {}) },
 		{ label: "Blocked", value: String(blocked), sub: count(blocked, "blocked run"), ...(blocked ? { tone: "error" } : {}) },
-		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : { label: "Main", value: "all ok", tone: "success" },
+		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : loops ? { label: "Main", value: "all ok", tone: "success" } : { label: "Main", value: "none running" },
 	] : null;
 	// Right-click menus. Tern (0.9.16) takes a table row's menu as action names only, labelled from the name
 	// (show-tab reads Show tab): no keys, disabled rows or danger tone, so an action its key can't run on that row is
@@ -1913,7 +1924,8 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const queue = { rows: sections.flatMap((s) => s.queued), notReady: sections.flatMap((s) => s.notReady) };
 	// each table view's `empty`: the line its table shows with no rows; `counts` the rows each filter leaves (Projects has no filter)
 	const selectable = rows.filter((r) => targets[r.id]);
-	const views = [{ id: "sessions", label: "Sessions", count: selectable.length, counts: countsBy(selectable), empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: needList.length, counts: countsBy(needList), empty: "Nothing needs you" },
+	const neededRows = counted.map(({ row }) => row);
+	const views = [{ id: "sessions", label: "Sessions", count: selectable.length, counts: countsBy(selectable), empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: neededRows.length, counts: countsBy(neededRows), empty: "Nothing needs you" },
 		{ id: "queue", label: "Queue", count: queue.rows.length, counts: countsBy(queue.rows), empty: loops ? "Nothing is ready" : "No loop is running" },
 		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
 	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, carly: { context: carlyContext(carly), loops: carly } };

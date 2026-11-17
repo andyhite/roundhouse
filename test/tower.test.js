@@ -72,10 +72,10 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
 
 	const v = await tower(a.dir, join(a.dir, "sub"), b.dir);
-	expect(v.title).toBe("Roundhouse · 2/4 busy · 1 needs you");
+	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you"); // the stuck session and the recovery run: Needs you's two rows
 	expect(v.sections.map((s) => s.name)).toEqual(["alpha", "beta"]);
 	const [alpha, beta] = v.sections;
-	expect(projectRow(alpha)).toBe("alpha running 2/4 failing 1");
+	expect(projectRow(alpha)).toBe("alpha running 2/4 failing 2");
 	expect(facts(alpha)).toBe("Slots: 2/4 busy · Main: main failing · repair fix1 · Infra failures: 0 · Done this run: 0");
 	expect(texts(alpha)).toEqual([
 		"looks stuck evaluator a2 Second no recorded activity 2m ?",
@@ -330,7 +330,7 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	writeFileSync(join(broken.dir, "fake-kata.json"), "{");
 
 	const v = await tower(a.dir, b.dir, broken.dir);
-	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 waiting on you");
+	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 need you");
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs.map(unpadRow)).toEqual([
@@ -383,7 +383,14 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	rmSync(join(b.dir, ".git/roundhouse/runs/r1.json"));
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
 	expect(v.needs).toEqual([]);
-	expect(v.views.find((x) => x.id === "needs").count).toBe(0); });
+	expect(v.views.find((x) => x.id === "needs").count).toBe(0);
+
+	// the same question in both clones only: one row, and every count says 1, the Projects row its first clone's
+	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: asked } }));
+	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
+	expect(rowText(v)).toEqual(["alpha: question Name it  q1 Which name? 4m"]);
+	expect([v.title, v.views.find((x) => x.id === "needs").count, v.stats[1], v.stats[2].value]).toEqual(["Roundhouse · 1/8 busy · 1 needs you", 1, { label: "Needs you", value: "1", sub: "1 issue · 0 sessions", tone: "pending" }, "0"]);
+	expect(v.sections.map((s) => [s.name, s.row.cells.map(cell)[4]])).toEqual([["alpha", "1"], ["alpha-clone", ""], ["beta", ""], ["gamma", ""]]); });
 
 test("a project whose data can't be read is one unknown row in Needs you, never an empty all-clear", async () => { const r = root();
 	const a = await repo(r, "alpha"), gone = join(r, "gone");
@@ -404,6 +411,59 @@ test("a stale project shows only its unknown row in Needs you, not what it last 
 	// read fresh: the stuck session, the blocked run, the question; the question twice is one row
 	const v = towerView([{ ...repo, status: s, last: null, error: null, waiting: [...waiting, ...waiting] }], now);
 	expect(v.needs.map((row) => cell(row.cells[0]))).toEqual(["question", "alert", "blocked"]); });
+
+// The counting rule (towerView): the Needs you tab counts its rows but the disabled unknown ones, each condition once; the
+// title says that number; the stats split it into Needs you (questions, agent asks, alerts) and Blocked (blocked runs);
+// a project's row counts its own (its Project filter count).
+const counts = (v) => {
+	const tab = v.views.find((x) => x.id === "needs");
+	return { title: Number(v.title.match(/(\d+) needs? you/)?.[1] ?? 0), tab: tab.count, needsTile: Number(v.stats[1].value), blockedTile: Number(v.stats[2].value),
+		projects: Object.fromEntries(v.sections.map((s) => [s.name, Number(cell(s.row.cells[4]) || 0)])), filtered: Object.fromEntries(v.sections.map((s) => [s.name, tab.counts[s.dir]])) };
+};
+test("one rule: the title, the Needs you tab and the stats count the Needs you rows; Needs you and Blocked split them; a project's row counts its own", async () => { const now = Date.now();
+	const listed = (name, status, over = {}) => ({ dir: `/x/${name}`, name, listed: true, status, last: null, error: null, waiting: [], ...over });
+	// the alert plus recovery-run fixture: a stuck session and a recovery run, both rows; only the recovery run is blocked
+	let v = towerView([listed("alpha", goodStatus({ slots: 4, main: { status: "fail" }, active: [
+		{ runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 60_000 },
+		{ runId: "r2", id: "a2", role: "evaluator", title: "Second", state: "running", start: now, alert: "stuck" },
+	], pending: [{ runId: "r3", id: "a3", role: "generator", title: "Third", state: "recovery", reason: "tab vanished", start: now }] }))], now);
+	expect(v.needs.map((r) => cell(r.cells[0]))).toEqual(["alert", "blocked"]);
+	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you");
+	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 1, blockedTile: 1, projects: { alpha: 2 }, filtered: { alpha: 2 } });
+	expect(v.stats[1].sub).toBe("0 issues · 1 session");
+	// the stats fixture: an agent asking and a blocked run in alpha, a question in beta, an unreadable gamma (its row uncounted)
+	v = towerView([
+		listed("alpha", goodStatus({ slots: 2, main: { status: "fail" }, active: [{ runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7" }],
+			pending: [{ runId: "r2", id: "a2", role: "generator", title: "Stuck claim", state: "blocked", reason: "claim intent left by a crashed loop", start: now }] })),
+		listed("beta", goodStatus({ slots: 2 }), { waiting: [{ id: "h1", title: "Name it", question: { author: "generator", at: new Date(now).toISOString(), body: "Which name?" } }] }),
+		listed("gamma", null, { error: "status timed out" }),
+	], now, { 7: "waiting_input" });
+	expect(v.needs.map((r) => cell(r.cells[0]))).toEqual(["agent asks", "blocked", "question", "unknown"]);
+	expect(v.title).toBe("Roundhouse · 1/4 busy · 3 need you");
+	expect(counts(v)).toEqual({ title: 3, tab: 3, needsTile: 2, blockedTile: 1, projects: { alpha: 2, beta: 1, gamma: 0 }, filtered: { alpha: 2, beta: 1, gamma: 0 } });
+	expect(v.stats[1].sub).toBe("1 issue · 1 session"); });
+
+test("a stale or unreadable project adds nothing to the title, the stats or the loop totals", async () => { const now = Date.now();
+	const waiting = [{ id: "q1", title: "T", question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } }];
+	const kept = goodStatus({ slots: 2, main: { status: "fail" }, active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now, alert: "stuck" }],
+		pending: [{ runId: "r2", id: "a2", role: "generator", state: "blocked", reason: "why", start: now }] });
+	const stale = { dir: "/x/stale", name: "stale", listed: true, status: null, last: { at: now - 3_600_000, status: kept }, error: "boom", waiting };
+	const unreadable = { dir: "/x/gone", name: "gone", listed: true, status: null, last: null, error: "not a repo", waiting };
+	const nothing = [
+		{ label: "Busy", value: "0/0", sub: "0 loops running" },
+		{ label: "Needs you", value: "0", sub: "0 issues · 0 sessions" },
+		{ label: "Blocked", value: "0", sub: "0 blocked runs" },
+		{ label: "Main", value: "none running" },
+	];
+	for (const repo of [stale, unreadable]) {
+		const v = towerView([repo], now);
+		expect([v.title, v.head.meta, v.stats, counts(v).tab, counts(v).projects]).toEqual(["Roundhouse", "1 project · 0 loops running", nothing, 0, { [repo.name]: 0 }]);
+		expect(v.needs.map((r) => cell(r.cells[0]))).toEqual(["unknown"]); // still listed as unknown, just not counted
+	}
+	// beside a fresh project, the totals are that project's alone: its loop, its slot, its main all ok
+	const v = towerView([stale, { dir: "/x/fresh", name: "fresh", listed: true, status: goodStatus(), last: null, error: null, waiting: [] }], now);
+	expect([v.title, v.head.meta]).toEqual(["Roundhouse · 0/1 busy", "2 projects · 1 loop running"]);
+	expect(v.stats).toEqual([{ label: "Busy", value: "0/1", sub: "1 loop running" }, nothing[1], nothing[2], { label: "Main", value: "all ok", tone: "success" }]); });
 
 // Tern sizes a column by its cells' text (characters; a status dot 3 more, a badge 2 more) and hides columns until
 // those fit, so a cell's text length must never move a column (roundhouse#a9s9).
