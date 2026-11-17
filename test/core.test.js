@@ -1134,7 +1134,7 @@ describe("session guard", () => {
 		expect(handoffRefusal("c4", good, at(good))).toContain("an earlier session wrote");
 		expect(handoffRefusal("c4", null, at(good))).toBeNull();
 		expect(handoffRefusal("c4", { ...good, commit: "f".repeat(40) }, at(good))).toBeNull();
-		expect(handoffRefusal("c4", undefined, at(good))).toBeNull(); // the start couldn't be read: a valid one will do
+		expect(handoffRefusal("c4", undefined, at(good))).toContain("this session didn't record"); // the start couldn't be read: an earlier one won't do
 	});
 	test("the issue is the session name less its run uuid", () => {
 		expect(sessionIssue("c4rr-62349df6-4e6d-462d-99bf-bedd2fba686d")).toBe("c4rr");
@@ -1438,6 +1438,34 @@ describe("session inbox", () => {
 		got = readInbox(f, torn.offset);
 		expect(got.texts).toEqual(["three", "four"]);
 		expect(readInbox(join(tmp(), "gone"), 7)).toEqual({ texts: [], offset: 7 });
+	});
+	test("a relaunched omp of the same run delivers only lines its earlier process didn't", async () => {
+		const f = join(tmp(), "r.inbox.jsonl");
+		writeFileSync(f, "");
+		tell(f, "one");
+		tell(f, "hand off now");
+		const { default: oneShot } = await import("../omp/one-shot.js");
+		const start = () => { // one omp process: the extension's factory, its session_start, its poll on a manual clock
+			const saved = { ...process.env }, handlers = {}, sent = [];
+			let poll;
+			for (const k of Object.keys(process.env)) if (/^(ROUNDHOUSE_|KATA_)/.test(k)) delete process.env[k]; // none of this session's files
+			process.env.ROUNDHOUSE_INBOX = f;
+			try {
+				oneShot({ on: (name, fn) => (handlers[name] ??= []).push(fn), sendUserMessage: (text) => sent.push(text) });
+				for (const h of handlers.session_start) h({}, { agent: { kind: "main" }, setInterval: (fn) => { poll = fn; } });
+			} finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
+			return { sent, poll: () => poll() };
+		};
+		const first = start();
+		first.poll();
+		expect(first.sent).toEqual(["one", "hand off now"]);
+		const again = start();
+		again.poll();
+		expect(again.sent).toEqual([]);
+		tell(f, "three");
+		again.poll();
+		again.poll();
+		expect(again.sent).toEqual(["three"]);
 	});
 });
 

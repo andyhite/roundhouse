@@ -6,16 +6,22 @@
 // deadline and may be moved to the background; this tool has none beyond
 // roundhouse verify's own wait bound, and its call ends only with the check. Each `roundhouse verify:` line (its place
 // in line and who holds the slots) goes out as a progress update. Returns the exit status and the output's tail; a
-// non-zero exit is a tool error carrying that tail. Aborting the call (Esc) sends roundhouse verify SIGTERM, which
-// ends a wait at once or passes the signal to the check's process group, and returns once it has exited, so the slot
-// is free. The evaluator never runs the check itself (roundhouse merge does): it gets no tool.
+// non-zero exit is a tool error carrying that tail, which says the check failed only when it ran: roundhouse verify's
+// own last line `roundhouse verify: … nothing ran` (as src/loop.js reads it) means it didn't, and exit 75 means it
+// gave up waiting for a slot. A call whose signal is already aborted starts nothing. Aborting the call (Esc) sends
+// roundhouse verify SIGTERM, which ends a wait at once or passes the signal to the check's process group, and returns
+// once it has exited, so the slot is free; one that hasn't exited after the grace is KILLed (its guard then ends the
+// check's group). The evaluator never runs the check itself (roundhouse merge does): it gets no tool.
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const bin = fileURLToPath(new URL("../bin/roundhouse", import.meta.url));
+const BIN = fileURLToPath(new URL("../bin/roundhouse", import.meta.url));
 const TAIL = 8000;
 
-export default function verify(pi) {
+export default function verify(pi) { tool(pi); }
+
+// bin and grace are seams for tests (test/verify-tool.test.js): a stand-in roundhouse and a short grace.
+export function tool(pi, { bin = BIN, grace = 10_000 } = {}) {
 	if (process.env.KATA_AUTHOR === "evaluator") return;
 	const z = pi.zod;
 	pi.registerTool({
@@ -25,6 +31,7 @@ export default function verify(pi) {
 		parameters: z.object({ fresh: z.boolean().optional().describe("run the check even if this clean commit already has a recorded pass") }),
 		loadMode: "essential",
 		async execute(_id, params, signal, onUpdate, ctx) {
+			if (signal?.aborted) throw new Error("cancelled before roundhouse verify started; nothing ran");
 			const child = spawn(bin, ["verify", "--pre", ...(params?.fresh ? ["--fresh"] : [])], { cwd: ctx.cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
 			let out = "", line = "", what = "the check";
 			const add = (s) => { out = (out + s).slice(-4 * TAIL); };
@@ -39,7 +46,11 @@ export default function verify(pi) {
 					onUpdate?.({ content: [{ type: "text", text: l }] });
 				}
 			});
-			const stop = () => child.kill("SIGTERM");
+			let kill;
+			const stop = () => {
+				child.kill("SIGTERM");
+				kill = setTimeout(() => child.kill("SIGKILL"), grace);
+			};
 			signal?.addEventListener("abort", stop, { once: true });
 			const closed = new Promise((resolve) => child.on("close", resolve));
 			const { code, sig, error } = await new Promise((resolve) => {
@@ -47,12 +58,18 @@ export default function verify(pi) {
 				child.on("exit", (code, sig) => resolve({ code, sig }));
 			});
 			signal?.removeEventListener("abort", stop);
+			clearTimeout(kill);
 			if (error) throw new Error(`couldn't run ${bin}: ${error.message}`);
 			// exit, not close: a background process the check left may keep the pipes open; give the last output a moment
 			await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1000))]);
 			const tail = out.trim().slice(-TAIL) || "(no output)";
 			const status = code ?? `signal ${sig}`;
 			if (signal?.aborted) throw new Error(`cancelled: roundhouse verify ended (exit ${status})\n${tail}`);
+			if (code !== 0 && /^roundhouse verify: .*nothing ran\b/.test(tail.split("\n").at(-1))) {
+				throw new Error(code === 75
+					? `gave up waiting for a verification slot; nothing ran. Call verify again.\n${tail}`
+					: `roundhouse verify couldn't run ${what} (exit ${status}); nothing ran.\n${tail}`);
+			}
 			if (code !== 0) throw new Error(`${what} failed: roundhouse verify exited ${status}\n${tail}`);
 			return { content: [{ type: "text", text: `${what} passed: roundhouse verify exited 0\n${tail}` }], details: { exit: code } };
 		},

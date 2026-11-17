@@ -15,8 +15,9 @@
 // models on a failure: { from, to }, kept for the rest of the session) }. Times are ISO strings.
 // In a managed session (ROUNDHOUSE_MANAGED=1) it holds the agent to the session prompt's rules (src/core.js decides):
 // a bash command the role must not run (bashRefusal) is blocked before it runs, in subagents too, and the main session
-// can't end while its issue lacks this session's work.handoff (handoffRefusal), up to 3 refusals; a kata it can't read
-// lets it end, as the loop's finalize already handles a missing handoff and a session must never be trapped. The
+// can't end until its handoff tool call has succeeded in this process or its issue has a work.handoff that differs from
+// the one it started with (handoffRefusal), up to 3 refusals; a kata it can't read at the end lets it end, as the loop's
+// finalize already handles a missing handoff and a session must never be trapped. The
 // same guard registers the `handoff` tool, how a managed session records its outcome (handoffPlan decides what's written),
 // and how it proposes a change to the guarded files its branch may not make: the patch is saved under
 // .git/roundhouse/proposals/ (core proposalsDir), outside every branch, for the human to approve (src/approve.js).
@@ -24,7 +25,9 @@
 // of a managed main session (ROUNDHOUSE_ISSUE, ROUNDHOUSE_MANAGED), so a long session keeps its contract.
 // Delivers what the loop writes to ROUNDHOUSE_INBOX (src/core.js tell/readInbox) to the main agent, each line once, polled
 // every second: a steer while it works, a new turn while it's idle. No deliverAs: omp's explicit "steer" queues even when
-// idle, and a queued message would keep the idle shutdown below from ever ending the session.
+// idle, and a queued message would keep the idle shutdown below from ever ending the session. The offset read so far is
+// kept in <inbox>.offset, written before the lines are sent, so a relaunched omp of the same run (its tab reopened after a
+// Tern restart) delivers only what came after; finalize removes it with the inbox.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, proposalsDir, readInbox, sessionIssue, snapshot, validBranch } from "../src/core.js";
@@ -106,16 +109,18 @@ function guard(pi) {
 				const r = await pi.exec("kata", args, { cwd: ctx.cwd, timeout: 10_000 });
 				if (r.code !== 0) throw new Error(`kata ${args.slice(0, 2).join(" ")} failed after ${i} of ${plan.writes.length} writes: ${r.stderr.trim()}. Fix that and call handoff again.`);
 			}
+			handed = true;
 			return { content: [{ type: "text", text: `Recorded the handoff on ${id}: ${plan.writes.map((w) => w.slice(0, 2).concat(w[3]).join(" ")).join(", ")}.${patch !== null ? ` Saved the proposal (${proposal.files.join(", ")}) for the human: roundhouse approve ${id}.` : ""}` }], details: { writes: plan.writes } };
 		},
 	});
-	let start, refusals = 0; // start: work.handoff as the session found it (undefined: unread)
+	// start: work.handoff as the session found it (undefined: unread); handed: the handoff tool succeeded in this process
+	let start, handed = false, refusals = 0;
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return;
 		try { start = snapshot(await show(ctx.cwd)).meta.handoff; } catch {}
 	});
 	pi.on("session_stop", async (_event, ctx) => {
-		if (refusals >= 3) return;
+		if (handed || refusals >= 3) return;
 		let shown;
 		try { shown = await show(ctx.cwd); } catch { return; }
 		const reason = handoffRefusal(id, start, shown);
@@ -166,10 +171,14 @@ export default function oneShot(pi) {
 	const inbox = process.env.ROUNDHOUSE_INBOX;
 	if (inbox) pi.on("session_start", (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return; // a subagent's copy shares the env: only the main session reads it
+		const kept = `${inbox}.offset`;
 		let offset = 0;
+		try { offset = Number(readFileSync(kept, "utf8")) || 0; } catch {} // none yet: this run's first omp
 		// ctx.setInterval: a throw in a raw timer would end the session
 		ctx.setInterval(() => {
 			const got = readInbox(inbox, offset);
+			if (got.offset === offset) return;
+			atomicWrite(kept, String(got.offset));
 			offset = got.offset;
 			for (const text of got.texts) pi.sendUserMessage(text, { attribution: "agent" });
 		}, 1_000);

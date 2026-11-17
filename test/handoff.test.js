@@ -12,23 +12,29 @@ const scratch = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
 
 // change: files committed on the branch after main's tip; loose: untracked files; ignored: files git ignores (info/exclude).
-function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {} }) {
+// handoff: the work.handoff kata shows (store replaces it, resetting the labels).
+function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff }) {
 	const dir = mkdtempSync("/tmp/roundhouse-handoff-");
 	scratch.push(dir);
 	const repo = join(dir, "repo");
 	mkdirSync(join(repo, ".evidence/h1"), { recursive: true });
 	writeFileSync(join(repo, ".evidence/h1/run.txt"), "ok");
 	mkdirSync(join(dir, "bin"));
-	writeFileSync(join(dir, "show.json"), JSON.stringify({
-		issue: { status: "open", metadata: branch ? { "work.branch": branch } : {} },
+	const store = (h) => writeFileSync(join(dir, "show.json"), JSON.stringify({
+		issue: { status: "open", metadata: { ...(branch && { "work.branch": branch }), ...(h && { "work.handoff": h }) } },
 		labels: ["generating", ...labels].map((label) => ({ label })),
 		children: children.map((short_id) => ({ short_id, status: "open" })),
 		comments: [],
 	}));
+	store(handoff);
 	if (failAt) writeFileSync(join(dir, "fail-at"), String(failAt));
+	// a `fail-show` file makes the next `show` fail once, as a kata that couldn't be read
 	writeFileSync(join(dir, "bin/kata"), `#!/bin/sh
 d="${dir}"
-[ "$1" = show ] && exec cat "$d/show.json"
+if [ "$1" = show ]; then
+	if [ -e "$d/fail-show" ]; then rm "$d/fail-show"; echo down >&2; exit 1; fi
+	exec cat "$d/show.json"
+fi
 n=$(($(cat "$d/kata.log" 2>/dev/null | wc -l) + 1))
 if [ -e "$d/fail-at" ] && [ "$n" = "$(cat "$d/fail-at")" ]; then rm "$d/fail-at"; echo "kata: daemon unavailable" >&2; exit 1; fi
 printf '%s\\n' "$*" >> "$d/kata.log"
@@ -56,8 +62,9 @@ jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show
 	put({ ".omp/extensions/kata.js": "link", ...loose, ...ignored });
 	const tip = git("rev-parse", "HEAD");
 
-	// the extension reads its role and issue when it loads
+	// the extension reads its role and issue when it loads; none of a real session's files (ROUNDHOUSE_STATE, _INBOX, …)
 	const saved = { ...process.env };
+	for (const k of Object.keys(process.env)) if (/^(ROUNDHOUSE_|KATA_)/.test(k)) delete process.env[k];
 	Object.assign(process.env, { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: role, ROUNDHOUSE_SESSION: "h1-8a1f2c3d-0000-4000-8000-000000000000" });
 	const tools = [];
 	const chain = new Proxy(() => chain, { get: (_t, k) => (k === "then" ? undefined : chain) }); // a schema builder: any chain
@@ -66,14 +73,18 @@ jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show
 		const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
 		return { code, stdout, stderr };
 	};
-	oneShot({ zod: chain, on() {}, exec, registerTool: (t) => tools.push(t) });
+	const handlers = {};
+	oneShot({ zod: chain, on: (name, fn) => (handlers[name] ??= []).push(fn), exec, registerTool: (t) => tools.push(t) });
 	for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
 	Object.assign(process.env, saved);
 
 	const calls = () => { try { return readFileSync(join(dir, "kata.log"), "utf8").trim().split("\n"); } catch { return []; } };
 	const labelsNow = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8")).labels.map((l) => l.label);
 	const run = (input, ctx = {}) => tools[0].execute("call", { acceptance: ["c1"], evidence: ["bun test"], blocker: null, message: "done", ...input }, undefined, undefined, { cwd: repo, ...ctx });
-	return { run, calls, labelsNow, head, tip, repo, git };
+	// the guard's own handler: it registers first (ROUNDHOUSE_OMP's session_start writer reads the env when it fires)
+	const fire = (name) => handlers[name][0]({}, { cwd: repo });
+	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
+	return { run, calls, labelsNow, head, tip, repo, git, fire, failShow, store };
 }
 
 describe("the handoff tool", () => {
@@ -208,5 +219,25 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 		expect(saved(fx)).toBeNull();
 		expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
+	});
+});
+
+describe("the session guard", () => {
+	const earlier = (commit) => ({ commit, acceptance: ["c1"], evidence: ["bun test"], blocker: null });
+
+	test("a session whose start couldn't read kata isn't ended by an earlier session's handoff", async () => {
+		const fx = fixture({ role: "generator", handoff: earlier("a".repeat(40)) });
+		fx.failShow();
+		await fx.fire("session_start");
+		expect(await fx.fire("session_stop")).toMatchObject({ decision: "block", reason: expect.stringContaining("didn't record") });
+	});
+
+	test("a handoff identical to the previous one ends the session once the handoff tool succeeded", async () => {
+		const fx = fixture({ role: "generator" });
+		fx.store(earlier(fx.tip));
+		await fx.fire("session_start");
+		expect(await fx.fire("session_stop")).toMatchObject({ decision: "block" }); // not yet: that one is the last session's
+		await fx.run({ commit: fx.tip }); // writes the same commit, acceptance, evidence and blocker again
+		expect(await fx.fire("session_stop")).toBeUndefined();
 	});
 });

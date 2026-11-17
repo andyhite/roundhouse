@@ -1079,11 +1079,16 @@ export function bashRefusal(command, { role, check, precheck, id }) {
 	return null;
 }
 // Why a managed session may not end yet, or null: work.handoff must read valid as finalize reads it (snapshot,
-// parseHandoff) and differ from start, its value when the session started (undefined: unknown), so it is this session's.
+// parseHandoff) and differ from start, its value when the session started, so it is this session's. An unknown start
+// (undefined: kata couldn't be read then) can't tell an earlier session's handoff from this one's: refused, so only
+// the handoff tool's own success (omp/one-shot.js) ends such a session, as it ends one whose handoff repeats the last.
 export function handoffRefusal(id, start, shown) {
 	const now = snapshot(shown).meta.handoff;
-	if (parseHandoff(now) && JSON.stringify(now) !== JSON.stringify(start)) return null;
-	const why = now == null ? "has no work.handoff" : parseHandoff(now) ? "still has the work.handoff an earlier session wrote" : "has a work.handoff that isn't valid ({commit: full sha, acceptance: [ids], evidence: [strings], blocker: string or null})";
+	if (start !== undefined && parseHandoff(now) && JSON.stringify(now) !== JSON.stringify(start)) return null;
+	const why = now == null ? "has no work.handoff"
+		: !parseHandoff(now) ? "has a work.handoff that isn't valid ({commit: full sha, acceptance: [ids], evidence: [strings], blocker: string or null})"
+		: start === undefined ? "has a work.handoff this session didn't record (kata couldn't be read when it started)"
+		: "still has the work.handoff an earlier session wrote";
 	return `roundhouse: ${id} ${why}. Before ending, call the handoff tool: it records work.handoff, work.attention and the labels in one checked call.`;
 }
 // The handoff tool (omp/one-shot.js): what to write for a session's outcome, or the reasons it can't be written yet.
@@ -1311,7 +1316,7 @@ export async function finalize(ctx, rec) {
 	});
 	rec.state = "done";
 	ctx.records.remove(rec.runId);
-	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile, rec.inboxFile]) if (f) rmSync(f, { force: true });
+	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile, rec.inboxFile, rec.inboxFile && `${rec.inboxFile}.offset`]) if (f) rmSync(f, { force: true });
 	return rec;
 }
 
@@ -1371,7 +1376,8 @@ const ago = (now, t, { secs = false, bare = false } = {}) => {
 
 // ── a session's inbox ───────────────────────────────────────────────────────────────────────
 // The loop's messages to a running session: one JSON line {at, text} each in the run's inboxFile, which launch creates
-// empty (ROUNDHOUSE_INBOX) and finalize removes; omp/one-shot.js delivers each line to the agent once (readInbox).
+// empty (ROUNDHOUSE_INBOX) and finalize removes, with the <inboxFile>.offset omp/one-shot.js keeps of what it delivered
+// (readInbox), so each line reaches the agent once even across a relaunched omp.
 // Best effort, never awaited: false when the file is gone (the run was finalized, or an older loop started it, with no
 // inbox) or the write fails. It never creates the file, so a message to an ended run leaves nothing behind.
 export function tell(file, text, at = Date.now()) {

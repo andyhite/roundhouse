@@ -149,15 +149,15 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		else if (a[i] === "--pre") wantPre = true;
 		else if (a[i] === "--") { command = true; break; }
 		else if (a[i] === "--help" || a[i] === "-h") { stdout(usage); quit(0); }
-		else die(usage, 2);
+		else die(`roundhouse verify: unknown argument '${a[i]}'; ${usage}; nothing ran.`, 2);
 	}
-	if (fromMain && wantPre) die(`roundhouse verify: --pre runs HEAD's precheck, --main main's check: not both. ${usage}`, 2);
-	if (!/^\d+$/.test(timeout)) die(`roundhouse verify: the timeout must be whole seconds, got '${timeout}'.`, 2);
+	if (fromMain && wantPre) die(`roundhouse verify: --pre runs HEAD's precheck, --main main's check: not both. ${usage}; nothing ran.`, 2);
+	if (!/^\d+$/.test(timeout)) die(`roundhouse verify: the timeout must be whole seconds, got '${timeout}'; nothing ran.`, 2);
 
 	const here = { cwd: start, env };
 	const git = async (...a) => {
 		const r = up(await run(["git", ...a], here));
-		if (r.code) die(`roundhouse verify: ${r.err || `git ${a.join(" ")} exited ${r.code}`}`);
+		if (r.code) die(`roundhouse verify: ${(r.err || `git ${a.join(" ")} exited ${r.code}`).replace(/\s*\n\s*/g, "; ")}; nothing ran.`);
 		return r.out;
 	};
 	const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
@@ -287,7 +287,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 			const r = await flock(lockFile(k));
 			asking = false;
 			if (gone()) { r.release?.(); throw STOPPED; } // cancelled while it asked: a slot granted meanwhile goes back
-			if (r.error) die(`roundhouse verify: can't run lockf: ${r.error}`);
+			if (r.error) die(`roundhouse verify: can't run lockf: ${r.error}; nothing ran.`);
 			if (r.code === 0) {
 				const now = state(), p = position(now);
 				// a merge got ahead while we asked: keep this slot only if one is left for each waiter ahead
@@ -362,7 +362,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		try { kill(-group, "SIGTERM"); } catch {}
 		after(() => { try { kill(-group, "SIGKILL"); } catch {} }, 10_000);
 	}, Math.min(checks.timeout * 1000, 2 ** 31 - 1)); // setTimeout fires at once past 2^31-1 ms (~24 days)
-	child.on("error", (e) => fail(`roundhouse verify: can't run ${cmd[0]}: ${e.message}`, 127));
+	child.on("error", (e) => fail(`roundhouse verify: can't run ${cmd[0]}: ${e.message}; nothing ran.`, 127));
 	// onExit, not close: a background process of the check's own may keep our stdio open; nor only the exit event,
 	// which can go missing (src/command.js) and would leave this verify holding its slot with nothing running.
 	handle.cleanups.push(onExit(child, async (code, sig) => {
