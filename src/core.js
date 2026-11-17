@@ -2175,14 +2175,16 @@ const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuc
 // ── admission ───────────────────────────────────────────────────────────────────────────────
 // The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), gate() -> null | {only} | {block},
 //   nextIssue({exclude, only}) -> "role id" | "" (read-only: nothing is claimed),
-//   reserve(role, id) -> record | null (saves a "claiming" record with its token, then claims; null: someone else got it),
+//   clash(role, id), onClash(id, clash), allowed(role, id) -> false | plan (what the record starts with: its model),
+//   reserve(role, id, plan) -> record | null (saves a "claiming" record with its token, then claims; null: someone else got it),
 //   unreserve(rec) (releases the claim, then drops the record; keeps a blocked record if the release fails),
-//   clash(role, id), onClash(id, clash), allowed(role, id), onSkip(id, error), launch(rec) -> true | false | "keep" | "held" }
-// reserve, clash or allowed throwing skips just that issue for the rest of the pass (onSkip says why); launch throwing
+//   onSkip(id, error), launch(rec) -> true | false | "keep" }
+// clash and allowed decide before anything is claimed, so an issue that waits (a clash, a budget, a limit, a failing
+// provider) is never claimed, labelled and released again: the claim settles only who gets the issue.
+// clash, allowed or reserve throwing skips just that issue for the rest of the pass (onSkip says why); launch throwing
 // still rejects the fill.
-// false: nothing started. "keep": a blocked record holds the claim. "held": nothing started and the claim goes back,
-// but only this issue waits (its model's provider is failing): the pass goes on. Drain is rechecked after each
-// await; a claim not launched is always released through unreserve.
+// false: nothing started. "keep": a blocked record holds the claim. Drain is rechecked after each await; a claim not
+// launched is always released through unreserve.
 export function parseNext(out) {
 	if (!out) return null;
 	const m = /^(generator|evaluator) (\S+)$/.exec(out.trim());
@@ -2200,27 +2202,28 @@ export function makeFill(d) {
 			if (!next) return;
 			const [role, id] = next;
 			if (d.draining()) return; // nothing is claimed yet
-			// The run's token is on disk before the claim; reserve removes it unless the claim holds.
 			// A throw from this issue's admission (a failed show, a refused label, an unexpected claim output) skips only it
-			// for this pass: reserve has already settled or blocked its own claim; the others are released below.
+			// for this pass; reserve settles or blocks its own claim.
+			let plan;
+			try {
+				const clash = role === "generator" ? await d.clash(role, id) : null;
+				if (d.draining()) return;
+				if (clash) { later.add(id); d.onClash(id, clash); continue; }
+				plan = await d.allowed(role, id);
+			} catch (e) { later.add(id); d.onSkip(id, e); continue; }
+			if (!plan) { later.add(id); continue; }
+			if (d.draining()) return;
+			// The run's token is on disk before the claim; reserve removes it unless the claim holds.
 			let rec;
-			try { rec = await d.reserve(role, id); } catch (e) { later.add(id); d.onSkip(id, e); continue; }
+			try { rec = await d.reserve(role, id, plan); } catch (e) { later.add(id); d.onSkip(id, e); continue; }
 			if (!rec) { later.add(id); continue; } // someone else got it
 			let outcome = false;
 			try {
 				if (d.draining()) return;
-				try {
-					const clash = role === "generator" ? await d.clash(role, id) : null;
-					if (d.draining()) return;
-					if (clash) { later.add(id); d.onClash(id, clash); continue; }
-					if (!(await d.allowed(role, id))) { later.add(id); continue; }
-				} catch (e) { later.add(id); d.onSkip(id, e); continue; }
-				if (d.draining()) return;
 				outcome = await d.launch(rec);
 				if (outcome === false) return;
-				if (outcome === "held") later.add(id);
 			} finally {
-				if (outcome === false || outcome === "held") await d.unreserve(rec);
+				if (outcome === false) await d.unreserve(rec);
 			}
 		}
 	}

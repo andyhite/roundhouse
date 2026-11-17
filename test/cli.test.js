@@ -797,6 +797,47 @@ describe("startup recovery", () => {
 	}, 60_000);
 });
 
+// ── a lost lock: removed by hand or taken over, the loop drains and leaves the lock dir alone ───
+describe("a lost lock", () => {
+	const cases = {
+		// what another loop's acquireLock leaves: a fresh dir and its owner.json, naming a live process (not this test's:
+		// cleanup SIGKILLs the pid a fixture's owner.json names)
+		"taken over by another loop": (fx) => {
+			const other = Bun.spawn(["sleep", "60"]);
+			fx.procs.push(other);
+			rmSync(fx.lockDir, { recursive: true, force: true });
+			mkdirSync(fx.lockDir);
+			writeFileSync(join(fx.lockDir, "owner.json"), JSON.stringify({ pid: other.pid, protocol: 2, token: "another-loop", at: Date.now() }));
+		},
+		removed: (fx) => rmSync(fx.lockDir, { recursive: true, force: true }),
+	};
+	for (const [name, lose] of Object.entries(cases)) {
+		test(`${name}: the running loop alerts and drains within seconds, finalizes its session and writes nothing into the lock dir`, async () => {
+			const fx = await fixture();
+			writeFileSync(fx.f("linger-g1"), "");
+			const loop = startLoop(fx);
+			await waitFor(fx, "g1 to launch and the board to be saved", () => existsSync(fx.f("omp-g1.started")) && existsSync(join(fx.lockDir, "board.json")));
+			const before = name === "removed" ? null : readFileSync(join(fx.lockDir, "owner.json"), "utf8");
+			lose(fx);
+			const lost = Date.now();
+			const owner = name === "removed" ? null : readFileSync(join(fx.lockDir, "owner.json"), "utf8");
+			await waitFor(fx, "the lost-lock alert", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("The loop lost its lock")));
+			expect(Date.now() - lost).toBeLessThan(5_000);
+			expect(feed(fx).some((e) => e.text.includes("Lost the lock") && e.text.includes("Draining"))).toBe(true);
+			fx.release("g1"); // its session ends: the drain finalizes it (feed lines that each used to rewrite board.json) and exits
+			expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+			expect(fx.jsonl().map((r) => r.id)).toEqual(["g1"]);
+			expect(fx.count("tern.log", /^tern new /)).toBe(1); // no evaluator for g1's hand-off
+			if (name === "removed") expect(existsSync(fx.lockDir)).toBe(false);
+			else {
+				expect(readdirSync(fx.lockDir)).toEqual(["owner.json"]); // no board.json in the other loop's lock
+				expect(readFileSync(join(fx.lockDir, "owner.json"), "utf8")).toBe(owner);
+				expect(owner).not.toBe(before);
+			}
+		}, 60_000);
+	}
+});
+
 
 // ── bare roundhouse: loops are the Tern plugin's to start ───────────────────────────────────
 test("bare roundhouse and its pane-era flags start no loop: they point at the Roundhouse block and the headless command, and exit 2", async () => {

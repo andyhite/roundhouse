@@ -2595,6 +2595,31 @@ test("a command's huge error is cut before the feed, the run record and the noti
 	expect(loop.out).not.toContain("The notify command failed");
 }, 60_000);
 
+// ── claims: an issue that waits is decided before any claim, so it is never claimed, labelled and released ──
+test("a clashing generator and an over-budget evaluator get no claim, assign, working label or unassign across several admission rounds", async () => {
+	const fx = await fixture({ budget: { issue: 2 } });
+	setKata(fx, (s) => {
+		s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; // a second generator: no judge answers, so it waits for g1
+		s.issues.g3 = { ...s.issues.g1, short_id: "g3", title: "Issue three", labels: ["needs-review"], created_at: "2026-01-03T00:00:00Z" };
+	});
+	mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+	writeFileSync(join(fx.repo, ".git/roundhouse/log.jsonl"), `${JSON.stringify({ runId: "old", id: "g3", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 5 } })}\n`);
+	writeFileSync(fx.f("linger-g1"), "");
+	const loop = startLoop(fx, ["--slots", "3"]);
+	await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+	await waitFor(fx, "g2 to wait for g1", () => loop.out.includes("g2  waits for g1"));
+	await fx.rounds("admit", 3); // ticks a minute apart on the loop's clock: g2 still clashes each time
+	const writes = (id) => fx.lines("kata.log").filter((l) => new RegExp(`(^|\\s)(claim|unassign) ${id}\\b|label (add|rm) ${id}\\b|meta set ${id} work\\.`).test(l));
+	expect(writes("g2")).toEqual([]);
+	expect(writes("g3")).toEqual([expect.stringMatching(/^label add g3 needs-human --comment roundhouse: g3's sessions spent \$5\.00 of its \$2\.00 budget/)]); // the one write: it asks you
+	const issues = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+	expect([issues.g2.owner, issues.g2.labels, issues.g3.owner, issues.g3.labels]).toEqual([null, [], null, ["needs-review", "needs-human"]]);
+	expect(fx.records()).toHaveLength(1); // g1's: no claiming record was saved for the others
+	loop.stop();
+	fx.release("g1");
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+}, 60_000);
+
 // ── finalization retries: one pending retry per run, nothing after it finished ──────────────
 test("ticks during repeated finalization failures add no retries; once it succeeds the run says its outcome once and leaves no record", async () => {
 	const fx = await fixture();
@@ -2770,8 +2795,9 @@ describe("watch", () => {
 		await watches(fx, 2);
 		expect(existsSync(fx.f("omp-g2.argv"))).toBe(false);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1); // no tab opened for g2, only g1's
-		expect(fx.issue().owner).toBe("generator"); // g1's claim; g2's went back
+		expect(fx.issue().owner).toBe("generator"); // g1's claim; g2 was never claimed
 		expect(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.g2.owner).toBeNull();
+		expect(fx.lines("kata.log").filter((l) => /(^|\s)(claim|unassign) g2\b|label (add|rm) g2\b|meta set g2 work\./.test(l))).toEqual([]);
 		expect(held(fx)).toHaveLength(1);
 		report(fx, file, { state: "working" });
 		await waitFor(fx, "g2 to launch", () => existsSync(fx.f("omp-g2.argv")));

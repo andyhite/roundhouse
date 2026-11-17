@@ -1,8 +1,9 @@
 // Works through kata unattended, up to --slots N issues at once (default 8). Each session gets a
 // git worktree (<worktrees>/<id>, see .roundhouse.json) and a Tern tab named "<title> · <role>" whose program
 // is omp running `/roundhouse-next <role> <id>`; `tern wait` reports its exit status. Every start goes through
-// one admission (fill): roundhouse next picks (read-only), the run's token is saved, then next --claim claims it; the loop checks it won't collide
-// with work in flight, then launches. A finished session is finalized step by step (stash, check the
+// one admission (fill): roundhouse next picks (read-only); the loop checks it won't collide with work in flight, is
+// within its budget and limits and its model's provider isn't failing; only then is the run's token saved and next
+// --claim claims it, and it launches. A finished session is finalized step by step (stash, check the
 // branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/roundhouse/runs/,
 // so a crash or a flaky kata/tern call resumes instead of guessing. A project lock (config lock) that
 // a finished session still holds is recovered, never deleted.
@@ -26,7 +27,9 @@
 // slot count of the running loop: more slots admit work at once; fewer stop or detach nothing, running sessions
 // finish and nothing new starts (hand-offs included) until it is under N. It runs the code it started with
 // until it is stopped: the hash of its own files at start goes into its lock's owner.json, where `roundhouse tower`
-// tells an installed update from it (Stop, then Start, runs it). Each start first probes every distinct omp model selector it will use (with a route, every tier's
+// tells an installed update from it (Stop, then Start, runs it). The lock is its own only while owner.json carries its
+// token: removed by hand or taken over by another loop, it drains with an alert and writes nothing more into loop.lock.
+// Each start first probes every distinct omp model selector it will use (with a route, every tier's
 // too) and, with route.judge set, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
 // if one fails. With a route, each launch of a role no flag pins asks the judge, through that gateway, how hard the
 // issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
@@ -342,6 +345,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		round("admit");
 		try {
 			if (initializing) return; // recovery is still registering the earlier loop's records: don't start anything beside it
+			ownLock(); // a lost lock drains (fill admits nothing) before anything is claimed under it
 			// intake's writes count as in flight too: a drain or --stop --now lands after the issue being written has its
 			// intake.done, never between its comment and that mark.
 			admitting++;
@@ -755,9 +759,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// The run's token (it becomes the issue's work.run) is saved in a "claiming" record before next --claim
 	// claims, so there is no window where a claim exists that no record explains. Whatever follows (a
 	// conflict, a crash, a timeout) is settled by what the issue says about that token.
-	async function reserve(role, id) {
+	async function reserve(role, id, plan) {
 		const token = randomUUID();
-		const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: time.now(), wt: join(wtDir, id), tab: null, done: {}, notes: [], launch: {} };
+		const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: time.now(), wt: join(wtDir, id), tab: null, done: {}, notes: [], launch: {}, ...plan };
 		records.save(rec);
 		running.set(token, rec);
 		idle = false;
@@ -854,15 +858,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 			return clean(e.message);
 		}
-		// The model it runs is known before its tab opens, so a launch onto a failing provider opens nothing.
-		if (pinned.includes(role)) { rec.tier = routeFor[role]; rec.model = config.route.tiers[rec.tier]; } // no judgment, no send-back raise
-		else if (router && routed.includes(role)) {
-			const routing = await router(await routeState(role, shown, branch, rec.wt), counters.state.rounds[id] ?? 0);
-			if (routing) { rec.model = routing.model; rec.tier = routing.tier; rec.tierP = routing.tierP; }
-		}
-		if (!rec.tier) rec.model = models[role]; // unrouted or the judgment failed; null: omp's own default
-		const by = retryingOn(rec.model);
-		if (by) { hold(rec, by); return "held"; }
 		if (draining) return clean("the loop is draining");
 		if (checkPause()) return clean("the loop is paused");
 		// What the session will run: rec.model, the selector it is passed (null: omp's own default role), and the concrete model omp's
@@ -921,10 +916,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		return true;
 	}
 	// What the routing judge sees: the issue, the evaluations that sent it back, and for an evaluator the branch's
-	// diff summary. ponytail: body and diff are cut at fixed lengths; summarize them if long issues route badly.
-	async function routeState(role, shown, branch, wt) {
+	// diff summary (from the main checkout: the branch is the same ref there). ponytail: body and diff are cut at fixed lengths; summarize them if long issues route badly.
+	async function routeState(role, shown, branch) {
 		const i = shown.issue;
-		const diff = role === "evaluator" && branch ? (await run(["git", "diff", "--stat", `main...${branch}`], { cwd: wt })).out.slice(0, 4000) : undefined;
+		const diff = role === "evaluator" && branch ? (await run(["git", "diff", "--stat", `main...${branch}`])).out.slice(0, 4000) : undefined;
 		return { role, title: i.title, body: String(i.body ?? "").slice(0, 8000), labels: shown.labels.map((l) => l.label ?? l), priority: i.priority ?? null, rounds: counters.state.rounds[i.short_id] ?? 0, ...(diff !== undefined ? { diff } : {}) };
 	}
 	// Ambiguous: only the human can say what happened. The claim, tab and worktree stay. A record that can't be saved
@@ -1111,16 +1106,31 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		}
 		applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
 		const why = counters.blockedReason(role, id);
-		if (!why) return true;
-		if (counters.state.escalated[id]) { // needs-human came off some other way (the kata board, kata label rm): that's the answer
+		if (why && !counters.state.escalated[id]) {
+			await escalate(id, `roundhouse: ${why}. Read their comments, then reply.`);
+			counters.escalated(id);
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+			return false;
+		}
+		if (why) { // needs-human came off some other way (the kata board, kata label rm): that's the answer
 			counters.clearIssue(id);
 			say(`${clock()}  ${blue("↩")} ${bold(id)}  ${dim("needs-human was taken off: its retry counters start again")}`);
-			return true;
 		}
-		await escalate(id, `roundhouse: ${why}. Read their comments, then reply.`);
-		counters.escalated(id);
-		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
-		return false;
+		return plan(role, id);
+	}
+	// The model a launch runs, known before the claim, so a launch onto a failing provider waits unclaimed (hold) and
+	// opens nothing. Returns the record's starting fields ({ model, tier, tierP }), or false while it's held.
+	async function plan(role, id) {
+		let p = { model: models[role] }; // unrouted or the judgment failed; null: omp's own default
+		if (pinned.includes(role)) p = { tier: routeFor[role], model: config.route.tiers[routeFor[role]] }; // no judgment, no send-back raise
+		else if (router && routed.includes(role)) {
+			const shown = await showIssue(id);
+			const routing = await router(await routeState(role, shown, shown.issue.metadata?.["work.branch"]), counters.state.rounds[id] ?? 0);
+			if (routing) p = { model: routing.model, tier: routing.tier, tierP: routing.tierP };
+		}
+		const by = retryingOn(p.model);
+		if (by) { hold({ id, model: p.model }, by); return false; }
+		return p;
 	}
 	// A running session omp reports retrying (omp/one-shot.js: its provider rate-limits it or is down) holds every
 	// launch that would run the same selector (null: omp's default), since it would only fail the same way: holds maps
@@ -1329,8 +1339,24 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			infra: counters.state.infra,
 			done: finished.length,
 		});
-		if (text === savedBoard) return;
+		if (text === savedBoard || !ownLock()) return;
 		try { atomicWrite(join(lockDir, "board.json"), text); savedBoard = text; } catch {} // a snapshot for readers only: the next change writes it again
+	}
+	// Whether loop.lock is still this loop's: owner.json carries its token. Removed by hand, rewritten or taken over by
+	// another loop, it isn't: the loop drains once, with an alert, and writes nothing more into the lock dir (whose
+	// board.json and owner.json are then another loop's, or nobody's). An owner.json that can't be read right now (not
+	// missing, not garbled) decides nothing: no write this time, and the next read decides.
+	let lockLost = false;
+	function ownLock() {
+		if (lockLost) return false;
+		let owner;
+		try { owner = readJson(join(lockDir, "owner.json"), null); } catch (e) { if (!(e instanceof SyntaxError)) return false; }
+		if (owner?.token === lockToken) return true;
+		lockLost = true;
+		const why = owner === null ? "loop.lock's owner.json is gone" : owner?.pid ? `loop.lock now names pid ${owner.pid}, not this loop` : "loop.lock's owner.json no longer names this loop";
+		alert(`The loop lost its lock (${why}): it starts nothing more and exits once its running sessions are finalized.`);
+		drain(`Lost the lock: ${why}`);
+		return false;
 	}
 	repeat(() => started && saveBoard(), ms(1000)); // state no say() announced (an alert set after it was said)
 
@@ -1538,7 +1564,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 
 	repeat(tick, 60_000);
 	const every = (name, fn, period) => repeat(async () => { round(name); try { await fn(); } finally { round(`${name} done`); } }, period);
-	every("pause", () => { checkPause(); checkSlots(); }, ms(1000));
+	every("pause", () => { ownLock(); checkPause(); checkSlots(); }, ms(1000));
 	every("window", checkWindow, ms(2000));
 	repeat(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
 	initializing = false;

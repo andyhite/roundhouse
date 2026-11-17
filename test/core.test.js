@@ -489,7 +489,7 @@ describe("admission", () => {
 		await makeFill(d)();
 		expect(d.log).toEqual(["reserve i1", "launch i1", "reserve i2", "launch i2"]);
 	});
-	test("drain after the pick claims nothing; drain after the claim or a clash releases it", async () => {
+	test("drain after the pick or the clash check claims nothing; drain after the claim releases it", async () => {
 		let drain = false;
 		const d = deps({ draining: () => drain, nextIssue: async () => { drain = true; return "generator abcd"; } });
 		await makeFill(d)();
@@ -497,7 +497,11 @@ describe("admission", () => {
 		const d2 = deps({ draining: () => drain, clash: async () => { drain = true; return null; } });
 		drain = false;
 		await makeFill(d2)();
-		expect(d2.log).toEqual(["reserve abcd", "unreserve abcd"]);
+		expect(d2.log).toEqual([]);
+		const d3 = deps({ draining: () => drain, reserve: async (role, id) => { drain = true; d3.log.push(`reserve ${id}`); return { id, role }; } });
+		drain = false;
+		await makeFill(d3)();
+		expect(d3.log).toEqual(["reserve abcd", "unreserve abcd"]);
 	});
 	test("a claim someone else won is skipped without launching or releasing, and not asked for again", async () => {
 		const queue = ["generator a1", "generator a2", ""];
@@ -507,19 +511,20 @@ describe("admission", () => {
 		expect(d.log).toEqual(["reserve a1", "reserve a2", "launch a2"]);
 		expect(seen[1]).toBe("a1");
 	});
-	test("clash and a refusal release the claim and move on to the next issue", async () => {
+	test("a clash, a refusal or a hold claims nothing and moves on to the next issue; the plan allowed returns goes to reserve", async () => {
 		const queue = ["generator a1", "generator a2", "generator a3", ""];
 		const seen = [];
 		const d = deps({
 			nextIssue: async ({ exclude }) => (seen.push(exclude.join(",")), queue.shift()),
 			clash: async (r, id) => (id === "a1" ? { with: "z", why: "w" } : null),
-			allowed: async (r, id) => id !== "a2",
+			allowed: async (r, id) => id !== "a2" && { model: "m" },
+			reserve: async (role, id, plan) => (d.log.push(`reserve ${id} ${plan.model}`), { id, role }),
 		});
 		d.slots = () => 5;
 		await makeFill(d)();
-		expect(d.log.filter((l) => l.startsWith("unreserve"))).toEqual(["unreserve a1", "unreserve a2"]);
-		expect(d.log).toContain("launch a3");
+		expect(d.log).toEqual(["reserve a3 m", "launch a3"]);
 		expect(seen[1]).toBe("a1");
+		expect(seen[2]).toBe("a1,a2");
 	});
 	test("an issue whose reserve, clash or allowed throws is skipped for the pass, reported once, and the next issue launches", async () => {
 		for (const where of ["reserve", "clash", "allowed"]) {
@@ -532,7 +537,7 @@ describe("admission", () => {
 			expect(d.log.filter((l) => l.startsWith("skip"))).toEqual([`skip a1: ${where} failed`]);
 			expect(d.log).toContain("launch a2");
 			expect(seen[1]).toBe("a1"); // not picked again within the pass
-			expect(d.log.includes("unreserve a1")).toBe(where !== "reserve"); // reserve settles its own claim; later throws are released here
+			expect(d.log.includes("unreserve a1")).toBe(false); // reserve settles its own claim; clash and allowed run before any claim
 		}
 	});
 	test("a failed launch releases and stops; \"keep\" holds the claim and continues", async () => {

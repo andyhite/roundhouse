@@ -51,3 +51,28 @@ test("a command whose close event never comes still returns its status and outpu
 	});
 	expect(await seen).toEqual([5, null]);
 });
+
+// The loop's main check runs with timeout 0 and a signal: a drain or a detach aborts it.
+test("an abort stops an unbounded command and its child, and resolves with the kill", async () => {
+	const ac = new AbortController();
+	const run = runCommand(["sh", "-c", "trap '' TERM; sleep 30 & echo $!; wait"], { timeout: 0, signal: ac.signal });
+	await Bun.sleep(200);
+	ac.abort();
+	const r = await run;
+	expect(r).toMatchObject({ code: 137, signal: "SIGKILL", timedOut: false });
+	const child = Number(r.out);
+	const alive = () => { try { process.kill(child, 0); return true; } catch { return false; } };
+	const end = Date.now() + 2000;
+	while (alive() && Date.now() < end) await Bun.sleep(20);
+	expect(alive()).toBe(false);
+}, 5000);
+
+test("a signal aborted before the start runs the command no further than its kill", async () => {
+	const ac = new AbortController();
+	ac.abort();
+	const started = Date.now();
+	const r = await runCommand(["sh", "-c", "sleep 30; echo ran"], { timeout: 0, signal: ac.signal });
+	expect(r.code).toBe(137);
+	expect(r.out).toBe("");
+	expect(Date.now() - started).toBeLessThan(2000);
+}, 5000);
