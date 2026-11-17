@@ -1,10 +1,11 @@
 // roundhouse project: the Add project picker's candidates, typed paths and Set up, against temp repos, a
-// temp HOME and TMPDIR, and the fake kata (test/fake-kata.js).
+// temp HOME and TMPDIR, and the fake kata (test/fake-kata.js), all in-process on test/repo-world.js.
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { concurrent as test, patient, scratchDir } from "./loop-fixture.js";
+import { main } from "../src/project.js";
 
 const tool = join(import.meta.dir, "../bin/roundhouse");
 function fixture() {

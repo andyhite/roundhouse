@@ -18,7 +18,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "./command.js";
-import { readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 import { main as reply } from "./reply.js";
 import { main as status } from "./status.js";
 
@@ -28,7 +28,7 @@ const usable = (e) => e && typeof e === "object" && typeof e.dir === "string" &&
 // argv as after `roundhouse` (tower …); returns the exit code, printing through stdout/stderr. Every command runs through
 // run with env, and `status --json` and `waiting` run in this process (their mains) on the same run, so tests run it
 // in-process (test/loop-harness.js). Time is Date.now() and ROUNDHOUSE_NOW, as ever.
-export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }) {
 	const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
 	const file = env.TERN_PLUGIN_DATA ? join(env.TERN_PLUGIN_DATA, "tower.json") : null;
 	const kept = (() => { try { return Object.fromEntries(Object.entries(JSON.parse(readFileSync(file, "utf8")).repos).filter(([, e]) => usable(e))); } catch { return {}; } })(); // { [dir]: entry }; no file, bad JSON or no repos object: none
@@ -70,7 +70,7 @@ export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env,
 	const script = async (m, args, cwd, ms) => {
 		const out = [], err = [];
 		let timer;
-		const code = await Promise.race([m({ argv: args, cwd, env, run, stdout: (t) => out.push(t), stderr: (t) => err.push(t) }).catch((e) => { err.push(e.message); return 1; }), new Promise((r) => { timer = setTimeout(() => r(124), ms); })]);
+		const code = await Promise.race([m({ argv: args, cwd, env, run, alive, stdout: (t) => out.push(t), stderr: (t) => err.push(t) }).catch((e) => { err.push(e.message); return 1; }), new Promise((r) => { timer = setTimeout(() => r(124), ms); })]);
 		clearTimeout(timer);
 		return { code, out: out.join("\n").trim(), err: code === 124 ? `roundhouse ${args[0]} timed out after ${ms}ms` : err.join("\n").trim() };
 	};

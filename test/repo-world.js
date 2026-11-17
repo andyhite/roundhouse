@@ -15,7 +15,7 @@
 // each call in w.calls ({ cmd, cwd }). w.override(fn): fn(cmd, opts) answers first (an answer, or undefined to fall
 // through), for a command failing or timing out. w.main(main, argv, opts) runs a command's main on the world.
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { TOOLS } from "../src/core.js";
 import { fakeKata } from "./fake-kata.js";
 import { scratchDir } from "./loop-fixture.js";
@@ -24,6 +24,7 @@ export const answer = (code = 0, out = "", err = "", extra = {}) => ({ code, out
 // The roundhouse checkout these tests run from: doctor asks git for its HEAD.
 export const TOOL_DIR = resolve(import.meta.dir, "..");
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+const LINK = "\0symlink "; // a committed symlink's entry: its target after this
 
 // root: where the world's scratch folder goes (test/project.test.js: not under /tmp, which `project candidates` hides).
 export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
@@ -63,13 +64,18 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 			if (c.branch) r.refs.set(c.branch, sha); else c.head = sha;
 			return sha;
 		};
-		// A worktree of this repo at path on branch (made at main's commit if it doesn't exist yet); null: detached at main.
+		// A worktree of this repo at path on branch (made at main's commit if it doesn't exist yet; null: detached at
+		// main), with that commit's files checked out, as `git worktree add` leaves one.
 		r.worktree = (path, branch) => {
 			mkdirSync(path, { recursive: true });
 			writeFileSync(join(path, ".git"), `gitdir: ${join(r.common, "worktrees", branch ?? "detached")}\n`);
 			if (branch && !r.refs.has(branch)) r.refs.set(branch, r.refs.get("main"));
 			const c = { dir: realpathSync(path), branch: branch ?? null, head: branch ? null : r.refs.get("main") };
 			r.checkouts.push(c);
+			for (const [p, text] of r.commits.get(r.headOf(c))?.files ?? []) {
+				mkdirSync(dirname(join(c.dir, p)), { recursive: true });
+				if (text.startsWith(LINK)) symlinkSync(text.slice(LINK.length), join(c.dir, p)); else writeFileSync(join(c.dir, p), text);
+			}
 			return c;
 		};
 		r.checkout = checkout;
@@ -182,7 +188,7 @@ function snapshot(dir, common) {
 		for (const e of readdirSync(at, { withFileTypes: true })) {
 			const p = join(at, e.name), rel = relative(dir, p);
 			if (e.name === ".git" || skip(rel)) continue;
-			if (e.isSymbolicLink()) files.set(rel, `link ${readlinkSync(p)}`);
+			if (e.isSymbolicLink()) files.set(rel, `${LINK}${readlinkSync(p)}`);
 			else if (e.isDirectory()) { if (!existsSync(join(p, ".git"))) walk(p); }
 			else files.set(rel, readFileSync(p, "utf8"));
 		}

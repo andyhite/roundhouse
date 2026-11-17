@@ -156,7 +156,7 @@ async function status(exec, json, env, alive) {
 // roundhouse status | history (argv as after `roundhouse`): returns the exit code; prints through stdout/stderr and runs
 // its commands in cwd with env through run, so tests run it in-process (test/loop-harness.js). alive(pid) is the
 // liveness verifyState counts holders and waiters by (test/verify-harness.js's verifies have no process of their own).
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, sleep = Bun.sleep, stdout = console.log, stderr = console.error }) {
 	const exec = (cmd) => run(cmd, { cwd, env });
 	const command = argv[0];
 	const usage = command === "history" ? "usage: roundhouse history [--limit N] [--json]" : "usage: roundhouse status [--json | --watch [--interval SECONDS]]";
@@ -197,7 +197,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				let text;
 				try { text = (await status(exec, json, env, alive)).text; } catch (e) { text = e.message; }
 				stdout(`\x1b[H\x1b[2J${text}\n\nEvery ${interval ?? 2}s, ${new Date().toLocaleTimeString()}. Ctrl-C to stop.`);
-				await Bun.sleep((interval ?? 2) * 1000);
+				await sleep((interval ?? 2) * 1000);
 			}
 		} else {
 			const { text, ok } = await status(exec, json, env, alive);

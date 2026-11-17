@@ -1,37 +1,41 @@
-// roundhouse tower: the Tern block's data, from fake loop state in temp repos and a fake kata (test/fake-kata.js).
+// roundhouse tower: the Tern block's data, from fake loop state in a world of repos (test/repo-world.js) and a fake kata (test/fake-kata.js).
+// The tower's main runs in this process; verify waiters are fake pids that `alive` says live or not.
 import { expect } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mins, toolHash, towerView } from "../src/core.js";
-import { concurrent as test, isolatedEnv, scratchDir } from "./loop-fixture.js";
-import { runCommand } from "../src/command.js";
+import { main as towerMain } from "../src/tower.js";
+import { concurrent } from "./loop-fixture.js";
+import { repoWorld } from "./repo-world.js";
 
-const tool = join(import.meta.dir, "../bin/roundhouse");
-const fakeBin = scratchDir("tower-bin-"); // only read by the tests (the kata symlink), so concurrent tests share it; removed at exit
-symlinkSync(join(import.meta.dir, "fake-kata.js"), join(fakeBin, "kata"));
-// ROUNDHOUSE_DEADLINE_SCALE: these tests read what the tower shows, not how fast; under a parallel check a 3 s status read can run late.
-// One clock for the whole file: ages and durations are computed against ROUNDHOUSE_NOW, never the wall clock, so they can't flip by a minute under load.
+// One world per test: the helpers below find theirs through the test's async context.
+const current = new AsyncLocalStorage();
+const test = (name, fn) => concurrent(name, () => current.run({ w: repoWorld({ prefix: "tower-" }), live: new Set() }, fn));
+// ROUNDHOUSE_DEADLINE_SCALE: these tests read what the tower shows, not how fast.
+// One clock for the whole file: ages and durations are computed against ROUNDHOUSE_NOW, never the wall clock.
 const NOW = Date.now();
-// Far above any platform's maximum pid (macOS 99_999, Linux 4_194_304): never alive.
+// Never alive; a fake verify waiter's pid is alive until endLive.
 const DEAD_PID = 999_999_999;
-const env = isolatedEnv({ ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW), PATH: `${fakeBin}:${process.env.PATH}` });
-const root = () => scratchDir("tower-");
+let nextPid = 900_000;
+const alive = (pid) => pid === process.pid || current.getStore().live.has(pid);
+const spawnLive = (n) => Array.from({ length: n }, () => { const pid = nextPid++; current.getStore().live.add(pid); return { pid }; });
+const endLive = (procs) => { for (const p of procs) current.getStore().live.delete(p.pid); };
+const root = () => { const r = join(current.getStore().w.base, "r"); mkdirSync(r); return r; };
 async function repo(parent, name) {
-	const dir = join(parent, name);
-	mkdirSync(dir);
-	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect((await runCommand(["git", ...args], { cwd: dir, env })).code).toBe(0);
-	const sha = (await runCommand(["git", "rev-parse", "HEAD"], { cwd: dir, env })).out;
-	if (!sha) throw new Error(`repo ${name}: rev-parse HEAD returned nothing`);
+	const r = current.getStore().w.repo(join(parent, name)), dir = r.dir;
 	const put = (file, data) => { mkdirSync(join(dir, ".git/roundhouse", file, ".."), { recursive: true }); writeFileSync(join(dir, ".git/roundhouse", file), typeof data === "string" ? data : JSON.stringify(data)); };
-	return { dir, sha, put };
+	return { dir, sha: r.refs.get("main"), put, r };
 }
 // Bare dirs are listed projects; flags (--keep DIR, --wanted DIR, ...) pass through with their value.
 const towerArgs = (args) => args.flatMap((a, i) => (a.startsWith("--") || args[i - 1]?.startsWith("--") ? [a] : ["--project", a]));
-const tower = async (...args) => {
-	const p = await runCommand([process.execPath, tool, "tower", ...towerArgs(args)], { env });
+const towerRaw = (args, extra = {}) => current.getStore().w.main(towerMain, ["tower", ...towerArgs(args)], { env: { ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW), ...extra }, alive });
+const towerIn = async (extra, ...args) => {
+	const p = await towerRaw(args, extra);
 	if (p.code !== 0 || !p.out) throw new Error(`tower ${args.join(" ")}: exit ${p.code}, empty or failed output; stderr: ${p.err}`);
 	return JSON.parse(p.out);
 };
+const tower = (...args) => towerIn({}, ...args);
 // a cell's text as it reads: its whole text where its column cuts it (its hover title), without the padding that
 // keeps the column's width (fitCell)
 const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => (typeof s === "string" ? s : s.t)).join("") : c.badge ? c.badge.title ?? c.badge.text : c.title ?? cell(c.text)).trim();
@@ -122,7 +126,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 test("checks waiting for the verification lock say so and name the holder: a session's in its row, the main check on main, others as rows; dead ones vanish", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha");
-	const live = [0, 1, 2].map(() => Bun.spawn(["sleep", "30"]));
+	const live = spawnLive(3);
 	try {
 		a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 		a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: a.sha, waitingOnYou: [], alerts: {} });
@@ -142,18 +146,18 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 		expect(cell(alpha.rows[0].cells[4])).toContain(`waits for the check, 1st in line · 2 min · ${held}`);
 		expect(cell(alpha.rows[1].cells[4])).toContain("runs the check · 4 min");
 		expect(cell(alpha.rows[2].cells[4])).toContain(`by hand · waits for the check, 2nd in line · 2 min · ${held}`);
-		for (const p of live) { p.kill(); await p.exited; } // the waits ended (started, failed or cancelled): their files may stay behind
+		endLive(live); // the waits ended (started, failed or cancelled): their files may stay behind
 		[alpha] = (await tower(a.dir)).sections;
 		expect(facts(alpha)).not.toContain("waiting");
 		expect(facts(alpha)).toContain("Check: a2 4 min");
 		expect(alpha.rows.map((r) => r.cells[0].text)).toEqual(["running", "checking"]);
-	} finally { for (const p of live) p.kill(); }
+	} finally { endLive(live); }
 });
 
 test("the block lists a waiting merge 1st in line, ahead of session checks that asked before it", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha");
-	const live = [0, 1].map(() => Bun.spawn(["sleep", "30"]));
+	const live = spawnLive(2);
 	try {
 		a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 		a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
@@ -167,7 +171,7 @@ test("the block lists a waiting merge 1st in line, ahead of session checks that 
 		const row = (id) => cell(alpha.rows.find((x) => x.cells.some((c) => cell(c).includes(id))).cells[4]);
 		expect(row("a1")).toContain("waits for the check, 1st in line");
 		expect(row("a2")).toContain("waits for the check, 2nd in line");
-	} finally { for (const p of live) p.kill(); }
+	} finally { endLive(live); }
 });
 
 test("check holders, waits and heading show their own ages, warn only over 15 minutes, and clear when absent", async () => { const now = 2_000_000, minute = 60_000;
@@ -261,7 +265,7 @@ test("a repo whose state can't be read names the file or the error; the others s
 
 // A stale read (a clean one kept, then the state tears) names the torn file the same way.
 test("a kept repo whose state tears shows the file relative and muted, not its absolute path", async () => { const r = root(), a = await repo(r, "alpha");
-	const kept = async (...args) => { const p = await runCommand([process.execPath, tool, "tower", ...towerArgs(args)], { env: { ...env, TERN_PLUGIN_DATA: join(r, "plugin-data") } }); if (p.code !== 0 || !p.out) throw new Error(`tower: exit ${p.code}; stderr: ${p.err}`); return JSON.parse(p.out); };
+	const kept = (...args) => towerIn({ TERN_PLUGIN_DATA: join(r, "plugin-data") }, ...args);
 	a.put("runs/ok.json", { runId: "ok", id: "a1", role: "generator", state: "recovery", start: NOW });
 	expect((await kept(a.dir)).sections[0].errors).toEqual([]);
 	a.put("runs/bad.json", "{");
@@ -278,12 +282,8 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
 	b.put("runs/r9.json", { runId: "r9", id: "b1", role: "evaluator", title: "Left over", state: "running", start: now, tab: "21" });
 	// a worktree outside the repo's folder, and no pane in it: the status line still covers it
-	expect((await runCommand(["git", "worktree", "add", "-q", "-b", "w1", join(r, "alpha-w1")], { cwd: a.dir, env })).code).toBe(0);
-	const view = async (agents, asked = {}) => {
-		const p = await runCommand([process.execPath, tool, "tower", "--agents", JSON.stringify(agents), "--asked", JSON.stringify(asked), ...towerArgs([a.dir, b.dir])], { env });
-		if (p.code !== 0 || !p.out) throw new Error(`tower: exit ${p.code}; stderr: ${p.err}`);
-		return JSON.parse(p.out);
-	};
+	a.r.worktree(join(r, "alpha-w1"), "w1");
+	const view = (agents, asked = {}) => tower("--agents", JSON.stringify(agents), "--asked", JSON.stringify(asked), a.dir, b.dir);
 	// r4's approval alert outranks its agent's state and counts once; r1 has no agent listed
 	let v = await view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
 	expect(v.title).toBe("Roundhouse · 4/4 busy · 2 need you");
@@ -910,7 +910,7 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	// one row per project, each selectable
 	for (const s of v.sections) expect(v.ids[s.row.id]).toBe(true);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
-	expect((await runCommand([process.execPath, tool, "tower", loose.dir], { env })).code).toBe(2); });
+	expect((await current.getStore().w.main(towerMain, ["tower", loose.dir], { alive })).code).toBe(2); });
 
 // A running loop offers no Show loop (it has no pane); a loop that exited at startup left its error,
 // shown on the stopped project until a loop gets through startup.
@@ -1192,7 +1192,7 @@ test("an active row shows its session's reported state; one without a readable r
 	]); });
 
 test("an outage before any successful read is unavailable, not fresh or stuck", async () => { const r = root(), a = await repo(r, "alpha");
-	const p = await runCommand([process.execPath, tool, "tower", "--outage", "refresh failed", "--project", a.dir], { env: { ...env, TERN_PLUGIN_DATA: join(r, "plugin-data") } });
+	const p = await towerRaw(["--outage", "refresh failed", "--project", a.dir], { TERN_PLUGIN_DATA: join(r, "plugin-data") });
 	expect(p.code).toBe(0);
 	const v = JSON.parse(p.out);
 	expect(v.head).toMatchObject({ stale: true, error: "refresh failed" });

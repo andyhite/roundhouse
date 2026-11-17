@@ -133,7 +133,7 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	expect(statSync(join(f.repo, ".evidence")).isDirectory()).toBe(true);
 	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
 	expect(existsSync(f.userKata)).toBe(false);
-	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8")).toContain("\n/.omp/extensions/kata.js\n");
+	expect(`\n${readFileSync(join(f.repo, ".git/info/exclude"), "utf8")}`).toContain("\n/.omp/extensions/kata.js\n"); // the world has no git template header
 	expect((await f.run(["git", "status", "--porcelain", "--untracked-files=all"])).out).not.toContain(".omp");
 	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/roundhouse-next.md"));
 
