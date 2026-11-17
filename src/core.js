@@ -13,7 +13,7 @@ export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 // ── tools ───────────────────────────────────────────────────────────────────────────────────
 // What the loop runs besides bun: roundhouse merge (src/merge.js) and verify take their locks with lockf. MIN_BUN is
 // the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069).
-export const TOOLS = ["git", "jq", "kata", "tern", "omp", "lockf"];
+export const TOOLS = ["git", "kata", "tern", "omp", "lockf"];
 export const MIN_BUN = "1.4.3";
 // The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.
 // Only bun reports a version: running tern or omp could start a daemon or a session.
