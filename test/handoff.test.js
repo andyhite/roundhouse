@@ -6,11 +6,12 @@ import { parseHandoff } from "../src/core.js";
 import { isolatedEnv } from "./loop-fixture.js";
 
 // The handoff tool (omp/one-shot.js) end to end: the real extension, a real git repo, a fake `kata` on PATH that
-// serves a fixed `show` and records every other call, as what a session's `kata` would have been asked to write.
+// serves `show` from show.json, records every other call, and applies label changes to show.json as kata would.
+// With failAt n, the nth write fails once (unrecorded), as a kata that went away mid-handoff.
 const scratch = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
 
-function fixture({ role, labels = [], children = ["c1"] }) {
+function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0 }) {
 	const dir = mkdtempSync("/tmp/roundhouse-handoff-");
 	scratch.push(dir);
 	const repo = join(dir, "repo");
@@ -18,12 +19,25 @@ function fixture({ role, labels = [], children = ["c1"] }) {
 	writeFileSync(join(repo, ".evidence/h1/run.txt"), "ok");
 	mkdirSync(join(dir, "bin"));
 	writeFileSync(join(dir, "show.json"), JSON.stringify({
-		issue: { status: "open", metadata: { "work.branch": "feat" } },
+		issue: { status: "open", metadata: branch ? { "work.branch": branch } : {} },
 		labels: ["generating", ...labels].map((label) => ({ label })),
 		children: children.map((short_id) => ({ short_id, status: "open" })),
 		comments: [],
 	}));
-	writeFileSync(join(dir, "bin/kata"), `#!/bin/sh\nif [ "$1" = show ]; then cat "${dir}/show.json"; else printf '%s\\n' "$*" >> "${dir}/kata.log"; fi\n`);
+	if (failAt) writeFileSync(join(dir, "fail-at"), String(failAt));
+	writeFileSync(join(dir, "bin/kata"), `#!/bin/sh
+d="${dir}"
+[ "$1" = show ] && exec cat "$d/show.json"
+n=$(($(cat "$d/kata.log" 2>/dev/null | wc -l) + 1))
+if [ -e "$d/fail-at" ] && [ "$n" = "$(cat "$d/fail-at")" ]; then rm "$d/fail-at"; echo "kata: daemon unavailable" >&2; exit 1; fi
+printf '%s\\n' "$*" >> "$d/kata.log"
+case "$1 $2" in
+"label add") f='.labels += [{label: $l}]' ;;
+"label rm") f='.labels |= map(select(.label != $l))' ;;
+*) exit 0 ;;
+esac
+jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show.json"
+`);
 	chmodSync(join(dir, "bin/kata"), 0o755);
 	const git = (...a) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo }).stdout.toString().trim();
 	git("init", "-q", "-b", "feat");
@@ -47,8 +61,9 @@ function fixture({ role, labels = [], children = ["c1"] }) {
 	Object.assign(process.env, saved);
 
 	const calls = () => { try { return readFileSync(join(dir, "kata.log"), "utf8").trim().split("\n"); } catch { return []; } };
-	const run = (input) => tools[0].execute("call", { acceptance: ["c1"], evidence: ["bun test"], blocker: null, message: "done", ...input }, undefined, undefined, { cwd: repo });
-	return { run, calls, head, tip };
+	const labelsNow = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8")).labels.map((l) => l.label);
+	const run = (input, ctx = {}) => tools[0].execute("call", { acceptance: ["c1"], evidence: ["bun test"], blocker: null, message: "done", ...input }, undefined, undefined, { cwd: repo, ...ctx });
+	return { run, calls, labelsNow, head, tip };
 }
 
 describe("the handoff tool", () => {
@@ -79,7 +94,38 @@ describe("the handoff tool", () => {
 	test("a failing evaluator flips the labels back; a blocker marks the issue stuck", async () => {
 		const fx = fixture({ role: "evaluator", labels: ["needs-review"] });
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/verdict must be pass or fail/);
+		expect(fx.calls()).toEqual([]);
 		await fx.run({ commit: fx.tip, verdict: "fail", blocker: "criterion c1 fails" });
 		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg done", "label rm h1 needs-review", "label add h1 needs-work"]);
+	});
+
+	test("a passing evaluator writes the handoff and attention and leaves the labels alone", async () => {
+		const fx = fixture({ role: "evaluator", labels: ["needs-review"] });
+		await fx.run({ commit: fx.tip, verdict: "pass" });
+		const [handoff, ...rest] = fx.calls();
+		expect(parseHandoff(JSON.parse(handoff.match(/work\.handoff (.*) --json-value$/)[1]))).toEqual({ commit: fx.tip, acceptance: ["c1"], evidence: ["bun test"], blocker: null });
+		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg done"]);
+		expect(fx.labelsNow()).toEqual(["generating", "needs-review"]);
+	});
+
+	test("a subagent is refused, and nothing is written", async () => {
+		const fx = fixture({ role: "generator" });
+		await expect(fx.run({ commit: fx.tip }, { agent: { kind: "sub" } })).rejects.toThrow(/for the main session, not a subagent/);
+		expect(fx.calls()).toEqual([]);
+	});
+
+	test("an unset work.branch is refused, and nothing is written", async () => {
+		const fx = fixture({ role: "generator", branch: null });
+		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/work\.branch is not set/);
+		expect(fx.calls()).toEqual([]);
+	});
+
+	test("kata failing partway through the writes says how far it got; the retry finishes with no duplicate labels", async () => {
+		const fx = fixture({ role: "generator", labels: ["needs-work"], failAt: 3 });
+		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/kata meta set failed after 2 of 5 writes: kata: daemon unavailable\. Fix that and call handoff again\./);
+		expect(fx.calls().map((c) => c.split(" ").slice(0, 4).join(" "))).toEqual(["meta set h1 work.handoff", "meta set h1 work.attention"]);
+		await fx.run({ commit: fx.tip });
+		expect(fx.calls().slice(2).map((c) => c.split(" ").slice(0, 4).join(" "))).toEqual(["meta set h1 work.handoff", "meta set h1 work.attention", "meta set h1 work.attention_msg", "label rm h1 needs-work", "label add h1 needs-review"]);
+		expect(fx.labelsNow()).toEqual(["generating", "needs-review"]);
 	});
 });

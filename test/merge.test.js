@@ -1,5 +1,5 @@
 import { test, expect, afterEach } from "bun:test";
-import { existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backstop, isolatedEnv, patient } from "./loop-fixture.js";
@@ -161,7 +161,9 @@ expect(await git(f.root, "rev-parse", "main")).toBe(before); }, backstop(15_000)
 
 test("wrong sha and dirty tree are refused", async () => { const f = await fixture();
 const before = await git(f.root, "rev-parse", "main");
-expect((await f.merge("feat", "--verified", "a".repeat(40))).code).toBe(1);
+const wrong = await f.merge("feat", "--verified", "a".repeat(40));
+expect(wrong.code).toBe(1);
+expect(wrong.out).toContain(`feat HEAD is ${f.sha}, not verified ${"a".repeat(40)}.`);
 writeFileSync(join(f.wt, "untracked"), "x");
 const r = await f.merge("feat", "--verified", f.sha);
 expect(r.code).toBe(1);
@@ -264,6 +266,7 @@ exec "${realGit}" "$@"
 chmodSync(join(shimDir, "git"), 0o755);
 const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { PATH: `${shimDir}:${process.env.PATH}`, ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
 expect(r.code).toBe(1);
+expect(r.out).toContain("main moved concurrently");
 expect(existsSync(racer)).toBe(true);
 expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha); });
 
@@ -282,6 +285,7 @@ const sha = await git(f.wt, "rev-parse", "HEAD");
 const before = await git(f.root, "rev-parse", "main");
 const r = await f.merge("feat", "--verified", sha);
 expect(r.code).toBe(1);
+expect(r.out).toContain(`Stopping: cannot read git status of ${realpathSync(f.wt)}.`);
 expect(await git(f.root, "rev-parse", "main")).toBe(before); });
 
 test("check that switches the worktree branch is refused", async () => { const f = await fixture();
@@ -291,14 +295,17 @@ const sha = await git(f.wt, "rev-parse", "HEAD");
 const before = await git(f.root, "rev-parse", "main");
 const r = await f.merge("feat", "--verified", sha);
 expect(r.code).toBe(1);
+expect(r.out).toContain(`Stopping: ${realpathSync(f.wt)} is on refs/heads/other, not feat.`);
 expect(r.out).toContain("changed during the check");
 expect(await git(f.root, "rev-parse", "main")).toBe(before); });
 
+// The branch is then checked out nowhere, so it's refused before the snapshot (and the check) ever runs.
 test("worktree on another branch is refused before check", async () => { const f = await fixture();
 await git(f.wt, "switch", "-q", "-c", "other");
 const before = await git(f.root, "rev-parse", "main");
 const r = await f.merge("feat", "--verified", f.sha);
 expect(r.code).toBe(1);
+expect(r.out).toContain("Stopping: feat is not checked out in any worktree, so its check cannot run.");
 expect(await git(f.root, "rev-parse", "main")).toBe(before); });
 
 test("bad lock timeout is rejected", async () => { const f = await fixture();

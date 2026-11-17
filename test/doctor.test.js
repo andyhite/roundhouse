@@ -102,6 +102,17 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	expect(find("tool", /installed copy isn't checked/)[0].status).toBe("unknown");
 });
 
+concurrent("doctor never shows a password or token from the push remote, in URL or scp form", async () => {
+	const { fx } = await healthy();
+	for (const [url, shown] of [["https://user:s3cret@host/x.git", "https://host/x.git"], ["user:s3cret@host:x.git", "host:x.git"]]) {
+		Bun.spawnSync(["git", "remote", "set-url", "origin", url], { cwd: fx.repo, env: fx.env });
+		const { report, human, find } = await doctor(fx);
+		expect(find("publish", /^main pushes to origin/)[0]).toMatchObject({ text: `main pushes to origin (${shown})`, data: { remote: "origin", url: shown } });
+		expect(human).not.toContain("s3cret");
+		expect(JSON.stringify(report)).not.toContain("s3cret");
+	}
+});
+
 concurrent("doctor from the main checkout fails on a dirty main and names the files", async () => {
 	const { fx } = await healthy();
 	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } }));

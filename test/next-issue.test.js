@@ -232,6 +232,40 @@ test("--claim --only on an issue someone else owns prints nothing, so the loop s
   expect(f.has("meta/a/work.run")).toBe(false);
 });
 
+test("--released picks an issue the caller already owns, as if its claim were given back", async () => {
+  const f = (await fixture());
+  f.set("ready.json", JSON.stringify([issue("a1", { owner: "generator", labels: ["generating"] }), issue("b", { n: 2 })]));
+  expect((await f.next()).out).toBe("generator b\n");
+  expect((await f.next("--released", "a1")).out).toBe("generator a1\n");
+  expect(readdirSync(join(f.fake, "claimed"))).toEqual([]);
+});
+
+test("within a priority and lane, the oldest created_at comes first, whatever the file order", async () => {
+  const f = (await fixture());
+  f.set("ready.json", JSON.stringify([issue("young", { n: 3 }), issue("old", { n: 1 }), issue("mid", { n: 2 })]));
+  expect((await f.next()).out).toBe("generator old\n");
+  expect((await f.next("--exclude", "old")).out).toBe("generator mid\n");
+});
+
+test("a null priority sorts after every set one", async () => {
+  const f = (await fixture());
+  f.set("ready.json", JSON.stringify([issue("none", { priority: null, n: 1 }), issue("low", { priority: 4, n: 2 })]));
+  expect((await f.next()).out).toBe("generator low\n");
+  expect((await f.next("--exclude", "low")).out).toBe("generator none\n");
+});
+
+test("--claim whose lane label alone fails releases the claim, unlabelled", async () => {
+  const f = (await fixture());
+  f.set("ready.json", JSON.stringify([issue("a")]));
+  f.set("labelfail");
+  const r = (await f.next("--claim"));
+  expect(r.code).toBe(1);
+  expect(r.out).toBe("");
+  expect(r.err).toContain("Setup of a failed after claiming; released it.");
+  expect(f.has("claimed/a")).toBe(false);
+  expect(f.has("labels/a")).toBe(false);
+});
+
 // --- next-issue --queue ---
 
 const queue = async (f) => JSON.parse((await f.next("--queue")).out);

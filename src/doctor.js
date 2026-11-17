@@ -166,7 +166,9 @@ if (root) {
 		const remote = (await git(root, "config", "branch.main.remote")).out || "origin";
 		const url = await git(root, "remote", "get-url", "--push", remote);
 		if (url.code) return add("publish", "fail", `main pushes to ${remote}, which isn't a configured remote: every publish would record a failed push.`, `Add it (git remote add ${remote} <url>), or set "push": false in ${CONFIG}.`, { remote, url: null });
-		add("publish", "ok", `main pushes to ${remote} (${url.out.replace(/:\/\/[^/@\s]*@/, "://")})`, null, { remote, url: url.out.replace(/:\/\/[^/@\s]*@/, "://") });
+		// Userinfo (a password or token) never reaches the report, in URL form (scheme://user:token@host/…) or scp form (user:token@host:path).
+		const shown = url.out.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/@\s]*@/i, "$1");
+		add("publish", "ok", `main pushes to ${remote} (${shown})`, null, { remote, url: shown });
 		add("publish", "unknown", "push access isn't tested: a configured remote doesn't prove credentials or permission to push.");
 	});
 

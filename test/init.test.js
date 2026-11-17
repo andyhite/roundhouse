@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { concurrent as test, onCleanup } from "./loop-fixture.js";
@@ -54,16 +54,76 @@ for (const name of ["lockf", "uuidgen"])
 		expect(next).not.toContain("Install git");
 	});
 
-test("a blank --check fails naming the check and writes nothing, and a rerun with a real check works", async () => {
+test("a blank --check exits 1 naming the check and writes nothing, and a rerun with a real check works", async () => {
 	const f = (await fixture());
-	const r = (await f.init("--check", " "));
-	expect(r.code).not.toBe(0);
-	expect(r.out).toContain("--check");
-	expect(r.out).toContain("blank");
-	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
+	for (const blank of [" ", ""]) {
+		const r = (await f.init("--check", blank));
+		expect(r.code).toBe(1);
+		expect(r.out).toContain("--check must be a command, not blank. Nothing changed.");
+	}
+	expect(readdirSync(f.repo)).toEqual([".git"]);
 	expect(f.kataLog()).toBe("");
 	expect((await f.init("--check", "true")).code).toBe(0);
 	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).check).toBe("true");
+});
+
+test("outside a git repository it exits 1 and writes nothing", async () => {
+	const f = (await fixture());
+	rmSync(join(f.repo, ".git"), { recursive: true });
+	f.env.GIT_CEILING_DIRECTORIES = join(f.repo, "..");
+	const r = (await f.init("--check", "true"));
+	expect(r.code).toBe(1);
+	expect(r.out).toBe("Run roundhouse init inside a git repository. Nothing changed.\n");
+	expect(readdirSync(f.repo)).toEqual([]);
+	expect(f.kataLog()).toBe("");
+});
+
+test("without kata on PATH it exits 1 and writes nothing", async () => {
+	const f = (await fixture());
+	const sys = join(f.bin, "../sys");
+	mkdirSync(sys);
+	for (const t of ["bun", "git", "jq", "tern", "omp", "lockf", "uuidgen"]) symlinkSync(Bun.which(t) ?? process.execPath, join(sys, t));
+	f.env.PATH = sys;
+	const r = (await f.init("--check", "true"));
+	expect(r.code).toBe(1);
+	expect(r.out).toBe("kata isn't on PATH: install it first. Nothing changed.\n");
+	expect(readdirSync(f.repo)).toEqual([".git"]);
+});
+
+test("an unreadable .kata.toml exits 1 saying what was left: nothing before the config is written, the config after", async () => {
+	const f = (await fixture());
+	writeFileSync(join(f.repo, ".kata.toml"), "[project\n");
+	const early = (await f.init("--check", "true", "--project", "repo"));
+	expect(early.code).toBe(1);
+	expect(early.out).toContain("can't read .kata.toml: ");
+	expect(early.out).toEndWith(" Nothing changed.\n");
+	expect(readdirSync(f.repo).sort()).toEqual([".git", ".kata.toml"]);
+
+	const late = (await f.init("--check", "true"));
+	expect(late.code).toBe(1);
+	expect(late.out).toContain("can't read .kata.toml: ");
+	expect(late.out).toEndWith(" Left on disk: .roundhouse.json, .evidence/.\n");
+	expect(readdirSync(f.repo).sort()).toEqual([".evidence", ".git", ".kata.toml", ".roundhouse.json"]);
+	expect(f.kataLog()).toBe("");
+	// what it left doesn't block the rerun once .kata.toml is fixed
+	writeFileSync(join(f.repo, ".kata.toml"), `[project]\nname = "repo"\n`);
+	const again = (await f.init("--check", "true"));
+	expect(again.code).toBe(0);
+	expect(again.out).toContain("kept .roundhouse.json");
+});
+
+test("an invalid check in the kept config exits 1 after kata init, saying it left .kata.toml", async () => {
+	const f = (await fixture());
+	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "" }));
+	const r = (await f.init());
+	expect(r.code).toBe(1);
+	expect(r.out).toContain("check must be a command");
+	expect(r.out).toEndWith(" Left on disk: .kata.toml (kata init).\n");
+	expect(readdirSync(f.repo).sort()).toEqual([".git", ".kata.toml", ".roundhouse.json"]);
+	expect(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).toBe(JSON.stringify({ check: "" }));
+	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+	expect((await f.init()).code).toBe(0);
+	expect(f.kataInits()).toEqual(["init --project repo"]);
 });
 
 test("binds kata, writes the config and links kata.js into the project and /roundhouse-next once; a second run keeps them", async () => {

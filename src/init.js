@@ -12,15 +12,17 @@ import { runCommand } from "./command.js";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
-const fail = (text, code = 1) => { console.error(text); process.exit(code); };
+// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
+const wrote = [];
+const fail = (text, code = 1) => { console.error(code === 1 ? `${text} ${wrote.length ? `Left on disk: ${wrote.join(", ")}.` : "Nothing changed."}` : text); process.exit(code); };
 
 const opts = {};
 const argv = process.argv.slice(3);
 for (let i = 0; i < argv.length; i++) {
 	const key = { "--check": "check", "--project": "project", "--worktrees": "worktrees" }[argv[i]];
 	if (argv[i] === "--help" || argv[i] === "-h") { console.log(usage); process.exit(0); }
+	if (key === "check" && argv[i + 1] !== undefined && !argv[i + 1].trim()) fail("--check must be a command, not blank.");
 	if (!key || !argv[i + 1] || argv[i + 1].startsWith("--")) fail(usage, 2); // `--check --project x` is a mistake, not a check
-	if (key === "check" && !argv[i + 1].trim()) fail(`--check must be a command, not blank. ${usage}`, 2);
 	opts[key] = argv[++i];
 }
 
@@ -46,7 +48,7 @@ const ignored = [
 	kept && opts.worktrees && opts.worktrees !== (kept.worktrees ?? ".worktrees") && `--worktrees (${CONFIG} has ${JSON.stringify(kept.worktrees ?? ".worktrees")})`,
 	keptProject !== undefined && opts.project !== keptProject && `--project (.kata.toml has ${JSON.stringify(keptProject)})`,
 ].filter(Boolean);
-if (ignored.length) fail(`roundhouse init never overwrites existing files, so these flags would be ignored: ${ignored.join(", ")}. Edit the files instead, or drop the flags. Nothing changed.`);
+if (ignored.length) fail(`roundhouse init never overwrites existing files, so these flags would be ignored: ${ignored.join(", ")}. Edit the files instead, or drop the flags.`);
 // The check is the one thing the loop can't guess; ask for it before changing anything.
 const hasConfig = existsSync(join(here, CONFIG));
 const check = hasConfig ? null : opts.check ?? (existsSync(join(here, "scripts/check")) ? "scripts/check" : null);
@@ -58,12 +60,15 @@ else {
 	const project = opts.project ?? basename(main).toLowerCase();
 	const r = await runCommand(["kata", "init", "--project", project], { cwd: here });
 	if (r.code) fail(`kata init failed: ${r.err || r.out}`);
+	wrote.push(".kata.toml (kata init)");
 	done.push(`bound kata project ${project} (.kata.toml)`);
 }
 
 if (hasConfig) done.push(`kept ${CONFIG}`);
 else {
 	writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && { worktrees: opts.worktrees }), shared: [".evidence"] }, null, "\t") + "\n");
+	wrote.push(CONFIG);
+	if (!existsSync(join(here, ".evidence"))) wrote.push(".evidence/");
 	mkdirSync(join(here, ".evidence"), { recursive: true }); // there before the first session; the loop also recreates it when missing
 	done.push(`wrote ${CONFIG} (check: ${check})`);
 }
