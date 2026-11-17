@@ -59,7 +59,7 @@ describe("help text and README", () => {
 		for (const name of ["ROUNDHOUSE_MANAGED", "ROUNDHOUSE_OMP", "ROUNDHOUSE_STATE", "ROUNDHOUSE_INBOX", "ROUNDHOUSE_NOW", "KATA_AUTHOR", "TERN_PLUGIN_DATA", "XDG_CONFIG_HOME"])
 			expect(readme).toMatch(new RegExp(`^\\| \`${name}\``, "m"));
 		expect(readme).toMatch(/`XDG_CONFIG_HOME`.*must be an absolute path/);
-		for (const file of ["loop.lock/", "runs/", "replied/", "stopped.json", "start-error.json", "checks.json", "counters.json"])
+		for (const file of ["loop.lock/", "runs/", "replied/", "stopped.json", "start-error.json", "checks.json", "counters.json", "proposals/<id>.json", "approvals.jsonl"])
 			expect(readme).toMatch(new RegExp(`^\\| \`${file.replace(".", "\\.")}\``, "m"));
 	});
 });

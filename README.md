@@ -186,7 +186,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 
 | Variable | Set by | Read by | Meaning |
 |---|---|---|---|
-| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator and only a branch that `kata list` shows as an evaluating issue's `work.branch`. |
+| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge`, `roundhouse approve` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator and only a branch that `kata list` shows as an evaluating issue's `work.branch`; `approve` refuses. |
 | `KATA_AUTHOR` | the loop: the session's role (`generator` or `evaluator`) | kata, `omp/one-shot.js`, `omp/verify.js`, `roundhouse merge` | The author kata records for the session's writes, and which role's rules apply. `roundhouse reply` and the loop's own writes clear it. |
 | `ROUNDHOUSE_SESSION` | the loop: `<issue>-<run uuid>` | `roundhouse verify` (the label it queues under), the project's `lock` command, the plugin | Names the session. A session's own shell must keep it when it runs `lock`. |
 | `ROUNDHOUSE_ISSUE` | the loop | `omp/one-shot.js` | The issue the session works. |
@@ -235,6 +235,9 @@ The loop's state lives in `.git/roundhouse/`. After a crash, `roundhouse status`
 | `log.jsonl` | One line per finished session, with its handoff, model, cost and omp session id. | **Keep** while you use a `budget`: spend is counted from it. |
 | `published/<sha>.json` | Each publication's push outcome, per commit. | Safe to delete; `status` then shows that push as unknown. |
 | `verify/results/<sha>.json` | Signed observed check outcomes shared by worktrees; `verify/key` signs them. | Results are safe to delete (the check runs again); leave `key`. |
+| `verify/lock.<k>`, `verify/holder.<k>.json`, `verify/wait-*.json` | The verification slots in repo scope (machine scope keeps them under `XDG_STATE_HOME`): slot `k`'s flock file, who holds it, and each waiting check's ticket. `verify/pre/` holds the same for the precheck's line. | Safe to delete when no `roundhouse verify` is running; a dead holder's lock is dropped by the kernel and a dead waiter's ticket skipped, so nothing needs deleting. |
+| `proposals/<id>.json` | A session's proposed change to `AGENTS.md`, `.roundhouse.json` or `.omp`, waiting for `roundhouse approve`. | **Keep** until you approve or reject it: deleting one drops that proposal. |
+| `approvals.jsonl` | One line per `roundhouse approve` decision. | Safe to delete; it is a record only. |
 
 If a loop stops partway through claiming an issue, it blocks that run instead of guessing what happened. To clear it, follow the steps the block shows when you select the run (`roundhouse status` and `roundhouse doctor` print them too).
 

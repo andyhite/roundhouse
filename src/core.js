@@ -50,7 +50,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
-       roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; 75 when waiting timed out
+       roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out
        --model, --generator-model, --evaluator-model, --judge-model <selector>   the argument parser takes them in any of the forms above, but only \`run\` uses them: the model for new sessions (--model: both roles) and for the judge
        roundhouse --help`;
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
