@@ -7,8 +7,8 @@
 //   (?? untracked, " M" changed, " D" deleted, !! ignored with --ignored; untracked and ignored folders collapse to
 //   "dir/" unless --untracked-files=all; a nested checkout is always one "dir/" entry).
 // - refs: branches (r.refs), HEAD per checkout (a branch, or detached at a sha), refs/remotes/* read from the real files
-//   under .git, first-parent history (merge-base, A...B diffs). Checking out, resetting, switching and stashing rewrite
-//   the working tree's tracked files and leave untracked ones, as git does.
+//   under .git, first-parent history (merge-base, A...B diffs, log: each commit's -m message and --stat). Checking out,
+//   resetting, switching and stashing rewrite the working tree's tracked files and leave untracked ones, as git does.
 // - git config (r.config: branch.main.remote, remote.<name>.url ...), worktrees (r.worktree(), `worktree add`).
 // What isn't modelled throws, naming the command, so a test never gets a made-up answer.
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -37,10 +37,11 @@ export function gitModel() {
 		const checkout = (at = top) => r.checkouts.find((c) => c.dir === (real(at) ?? at)) ?? (() => { throw new Error(`${at} isn't a checkout of ${top}`); })();
 		r.headOf = (c = main) => (c.branch ? r.refs.get(c.branch) ?? null : c.head);
 		r.files = (sha) => r.commits.get(sha)?.files ?? new Map();
-		// A commit of the working tree at `at` (a checkout's dir) on its branch, or HEAD when detached. Returns its sha.
-		r.commit = (at = top) => {
+		// A commit of the working tree at `at` (a checkout's dir) on its branch, or HEAD when detached, with message.
+		// Returns its sha.
+		r.commit = (at = top, message = "") => {
 			const c = checkout(at), parent = r.headOf(c), sha = (++n).toString(16).padStart(40, "0");
-			r.commits.set(sha, { parent, files: scan(c.dir, r.common, r.files(parent)).files });
+			r.commits.set(sha, { parent, message, files: scan(c.dir, r.common, r.files(parent)).files });
 			r.setHead(c, sha);
 			return sha;
 		};
@@ -180,22 +181,28 @@ export function gitModel() {
 			if (rest.length !== 1 || !rest[0].includes("...") || [...flags].some((f) => !["--name-only", "--stat"].includes(f))) break;
 			const [x, y] = rest[0].split("..."), to = rev(y);
 			if (!rev(x) || !to) return unknownRev(rest[0]);
-			const was = r.files(mergeBase(x, y)), now = r.files(to);
-			const changed = [...new Set([...was.keys(), ...now.keys()])].filter((p) => was.get(p) !== now.get(p) && (!paths || paths.some((q) => under(p, q)))).sort();
-			if (flags.has("--name-only")) return answer(0, changed.join("\n"));
-			if (!changed.length) return answer();
-			// lines added and removed, as a multiset of lines on each side
-			const counts = changed.map((p) => {
-				const lines = (t) => (t === undefined ? [] : t.replace(/\n$/, "").split("\n"));
-				const left = lines(was.get(p)), right = lines(now.get(p)), pool = [...left];
-				let ins = 0;
-				for (const l of right) { const at = pool.indexOf(l); if (at >= 0) pool.splice(at, 1); else ins++; }
-				return { p, ins, del: pool.length };
+			const changed = changes(r.files(mergeBase(x, y)), r.files(to), paths);
+			if (flags.has("--name-only")) return answer(0, changed.map((d) => d.p).join("\n"));
+			return answer(0, stat(changed));
+		}
+		case "log": { // git log -n N --stat=W --format=%h %s%n%b [-E --grep=RE] <rev>: first-parent history, newest first
+			const x = [...a];
+			const take = (f) => { const i = x.indexOf(f); if (i < 0) return null; const v = x[i + 1]; x.splice(i, 2); return v; };
+			const limit = Number(take("-n") ?? Infinity), grep = x.find((f) => f.startsWith("--grep="));
+			const known = ["--stat=120", "--format=%h %s%n%b", "-E", grep].filter(Boolean);
+			const rest = x.filter((f) => !known.includes(f));
+			if (rest.length !== 1 || !x.includes("--format=%h %s%n%b") || (grep && !x.includes("-E"))) break;
+			const head = rev(rest[0]);
+			if (!head) return unknownRev(rest[0]);
+			// POSIX classes as git's ERE reads them; ^ and $ match at each line of the message, as git's grep does
+			const re = grep && new RegExp(grep.slice(7).replaceAll("[:alnum:]", "A-Za-z0-9"), "m");
+			const out = history(head).filter((b) => !re || re.test(r.commits.get(b).message)).slice(0, limit).map((b) => {
+				const { parent, message } = r.commits.get(b), cut = message.indexOf("\n\n");
+				const subject = (cut < 0 ? message : message.slice(0, cut)).replaceAll("\n", " "), body = cut < 0 ? "" : `${message.slice(cut + 2)}\n`;
+				const s = x.includes("--stat=120") ? stat(changes(r.files(parent), r.files(b))) : "";
+				return `${b.slice(0, 7)} ${subject}\n${body}\n${s ? `\n${s}\n` : ""}`;
 			});
-			const w = Math.max(...changed.map((p) => p.length)), nw = Math.max(...counts.map((c) => String(c.ins + c.del).length));
-			const ins = counts.reduce((s, c) => s + c.ins, 0), del = counts.reduce((s, c) => s + c.del, 0), plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-			return answer(0, [...counts.map((c) => ` ${c.p.padEnd(w)} | ${String(c.ins + c.del).padStart(nw)} ${"+".repeat(c.ins)}${"-".repeat(c.del)}`),
-				` ${[plural(changed.length, "file") + " changed", ins && `${plural(ins, "insertion")}(+)`, del && `${plural(del, "deletion")}(-)`].filter(Boolean).join(", ")}`].join("\n"));
+			return answer(0, out.join(""));
 		}
 		case "worktree": {
 			if (s === "worktree list --porcelain")
@@ -234,11 +241,12 @@ export function gitModel() {
 			return answer();
 		}
 		case "commit": {
-			const { flags } = opts(expand(a).filter((x, i, all) => all[i - 1] !== "-m"));
+			const x = expand(a), message = x.filter((_, i) => x[i - 1] === "-m").join("\n\n");
+			const { flags } = opts(x.filter((_, i) => x[i - 1] !== "-m"));
 			if ([...flags].some((f) => !["-q", "-a", "-m", "--allow-empty"].includes(f))) break;
 			const head = r.headOf(c);
 			if (head && !flags.has("--allow-empty") && sameTree(scan(c.dir, r.common, r.files(head)).files, r.files(head))) return answer(1, "nothing to commit, working tree clean");
-			r.commit(c.dir);
+			r.commit(c.dir, message);
 			return answer();
 		}
 		case "checkout":
@@ -314,6 +322,25 @@ export function gitModel() {
 }
 
 const under = (p, q) => p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`);
+// The paths whose text differs between commit files `was` and `now` (within paths, a pathspec, when given), sorted, each
+// with its lines added and removed, counted as a multiset of lines on each side.
+function changes(was, now, paths = null) {
+	const lines = (t) => (t === undefined ? [] : t.replace(/\n$/, "").split("\n"));
+	return [...new Set([...was.keys(), ...now.keys()])].filter((p) => was.get(p) !== now.get(p) && (!paths || paths.some((q) => under(p, q)))).sort().map((p) => {
+		const pool = lines(was.get(p));
+		let ins = 0;
+		for (const l of lines(now.get(p))) { const at = pool.indexOf(l); if (at >= 0) pool.splice(at, 1); else ins++; }
+		return { p, ins, del: pool.length };
+	});
+}
+// --stat's text for changes(): a line per path and the summary, or "" when nothing changed.
+function stat(counts) {
+	if (!counts.length) return "";
+	const w = Math.max(...counts.map((c) => c.p.length)), nw = Math.max(...counts.map((c) => String(c.ins + c.del).length));
+	const ins = counts.reduce((s, c) => s + c.ins, 0), del = counts.reduce((s, c) => s + c.del, 0), plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+	return [...counts.map((c) => ` ${c.p.padEnd(w)} | ${String(c.ins + c.del).padStart(nw)} ${"+".repeat(c.ins)}${"-".repeat(c.del)}`),
+		` ${[plural(counts.length, "file") + " changed", ins && `${plural(ins, "insertion")}(+)`, del && `${plural(del, "deletion")}(-)`].filter(Boolean).join(", ")}`].join("\n");
+}
 const sameTree = (x, y) => x.size === y.size && [...x].every(([p, t]) => y.get(p) === t);
 
 // ── the working tree ───────────────────────────────────────────────────────────────────────

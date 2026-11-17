@@ -3122,6 +3122,13 @@ describe("after a landing", () => {
 	test("only the open issues tied to it are checked, once: not again on a later tick or by a restarted loop", async () => {
 		const fx = await fixture();
 		const mine = (id, over) => dep(id, { owner: "human", ...over }); // owned: no loop launches them
+		// g1's commit and a later one naming only g12: the model gets g1's, with its stat
+		writeFileSync(join(fx.repo, "check.txt"), "bun test/check.js\n");
+		await gitIn(fx, "add", "-A");
+		await gitIn(fx, "commit", "-q", "-m", "roundhouse#g1: rename the check", "-m", "Everywhere it is named.");
+		writeFileSync(join(fx.repo, "other.txt"), "g12\n");
+		await gitIn(fx, "add", "-A");
+		await gitIn(fx, "commit", "-q", "-m", "roundhouse#g12: something else");
 		const sha = await landing(fx, [
 			mine("b1"), mine("r1", { related: ["g1"] }), mine("p0"), mine("s1", { parent: "p0" }), mine("n1", { body: "Use the command roundhouse#g1 sets." }),
 			mine("e1"), mine("a9", { parent: "e1", labels: ["acceptance"], body: "As g1 left it." }), // an entry naming g1 ties its issue
@@ -3137,6 +3144,7 @@ describe("after a landing", () => {
 		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked ${tied.join(", ")} · updated none`);
 		expect(asked(fx)).toHaveLength(1);
 		expect(asked(fx)[0].landed).toMatchObject({ id: "g1", commit: sha, body: "Rename the check to bun test/check.js." });
+		expect(asked(fx)[0].landed.commits).toMatch(/^[0-9a-f]{7} roundhouse#g1: rename the check\nEverywhere it is named\.\n\n\n check\.txt \| 1 \+\n 1 file changed, 1 insertion\(\+\)$/);
 		expect(asked(fx)[0].dependents.map((d) => d.id)).toEqual(tied);
 		expect(asked(fx)[0].dependents.find((d) => d.id === "e1").acceptance).toEqual([{ id: "a9", title: "Issue a9", body: "As g1 left it." }]);
 		expect(fx.count("kata.log", /^(edit|comment) /)).toBe(0); // every plan holds: no edit, no comment
