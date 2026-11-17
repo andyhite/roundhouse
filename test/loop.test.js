@@ -882,7 +882,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("an issue filed by an author outside authors is held with needs-human and a comment naming them, unjudged and unclaimed; the generator's is admitted", async () => {
-		const fx = fixture({ route: judged });
+		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("s1", { author: "stranger", priority: 1 }), fresh("n2", { author: "generator", priority: 2 })]);
 		const seen = intakeServer(fx, answers());
 		try {
@@ -906,7 +906,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("authors naming the author lets their issue through intake", async () => {
-		const fx = fixture({ authors: ["stranger"] });
+		const fx = await fixture({ authors: ["stranger"] });
 		seed(fx, [fresh("s1", { author: "stranger", priority: 1 })]);
 		const loop = startLoop(fx);
 		await waitFor(fx, "s1's session", () => launched(fx, "s1"));
