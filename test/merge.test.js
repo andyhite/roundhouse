@@ -515,6 +515,18 @@ test("a merge whose check gives up waiting for the verification lock publishes n
   expect(git(f.root, "rev-parse", "main")).toBe(before);
 }, backstop(15_000));
 
+test("a background process a hook starts during the publish does not keep the publish lock", () => {
+  const f = fixture();
+  for (const name of ["post-merge", "reference-transaction"]) {
+    const h = join(f.root, ".git/hooks", name);
+    writeFileSync(h, "#!/bin/sh\nsleep 20 >/dev/null 2>&1 &\n"); chmodSync(h, 0o755);
+  }
+  try {
+    expect(f.merge("feat", "--verified", f.sha).code).toBe(0);
+    expect(run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"]).code).toBe(0);
+  } finally { run(f.root, ["pkill", "-f", "sleep 20"]); }
+}, backstop(15_000));
+
 // ── publication outcomes: .git/roundhouse/published/<sha>.json, shown by status and history ──
 const pub = (f, sha) => JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${sha}.json`), "utf8"));
 const hook = (dir, body) => { const h = join(dir, "hooks/pre-receive"); if (body === null) return rmSync(h, { force: true }); writeFileSync(h, `#!/bin/sh\n${body}\n`); chmodSync(h, 0o755); };

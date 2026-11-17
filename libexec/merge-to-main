@@ -146,9 +146,9 @@ main_wt=$(checkout_of main) || fail "cannot list worktrees."
 if [ -n "$main_wt" ]; then
   st=$(git -C "$main_wt" status --porcelain) || fail "cannot read git status of $main_wt."
   [ -z "$st" ] || fail "$main_wt has main checked out with uncommitted changes; main untouched."
-  git -C "$main_wt" merge --ff-only "$sha" || fail "could not fast-forward main to $sha."
+  git -C "$main_wt" merge --ff-only "$sha" 9>&- || fail "could not fast-forward main to $sha."
 else
-  git -C "$root" update-ref -m "roundhouse merge $branch" refs/heads/main "$sha" "$base" || fail "could not fast-forward main to $sha (main moved concurrently); main untouched."
+  git -C "$root" update-ref -m "roundhouse merge $branch" refs/heads/main "$sha" "$base" 9>&- || fail "could not fast-forward main to $sha (main moved concurrently); main untouched."
 fi
 echo "Published $branch at $sha to main."
 # Credentials in a URL (scheme://user:token@host) never reach a record or the output.
