@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { MIN_BUN, clearSteps, makeChecks, stepLines, toolFindings } from "../src/core.js";
 import { main } from "../src/doctor.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
-import { concurrent } from "./loop-fixture.js";
+import { concurrent, scratchDir } from "./loop-fixture.js";
 
 const CHECK = `touch "$FAKE_DIR/check-ran"`;
 // A healthy project: committed config with models, a lock file, kata bound, init's links, a remote, a running loop
@@ -21,7 +21,7 @@ function healthy() {
 	writeFileSync(join(r.dir, ".kata.toml"), `[project]\nname = "proj"\n`);
 	// the main checkout's own working copy must stay clean, or doctor (rightly) reports it as blocking every merge
 	mkdirSync(join(r.common, "info"), { recursive: true });
-	appendFileSync(join(r.common, "info/exclude"), ".omp/\n");
+	appendFileSync(join(r.common, "info/exclude"), ".omp/\n.worktrees/\n"); // as the loop leaves it
 	const sha = r.commit();
 	r.remote("origin", join(w.base, "nowhere.git")); // never contacted
 	mkdirSync(join(r.dir, ".omp/extensions"), { recursive: true });
@@ -56,8 +56,8 @@ function snapshot(root) {
 	return out;
 }
 
-// What doctor may run: git, the read-only `kata projects show`, and omp's `config get modelRoles`.
-const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && cmd.slice(1, 3).join(" ") === "projects show") || cmd.join(" ") === "omp config get modelRoles --json";
+// What doctor may run: git, the read-only `kata projects show` and `kata list --status closed`, and omp's `config get modelRoles`.
+const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || cmd.slice(1).join(" ") === "list --status closed --limit 0 --json")) || cmd.join(" ") === "omp config get modelRoles --json";
 
 // Runs doctor (human, then --json) and proves it changed nothing and called nothing outside that list.
 async function doctor(w, cwd) {
@@ -235,8 +235,118 @@ const broken = {
 	"a nameless .kata.toml": { area: "kata", text: /names no \[project\] name/, rewrites: ["kata"], next: /\[project\] name/, commit: true, break: ({ r }) => writeFileSync(join(r.dir, ".kata.toml"), `[project]\n`) },
 	"a remote that isn't configured": { area: "publish", text: /origin, which isn't a configured remote/, rewrites: ["publish"], next: /git remote add origin/, break: ({ r }) => r.config.delete("remote.origin.url") },
 	"a lock script that isn't executable": { area: "lock", text: /lock .*lock\.sh isn't executable/, rewrites: ["lock"], next: /^chmod \+x /, commit: true, break: ({ r }) => chmodSync(join(r.dir, "lock.sh"), 0o644) },
-	"no main branch": { area: "repo", text: /no main branch/, rewrites: ["repo", "config", "main check"], next: /git branch main/, break: ({ r, sha }) => { r.refs.delete("main"); r.refs.set("other", sha); r.checkout().branch = "other"; } }, // git branch -m main other
+	"no main branch": { area: "repo", text: /no main branch/, rewrites: ["repo", "config", "main check", "leftovers"], next: /git branch main/, break: ({ r, sha }) => { r.refs.delete("main"); r.refs.set("other", sha); r.checkout().branch = "other"; } }, // git branch -m main other
 };
+
+// The closed issues kata lists: [id, work.branch?]. Doctor's one question to kata about them.
+const closedIssues = (w, ...issues) => w.override((cmd) => cmd[0] === "kata" && cmd[1] === "list"
+	? answer(0, JSON.stringify({ issues: issues.map(([short_id, branch]) => ({ short_id, status: "closed", metadata: branch ? { "work.branch": branch } : {} })) })) : undefined);
+const leftovers = (report, kind) => report.findings.filter((f) => f.area === "leftovers" && f.data?.kind === kind);
+
+concurrent("doctor lists the worktrees of closed issues as safe or not to remove, and folders git doesn't know; an open issue's worktree isn't listed", async () => {
+	const { w, r } = healthy();
+	closedIssues(w, ["aaaa"], ["bbbb"], ["dddd"]);
+	const at = (id) => join(r.dir, ".worktrees", id);
+	r.worktree(at("aaaa"), null); // detached at main: all of it in main
+	r.worktree(at("bbbb"), "roundhouse/bbbb");
+	r.commit(at("bbbb")); // a commit main lacks
+	r.worktree(at("cccc"), "roundhouse/cccc"); // its issue isn't closed
+	mkdirSync(at("dddd")); // a closed issue's folder git has no worktree for
+	r.stashes.push("roundhouse: generator aaaa left these on roundhouse/aaaa [run-1]", "roundhouse: generator cccc left these on roundhouse/cccc [run-2]");
+	const { code, report, human } = await doctor(w);
+	expect(code).toBe(0); // leftovers are unknown, never a fail
+	expect(human).toStartWith("Nothing to fix.");
+	const wts = leftovers(report, "worktree");
+	expect(wts.map((f) => [f.data.issue, f.status, f.data.safe])).toEqual([["aaaa", "unknown", true], ["bbbb", "unknown", false]]);
+	expect(wts[0]).toMatchObject({ text: expect.stringContaining("safe to remove"), next: `git worktree remove ${at("aaaa")}` });
+	expect(wts[1].text).toContain("has commits main lacks");
+	expect(wts[1].next).toContain(`git -C ${at("bbbb")} log --oneline main..HEAD`);
+	expect(leftovers(report, "folder")).toEqual([expect.objectContaining({ status: "unknown", data: { kind: "folder", path: at("dddd"), issue: "dddd" }, next: expect.stringContaining(`rm -r ${at("dddd")}`) })]);
+	expect(leftovers(report, "stash").map((f) => f.data)).toEqual([{ kind: "stash", issue: "aaaa", ref: "stash@{0}" }]); // cccc is open
+	expect(human).toContain(`leftovers: ${at("aaaa")} is the worktree of closed issue aaaa: safe to remove`);
+	expect(human).not.toContain(at("cccc"));
+});
+
+concurrent("doctor lists local and remote roundhouse branches of closed issues, safe to delete or holding commits main lacks, and no open issue's", async () => {
+	const { w, r, sha } = healthy();
+	closedIssues(w, ["eeee"], ["ffff"], ["hhhh", "tower-slot-rows"]);
+	const lacking = "f".repeat(40);
+	r.commits.set(lacking, { parent: sha, files: new Map() });
+	for (const [name, at] of [["roundhouse/eeee", sha], ["roundhouse/ffff", lacking], ["roundhouse/gggg", lacking], ["tower-slot-rows", sha], ["unrelated", sha]]) r.refs.set(name, at);
+	for (const [name, at] of [["roundhouse/eeee", sha], ["roundhouse/ffff", lacking], ["roundhouse/gggg", lacking]]) r.remoteBranch("origin", name, at); // remote-tracking refs: doctor never fetches
+	const { code, report, human } = await doctor(w);
+	expect(code).toBe(0);
+	const branches = leftovers(report, "branch").map((f) => [f.data.remote, f.data.name, f.data.issue, f.data.safe, f.status]);
+	expect(branches).toEqual([
+		[null, "roundhouse/eeee", "eeee", true, "unknown"], [null, "roundhouse/ffff", "ffff", false, "unknown"], [null, "tower-slot-rows", "hhhh", true, "unknown"],
+		["origin", "roundhouse/eeee", "eeee", true, "unknown"], ["origin", "roundhouse/ffff", "ffff", false, "unknown"],
+	]);
+	const [safe, unsafe, , remoteSafe, remoteUnsafe] = leftovers(report, "branch");
+	expect(safe.next).toBe("git branch -d roundhouse/eeee");
+	expect(unsafe).toMatchObject({ text: expect.stringContaining("has commits main lacks"), next: "See them: git log --oneline main..roundhouse/ffff" });
+	expect(remoteSafe.next).toBe("git push origin --delete roundhouse/eeee");
+	expect(remoteUnsafe.next).toBe("See them: git log --oneline main..origin/roundhouse/ffff");
+	expect(human).not.toContain("gggg"); // its issue is open
+});
+
+concurrent("doctor says plainly when nothing of a closed issue is left behind, and that it couldn't tell when kata can't list closed issues", async () => {
+	const { w } = healthy();
+	closedIssues(w, ["aaaa"]);
+	expect((await doctor(w)).find("leftovers", /./)).toEqual([expect.objectContaining({ status: "ok", text: "no worktree, branch or stash of a closed issue is left behind" })]);
+	const down = healthy().w; // a world whose kata can't list
+	down.override((cmd) => cmd[0] === "kata" && cmd[1] === "list" ? answer(1, "", "kata: no daemon") : undefined);
+	const failed = await doctor(down);
+	expect(failed.code).toBe(0);
+	expect(failed.find("leftovers", /./)).toEqual([expect.objectContaining({ status: "unknown", text: expect.stringContaining("kata: no daemon") })]);
+});
+
+// The same against real git, a bare remote and a kata on PATH that lists closed issues: what the fake git of the tests
+// above answers is only as good as git's own output.
+concurrent("doctor's leftovers on real git: worktrees, folders, local and remote branches of a local bare remote, a stash; nothing changes", async () => {
+	const dir = scratchDir("roundhouse-doctor-real-"), repo = join(dir, "repo"), bin = join(dir, "bin"), home = join(dir, "home");
+	for (const d of [repo, bin, home]) mkdirSync(d);
+	const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+	const git = (cwd, ...a) => { const p = Bun.spawnSync(["git", ...a], { cwd, env }); if (p.exitCode) throw new Error(`git ${a.join(" ")}: ${p.stderr}`); return p.stdout.toString().trim(); };
+	git(repo, "init", "-q", "-b", "main");
+	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+	writeFileSync(join(repo, ".kata.toml"), `[project]\nname = "proj"\n`);
+	writeFileSync(join(repo, "f.txt"), "one\n");
+	git(repo, "add", "."); git(repo, "commit", "-q", "-m", "one");
+	appendFileSync(join(repo, ".git/info/exclude"), ".worktrees/\n");
+	git(dir, "init", "-q", "--bare", "remote.git");
+	git(repo, "remote", "add", "origin", join(dir, "remote.git"));
+	git(repo, "push", "-q", "origin", "main");
+	for (const [id, extra] of [["eeee", false], ["ffff", true], ["gggg", true]]) { // merged, holding a commit main lacks, and open
+		git(repo, "branch", `roundhouse/${id}`);
+		if (extra) { git(repo, "checkout", "-q", `roundhouse/${id}`); writeFileSync(join(repo, `${id}.txt`), "x\n"); git(repo, "add", "."); git(repo, "commit", "-q", "-m", id); git(repo, "checkout", "-q", "main"); }
+		git(repo, "push", "-q", "origin", `roundhouse/${id}`);
+	}
+	git(repo, "worktree", "add", "-q", "--detach", join(repo, ".worktrees/eeee"), "main");
+	git(repo, "worktree", "add", "-q", "--detach", join(repo, ".worktrees/ffff"), "roundhouse/ffff");
+	mkdirSync(join(repo, ".worktrees/zzzz"));
+	writeFileSync(join(repo, "f.txt"), "two\n");
+	git(repo, "stash", "push", "-q", "-m", "roundhouse: generator eeee left these on roundhouse/eeee [run-1]");
+	writeFileSync(join(bin, "closed.json"), JSON.stringify({ issues: ["eeee", "ffff", "zzzz"].map((short_id) => ({ short_id, status: "closed", metadata: {} })) }));
+	writeFileSync(join(bin, "kata"), `#!/bin/sh\ncase "$1" in list) cat "${join(bin, "closed.json")}" ;; projects) echo '{"project":{"uid":"u"}}' ;; *) exit 2 ;; esac\n`);
+	chmodSync(join(bin, "kata"), 0o755);
+	const state = () => [git(repo, "for-each-ref"), git(repo, "worktree", "list", "--porcelain"), git(repo, "stash", "list"), git(repo, "status", "--porcelain")].join("\n");
+	const before = state();
+
+	const out = [];
+	await main({ argv: ["doctor", "--json"], cwd: repo, env, stdout: (t) => out.push(t), stderr: () => {} });
+	const report = JSON.parse(out.join("\n"));
+	expect(state()).toBe(before);
+	const found = report.findings.filter((f) => f.area === "leftovers");
+	expect(found.every((f) => f.status === "unknown")).toBe(true);
+	const real = (p) => join(git(repo, "rev-parse", "--show-toplevel"), p);
+	expect(found.filter((f) => f.data.kind === "worktree").map((f) => [f.data.issue, f.data.safe])).toEqual([["eeee", true], ["ffff", false]]);
+	expect(found.filter((f) => f.data.kind === "folder").map((f) => f.data.path)).toEqual([real(".worktrees/zzzz")]);
+	expect(found.filter((f) => f.data.kind === "branch").map((f) => [f.data.remote, f.data.name, f.data.safe]).sort()).toEqual([
+		["origin", "roundhouse/eeee", true], ["origin", "roundhouse/ffff", false], [null, "roundhouse/eeee", true], [null, "roundhouse/ffff", false],
+	].sort());
+	expect(found.filter((f) => f.data.kind === "stash").map((f) => f.data.issue)).toEqual(["eeee"]);
+	expect(report.findings.filter((f) => f.status === "fail").map((f) => f.area)).not.toContain("leftovers"); // never a fail, whatever else this bare setup lacks
+});
 for (const [name, c] of Object.entries(broken)) {
 	concurrent(`doctor reports exactly one fail finding with a next step for ${name}, and the rest as before`, async () => {
 		const h = healthy();

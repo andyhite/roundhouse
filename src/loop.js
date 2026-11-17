@@ -1072,6 +1072,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 		} else {
 			await kataDo(["close", id, "--done", "--commit", pub.sha, "-m", `roundhouse: ${was} and every acceptance entry is closed, so it's closed instead of launching another evaluator.`], "roundhouse");
+			for (const lane of ["needs-review", "needs-work"]) if (shown.labels.some((l) => l.label === lane)) await kataDo(["label", "rm", id, lane], "roundhouse"); // a closed issue is in no lane
 			say(`${clock()}  ${green("✓")} ${bold(id)}  ${was}: closed without another evaluator`);
 		}
 		return true;

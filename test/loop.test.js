@@ -2111,7 +2111,7 @@ describe("published", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.lines("kata.log").find((l) => l.startsWith("close g1"))).toStartWith(`close g1 --done --commit ${sha} -m roundhouse: roundhouse/g1 is in main`);
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
-		expect(fx.issue().labels).toEqual(["needs-review"]);
+		expect(fx.issue().labels).toEqual([]); // closed: in no lane
 	}, 60_000);
 
 	test("with an acceptance entry open it asks you, naming it, and launches no evaluator", async () => {
@@ -3042,6 +3042,20 @@ describe("the send-back path", () => {
 		expect(fx.lines("omp-g1.argv").at(-1)).toEndWith("/roundhouse-next evaluator g1");
 		expect(counters(fx).rounds.g1).toBeUndefined();
 		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.issue().labels).not.toContain("needs-review"); // closed: in no lane
+		expect(fx.issue().labels).not.toContain("needs-work");
+	}, 60_000);
+
+	test("an evaluator session that leaves the issue open leaves its lane label", async () => {
+		const fx = await fixture();
+		const loop = startLoop(fx);
+		await turn(fx, "generator");
+		await turn(fx, "evaluator");
+		await waitFor(fx, "the evaluator to be finalized", () => launches(fx).length === 2);
+		expect(fx.issue()).toMatchObject({ status: "open", labels: expect.arrayContaining(["needs-review"]) });
+		loop.stop();
+		fx.release("g1");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 });

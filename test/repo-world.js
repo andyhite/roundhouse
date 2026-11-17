@@ -52,7 +52,7 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 	w.repo = (dir, { commit = true } = {}) => {
 		mkdirSync(join(dir, ".git"), { recursive: true });
 		const top = realpathSync(dir);
-		const r = { dir: top, common: join(top, ".git"), commits: new Map(), refs: new Map(), config: new Map(), checkouts: [] };
+		const r = { dir: top, common: join(top, ".git"), commits: new Map(), refs: new Map(), config: new Map(), checkouts: [], stashes: [] };
 		const main = { dir: top, branch: "main", head: null };
 		r.checkouts.push(main);
 		const checkout = (at = top) => r.checkouts.find((c) => c.dir === real(at)) ?? (() => { throw new Error(`${at} isn't a checkout of ${top}`); })();
@@ -81,6 +81,7 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 		r.checkout = checkout;
 		r.detach = (at = top) => { const c = checkout(at); c.head = r.headOf(c); c.branch = null; };
 		r.remote = (name, url) => r.config.set(`remote.${name}.url`, url);
+		r.remoteBranch = (remote, name, sha) => { const f = join(r.common, "refs/remotes", remote, name); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, `${sha}\n`); };
 		r.status = (at = top) => status(checkout(at), r);
 		repos.push(r);
 		if (commit) r.commit();
@@ -142,6 +143,13 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 			for (let b = rev(args[3]); b; b = r.commits.get(b)?.parent) if (b === a) return answer(0);
 			return answer(1);
 		}
+		if (args[0] === "for-each-ref" && args[1] === "--format=%(objectname) %(refname)") { // local branches, and the remote-tracking refs under .git/refs/remotes (r.remoteBranch)
+			const all = [...r.refs].map(([name, sha]) => [`refs/heads/${name}`, sha]);
+			const walk = (dir, rel) => { for (const e of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)) : []) { if (e.isDirectory()) walk(join(dir, e.name), `${rel}/${e.name}`); else all.push([`${rel}/${e.name}`, readFileSync(join(dir, e.name), "utf8").trim()]); } };
+			walk(join(r.common, "refs/remotes"), "refs/remotes");
+			return answer(0, all.filter(([ref]) => args.slice(2).some((p) => ref === p || ref.startsWith(`${p}/`))).map(([ref, sha]) => `${sha} ${ref}`).join("\n"));
+		}
+		if (s === "stash list --format=%gd %gs") return answer(0, r.stashes.map((label, i) => `stash@{${i}} On main: ${label}`).join("\n"));
 		throw new Error(`the fake git has no answer for: git ${s} (in ${cwd})`);
 	};
 

@@ -1127,7 +1127,7 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 		["meta", "set", id, "work.attention", attention],
 		["meta", "set", id, "work.attention_msg", message],
 	];
-	// the generator hands over for review; a failing evaluator sends it back; a pass leaves the labels (it closes the issue)
+	// the generator hands over for review; a failing evaluator sends it back; a pass leaves the labels (it closes the issue; finalize then drops the lane labels)
 	const [off, on] = role === "generator" ? ["needs-work", "needs-review"] : verdict === "fail" ? ["needs-review", "needs-work"] : [];
 	if (off && snap.labels.includes(off)) writes.push(["label", "rm", id, off]);
 	if (on && !snap.labels.includes(on)) writes.push(["label", "add", id, on]);
@@ -1304,6 +1304,15 @@ export async function finalize(ctx, rec) {
 	await once("release", async () => {
 		await R(() => ctx.clearWorking(rec.id, rec.role, rec.token ?? null));
 		await R(() => ctx.release(rec.id, rec.role, rec.token ?? null));
+	});
+
+	// A closed issue is in no lane: an evaluator's pass closes it and the handoff leaves its labels alone, so
+	// needs-review would stay on finished work for good. Last of the issue's steps (after the claim is released),
+	// so an open issue is never without its lane label.
+	await once("lanes", async () => {
+		if (after.status !== "closed") return;
+		for (const lane of ["needs-review", "needs-work"]) if (after.labels.includes(lane)) await M(() => ctx.kataDo(["label", "rm", rec.id, lane], "roundhouse"));
+		after.labels = after.labels.filter((l) => l !== "needs-review" && l !== "needs-work");
 	});
 
 	await once("log", () => {
