@@ -604,6 +604,49 @@ test("a failed push never shows the credentials in its remote URL", () => {
   expect(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8")).not.toContain("s3cret");
 });
 
+test("a hanging push is stopped after ROUNDHOUSE_PUSH_TIMEOUT, recorded failed with the retry command, and the lock is free", () => {
+  const f = fixture(), origin = bareRemote(f, "origin", "sleep 21");
+  const t0 = Date.now();
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_PUSH_TIMEOUT: "1", ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
+  try {
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
+    expect(r.out).toContain("stopped after 1s");
+    expect(r.out).toContain("Retry: git push origin main");
+    expect(git(f.root, "rev-parse", "main")).toBe(f.sha);
+    expect(remoteMain(origin)).toBe("");
+    expect(pub(f, f.sha)).toMatchObject({ push: "failed", retry: "git push origin main" });
+    expect(pub(f, f.sha).error).toContain("stopped after 1s");
+    expect(run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"]).code).toBe(0);
+    expect(run(f.root, ["pgrep", "-f", "sleep 21"]).code).toBe(1); // the hook the push started is gone too
+    expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${f.sha}.json`]);
+  } finally { run(f.root, ["pkill", "-f", "sleep 21"]); }
+}, backstop(30_000));
+
+test("a push never prompts for credentials: git runs with GIT_TERMINAL_PROMPT=0 and the merge ends", () => {
+  const f = fixture();
+  const realGit = run(f.root, ["which", "git"]).out.trim();
+  const shim = mkdtempSync(join(tmpdir(), "git-")); scratch.push(shim);
+  const seen = join(shim, "seen");
+  writeFileSync(join(shim, "git"), `#!/bin/sh\ncase " $* " in *" push "*) echo "prompt=$GIT_TERMINAL_PROMPT" > "${seen}"; echo "fatal: could not read Username" >&2; exit 128;; esac\nexec "${realGit}" "$@"\n`);
+  chmodSync(join(shim, "git"), 0o755);
+  git(f.root, "remote", "add", "origin", "https://example.invalid/x.git");
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { PATH: `${shim}:${process.env.PATH}`, GIT_TERMINAL_PROMPT: "1", ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
+  expect(r.code).toBe(0);
+  expect(readFileSync(seen, "utf8").trim()).toBe("prompt=0");
+  expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
+  expect(pub(f, f.sha).push).toBe("failed");
+});
+
+test("ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, refused before anything is published", () => {
+  const f = fixture();
+  const r = run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_PUSH_TIMEOUT: "0" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds");
+  expect(git(f.root, "rev-parse", "main")).not.toBe(f.sha);
+});
+
 test("outcomes survive re-reading, stay bound to their own SHA, and an interrupted push stays pending; legacy records are unknown", async () => {
   const f = fixture(), origin = bareRemote(f, "origin", "exit 1");
   const legacy = "a".repeat(40); // landed before roundhouse recorded pushes

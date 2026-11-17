@@ -16,7 +16,8 @@
 # otherwise it runs under the repo's verification lock (bounded: ROUNDHOUSE_VERIFY_TIMEOUT; a wait
 # that gives up runs nothing and publishes nothing). Then confirms HEAD, working state and main did not
 # change and fast-forwards main to exactly <full-sha>. Unless main's config says "push": false,
-# it then pushes; a failed push only warns (main stays published) and the output says
+# it then pushes, bounded by ROUNDHOUSE_PUSH_TIMEOUT and never prompting for credentials (GIT_TERMINAL_PROMPT=0);
+# a failed or timed-out push only warns (main stays published, the lock is released) and the output says
 # "UNPUSHED: <sha>" with the command that retries it; the next publication pushes again.
 # Each publication's outcome is saved in .git/roundhouse/published/<sha>.json (one file per SHA,
 # written under the lock, so no publication overwrites another's): {sha, branch, at, remote, push}
@@ -32,6 +33,7 @@
 # shows an evaluating issue whose work.branch is <branch>; a human's run has neither check.
 # Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default 3600: the holder's
 # whole check, including its own wait for the verification lock).
+# ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default 120): then it is stopped and recorded failed.
 set -eu
 usage='usage: roundhouse merge <branch> --verified <full-sha>'
 [ $# -eq 3 ] && [ "$2" = --verified ] || { echo "$usage" >&2; exit 2; }
@@ -101,6 +103,8 @@ refuse_unless_current() {
 
 timeout=${ROUNDHOUSE_MERGE_LOCK_TIMEOUT:-3600}
 case $timeout in ''|*[!0-9]*) fail "ROUNDHOUSE_MERGE_LOCK_TIMEOUT must be whole seconds, got '$timeout'.";; esac
+push_to=${ROUNDHOUSE_PUSH_TIMEOUT:-120}
+case $push_to in ''|*[!0-9]*|0) fail "ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, got '$push_to'.";; esac
 
 refuse_unless_current # stale already: stop before waiting for the lock
 roundhouse=$(cd "$(dirname "$0")/.." && pwd)/bin/roundhouse
@@ -108,7 +112,9 @@ roundhouse=$(cd "$(dirname "$0")/.." && pwd)/bin/roundhouse
 # Long steps run in the background and are waited on, so a signal is handled at once rather than
 # when they finish; on exit the one still running is sent SIGTERM.
 kid=
-trap '[ -z "$kid" ] || kill -TERM "$kid" 2>/dev/null || true' EXIT
+wd=
+reap() { [ -z "$kid" ] || { kill -TERM "$kid" 2>/dev/null; kill -TERM -- "-$kid" 2>/dev/null; } || true; [ -z "$wd" ] || kill -TERM -- "-$wd" 2>/dev/null || true; }
+trap reap EXIT
 trap 'exit 130' INT TERM HUP
 waitkid() { kid=$!; krc=0; wait "$kid" || krc=$?; kid=; return "$krc"; }
 
@@ -166,7 +172,25 @@ if [ "$push" = no ]; then
   exit 0
 fi
 save "$sha" "$(printf '%s' "$rec" | jq -c '.push = "pending"')"
-if err=$(git -C "$root" push --quiet "$remote" main 2>&1 9>&-); then
+# Bounded and never interactive: the lock is held through this push, so a hung remote or a credential
+# prompt would stall every other merge. It runs in its own process group (job control) with output in a
+# file, so a hook or ssh the push started can't keep a pipe open past the kill; a watchdog stops the
+# group after $push_to seconds. Stdin is /dev/null and GIT_TERMINAL_PROMPT=0 makes git fail where it
+# would ask for credentials. ponytail: ssh passphrase prompts on /dev/tty are only bounded by the timeout.
+pout=$pubs/$sha.push.$$
+GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
+set -m
+git -C "$root" push --quiet "$remote" main >"$pout" 2>&1 </dev/null 9>&- &
+pgid=$!
+{ sleep "$push_to"; : > "$pout.timeout"; kill -TERM -- "-$pgid"; sleep 2; kill -KILL -- "-$pgid"; } >/dev/null 2>&1 9>&- &
+wd=$!
+set +m
+kid=$pgid; rc=0; { wait "$pgid" || rc=$?; } 2>/dev/null; kid=
+kill -TERM -- "-$wd" 2>/dev/null || true; wd=
+timed_out=; if [ -e "$pout.timeout" ]; then timed_out=1; kill -KILL -- "-$pgid" 2>/dev/null || true; fi
+err=$(cat "$pout" 2>/dev/null) || err=
+rm -f "$pout" "$pout.timeout"
+if [ "$rc" = 0 ] && [ -z "$timed_out" ]; then
   at=$(now)
   save "$sha" "$(printf '%s' "$rec" | jq -c --arg at "$at" '.push = "pushed" | .pushedAt = $at')"
   # Earlier failed or interrupted pushes to this remote that this one carried are resolved now.
@@ -183,6 +207,7 @@ else
   [ -z "$err" ] || printf '%s\n' "$err" | clean >&2
   # The diagnostic: git's last lines, without its "To <url>" and hint lines, so the remote's own message stays.
   why=$(printf '%s\n' "$err" | clean | awk 'NF && !/^To / && !/^hint:/' | tail -n 3 | tr '\n' ' ' | cut -c1-300 | sed 's/ *$//')
+  [ -z "$timed_out" ] || why="stopped after ${push_to}s (ROUNDHOUSE_PUSH_TIMEOUT)${why:+: $why}"
   retry="git push $rname main"
   save "$sha" "$(printf '%s' "$rec" | jq -c --arg e "${why:-git push failed}" --arg retry "$retry" '.push = "failed" | .error = $e | .retry = $retry')"
   echo "UNPUSHED: $sha (main is published locally; the push to $rname failed: ${why:-git push failed}). Retry: $retry (the next publication also pushes again)."
