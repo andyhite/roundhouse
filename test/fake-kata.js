@@ -3,7 +3,8 @@
 // `--dry-run` and a loop with nothing to launch: its state is fake-kata.json in the nearest folder up from
 // the working directory holding one (none: no issues), and every call is logged to fake-kata.log beside
 // it. `ready` is the open issues without needs-human and no `blocked` field. While fail-label-rm exists
-// there, `label rm` fails. `projects list|show` read $HOME/fake-kata-projects.json, { name: [aliases] }:
+// there, `label rm` fails; while fail-kata exists there, every call fails as kata does when its daemon can't be
+// reached. `projects list|show` read $HOME/fake-kata-projects.json, { name: [aliases] }:
 // a path is a local:// alias, anything else (github.com/o/r) a git one. `init --project <name>` writes .kata.toml
 // (and appends to .gitignore while $HOME/kata-init-gitignore exists), and fails while $HOME/fail-kata-init exists.
 // `ui <ref>` prints the web UI address it would open.
@@ -23,6 +24,7 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 	const save = () => { writeFileSync(`${file}.tmp`, JSON.stringify(s)); renameSync(`${file}.tmp`, file); };
 	const out = (v) => { stdout += `${JSON.stringify(v)}\n`; };
 	const done = (code = 0, err = "") => ({ code, out: stdout.trim(), err, signal: null, timedOut: false });
+	if (found && existsSync(join(dir, "fail-kata"))) return done(1, "kata: can't reach the kata daemon");
 	const issue = s.issues[a[0] === "label" ? a[2] : a[1]];
 	switch (a[0]) {
 		case "whoami": out({ actor: "human" }); break;

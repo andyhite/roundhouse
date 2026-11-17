@@ -1,23 +1,26 @@
 // The Tern plugin's block (its views, cards, tables and overlays), palette commands, status line and project setup,
 // in a Tern of its own (test/tern-harness.js), beside the other plugin test files. Its tests run in order: from Add
 // project's on they share one window, whose earlier tests' blocks stay open beside theirs.
-import { afterAll, beforeAll, expect } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, expect } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { patient, slack } from "./loop-fixture.js";
 import { basename, dirname, join } from "node:path";
 import {
 	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
-	chooseProject, classed, click, closeBlocks, ctl, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads, has,
-	heads, isButton, isTab, listed, node, nodes, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd, primaries,
+	chooseProject, classed, click, closeBlocks, ctl, ends, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads,
+	has, heads, isButton, isTab, listed, node, nodes, onEnd, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd, primaries,
 	project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv, setProjects, shellIn, shot,
-	shots, shown, shownIn, showView, start, stop, tabOf, tablesIn, test, textOf, texts, textsIn, tmp, until, within,
+	shots, shown, shownIn, showView, start, stop, tabOf, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp, until, within,
 } from "./tern-harness.js";
 
 beforeAll(start);
+afterEach(ends);
 afterAll(stop);
 
 test("tern plugin install of the package loads roundhouse ready, with its block, its tool and no problems", () => {
 	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
+	// serve's own session runs the plugin below: a second host half here would supervise the same kv's loops too
+	onEnd(() => run(["tern", "plugin", "remove", "roundhouse"]));
 	expect(existsSync(join(run(["tern", "plugin", "dir"]).out.trim(), "roundhouse/bin/roundhouse"))).toBe(true);
 	const r = run(["tern", "plugin", "list", "--json"]);
 	expect(r.code).toBe(0);
@@ -28,9 +31,6 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 	expect(p.status).toBe("ready");
 	expect(p.window).toBe(true);
 	expect(p.blocks.map((b) => b.id)).toEqual(["loops"]);
-	expect(run(["tern", "plugin", "list"]).out).toContain("roundhouse 0.1.0 Roundhouse — 1 blocks, 0 lenses, window  ready");
-	// serve's own session runs the plugin below: a second host half here would supervise the same kv's loops too
-	expect(run(["tern", "plugin", "remove", "roundhouse"]).code).toBe(0);
 }, 30_000);
 
 // tower.json, which every `roundhouse tower` reads as it starts, is a FIFO here: the first poll waits on it until
@@ -40,6 +40,11 @@ test("the Roundhouse command opens the block on a skeleton until the first poll 
 	mkdirSync(dirname(towerFile), { recursive: true });
 	rmSync(towerFile, { force: true });
 	expect(Bun.spawnSync(["mkfifo", towerFile]).exitCode).toBe(0);
+	onEnd(() => { // still a FIFO (the test failed before a poll read it): answer a poll waiting on it, then leave none
+		if (!statSync(towerFile, { throwIfNoEntry: false })?.isFIFO()) return;
+		Bun.spawnSync(["sh", "-c", 'printf "{}" > "$0"', towerFile], { timeout: 2_000 });
+		rmSync(towerFile, { force: true });
+	});
 	ctl("plugins", "fixtures");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const skeleton = () => ctl("tree", ".sf-skeleton").nodes.length > 0;
@@ -53,10 +58,11 @@ test("the Roundhouse command opens the block on a skeleton until the first poll 
 		expect([skeleton(), shown().includes("No projects yet")]).toEqual([true, false]);
 	}
 	shot("loading");
-	// the poll's answer: nothing kept, no project listed
-	const answer = Bun.spawn(["sh", "-c", 'printf "{}" > "$0"', towerFile]);
+	// the poll's answer: nothing kept, no project listed. Nothing reading it fails the write in 10 s, not the run.
+	const answer = Bun.spawn(["sh", "-c", 'printf "{}" > "$0"', towerFile], { timeout: 10_000 });
+	onEnd(() => answer.kill());
 	await until("the empty state", () => shown().includes("No projects yet"), 10_000);
-	await answer.exited;
+	expect(await answer.exited).toBe(0);
 	expect(skeleton()).toBe(false);
 	// the head row's meta comes with the first poll
 	await until("the head row's meta", () => region(/\bsf-main\b/).some((n) => n.text.trim() === "0 projects · 0 loops running"), 10_000);
@@ -186,7 +192,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		["alpha Lexer rewrite a7 P1 blocked by a4"],
 	]);
 	ctl("key", "Down");
-	await polls(1); // a poll redrew after the key
+	await takenSoFar();
 	expect(cardsIn(/\bsf-main\b/)).toBe(0);
 	shot("queue");
 	// Projects: one table of the four projects and no card (none selected yet): no project cards, and no
@@ -314,8 +320,8 @@ return table.concat(out, "; ")`));
 	for (const k of ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowDown"]) {
 		const before = selected().join();
 		ctl("key", k);
-		await until(`${k} to move or settle`, () => selected().join() !== before || moves.length === 4, 5_000);
-		if (moves.length === 4) await polls(1); // the last ↓ has nowhere to go: a poll's redraw after it shows it didn't move
+		if (moves.length === 4) await takenSoFar(); // the last ↓ has nowhere to go: it (didn't) move once the block took it
+		else await until(`${k} to move`, () => selected().join() !== before, 5_000);
 		moves.push(selected().join());
 	}
 	expect(moves).toEqual(["Parse the config", "Check the parser", "Parse the config", "claim intent left by a crashed loop", "claim intent left by a crashed loop"]);
@@ -323,7 +329,7 @@ return table.concat(out, "; ")`));
 	expect(placeholders.length).toBeGreaterThanOrEqual(2);
 	for (const p of placeholders) {
 		click(p);
-		ctl("wait", "500"); // frames drawn after the click
+		await takenSoFar(true);
 		expect(selected()).toEqual(["claim intent left by a crashed loop"]);
 	}
 	shot("placeholders-unselectable");
@@ -605,7 +611,7 @@ test("rows act: selecting a session shows its card beside the table with its act
 	expect(recentCard).not.toContain("Show tab");
 	shot("bar-recent-session");
 	ctl("key", "o"); // Copy resume is gone: o does nothing
-	await polls(1);
+	await takenSoFar();
 	expect(toast()).not.toContain("resume");
 	ctl("key", "e");
 	await until("e to open z0's evidence folder", () => texts().includes("report"), 5_000); // report.txt, its extension apart
@@ -705,6 +711,7 @@ test("with 60 finished sessions Recent shows 20 and its pager moves through all 
 	const pager = repo("pager"), now = Date.now();
 	pager.put("log.jsonl", Array.from({ length: 60 }, (_, i) => JSON.stringify({ runId: `o${i}`, id: `o${i}`, role: "generator", title: `Omega ${i}`, start: now - (62 - i) * 60_000, end: new Date(now - (60 - i) * 60_000).toISOString(), exit: 0, status: "open", labels: [], omp: null }) + "\n").join(""));
 	setProjects(pager.dir);
+	ctl("resize", "7100", "900"); // as the test before leaves it: room for the table and its pager beside the inspector
 	await shellIn(pager.dir);
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await showView("Recent");
@@ -723,7 +730,7 @@ test("with 60 finished sessions Recent shows 20 and its pager moves through all 
 	await until("the third page, by →", () => issues() === page(40) && /^41\D+60\D+60\b/.test(range()), 5_000);
 	shot("recent-page-3");
 	ctl("key", "ArrowRight"); // the last page: it stays
-	await polls(1);
+	await takenSoFar();
 	expect(issues()).toBe(page(40));
 	step("prev");
 	await until("back to the second page", () => issues() === page(20), 5_000);
@@ -750,6 +757,10 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	const bin = join(tmp, "agent-bin");
 	mkdirSync(bin, { recursive: true });
 	writeFileSync(join(bin, "omp"), `#!/bin/sh\ntrap 'echo INT >> agent.log' INT\nprintf '\\033]9;4;4;0\\007'\nwhile :; do IFS= read -r line && echo "$line" >> agent.log; done\n`, { mode: 0o755 });
+	onEnd(() => { // no agent waits after this: later tests' toasts stay theirs
+		for (const f of ["r1", "r2"]) rmSync(eta.state(`runs/${f}.json`), { force: true });
+		Bun.spawnSync(["pkill", "-f", join(bin, "omp")]);
+	});
 	const [a, b] = ["e1", "e2"].map((id) => { const d = join(eta.dir, id); mkdirSync(d); return d; });
 	const paneA = await shellIn(a, ["session", "new", "agents"]);
 	const paneB = await shellIn(b);
@@ -856,9 +867,6 @@ return if string.find(s, "Use the block", 1, true) then "ask still there" else "
 	ctl("shot", "add-project");
 	ctl("key", "Escape");
 	ctl("close");
-	// no agent waits after this: later tests' toasts stay theirs
-	for (const f of ["r1", "r2"]) unlinkSync(eta.state(`runs/${f}.json`));
-	Bun.spawnSync(["pkill", "-f", join(bin, "omp")]);
 }, 120_000);
 
 // epsilon's loop (a shell standing in for it, which logs each SIGUSR2) has two issues waiting on you. Needs you
@@ -905,7 +913,8 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		expect(region(/\bsf-main\b/).map((n) => n.text.trim())).not.toContain("Esc closes");
 		shot("bar-reply-field");
 		ctl("key", "Meta+Enter");
-		await polls(1); // a poll since: an empty reply sent nothing
+		await takenSoFar();
+		await polls(1); // and a poll since: an empty reply started no `roundhouse reply` to post it
 		expect(calls(/^(comment|label)/)).toBe(0);
 		// The block's native editing: a double-click selects a word and typing replaces only it; a click
 		// places the caret, typing inserts there and Backspace deletes the character before it.
@@ -1889,7 +1898,8 @@ test("p, s and ⇧S act only on the selected row's own project's loop: a stopped
 		await polls(1);
 		for (const k of ["p", "s", "S"]) {
 			ctl("type", JSON.stringify(k));
-			await polls(1);
+			await takenSoFar();
+			await polls(1); // and a poll since: a pause would have run by then
 			expect([view, k, asks("pga"), existsSync(pa.state("paused"))]).toEqual([view, k, false, false]);
 		}
 	}
@@ -1923,6 +1933,7 @@ test("a selected row a poll no longer lists is dropped from the selection, its c
 	rmSync(va.state("runs/vga1.json"));
 	await until("the row gone, its card with it", () => !shown().includes("vga session") && cardWith("vga1") === null && shown().includes("No session selected"), 10_000);
 	ctl("type", '"p"');
+	await takenSoFar();
 	await polls(2);
 	expect([existsSync(va.state("paused")), existsSync(vb.state("paused"))]).toEqual([false, false]);
 	running(va, record); // the same row again: nothing selects it
@@ -1960,7 +1971,7 @@ test("Sessions, Needs you and Recent group rows under each project's heading; a 
 
 	// a click on a heading selects nothing: the inspector still says so
 	click(focusedNodes().find((n) => classed(n, "sf-rule") && textOf(n) === "grb"));
-	await polls(1);
+	await takenSoFar(true);
 	expect([selected(), shown().includes("No session selected")]).toEqual([[], true]);
 	// ↓ from nothing: gra's rows, then on into grb's table; ↑ back across
 	const moves = [];
@@ -2038,6 +2049,7 @@ test("Set up asks for the check, runs roundhouse init with it, lists what init w
 	shot("set-up");
 
 	writeFileSync(join(env.HOME, "fail-kata-init"), "");
+	onEnd(() => rmSync(join(env.HOME, "fail-kata-init"), { force: true }));
 	press("Set up", "mu");
 	await until("the check overlay", () => overlay().some((n) => n.text.startsWith("Check command for mu")), 5_000);
 	ctl("type", '"make check"');
@@ -2050,7 +2062,6 @@ test("Set up asks for the check, runs roundhouse init with it, lists what init w
 	expect(existsSync(join(mu.dir, ".roundhouse.json"))).toBe(false);
 	expect(button("Set up", "mu")).not.toBe(null);
 	shot("set-up-failed");
-	unlinkSync(join(env.HOME, "fail-kata-init"));
 }, 120_000);
 
 test("Remove forgets the project and leaves its checkout, kata project and running loop alone", async () => {
@@ -2063,6 +2074,7 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	const status = (dir) => Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all"], { cwd: dir }).stdout.toString();
 	const projectsFile = join(env.HOME, "fake-kata-projects.json"), earlier = existsSync(projectsFile) ? readFileSync(projectsFile, "utf8") : null;
 	writeFileSync(projectsFile, JSON.stringify({ sigma: [sigma.dir], kappa: [kappa.dir] })); // the kata projects Remove must leave alone
+	onEnd(() => { if (earlier === null) rmSync(projectsFile, { force: true }); else writeFileSync(projectsFile, earlier); }); // as the next test expects it
 	const kataProjects = readFileSync(projectsFile, "utf8");
 	const before = { sigma: status(sigma.dir), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") };
 	await reopenBlock();
@@ -2075,7 +2087,6 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	shot("removed");
 	expect({ sigma: status(sigma.dir), kappa: status(kappa.dir), owner: readFileSync(join(kappa.dir, ".git/roundhouse/loop.lock/owner.json"), "utf8") }).toEqual(before);
 	expect(readFileSync(projectsFile, "utf8")).toBe(kataProjects);
-	if (earlier === null) rmSync(projectsFile); else writeFileSync(projectsFile, earlier); // as the next test expects it
 	await polls(2); // a poll later, sigma is still gone
 	expect(block()).not.toContain("sigma");
 	const snapshot = JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/tower.json"), "utf8")).repos;

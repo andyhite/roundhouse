@@ -1,18 +1,19 @@
 // The Tern plugin driving real loops: Pause, Resume and Stop on a running loop, and Start's panel, Slots and the
 // headless loop Start runs under the plugin. In a Tern of its own (test/tern-harness.js), beside the other plugin
 // test files.
-import { afterAll, beforeAll, expect } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
 import { cleanup, exited, fixture, slack, startLoop, waitFor } from "./loop-fixture.js";
 import { dirname, join, resolve } from "node:path";
 import {
-	MAIN, addTyped, bar, block, board, button, cardOf, cardText, cardsIn, cellOf, click, ctl, daemonUp, env, focusedNodes, gitEnv, has,
-	headed, isButton, node, nodes, owner, pickProject, polls, press, primaries, project, projectRow, region, reopenBlock, restartTern,
-	run, running, setKv, setProjects, shellIn, shot, shots, shown, showView, start, stop, test, texts, textsIn, tmp, until,
+	MAIN, addTyped, bar, block, board, button, cardOf, cardText, cardsIn, cellOf, click, ctl, daemonUp, ends, env, focusedNodes, gitEnv, has,
+	headed, isButton, node, nodes, onEnd, owner, pickProject, polls, press, primaries, project, projectRow, region, reopenBlock, restartTern,
+	run, running, setKv, setProjects, shellIn, shot, shots, shown, showView, start, stop, takenSoFar, test, texts, textsIn, tmp, until,
 } from "./tern-harness.js";
 
 beforeAll(start);
+afterEach(ends);
 afterAll(stop);
 
 // Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
@@ -143,7 +144,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await showView("Sessions");
 		click(titled("Issue two"));
 		ctl("type", '"s"');
-		await polls(1);
+		await takenSoFar();
 		expect(asks("aardvark")).toBe(false);
 		ctl("type", '"S"');
 		await until("⇧S's draining strip", () => asks("aardvark"), 5_000);
@@ -286,7 +287,7 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	// the stepper never goes below one slot
 	await startPanel("xi", 1);
 	step("xi", "dec");
-	await polls(1); // the stepper's click answered by a poll's redraw
+	await takenSoFar(true);
 	expect(settled("xi", 1)).toBe(true);
 	shot("start-preview-1");
 	press("Cancel", "xi");
@@ -578,3 +579,81 @@ test("Cancel start isn't offered once the block has launched the loop's process"
 	}
 	await until("cs no longer kept running", () => !keptRunning(cs.dir), 10_000);
 }, 120_000);
+
+// rmpanel's loop isn't running; its card's Start panel is open when Remove drops it. Listed again, its card shows no panel.
+test("Remove with a project's Start panel open drops the panel with it: listed again, its card offers Start and no panel", async () => {
+	loopTools();
+	const rp = project("rmpanel");
+	setProjects(rp.dir);
+	ctl("plugins", "fixtures"); // its PATH has the folders loopTools made
+	await reopenBlock();
+	await showView("Projects");
+	await until("rmpanel with Start", () => button("Start", "rmpanel"), 10_000);
+	press("Start", "rmpanel");
+	await until("its Start panel", () => /With \d+ slots/.test(cardText("rmpanel")), 15_000);
+	press("Remove", "rmpanel");
+	await until("rmpanel gone", () => !shown().includes("rmpanel"), 10_000);
+	setProjects(rp.dir);
+	await showView("Projects");
+	await until("rmpanel listed again, with Start", () => button("Start", "rmpanel"), 10_000);
+	expect([button("Start loop", "rmpanel"), /With \d+ slots/.test(cardText("rmpanel"))]).toEqual([null, false]);
+	expect(primaries()).toEqual(["Start"]);
+	ctl("close");
+	setProjects();
+}, 60_000);
+
+// startfail's Start panel opens on a working preview; then its kata can't be reached (test/fake-kata.js's fail-kata),
+// and then its .roundhouse.json isn't JSON: each step of the slot count reruns the dry run, which says why it can't tell.
+test("Start's panel says why it can't tell what the loop would launch: kata unreachable, or a .roundhouse.json that isn't valid", async () => {
+	loopTools();
+	const sf = project("startfail");
+	setProjects(sf.dir);
+	ctl("plugins", "fixtures"); // its PATH has the folders loopTools made
+	await reopenBlock();
+	await showView("Projects");
+	await until("startfail with Start", () => button("Start", "startfail"), 10_000);
+	press("Start", "startfail");
+	await until("its preview at 8 slots", () => cardText("startfail").includes("With 8 slots it would launch nothing now."), 15_000);
+	const cant = (why) => () => { const t = cardText("startfail"); return t.includes("Can't tell what it would launch:") && t.includes(why); };
+	writeFileSync(join(sf.dir, "fail-kata"), "");
+	step("startfail", "inc");
+	await until("kata's error", cant("can't reach the kata daemon"), 15_000);
+	expect(button("Start loop", "startfail")).not.toBe(null);
+	shot("start-kata-unreachable");
+	rmSync(join(sf.dir, "fail-kata"));
+	writeFileSync(join(sf.dir, ".roundhouse.json"), "{ bad");
+	step("startfail", "dec");
+	await until("the config's error", cant(".roundhouse.json isn't valid JSON"), 15_000);
+	expect(cardText("startfail")).not.toContain("can't reach the kata daemon");
+	shot("start-config-invalid");
+	press("Cancel", "startfail");
+	ctl("close");
+	setProjects();
+}, 60_000);
+
+// slotfail's loop (a shell standing in for it) runs 2 slots from a lock with no run id, which `roundhouse --slots`
+// refuses: Apply shows that error in the card, and the field keeps its count with Apply enabled, to fix and try again.
+test("a Slots Apply that fails shows roundhouse's error in the card and keeps the field's count for a retry", async () => {
+	loopTools();
+	const sl = project("slotfail");
+	const fakeLoop = Bun.spawn(["sh", "-c", `while [ -d "$0" ]; do sleep 0.1; done`, sl.dir]); // ends with its repo
+	onEnd(() => fakeLoop.kill());
+	sl.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 2 }); // no run: it predates --slots
+	board(sl, {});
+	setProjects(sl.dir);
+	ctl("plugins", "fixtures"); // its PATH has the folders loopTools made
+	await reopenBlock();
+	await showView("Projects");
+	const field = `.sf-input[data-id$="live-slots ${sl.dir}"]`;
+	const slots = () => Number(ctl("tree", field).nodes[0]?.text?.match(/\d+/)?.[0]);
+	const applyDisabled = () => { let b = null; has(cardOf("slotfail"), (n) => n.tag === "button" && has(n, isButton("Apply")) && (b = n)); return /\bdisabled\b/.test(b?.class ?? ""); };
+	await until("slotfail's Slots field at 2", () => cardOf("slotfail") && slots() === 2, 15_000);
+	click(ctl("tree", `${field} .sf-in-stepb[data-act="inc"]`).nodes[0]);
+	await until("the field at 3", () => slots() === 3 && !applyDisabled(), 5_000);
+	press("Apply", "slotfail");
+	await until("--slots's error in the card", () => cardText("slotfail").includes(`Loop ${fakeLoop.pid} predates --slots; Stop and Start it to use it.`), 15_000);
+	expect([slots(), applyDisabled(), existsSync(sl.state("slots"))]).toEqual([3, false, false]);
+	shot("slots-apply-failed");
+	ctl("close");
+	setProjects();
+}, 60_000);

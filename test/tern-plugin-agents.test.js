@@ -1,12 +1,13 @@
 // The Tern plugin and the agents Tern lists in a loop session's tab: Tern's own banners, kv agents and the tab's
 // title. In a Tern of its own (test/tern-harness.js), beside the other plugin test files.
-import { afterAll, beforeAll, expect } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { patient } from "./loop-fixture.js";
-import { board, ctl, owner, repo, running, setProjects, shellIn, start, stop, test, tmp, until } from "./tern-harness.js";
+import { board, ctl, ends, onEnd, owner, repo, running, setProjects, shellIn, start, stop, test, tmp, until } from "./tern-harness.js";
 
 beforeAll(start);
+afterEach(ends);
 afterAll(stop);
 
 // Eta's sessions run a stand-in omp each: three in a tab's shell (typed: serve can't make a tab whose program is omp, as the loop's are) and
@@ -21,13 +22,18 @@ test("Tern banners a loop session's agent waiting or failing and the plugin toas
 	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
 	const bin = join(tmp, "eta-bin");
 	mkdirSync(bin, { recursive: true });
+	onEnd(() => Bun.spawnSync(["pkill", "-f", join(bin, "omp")])); // each exits on x at the end; a failed test leaves them
 	// omp <name> works, as omp shows it in Tern (OSC 9;4 progress), then takes commands on the FIFO
 	// $bin/<name>: d ends its turn (progress cleared), f ends it failed (progress error), x exits. It says it
 	// works every 0.3 s until the first command: Tern can miss a report sent as the command starts.
 	writeFileSync(join(bin, "omp"), `#!/bin/sh\n(while :; do printf '\\033]9;4;3\\007'; sleep 0.3; done) & t=$!\ntrap 'kill $t 2>/dev/null' EXIT\n` +
 	`while read c < "${bin}/$1"; do kill $t 2>/dev/null && wait $t 2>/dev/null; case $c in\n` +
 		`d) printf '\\033]9;4;0\\007';;\nf) printf '\\033]9;4;2\\007';;\nw) printf '\\033]9;4;4\\007';;\n*) exit 0;;\nesac; done\n`, { mode: 0o755 });
-	const send = (name, c) => expect(Bun.spawnSync(["sh", "-c", `echo ${c} > "${join(bin, name)}"`]).exitCode).toBe(0);
+	// A write to a FIFO nothing reads (its omp gone) would block this whole process, the tests' timers too: it fails in 5 s.
+	const send = (name, c) => {
+		const r = Bun.spawnSync(["sh", "-c", `echo ${c} > "${join(bin, name)}"`], { timeout: 5_000 });
+		if (r.exitCode !== 0) throw new Error(`nothing read "${c}" from the FIFO ${join(bin, name)} within 5 s: its omp has exited`);
+	};
 	const fifo = (name) => expect(Bun.spawnSync(["mkfifo", join(bin, name)]).exitCode).toBe(0);
 	const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8"));
 	const agent = (pane) => (kv().agents ?? {})[pane];
@@ -146,6 +152,10 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 	mkdirSync(bin, { recursive: true });
 	writeFileSync(join(bin, "omp"), `#!/bin/sh\nlast=\nwhile :; do s=$(cat "$1" 2>/dev/null); [ "$s" = exit ] && printf '\\033]9;4;0;0\\007' && exit 0; [ -n "$s" ] && [ "$s" != "$last" ] && printf '\\033]9;4;%s;50\\007' "$s" && last=$s; sleep 0.1; done\n`, { mode: 0o755 });
 	const agents = [];
+	onEnd(() => { // the test ends each at its end; a failed one leaves them running
+		for (const f of agents) writeFileSync(f, "exit");
+		Bun.spawnSync(["pkill", "-f", join(bin, "omp")]);
+	});
 	const agentIn = async (name, state) => {
 		const pane = await shellIn(tabs.dir);
 		if (name) ctl("rename", JSON.stringify(name));

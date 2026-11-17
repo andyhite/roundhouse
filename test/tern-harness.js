@@ -119,6 +119,21 @@ const test = (name, fn, ms = 30_000) => bunTest(name, async () => {
 		throw e;
 	}
 }, backstop(ms));
+// What else a test leaves for the ones after it (a plugin installed, a fake omp running, a file in HOME): it registers
+// how to undo each with onEnd as it makes it, and ends (each test file's afterEach) runs those after the test, passed,
+// failed or timed out, last first, so one failing test doesn't fail the tests after it.
+const cleanups = [];
+const onEnd = (fn) => cleanups.push(fn);
+const ends = async () => {
+	for (const fn of cleanups.splice(0).reverse()) {
+		try { await fn(); } catch (e) { console.error(`cleanup: ${e.message}`); }
+	}
+};
+// Holds serve's app clock still (keepTime off) until the test ends: app time passes only by the test's own waits.
+const holdTime = () => {
+	clearInterval(timeKeeper);
+	onEnd(() => { timeKeeper = setInterval(keepTime, 100); });
+};
 // What shows something didn't happen, without a fixed sleep: n of the host half's polls finished after now. Each
 // `roundhouse tower` rewrites tower.json in the plugin's data dir (a rename: a new inode or mtime each time).
 const polls = async (n = 1) => {
@@ -204,6 +219,21 @@ const showView = async (label) => {
 		}
 		return false;
 	}, 5_000);
+};
+// Shows the block has taken the inputs sent before it, ahead of a check that one of them did nothing (a poll since
+// shows only that the host half polled, not that the window handled them): Tab to the next view and ⇧Tab back, each
+// drawn, as keys reach the block in order. byClick: the next tab clicked and then the first, for a click.
+const takenSoFar = async (byClick = false) => {
+	const from = activeView();
+	if (byClick) {
+		await showView(from === "Needs you" ? "Sessions" : "Needs you");
+		await showView(from);
+		return;
+	}
+	ctl("key", "Tab");
+	await until("Tab to the next view", () => activeView() !== from, 5_000);
+	ctl("key", "Shift+Tab");
+	await until(`⇧Tab back to ${from}`, () => activeView() === from, 5_000);
 };
 // The Project filter's select (Sessions, Needs you, Recent and Feed): the choice it shows, and chooseProject opens it and
 // takes one by its label.
@@ -458,9 +488,10 @@ const daemonUp = async () => {
 
 export {
 	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
-	chooseProject, classed, click, closeBlocks, ctl, daemonUp, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads,
-	has, headed, heads, isButton, isTab, listed, node, nodes, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd,
-	primaries, project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv, setProjects, shellIn,
-	shot, shots, shown, shownIn, showView, start, stop, tabOf, tablesIn, test, textOf, texts, textsIn, tmp, until, within,
+	chooseProject, classed, click, closeBlocks, ctl, daemonUp, ends, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv,
+	groupHeads, has, headed, heads, holdTime, isButton, isTab, listed, node, nodes, onEnd, overlay, owner, pickProject, picker, plugin, poll,
+	polls, press, pressAdd, primaries, project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv,
+	setProjects, shellIn, shot, shots, shown, shownIn, showView, start, stop, tabOf, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp,
+	until, within,
 };
 
