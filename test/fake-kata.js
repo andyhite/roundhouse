@@ -57,5 +57,5 @@ if (import.meta.main) {
 	try { r = fakeKata(process.argv.slice(2)); } catch (e) { console.error(e.stack); process.exit(1); }
 	if (r.out) console.log(r.out);
 	if (r.err) console.error(r.err);
-	process.exit(r.code);
+	process.exitCode = r.code; // not process.exit: that can cut off what's still going to a pipe
 }
