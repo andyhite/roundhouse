@@ -663,6 +663,8 @@ test("outcomes survive re-reading, stay bound to their own SHA, and an interrupt
   p.kill("SIGKILL");
   await p.exited;
   for (let i = 0; i < 600 && !existsSync(`${mark}.done`); i++) await Bun.sleep(100);
+  // the push watchdog follows the push it watched: nothing of the killed merge outlives the push
+  await until("the killed merge's watchdog to exit", () => run(f.root, ["pgrep", "-f", `merge-to-main feat --verified ${sha2}`]).code !== 0);
   expect(git(f.root, "rev-parse", "main")).toBe(sha2);
   expect(pub(f, sha2).push).toBe("pending");
   expect(pub(f, f.sha)).toEqual(first); // the later publication left the earlier one's outcome alone

@@ -175,14 +175,20 @@ save "$sha" "$(printf '%s' "$rec" | jq -c '.push = "pending"')"
 # Bounded and never interactive: the lock is held through this push, so a hung remote or a credential
 # prompt would stall every other merge. It runs in its own process group (job control) with output in a
 # file, so a hook or ssh the push started can't keep a pipe open past the kill; a watchdog stops the
-# group after $push_to seconds. Stdin is /dev/null and GIT_TERMINAL_PROMPT=0 makes git fail where it
-# would ask for credentials. ponytail: ssh passphrase prompts on /dev/tty are only bounded by the timeout.
+# group after $push_to seconds. The watchdog checks once a second that the group still exists and exits
+# when it is gone, so a merge killed mid-push leaves no watchdog behind past its push, and it never
+# signals a group id the system may have handed to something else (an id isn't reused while its group
+# lives). Stdin is /dev/null and GIT_TERMINAL_PROMPT=0 makes git fail where it would ask for
+# credentials. ponytail: ssh passphrase prompts on /dev/tty are only bounded by the timeout.
 pout=$pubs/$sha.push.$$
 GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
 set -m
 git -C "$root" push --quiet "$remote" main >"$pout" 2>&1 </dev/null 9>&- &
 pgid=$!
-{ sleep "$push_to"; : > "$pout.timeout"; kill -TERM -- "-$pgid"; sleep 2; kill -KILL -- "-$pgid"; } >/dev/null 2>&1 9>&- &
+{ n=0; while kill -0 -- "-$pgid"; do
+    [ "$n" -lt "$push_to" ] || { : > "$pout.timeout"; kill -TERM -- "-$pgid"; sleep 2; kill -KILL -- "-$pgid"; exit 0; }
+    sleep 1; n=$((n + 1))
+  done; } >/dev/null 2>&1 9>&- &
 wd=$!
 set +m
 kid=$pgid; rc=0; { wait "$pgid" || rc=$?; } 2>/dev/null; kid=
