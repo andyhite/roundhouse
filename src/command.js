@@ -3,7 +3,8 @@ import { constants } from "node:os";
 
 // Short control operations have a deadline; project builds opt out with timeout: 0.
 // Kill the owned process group, not just a shell that might leave children holding its pipes.
-// An aborted `signal` stops the command the same way (a draining loop stops its main check).
+// An aborted `signal` stops the command the same way (a draining loop stops its main check); once the command has
+// finished, an abort signals nothing: its process group is reaped and the pid may already be someone else's.
 // spawn: node's child_process.spawn, or a test's stand-in. trim: false keeps the output as printed (a leading
 // space can be data: the first entry of `git status --porcelain -z`).
 export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, signal, spawn: start = spawn, trim = true } = {}) {
@@ -21,14 +22,15 @@ export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, sign
 		const timer = timeout > 0 ? setTimeout(() => { timedOut = true; kill(); }, timeout) : null;
 		if (signal?.aborted) kill();
 		else signal?.addEventListener("abort", kill, { once: true });
-		const finish = (code, signal) => {
+		const finish = (code, sig) => {
 			if (done) return;
 			done = true;
 			clearTimeout(timer);
 			clearInterval(watch);
-			const detail = error?.message ?? (err.trim() || (signal ? `${cmd[0]} terminated by ${signal}` : ""));
+			signal?.removeEventListener("abort", kill);
+			const detail = error?.message ?? (err.trim() || (sig ? `${cmd[0]} terminated by ${sig}` : ""));
 			resolve({
-				code: timedOut ? 124 : error ? 127 : code ?? 128 + (constants.signals[signal] ?? 0), signal: signal ?? null, out: trim ? out.trim() : out, timedOut,
+				code: timedOut ? 124 : error ? 127 : code ?? 128 + (constants.signals[sig] ?? 0), signal: sig ?? null, out: trim ? out.trim() : out, timedOut,
 				err: timedOut ? `${cmd.slice(0, 3).join(" ")} timed out after ${timeout}ms; its outcome may be unknown.${detail ? `\n${detail}` : ""}` : detail,
 			});
 		};

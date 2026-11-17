@@ -506,6 +506,23 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
+	test("a drain while a launch's issue is read for routing skips the judgment and says no error", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		const real = fx.loopRun;
+		let loop, shows = 0;
+		// the first read of g1 is plan()'s, just before its judgment: the drain lands while it's in flight
+		fx.loopRun = (cmd, opts) => { if (basename(cmd[0]) === "kata" && cmd[1] === "show" && cmd[2] === "g1" && !shows++) loop.stop(); return real(cmd, opts); };
+		try {
+			loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+			expect(shows).toBeGreaterThan(0);
+			expect(seen.filter((r) => r.questions?.tier && r.state.title !== "Rename a variable")).toEqual([]); // only startup's judgment
+			expect(loop.out).not.toContain("can't start");
+			expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
 	test("judgments failing mid-run launch on the fallback model and warn once", async () => {
 		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
 		twoIssues(fx);
@@ -1772,6 +1789,94 @@ describe("launch failures", () => {
 		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked", reason: rec.reason });
 		expect(fx.count("kata.log", /\bunassign g1\b/)).toBe(0);
 		expect(fx.count("tern.log", /^tern close /)).toBe(0);
+	}, 30_000);
+
+	test("a drain that lands while a launch opens its worktree gives the claim back with no error", async () => {
+		const fx = await fixture();
+		const real = fx.loopRun;
+		let loop;
+		fx.loopRun = (cmd, opts) => { if (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "add") loop.stop(); return real(cmd, opts); };
+		loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+		expect(loop.out).toContain("Draining");
+		expect(loop.out).not.toContain("can't start");
+		expect(fx.issue()).toMatchObject({ owner: null });
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+	}, 30_000);
+});
+
+// ── signals and controls the loop must survive or answer briefly ───────────────────────────
+describe("signals and controls", () => {
+	test("a second Ctrl-C during startup recovery waits for recovery, then detaches", async () => {
+		const fx = await fixture();
+		const real = fx.loopRun;
+		let held = false, release;
+		const hold = new Promise((r) => { release = r; });
+		// recovery's first command: the tern view's tern inspect (nothing before it asks tern anything)
+		fx.loopRun = (cmd, opts) => (cmd[0] === "tern" && cmd[1] === "inspect" && !held ? (held = true, fx.track(hold.then(() => real(cmd, opts)))) : real(cmd, opts));
+		const loop = startLoop(fx);
+		await waitFor(fx, "recovery's tern inspect", () => held);
+		loop.p.kill("SIGINT");
+		loop.p.kill("SIGINT");
+		for (let i = 0; i < 50; i++) await fx.step();
+		expect(loop.handle.code).toBeUndefined(); // recovery is still in flight
+		expect(loop.out).toContain("Asked to exit now");
+		release();
+		expect(await exited(fx, loop, "the loop to detach after recovery")).toBe(0);
+		expect(loop.out).toContain("Detaching");
+		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0); // it admitted nothing on its way out
+	}, 30_000);
+
+	test("a loop starts and runs when caffeinate isn't installed", async () => {
+		const fx = await fixture();
+		const real = fx.loopSpawn;
+		fx.loopSpawn = (cmd, opts) => {
+			if (cmd[0] === "caffeinate") throw Object.assign(new Error('Executable not found in $PATH: "caffeinate"'), { code: "ENOENT" }); // as Bun.spawn throws it
+			return real(cmd, opts);
+		};
+		const loop = startLoop(fx);
+		await waitFor(fx, "the session to start", () => existsSync(fx.f("omp-g1.argv")));
+		expect(loop.out).toContain('caffeinate couldn\'t start (Executable not found in $PATH: "caffeinate")');
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 30_000);
+
+	test("a reply's clear that can't be applied is reported and the loop keeps running", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch
+		const loop = startLoop(fx);
+		await waitFor(fx, "startup to finish", () => loop.handle.state); // a SIGUSR2 before it is left to startup's own applyClears
+		const replied = join(fx.repo, ".git/roundhouse/replied");
+		mkdirSync(replied, { recursive: true });
+		writeFileSync(join(replied, "g1"), "");
+		chmodSync(replied, 0o555); // the clear's rmSync fails
+		try {
+			loop.p.kill("SIGUSR2");
+			await waitFor(fx, "the report", () => loop.out.includes("applying a reply's clear: EACCES"));
+			for (let i = 0; i < 20; i++) await fx.step();
+			expect(loop.handle.code).toBeUndefined();
+		} finally { chmodSync(replied, 0o755); }
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 30_000);
+
+	test("--stop against a loop that exits before the signal says so in one line", async () => {
+		const fx = await fixture();
+		const pid = 4_000_003; // the lock's owner: alive at pidAlive, gone by the signal
+		mkdirSync(join(fx.repo, ".git/roundhouse/loop.lock"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/loop.lock/owner.json"), JSON.stringify({ protocol: 2, pid }));
+		const real = process.kill;
+		process.kill = (target, sig) => {
+			if (target !== pid) return real.call(process, target, sig);
+			if (sig === 0) return true;
+			throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+		};
+		try {
+			const r = await cli(fx, ["--stop"]);
+			expect(r.code).toBe(1);
+			expect(r.err).toBe("The loop exited meanwhile.\n");
+		} finally { process.kill = real; }
 	}, 30_000);
 });
 

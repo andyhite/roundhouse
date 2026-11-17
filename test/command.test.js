@@ -76,3 +76,26 @@ test("a signal aborted before the start runs the command no further than its kil
 	expect(r.out).toBe("");
 	expect(Date.now() - started).toBeLessThan(2000);
 }, 5000);
+
+// The abort's kill is on the process group: once the command is over, its pid may be someone else's.
+test("an abort after the command finished signals nothing; one aborted before the start still kills", async () => {
+	const pid = 4_000_002, killed = [];
+	const child = () => {
+		const p = Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(), kill: (s) => killed.push(`child ${s}`) });
+		queueMicrotask(() => { for (const s of [p.stdout, p.stderr]) s.end(); p.exitCode = 0; p.emit("close", 0, null); });
+		return p;
+	};
+	const real = process.kill;
+	process.kill = (target, sig) => (Math.abs(target) === pid ? void killed.push(`${target} ${sig}`) : real.call(process, target, sig));
+	try {
+		const ac = new AbortController();
+		expect(await runCommand(["git", "status"], { timeout: 0, signal: ac.signal, spawn: child })).toMatchObject({ code: 0 });
+		expect(() => ac.abort()).not.toThrow();
+		expect(killed).toEqual([]);
+
+		const early = new AbortController();
+		early.abort();
+		await runCommand(["git", "status"], { timeout: 0, signal: early.signal, spawn: child });
+		expect(killed).toEqual([`-${pid} SIGKILL`]);
+	} finally { process.kill = real; }
+});

@@ -225,7 +225,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const owner = readJson(join(lockDir, "owner.json"), null);
 		if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No loop is running.");
 		if (args.stop) {
-			process.kill(owner.pid, args.now ? "SIGUSR1" : "SIGTERM");
+			// It can exit between pidAlive and the signal: say so, not a stack.
+			try { process.kill(owner.pid, args.now ? "SIGUSR1" : "SIGTERM"); } catch (e) { fail(e.code === "ESRCH" ? "The loop exited meanwhile." : `Couldn't signal loop ${owner.pid}: ${e.message}`); }
 			stdout(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
 		} else if (args.resume) {
 			rmSync(pauseFile, { force: true });
@@ -267,7 +268,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const usd = (n) => `$${n.toFixed(2)}`;
 	// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
 	// apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
-	handle.handlers.SIGUSR2 = () => { if (!initializing) { applyClears(statusDir, counters); tick(); } };
+	// A clear that can't be applied (an unreadable replied folder, a full disk writing counters.json) is said, not
+	// thrown: a throw here would be uncaught and end the loop. The next admission applies it again.
+	handle.handlers.SIGUSR2 = () => {
+		if (initializing) return;
+		try { applyClears(statusDir, counters); } catch (e) { say(red(`${clock()}  applying a reply's clear: ${e.message}; the loop goes on`)); }
+		tick();
+	};
 	// roundhouse --stop --now; acted on once startup is done (detachIfAsked).
 	let detachAsked = false;
 	handle.handlers.SIGUSR1 = () => { detachAsked = true; if (!initializing) detachIfAsked(); };
@@ -861,12 +868,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 			return clean(e.message);
 		}
-		if (draining) return clean("the loop is draining");
-		if (checkPause()) return clean("the loop is paused");
+		if (draining || checkPause()) return false; // asked for, not a failure: fill gives the claim back
 		// What the session will run: rec.model, the selector it is passed (null: omp's own default role), and the concrete model omp's
 		// roles map it to in the worktree, once now so the record (and log.jsonl) keep what ran if the roles change later.
 		Object.assign(rec, resolveModel(rec.model, selectorRole(rec.model) === null ? null : await readModelRoles(run, rec.wt))); // a concrete selector needs no roles
-		if (draining) return clean("the loop is draining");
+		if (draining) return false;
 		// omp's ask.timeout bounds the session's question to you (prompts/roundhouse-next.md, Rule 2); the prompt reads
 		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
 		// omp/one-shot.js's session.compacting adds (the issue, criteria, handoff rule); remote and snapcompact archives
@@ -1133,6 +1139,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (pinned.includes(role)) p = { tier: routeFor[role], model: config.route.tiers[routeFor[role]] }; // no judgment, no send-back raise
 		else if (router && routed.includes(role)) {
 			const shown = await showIssue(id);
+			if (draining || checkPause()) return false; // a judgment for a launch that won't happen is spend for nothing
 			const routing = await router(await routeState(role, shown, shown.issue.metadata?.["work.branch"]), counters.state.rounds[id] ?? 0);
 			if (routing) p = { model: routing.model, tier: routing.tier, tierP: routing.tierP };
 		}
@@ -1593,13 +1600,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		finishIfDone();
 	}
 	function interrupt() {
-		if (++interrupts > 1) {
-			if (admitting) { // a claim may be mid-flight with no record yet: leaving now would orphan it
-				interrupts = 1;
-				return say(yellow("A claim is being recorded; press Ctrl-C again in a moment to detach."));
-			}
-			detach();
-		}
+		// A claim, intake write or startup recovery in flight is let finish first, as for --stop --now: leaving mid-claim
+		// would orphan it, and mid-recovery would leave records half registered.
+		if (++interrupts > 1) { detachAsked ||= true; return detachIfAsked(); }
 		drain("");
 	}
 	function detach() {
@@ -1608,8 +1611,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		stopped("detached");
 		exit(0);
 	}
-	// roundhouse --stop --now (the block's Stop now). A claim in flight (or startup recovery) is let finish
-	// instead of refusing: nobody is at a keyboard to ask again.
+	// roundhouse --stop --now (the block's Stop now), or a second Ctrl-C. A claim in flight (or startup recovery) is let
+	// finish instead of refusing: nobody may be at a keyboard to ask again.
 	function detachIfAsked() {
 		if (!detachAsked) return;
 		if (!initializing && !admitting) return detach();
@@ -1641,7 +1644,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (slots > was && !initializing) void tick();
 	}
 
-	spawn(["caffeinate", "-dims", "-w", String(pid)]); // the evaluator needs an awake, unlocked screen
+	try { spawn(["caffeinate", "-dims", "-w", String(pid)]); } // the evaluator needs an awake, unlocked screen
+	catch (e) { say(yellow(`caffeinate couldn't start (${e.message}): the screen may sleep or lock while sessions run.`)); }
 	started = true;
 	say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);
 
