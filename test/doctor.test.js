@@ -2,7 +2,7 @@
 // a byte-for-byte snapshot of the temp tree (repo, .git, HOME, fake command state) around each run.
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { clearSteps, makeChecks, stepLines } from "../src/core.js";
 import { cli, concurrent, fixture } from "./loop-fixture.js";
@@ -18,8 +18,9 @@ function healthy() {
 	git("add", "-A"); git("commit", "-q", "-m", "lock and kata");
 	git("remote", "add", "origin", join(fx.dir, "nowhere.git")); // never contacted
 	const sha = git("rev-parse", "main");
-	// the working copy's check differs from main's committed one
-	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } }));
+	// the main checkout's own working copy must stay clean, or doctor (rightly) reports it as blocking every merge
+	mkdirSync(join(fx.repo, ".git/info"), { recursive: true });
+	appendFileSync(join(fx.repo, ".git/info/exclude"), ".omp/\n");
 	mkdirSync(join(fx.repo, ".omp/extensions"), { recursive: true });
 	symlinkSync(join(fx.tool, "omp/kata.js"), join(fx.repo, ".omp/extensions/kata.js"));
 	mkdirSync(join(fx.env.HOME, ".omp/agent/prompts"), { recursive: true });
@@ -91,7 +92,7 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	]);
 	expect(find("models", /^evaluator: @default → anthropic\/claude-opus-5-5:medium/)[0].status).toBe("ok"); // the role omp maps it to, not "omp default"
 	expect(find("config", /committed check/)[0].data.committedCheck).toBe(`touch "$FAKE_DIR/check-ran"`);
-	expect(find("config", /differs/)[0].data).toEqual({ checkout: fx.repo, workingCheck: "exit 1", committedCheck: `touch "$FAKE_DIR/check-ran"` });
+	expect(find("repo", /has main checked out/)).toEqual([]);
 	expect(find("publish", /^main pushes to origin/)[0].status).toBe("ok");
 	expect(find("publish", /push access isn't tested/)[0].status).toBe("unknown");
 	expect(find("lock", /holder isn't asked/)[0].status).toBe("ok");
@@ -99,6 +100,35 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	expect(find("runs", /g1/)[0]).toMatchObject({ status: "ok", data: { model: "g/model", state: "running" } });
 	expect(find("main check", /passes/)[0].data.sha).toBe(sha);
 	expect(find("tool", /installed copy isn't checked/)[0].status).toBe("unknown");
+});
+
+concurrent("doctor from the main checkout fails on a dirty main and names the files", async () => {
+	const { fx } = healthy();
+	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } }));
+	writeFileSync(join(fx.repo, "stray.txt"), "x");
+	const { code, find } = await doctor(fx);
+	expect(code).toBe(1);
+	const [dirty] = find("repo", /has main checked out/);
+	expect(dirty).toMatchObject({ status: "fail", data: { mainCheckout: fx.repo, files: [".roundhouse.json", "stray.txt"] } });
+	expect(dirty.text).toContain(".roundhouse.json");
+	expect(dirty.text).toContain("stray.txt");
+	expect(dirty.next).toContain(fx.repo);
+	expect(find("config", /differs/)[0].data).toEqual({ checkout: fx.repo, workingCheck: "exit 1", committedCheck: `touch "$FAKE_DIR/check-ran"` });
+});
+
+concurrent("doctor from a worktree reports the main checkout's uncommitted changes, and nothing once it is clean", async () => {
+	const { fx } = healthy();
+	const wt = join(fx.dir, "wt");
+	Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "side", wt, "main"], { cwd: fx.repo, env: fx.env });
+	writeFileSync(join(fx.repo, "stray.txt"), "x");
+	const dirty = await doctor(fx, wt);
+	expect(dirty.code).toBe(1);
+	expect(dirty.find("repo", /has main checked out/)[0]).toMatchObject({ status: "fail", data: { mainCheckout: fx.repo, files: ["stray.txt"] } });
+	expect(dirty.find("repo", /has main checked out/)[0].text).toContain("stray.txt");
+	rmSync(join(fx.repo, "stray.txt"));
+	const clean = await doctor(fx, wt);
+	expect(clean.code).toBe(0);
+	expect(clean.find("repo", /has main checked out/)).toEqual([]);
 });
 
 concurrent("doctor shows a role selector's resolved model, or the role name when omp's roles can't be read", async () => {
