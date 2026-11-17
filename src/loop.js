@@ -346,7 +346,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 				releaseHolds();
 				await fill();
 				if (!draining) await refreshQueue(seen && `${seen} ${ids().join(" ")}`);
-			} finally { admitting--; detachIfAsked(); finishIfDone(); }
+			} finally { admitting--; saveBoard(); detachIfAsked(); finishIfDone(); } // the board follows what this admission settled, not its last say()
 		} finally { round("admit done"); }
 	}
 
