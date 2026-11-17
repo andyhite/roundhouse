@@ -49,7 +49,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -1079,21 +1079,19 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		return true;
 	}
 	// The generator and the evaluator share a worktree, and what the evaluator loads from it (omp extensions and
-	// commands, AGENTS.md) and what its merge trusts (.roundhouse.json) are the generator's to write: a branch that
-	// changes them, or leaves untracked or ignored files under .omp, gets no evaluator, only a human who reads them.
+	// commands, AGENTS.md) and what its merge trusts (.roundhouse.json) must not be the generator's to write: a branch that
+	// changes them (GUARDED), or leaves untracked or ignored files under .omp, gets no evaluator, only a human who reads them.
 	async function guardEvaluator(id) {
 		const branch = (await showIssue(id)).issue.metadata?.["work.branch"];
 		let wt;
 		try { wt = await worktree(id); } catch { return true; } // launch reports a worktree it can't open
-		const files = new Set(branch && !(await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code
-			? (await must(["git", "diff", "--name-only", `main...${branch}`, "--", ".omp", "AGENTS.md", CONFIG])).split("\n").filter(Boolean) : []);
+		const has = branch && !(await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code;
 		// The kata link worktree() just made is expected and ignored; any other path under .omp (one main tracks, edited here, too) is not.
-		for (const l of (await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ".omp"], { cwd: wt })).split("\n")) {
-			const f = l.slice(3);
-			if (f && f !== KATA_EXT) files.add(f);
-		}
-		if (!files.size) return true;
-		const list = [...files].sort().join(", ");
+		const files = guardedFiles(
+			has ? await must(["git", "diff", "--name-only", `main...${branch}`, "--", ...GUARDED]) : "",
+			await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...GUARDED], { cwd: wt }));
+		if (!files.length) return true;
+		const list = files.join(", ");
 		await escalate(id, `roundhouse: ${branch ?? "the worktree"} changes ${list}. A session that builds the work must not decide what the evaluator loads, follows or trusts, so no evaluator is launched. Read those changes: if they're intended, merge them by hand or remove them and label ${id} needs-review again, then reply.`);
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  changes ${list}: no evaluator, needs you`);
 		return false;

@@ -758,6 +758,21 @@ export function intakeOutcome(issue, judged, defaultPriority, stranger = false) 
 // omp reads kata's contract from each checkout's .omp/extensions/kata.js (never user-level, so only
 // roundhouse projects get it). The link stays out of git status via the repo's info/exclude.
 export const KATA_EXT = ".omp/extensions/kata.js";
+// What the evaluator loads (omp extensions and commands, AGENTS.md) and what its merge trusts (.roundhouse.json)
+// are not the generator's to write: a branch that changes one gets no evaluator (loop.js guardEvaluator), and the
+// generator's handoff is refused for it (handoffPlan). One list for both.
+export const GUARDED = [".omp", "AGENTS.md", CONFIG];
+// The guarded files a branch changes: diff is `git diff --name-only main...<branch> -- <GUARDED>`, status is
+// `git status --porcelain --ignored --untracked-files=all -- <GUARDED>` in the worktree (what is not committed yet,
+// untracked or ignored). The kata link the loop makes under .omp is expected and left out.
+export function guardedFiles(diff, status) {
+	const files = new Set(diff.split("\n").filter(Boolean));
+	for (const l of status.split("\n")) {
+		const f = l.replace(/^\s*\S+\s+/, ""); // the status code (the output may be trimmed of its leading space) and its gap
+		if (f && f !== KATA_EXT) files.add(f);
+	}
+	return [...files].sort();
+}
 export function excludeFromGit(common, paths) {
 	const exclude = join(common, "info", "exclude");
 	const have = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
@@ -1058,8 +1073,9 @@ export function handoffRefusal(id, start, shown) {
 // The handoff tool (omp/one-shot.js): what to write for a session's outcome, or the reasons it can't be written yet.
 // input is the tool's parameters; commit is input.commit resolved to a full sha (null: no such commit) and head is the
 // tip of work.branch (null: no such branch); exists says whether a path under the worktree does. Nothing is written
-// unless every check passes. writes are `kata` argument lists, run in order: the handoff first, the label flip last.
-export function handoffPlan(role, id, input, { shown, commit, head, exists }) {
+// unless every check passes. guarded: the guarded files the branch changes (guardedFiles); a generator's handoff with any
+// is refused. writes are `kata` argument lists, run in order: the handoff first, the label flip last.
+export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [] }) {
 	const snap = snapshot(shown), bad = [];
 	const { acceptance, evidence, blocker = null, message, verdict } = input;
 	if (role === "evaluator" && verdict !== "pass" && verdict !== "fail") bad.push("an evaluator's verdict must be pass or fail");
@@ -1071,6 +1087,7 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists }) {
 	for (const e of evidence) if (/^\.evidence\/[^\n]+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
 	if (!evidence.some((e) => e.trim()) && (acceptance.length || (role === "evaluator" && verdict === "pass"))) bad.push("evidence is empty: a handoff that claims acceptance ids or a pass needs at least one evidence entry (what ran, or a path under .evidence/)");
 	if (!message?.trim()) bad.push("message is empty: say the handoff in one line");
+	if (role === "generator" && guarded.length) bad.push(`work.branch ${snap.branch} changes ${guarded.join(", ")}: what the evaluator loads or trusts is not the generator's to write, so no evaluator would be launched. Restore ${guarded.length === 1 ? "it" : "them"} to main's (\`git checkout main -- <path>\`, or delete a file main lacks), commit, and put the wording you wanted in your comment on ${id} for a human to merge`);
 	if (role === "evaluator" && verdict === "pass") {
 		// the acceptance children, from the raw show (snapshot keeps only their status); none: the issue's own text is the contract
 		const required = (shown.children ?? []).filter((c) => (c.labels ?? []).some((l) => (l.label ?? l) === "acceptance")).map((c) => c.short_id ?? c.title);

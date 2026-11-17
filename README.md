@@ -191,7 +191,7 @@ the prompt and kata links (or the project's prompt override), main's push remote
 
 - **Session prompt.** `prompts/roundhouse-next.md` is linked as the user-level omp prompt `~/.omp/agent/prompts/roundhouse-next.md`. A project that needs different roles can keep its own `.omp/commands/roundhouse-next.md`, which takes precedence.
 - **kata contract.** `omp/kata.js` is linked as the project's `.omp/extensions/kata.js` and into every worktree. Don't also install it user-level, or the contract is added twice.
-- **Evaluator guard.** The generator and evaluator of an issue share a worktree, so a worktree's kata link is relinked to the tool's file if it isn't already (a copy main tracks stays), and no evaluator is launched for a branch that changes `.omp`, `AGENTS.md` or `.roundhouse.json`, or leaves untracked or ignored files under `.omp`. The issue gets `needs-human`, its comment naming the files.
+- **Evaluator guard.** The generator and evaluator of an issue share a worktree, so a worktree's kata link is relinked to the tool's file if it isn't already (a copy main tracks stays), and no evaluator is launched for a branch that changes `.omp`, `AGENTS.md` or `.roundhouse.json`, or leaves untracked or ignored files under `.omp`. The issue gets `needs-human`, its comment naming the files. The generator's `handoff` is refused for the same files (one list, `GUARDED` in `src/core.js`), so it can restore them while it still can; the session prompt says so up front.
 - **Board lanes.** `init` adds tern-kata board lanes for `needs-human`, `generating`, `evaluating`, `needs-review` and `needs-work`, leaving existing mappings alone.
 
 The loop's state lives in `.git/roundhouse/`:

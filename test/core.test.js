@@ -2,7 +2,7 @@ import { describe, expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
 import { loadConfig as loadConfigRaw, makeTernView, mins, pidAlive, readIntake, sessionAlert, tabName, verifyState } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
 // Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
@@ -1039,6 +1039,24 @@ describe("handoffPlan refusals", () => {
 		}
 		expect(plan("generator", {}).writes).toBeDefined();
 	});
+	test("a generator's handoff is refused for guarded files, naming them and what to do; an evaluator's is not", () => {
+		const guarded = ["AGENTS.md", ".omp/extensions/x.js"];
+		const r = plan("generator", {}, { ...env, guarded });
+		expect(r.error).toContain("changes AGENTS.md, .omp/extensions/x.js");
+		expect(r.error).toMatch(/Restore them to main's.*comment on x1 for a human to merge/);
+		expect(r.writes).toBeUndefined();
+		expect(plan("evaluator", {}, { ...env, guarded }).writes).toBeDefined();
+		expect(plan("generator", {}, { ...env, guarded: [] }).writes).toBeDefined();
+	});
+});
+
+describe("guardedFiles", () => {
+	test("the guarded paths are AGENTS.md, .roundhouse.json and .omp", () => expect(GUARDED).toEqual([".omp", "AGENTS.md", ".roundhouse.json"]));
+	test("collects committed changes and every status kind, leaves out the kata link, whatever the leading space", () => {
+		const status = [" M AGENTS.md", "?? .omp/commands/y.md", "!! .omp/extensions/z.js", "!! .omp/extensions/kata.js"].join("\n");
+		expect(guardedFiles(".roundhouse.json\nAGENTS.md\n", status.trim())).toEqual([".omp/commands/y.md", ".omp/extensions/z.js", ".roundhouse.json", "AGENTS.md"]);
+		expect(guardedFiles("", "!! .omp/extensions/kata.js\n")).toEqual([]);
+	});
 });
 
 describe("session guard", () => {
@@ -1573,5 +1591,12 @@ describe("session prompt", () => {
 		const step = evaluator.split("\n").find((l) => l.startsWith("6. If any criterion fails"));
 		expect(step).toContain("Derive the failed criteria from the acceptance children's status and evidence");
 		expect(step).toMatch(/The last comment on the issue .* is secondary/);
+	});
+	test("the generator section names every guarded path and says wanted wording goes in the comment; the evaluator section doesn't", () => {
+		const generator = prompt.slice(prompt.indexOf("## Generator"), prompt.indexOf("## Evaluator"));
+		const rule = generator.split("\n").find((l) => l.startsWith("NEVER change"));
+		for (const p of GUARDED) expect(rule).toContain(p);
+		expect(rule).toContain("Put the wording you wanted in your comment on the issue for a human to merge");
+		expect(prompt.slice(prompt.indexOf("## Evaluator"))).not.toContain("NEVER change `AGENTS.md`");
 	});
 });

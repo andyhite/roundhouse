@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import oneShot from "../omp/one-shot.js";
-import { parseHandoff } from "../src/core.js";
+import { GUARDED, parseHandoff } from "../src/core.js";
 import { isolatedEnv } from "./loop-fixture.js";
 
 // The handoff tool (omp/one-shot.js) end to end: the real extension, a real git repo, a fake `kata` on PATH that
@@ -11,7 +11,8 @@ import { isolatedEnv } from "./loop-fixture.js";
 const scratch = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
 
-function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0 }) {
+// change: files committed on the branch after main's tip; loose: untracked files; ignored: files git ignores (info/exclude).
+function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {} }) {
 	const dir = mkdtempSync("/tmp/roundhouse-handoff-");
 	scratch.push(dir);
 	const repo = join(dir, "repo");
@@ -41,9 +42,18 @@ jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show
 	chmodSync(join(dir, "bin/kata"), 0o755);
 	const git = (...a) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo }).stdout.toString().trim();
 	git("init", "-q", "-b", "feat");
-	git("commit", "-q", "--allow-empty", "-m", "one");
+	for (const f of ["AGENTS.md", ".roundhouse.json"]) writeFileSync(join(repo, f), "main\n");
+	git("add", "AGENTS.md", ".roundhouse.json");
+	git("commit", "-q", "-m", "one");
 	const head = git("rev-parse", "HEAD");
+	git("branch", "main", head);
+	const put = (files) => { for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, f)), { recursive: true }); writeFileSync(join(repo, f), text); } };
+	put(change);
+	if (Object.keys(change).length) git("add", "--", ...Object.keys(change));
 	git("commit", "-q", "--allow-empty", "-m", "two");
+	// the kata link the loop makes under .omp is always there, excluded from git
+	appendFileSync(join(repo, ".git/info/exclude"), [".evidence", "/.omp/extensions/kata.js", ...Object.keys(ignored)].map((p) => `${p}\n`).join(""));
+	put({ ".omp/extensions/kata.js": "link", ...loose, ...ignored });
 	const tip = git("rev-parse", "HEAD");
 
 	// the extension reads its role and issue when it loads
@@ -127,5 +137,36 @@ describe("the handoff tool", () => {
 		await fx.run({ commit: fx.tip });
 		expect(fx.calls().slice(2).map((c) => c.split(" ").slice(0, 4).join(" "))).toEqual(["meta set h1 work.handoff", "meta set h1 work.attention", "meta set h1 work.attention_msg", "label rm h1 needs-work", "label add h1 needs-review"]);
 		expect(fx.labelsNow()).toEqual(["generating", "needs-review"]);
+	});
+
+	test("a generator whose branch changes a file the evaluator loads or trusts is refused, naming it; the issue is left as it was", async () => {
+		const cases = [
+			{ change: { "AGENTS.md": "mine\n" } },
+			{ change: { ".roundhouse.json": "{}\n" } },
+			{ change: { ".omp/extensions/x.js": "x" } },
+			{ loose: { ".omp/commands/y.md": "y" } },
+			{ ignored: { ".omp/extensions/z.js": "z" } },
+		];
+		for (const opts of cases) {
+			const fx = fixture({ role: "generator", labels: ["needs-work"], ...opts });
+			const file = Object.keys({ ...opts.change, ...opts.loose, ...opts.ignored })[0];
+			await expect(fx.run({ commit: fx.tip })).rejects.toThrow(new RegExp(`changes ${file.replace(/\./g, "\\.")}: .*git checkout main.*your comment on h1`));
+			expect(fx.calls()).toEqual([]);
+			expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
+		}
+	});
+
+	test("a path added to the guarded list is refused by the tool too", async () => {
+		GUARDED.push("docs/RULES.md");
+		try {
+			const fx = fixture({ role: "generator", change: { "docs/RULES.md": "mine\n" } });
+			await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/changes docs\/RULES\.md/);
+		} finally { GUARDED.pop(); }
+	});
+
+	test("an evaluator's handoff is not checked for those files (every fixture also holds the kata link, which a generator may leave)", async () => {
+		const ev = fixture({ role: "evaluator", labels: ["needs-review"], change: { "AGENTS.md": "resolved\n" }, loose: { ".omp/x.js": "x" } });
+		await ev.run({ commit: ev.tip, verdict: "pass" });
+		expect(ev.calls()[0]).toContain("work.handoff");
 	});
 });

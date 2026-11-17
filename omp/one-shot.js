@@ -25,7 +25,7 @@
 // idle, and a queued message would keep the idle shutdown below from ever ending the session.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bashRefusal, handoffPlan, handoffRefusal, readInbox, sessionIssue, snapshot, validBranch } from "../src/core.js";
+import { bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, readInbox, sessionIssue, snapshot, validBranch } from "../src/core.js";
 
 function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
@@ -48,7 +48,7 @@ function guard(pi) {
 	pi.registerTool({
 		name: "handoff",
 		label: "Handoff",
-		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse). Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, or an evaluator pass does not list every child labelled acceptance.`,
+		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse). Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, or (generator) the branch changes AGENTS.md, .roundhouse.json or anything under .omp.`,
 		parameters: z.object({
 			commit: z.string().describe("The commit handed off (a sha); it must be the head of work.branch"),
 			acceptance: z.array(z.string()).describe("Ids of the acceptance children this session covered"),
@@ -66,11 +66,17 @@ function guard(pi) {
 			};
 			const shown = await show(ctx.cwd);
 			const branch = snapshot(shown).branch;
+			const head = validBranch(branch) ? await git("rev-parse", "--verify", "--quiet", `${branch}^{commit}`) : null;
+			// A generator's branch with a guarded file gets no evaluator (guardEvaluator): refuse here, while it can still be fixed.
+			const guarded = role === "generator" && head
+				? guardedFiles(await git("diff", "--name-only", `main...${branch}`, "--", ...GUARDED) ?? "", await git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...GUARDED) ?? "")
+				: [];
 			const plan = handoffPlan(role, id, input, {
 				shown,
 				commit: await git("rev-parse", "--verify", "--quiet", `${input.commit}^{commit}`),
-				head: validBranch(branch) ? await git("rev-parse", "--verify", "--quiet", `${branch}^{commit}`) : null,
+				head,
 				exists: (p) => existsSync(join(ctx.cwd, p)),
+				guarded,
 			});
 			if (plan.error) throw new Error(plan.error);
 			for (const [i, args] of plan.writes.entries()) {

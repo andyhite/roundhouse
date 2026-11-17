@@ -42,7 +42,9 @@ Then read `kata show <id>`: its children and comments. The comments hold the las
 6. Finish, then `kata label rm <id> needs-work` and `kata label add <id> needs-review`.
 {{/if}}
 
-NEVER close acceptance issues. NEVER run `roundhouse merge`.{{/when}}
+NEVER close acceptance issues. NEVER run `roundhouse merge`.
+
+NEVER change `AGENTS.md`, `.roundhouse.json` or anything under `.omp` (committed, untracked or ignored; the kata link under `.omp` is the loop's): they are what the evaluator loads and what its merge trusts, so a branch that changes one gets no evaluator, and the `handoff` tool refuses it. Put the wording you wanted in your comment on the issue for a human to merge. If you already changed one, restore it to `main`'s before the handoff.{{/when}}
 
 {{#when args.[0] "!=" "generator"}}## Evaluator{{#unless args.[0]}} (only if your role is evaluator){{/unless}}
 

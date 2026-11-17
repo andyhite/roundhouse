@@ -6,7 +6,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
-import { tell, towerView, verifyState } from "../src/core.js";
+import { GUARDED, tell, towerView, verifyState } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
 import { cli, exited, fakeClock, fixture, startLoop, status, waitFor } from "./loop-harness.js";
@@ -2139,6 +2139,19 @@ describe("evaluator guard", () => {
 			expect(fx.count("tern.log", /^tern new /)).toBe(0);
 		}, 60_000);
 	}
+
+	test("the guarded paths are GUARDED's: a path added to it gets no evaluator", async () => {
+		const fx = await fixture();
+		await review(fx, { "docs/RULES.md": "changed\n" });
+		GUARDED.push("docs/RULES.md");
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+			expect(fx.issue().comments.at(-1).body).toContain("docs/RULES.md");
+			loop.stop();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { GUARDED.pop(); }
+	}, 60_000);
 
 	test("a file left untracked under .omp in the worktree gets no evaluator either", async () => {
 		const fx = await fixture();
