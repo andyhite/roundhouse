@@ -812,16 +812,17 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, holdWhenLocked: false, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
 	});
 	test("an unknown top-level key is refused, naming it and the file; every known key still loads", () => {
 		const root = at({ check: "x", budjet: { run: 1 } });
-		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, caches, busy, lock, push, budget, notify, route, check, model, limits, intake, ask, checks`);
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, caches, busy, lock, push, holdWhenLocked, budget, notify, route, check, model, limits, intake, ask, checks`);
 		expect(() => loadConfig(at({ check: "x", chek: 1, worktree: "y" }))).toThrow(/chek, worktree are not settings/);
-		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], caches: ["b"], busy: "p", lock: "l", push: false, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
+		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], caches: ["b"], busy: "p", lock: "l", push: false, holdWhenLocked: true, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
+		expect(() => loadConfig(at({ check: "x", holdWhenLocked: "yes" }))).toThrow(/holdWhenLocked must be true or false/);
 	});
 	test("a shared or caches entry with a .. segment is refused; nested paths and dotted names are fine", () => {
 		expect(() => loadConfig(at({ check: "x", shared: ["../x"] }))).toThrow(/shared entry "\.\.\/x" must not contain a \.\. segment/);
@@ -955,7 +956,7 @@ describe("loadConfig", () => {
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
 			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
-			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", budget: "default", notify: "user", route: "default", check: "project", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
+			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", holdWhenLocked: "default", budget: "default", notify: "user", route: "default", check: "project", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
 		});
 	});
 });
