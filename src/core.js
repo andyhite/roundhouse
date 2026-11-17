@@ -114,6 +114,7 @@ export function clearSteps(rec, file) {
 // clearSteps as plain lines: the lead, the steps numbered "1) ", then what comes after.
 export const stepLines = ({ lead, steps, after }) => [lead, ...steps.map((s, i) => `${i + 1}) ${s.map((p) => (typeof p === "string" ? p : p.t)).join("")}`), ...(after ? [after] : [])];
 export function pidAlive(pid) {
+	if (!Number.isSafeInteger(pid) || pid <= 0) return false; // kill(0) signals our own group, kill(-n) another's: both "succeed"
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
 }
 // .roundhouse.json `checks`: how many checks `roundhouse verify` runs at once, and over what. scope "repo" shares
@@ -428,7 +429,7 @@ const ROUTE_QUESTION = { tier: { type: "choice", instructions: "How capable a co
 // shape; after(fn, ms) schedules the restart (the loop's timers, so none outlives it). request() times out
 // on real time, as the fetch it replaced did.
 export const OMP_JUDGE_MIN = "18.18.8"; // the first omp whose stdio gateway serves judge models (can1357/oh-my-pi#18740)
-export function makeGateway({ spawn, env, cwd, after = setTimeout }) {
+export function makeGateway({ spawn, env, cwd, after = setTimeout, readyMs = 30_000 }) {
 	const pending = new Map(); // id → settle(reply | Error)
 	let child = null, ready = null, down = null, seq = 0, backoff = 1000, closed = false;
 	const gw = { version: null };
@@ -438,9 +439,13 @@ export function makeGateway({ spawn, env, cwd, after = setTimeout }) {
 		let p;
 		try { p = child = spawn(["omp", "auth-gateway", "stdio"], { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" }); }
 		catch (e) { down = `omp auth-gateway didn't start: ${e.message}`; return retry(); }
-		let up;
+		let up, quiet = false;
 		ready = new Promise((resolve, reject) => { up = { resolve, reject }; });
 		ready.catch(() => {});
+		// An omp that starts and says nothing would hold each request to its own timeout and never restart: kill it, and its exit
+		// starts another. Real time (like request()), not after(), which is the loop's.
+		const timer = setTimeout(() => { quiet = true; p.kill(); }, readyMs);
+		ready.then(() => clearTimeout(timer), () => clearTimeout(timer));
 		const stderr = new Response(p.stderr).text().catch(() => "");
 		(async () => {
 			const dec = new TextDecoder();
@@ -457,7 +462,7 @@ export function makeGateway({ spawn, env, cwd, after = setTimeout }) {
 		})().catch(() => {});
 		p.exited.then(async (code) => {
 			const said = (await stderr).split("\n").map((l) => l.trim()).find(Boolean);
-			down = `omp auth-gateway exited ${code}${said ? `: ${said}` : ""}`;
+			down = quiet ? `omp auth-gateway said nothing within ${readyMs / 1000} s and was killed` : `omp auth-gateway exited ${code}${said ? `: ${said}` : ""}`;
 			if (child === p) child = null;
 			up.reject(new Error(down));
 			for (const settle of [...pending.values()]) settle(new Error(down));
@@ -527,6 +532,7 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 		})().catch(() => {});
 		inspect().then((t) => {
 			if (child !== p) return;
+			if (!t || typeof t !== "object") throw new Error("it answered nothing usable");
 			blocks.clear(); sessions.clear(); windows.clear();
 			for (const s of t.sessions ?? []) {
 				sessions.add(s.name);
@@ -538,9 +544,10 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 			early = null;
 			after(() => { if (child === p) backoff = 1000; }, ms(60_000));
 			changed();
-		}, (e) => {
+		}).catch((e) => {
 			if (child !== p) return;
-			broke(`tern inspect: ${e.message}`);
+			known = false;
+			broke(`tern inspect: ${e?.message ?? e}`);
 			p.kill();
 		}).finally(first);
 		p.exited.then(async (code) => {
@@ -742,7 +749,9 @@ export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Da
 		if (e.code === "EEXIST") return { ok: false, pid: null };
 		throw e;
 	} finally {
-		if (readFileSync(join(mutex, "token"), "utf8") === token) rmSync(mutex, { recursive: true, force: true });
+		// The token may never have been written (the write above failed): nothing then says another loop owns the mutex.
+		let held; try { held = readFileSync(join(mutex, "token"), "utf8"); } catch {}
+		if (held === undefined || held === token) rmSync(mutex, { recursive: true, force: true });
 	}
 }
 export function lockOwner(dir) { return readJsonSafe(join(dir, "owner.json"), null); }

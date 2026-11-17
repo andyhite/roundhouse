@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
+import { makeTernView, pidAlive, verifyState } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -233,6 +234,63 @@ describe("files and lock", () => {
 		mkdirSync(`${dir}.takeover`);
 		expect(acquireLock(dir, { pid: 2, alive: () => false }).ok).toBe(false);
 		expect(lockOwner(dir).pid).toBe(1);
+	});
+	test("a failed token write during a takeover surfaces its own error and leaves no mutex behind", () => {
+		const dir = join(tmp(), "loop.lock");
+		acquireLock(dir, { pid: 1, alive: () => true });
+		const sync = spyOn(fs, "fsyncSync").mockImplementation(() => { throw new Error("disk full"); });
+		try { expect(() => acquireLock(dir, { pid: 2, alive: () => false })).toThrow("disk full"); } finally { sync.mockRestore(); }
+		expect(existsSync(`${dir}.takeover`)).toBe(false);
+		expect(acquireLock(dir, { pid: 3, alive: () => false }).ok).toBe(true);
+	});
+	test("pid 0 and negative pids are never alive, in the lock check or a verification slot", () => {
+		expect([0, -1, 1.5, NaN, null].map(pidAlive)).toEqual([false, false, false, false, false]);
+		expect(pidAlive(process.pid)).toBe(true);
+		const dir = tmp();
+		for (const [slot, pid] of [[0, 0], [1, -1]]) writeFileSync(join(dir, `holder.${slot}.json`), JSON.stringify({ pid, since: 0 }));
+		expect(verifyState(dir).holders).toEqual([]);
+		const lock = join(tmp(), "loop.lock");
+		mkdirSync(lock);
+		writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: -1, protocol: 2, token: "t" }));
+		expect(acquireLock(lock, { pid: 7 }).ok).toBe(true);
+	});
+});
+
+describe("degraded Tern and omp", () => {
+	const quiet = () => new ReadableStream({ start() {} });
+	test("a null first tern inspect is reported, kills the child and starts another with a fresh read", async () => {
+		const reads = [null, { sessions: [{ name: "s" }] }], broke = [], killed = [];
+		let n = 0;
+		const view = makeTernView({
+			spawn: () => {
+				let end; const id = n++;
+				return { stdout: quiet(), stderr: new ReadableStream({ start(c) { c.close(); } }), exited: new Promise((r) => { end = r; }), kill: () => { killed.push(id); end(1); } };
+			},
+			inspect: async () => reads.shift(), after: (fn) => setTimeout(fn, 5), broke: (w) => broke.push(w),
+		});
+		await view.ready;
+		expect(view.known()).toBe(false);
+		expect(broke[0]).toBe("tern inspect: it answered nothing usable");
+		expect(killed).toEqual([0]);
+		for (let i = 0; i < 100 && !view.known(); i++) await Bun.sleep(10);
+		expect(view.hasSession("s")).toBe(true);
+	});
+	test("an omp gateway that never says ready is killed and started again", async () => {
+		const killed = [];
+		let n = 0;
+		const gw = makeGateway({
+			readyMs: 30, after: (fn) => setTimeout(fn, 5),
+			spawn: () => {
+				let end; const id = n++;
+				return { stdout: quiet(), stderr: new ReadableStream({ start(c) { c.close(); } }), stdin: { write() {}, flush() {} }, exited: new Promise((r) => { end = r; }), kill: () => { killed.push(id); end(null); } };
+			},
+		});
+		try {
+			await expect(gw.request("/x", {}, { timeoutMs: 1000 })).rejects.toThrow("said nothing within 0.03 s and was killed");
+			for (let i = 0; i < 100 && n < 2; i++) await Bun.sleep(10);
+			expect(killed[0]).toBe(0);
+			expect(n).toBeGreaterThanOrEqual(2);
+		} finally { gw.close(); }
 	});
 });
 
