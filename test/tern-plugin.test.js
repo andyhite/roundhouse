@@ -153,8 +153,8 @@ const region = (re, all = false) => {
 };
 const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
 const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
-// The block's tabs (Sessions, Needs you, Queue, Projects, Recent, Feed): the active one's label, and showView clicks one and waits for
-// it to be active. The tabs show once a project is listed. Several blocks can show at once: the focused
+// The block's tabs (Sessions, Needs you, Queue, Projects, Recent, Feed): the active one's label, and showView clicks one until
+// it is active. The tabs show once a project is listed. Several blocks can show at once: the focused
 // pane's tabs, else the first block's.
 const isTab = (n) => /\bsf-tab\b/.test(n.class ?? "");
 const tabs = () => {
@@ -171,10 +171,21 @@ const tabs = () => {
 };
 const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
 const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
+// A click is hit-tested against what the window last drew, which on a loaded machine can still be an overlay the host
+// half has already closed (Add project's ↵) or tabs a poll's redraw is about to move: such a click is lost, so it's
+// repeated, on the tab where it is now, until the view shows.
 const showView = async (label) => {
 	await until(`the ${label} tab`, () => tabOf(label), 10_000);
-	if (activeView() !== label) click(tabOf(label));
-	await until(`the ${label} view`, () => activeView() === label, 5_000);
+	let clicked = 0;
+	await until(`the ${label} view`, () => {
+		if (activeView() === label) return true;
+		const tab = tabOf(label);
+		if (tab && Date.now() - clicked > 1_000) {
+			click(tab);
+			clicked = Date.now();
+		}
+		return false;
+	}, 5_000);
 };
 // The Project filter's select (Sessions, Needs you, Recent and Feed): the choice it shows, and chooseProject opens it and
 // takes one by its label.
@@ -1550,9 +1561,10 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 		walk(ctl("tree").tree, false);
 		return out;
 	};
-	// serve's window runs its timers only while it draws: wait advances its clock
+	// serve's window runs its timers only while it draws: wait advances its clock. A harness deadline (patient), as
+	// until's: the title follows a `roundhouse tower` poll, which a loaded machine slows far past its quiet 2-3 s.
 	const titled = async (what, ok) => {
-		const end = Date.now() + 30_000;
+		const end = Date.now() + patient(30_000);
 		do {
 			if (ok(titles())) return;
 			ctl("wait", "500");
