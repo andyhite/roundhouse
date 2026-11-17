@@ -1,14 +1,16 @@
 // What the loop decides, run in-process: src/loop.js's startLoop with the fake commands and fake clock of
 // test/loop-harness.js, which starts no process: git is its model's, the main check's roundhouse verify runs in-process
 // (a check is the effect fx.checks gives its command). `bun test --preload ./test/no-spawn.js test/loop.test.js` shows it.
-// These are the tests that moved here from test/cli.test.js (each keeps every assertion it had there); what only a
-// process shows (signals, drains, --stop --now, a change to the tool's own files under a running loop, supervise, a loop
-// killed mid-claim, lock takeover, relaunched tabs across restarts) stays there.
+// A signal to the loop is loop.p.kill(signal) (the harness's handle.signal); a loop's exit is exited(); the Tern block's
+// tower is src/tower.js's main on the fixture's fakes. What only a process shows (a signal reaching a real process, --stop
+// and --stop --now delivered by the lock's pid, a change to the tool's own files under a running loop, supervise,
+// lock takeover from a dead pid, a tern relaunch) is test/cli.test.js's, each test there saying so in a `// process:` line.
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
-import { GUARDED, tell, towerView, verifyState } from "../src/core.js";
+import { GUARDED, stepLines, tell, towerView, verifyState } from "../src/core.js";
+import { main as towerMain } from "../src/tower.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, exited, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status, waitFor } from "./loop-harness.js";
 import { checksFile, claimRecord, cleanup, concurrent as test, onCleanup, owned, patient, readRecord, runsDir, scratchDir, setKata } from "./loop-fixture.js";
@@ -20,6 +22,8 @@ const toasts = async (fx) => JSON.parse((await cli(fx, ["tower", "--project", fx
 
 // status --json polled until pred holds, the loop's clock moving between reads as a spawned loop's time would.
 const until = async (fx, what, pred) => { const end = Date.now() + patient(20_000); let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); for (let i = 0; i < 20; i++) await fx.step(); } return s; };
+// feed.jsonl's entries: what a loop feeds the Tern block (and prints, for a headless loop, in place of stdout).
+const feed = (fx) => { const f = join(fx.repo, ".git/roundhouse/feed.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
 
 // ── startLoop: the loop with nothing real under it ──────────────────────────────────────────
 // Every command it runs is answered here (git too) and anything else fails the test, so no child process
@@ -3255,5 +3259,704 @@ describe("after a landing", () => {
 		expect(fx.count("kata.log", /^comment d1\b/)).toBe(1);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+});
+
+// ── drain and detach: a stop, a hangup or Ctrl-C, and what the loop leaves behind ───────────
+// How --stop and --stop --now reach a real loop (the lock's pid) is test/cli.test.js's; here the signal they send is
+// loop.p.kill(signal).
+describe("drain and detach", () => {
+	const started = (fx) => waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+	const draining = (fx, loop) => waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
+	// the clock stands still while a command (a held claim) is in flight, so the loop's rounds can't show it still waits:
+	// look a few times that it has not exited
+	const stillRunning = async (fx, loop) => { for (let i = 0; i < 20; i++) await fx.step(); expect(loop.handle.code).toBeUndefined(); };
+	const tabGoesOn = (fx) => expect(existsSync(fx.f("exited-101")) || existsSync(fx.f("closed-101"))).toBe(false); // the agent in its tab is still running
+
+	test("SIGTERM waits for the running agent and starts no evaluator", async () => {
+		const fx = await fixture();
+		const loop = startLoop(fx);
+		await started(fx);
+		expect(fx.issue()).toMatchObject({ owner: "generator" });
+
+		loop.p.kill("SIGTERM");
+		await draining(fx, loop);
+		await fx.rounds("pause", 3); // the loop's own rounds go on: still waiting for the agent
+		expect(loop.handle.code).toBeUndefined();
+		expect(existsSync(fx.lockDir)).toBe(true);
+		expect(fx.jsonl()).toHaveLength(0);
+
+		fx.release(); // the agent ends: it marks g1 needs-review, which an undrained loop would hand to an evaluator
+		expect(await exited(fx, loop, "the loop to exit after the agent ended")).toBe(0);
+
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", role: "generator", exit: 0, labels: ["needs-review"] }]);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
+		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+		expect(existsSync(fx.f("omp-g1.started")) && !readdirSync(fx.f(".")).some((n) => /^omp-.*\.started$/.test(n) && n !== "omp-g1.started")).toBe(true);
+		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(fx.records()).toEqual([]);
+		expect(existsSync(fx.lockDir)).toBe(false);
+	}, 60_000);
+
+	test("a stop that arrives during next --claim releases the claim before the loop exits", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("hold-claim"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+
+		loop.p.kill("SIGTERM");
+		await draining(fx, loop);
+		await stillRunning(fx, loop); // the claim is still in flight: the loop must wait for it
+
+		rmSync(fx.f("hold-claim")); // the claim lands
+		expect(await exited(fx, loop, "the loop to exit after releasing the claim")).toBe(0);
+
+		expect(fx.issue()).toMatchObject({ owner: null, labels: [] }); // no owner, no generating lane
+		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
+		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
+		expect(fx.records()).toEqual([]);
+		expect(fx.jsonl()).toEqual([]);
+	}, 60_000);
+
+	test("after a SIGTERM drain, a single Ctrl-C detaches and leaves the session running", async () => {
+		const fx = await fixture();
+		const loop = startLoop(fx);
+		await started(fx);
+		loop.p.kill("SIGTERM");
+		await draining(fx, loop);
+		loop.p.kill("SIGINT");
+		expect(await exited(fx, loop, "the loop to detach")).toBe(0);
+		expect(loop.out).toContain("Detaching: 1 session left running");
+		tabGoesOn(fx);
+		expect(fx.records()).toHaveLength(1);
+	}, 60_000);
+
+	// A hung main check: its effect never ends, as the real check's `sleep 600` wouldn't (a drain or an exit-now signal
+	// stops it).
+	const hung = async () => {
+		const fx = await fixture({ check: "a check that hangs" });
+		const check = { count: 0 };
+		fx.checks.set("a check that hangs", () => { check.count++; });
+		return [fx, check];
+	};
+	test("a drain stops a hung main check and exits without it; the next loop runs that check again", async () => {
+		const [fx, check] = await hung();
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the main check to start", () => check.count === 1);
+		await started(fx);
+		loop.stop();
+		await draining(fx, loop);
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit with the check still hung")).toBe(0);
+		expect(loop.out).toContain("stopped by the drain");
+		expect((await status(fx)).verify.holders).toEqual([]); // the check is gone, not left holding its slot
+		expect(checksFile(fx)?.results?.[sha]).toBeUndefined(); // never ok, and nothing to delay the rerun
+
+		startLoop(fx);
+		await waitFor(fx, "the next loop to run the check again", () => check.count === 2);
+	}, 60_000);
+
+	test("an exit-now signal (SIGUSR1, what --stop --now sends) stops a running main check and leaves the session running", async () => {
+		const [fx, check] = await hung();
+		const loop = startLoop(fx);
+		await waitFor(fx, "the main check to start", () => check.count === 1);
+		await started(fx);
+		loop.p.kill("SIGUSR1");
+		expect(await exited(fx, loop, "the loop to detach", 10_000)).toBe(0);
+		expect((await status(fx)).verify.holders).toEqual([]); // the check is gone
+		tabGoesOn(fx);
+	}, 60_000);
+
+	test("an exit-now signal during a claim waits for the claim to be recorded, then exits", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("hold-claim"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+		loop.p.kill("SIGUSR1");
+		await waitFor(fx, "the deferred exit notice", () => loop.out.includes("Asked to exit now"));
+		await stillRunning(fx, loop); // the claim is still in flight
+		rmSync(fx.f("hold-claim")); // the claim lands
+		expect(await exited(fx, loop, "the loop to exit after the claim")).toBe(0);
+		expect(loop.out).not.toContain("is blocked");
+		expect(fx.issue()).toMatchObject({ owner: "generator" });
+		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
+	}, 60_000);
+});
+
+// ── headless: roundhouse run --session T, as a supervisor starts it ─────────────────────────
+describe("roundhouse run (no terminal)", () => {
+	// Tern session T; a headless loop's output is feed.jsonl's alone (loop.printed is what it wrote to stdout).
+	const headless = (fx, args = []) => startLoop(fx, ["--session", "T", ...args]);
+	const sessionOf = (fx) => (existsSync(fx.f("where")) ? readdirSync(fx.f("where")).map((b) => readFileSync(fx.f(`where/${b}`), "utf8")) : []);
+
+	test("takes the lock, launches the ready issues in Tern session T (made by the first launch) and feeds feed.jsonl, never stdout", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("no-window"), ""); // no Tern window: tern still opens tabs, so it launches as usual
+		setKata(fx, (s) => { s.issues.e1 = { ...s.issues.g1, short_id: "e1", title: "Issue e", labels: ["needs-review"] }; });
+		const loop = headless(fx, ["--slots", "2"]);
+		await waitFor(fx, "both agents to start", () => existsSync(fx.f("omp-g1.started")) && existsSync(fx.f("omp-e1.started")));
+		expect(await status(fx)).toMatchObject({ running: true, slots: 2, session: "T", waitingForWindow: false });
+		expect(fx.lines("tern.log").filter((l) => /^tern new /.test(l))).toEqual([expect.stringMatching(/^tern new session T --cwd .*\/e1 --keep-open --json -- env .* \/roundhouse-next evaluator e1$/), expect.stringMatching(/^tern new tab T --cwd .*\/g1 --keep-open --json -- env .* \/roundhouse-next generator g1$/)]);
+		expect(sessionOf(fx)).toEqual(["T", "T"]); // no other session got a tab
+		await waitFor(fx, "both launches in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("▶"))));
+		fx.release("g1");
+		fx.release("e1");
+		await waitFor(fx, "both outcomes in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("→ review"))));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const entries = feed(fx);
+		for (const e of entries) expect(Object.keys(e)).toEqual(["time", "level", "issue", "text"]);
+		expect(entries.some((e) => e.text.includes("Draining") && e.level === "warn")).toBe(true);
+		expect(entries.some((e) => /\x1b\[/.test(e.text))).toBe(false);
+		expect(loop.printed).toBe("");
+		expect(loop.err).toBe("");
+	}, 60_000);
+
+	// What the Tern block draws for that loop (roundhouse tower, as the plugin runs it with its data dir): src/tower.js's
+	// main on the fixture's fakes and clock. A tower with `broken` has a git that can't read main, so its status read
+	// fails; the loop's own git (fx.loopRun) is the model's, unbroken.
+	const towerIn = (fx, dataDir) => async (args, { broken = false } = {}) => {
+		const run = (cmd, opts) => (broken && basename(cmd[0]) === "git" && cmd[1] === "rev-parse" && cmd[2] === "--verify"
+			? { code: 128, out: "", err: "fatal: main is unreadable", signal: null, timedOut: false } : fx.loopRun(cmd, opts));
+		const out = [];
+		const env = { ...fx.env, TERN_PLUGIN_DATA: dataDir, ROUNDHOUSE_NOW: String(fx.clock.now()) };
+		const code = await fx.track(towerMain({ argv: ["tower", ...args], cwd: fx.repo, env, run, alive: fx.alive, now: fx.clock.now, stdout: (t) => out.push(t), stderr: (t) => out.push(t) }));
+		expect(code).toBe(0);
+		return out.length ? JSON.parse(out.join("\n")) : null; // --forget prints nothing
+	};
+	test("the block's row shows its session's last recorded event; a failed status read keeps the last rows, stale, until a read succeeds", async () => {
+		const fx = await fixture({}, { name: "alpha" });
+		const dataDir = join(fx.dir, "plugin-data");
+		const run = towerIn(fx, dataDir);
+		const tower = (broken, outage = null) => run(outage ? ["--outage", outage] : ["--project", fx.repo], { broken });
+		const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t).join("") : c.text ?? c.badge.text);
+		const row = (v) => v.sections[0].rows.find((r) => r.id.startsWith("run ")).cells.map(cell);
+		const worktree = join(fx.dir, "status-worktree");
+		await gitIn(fx, "worktree", "add", "-q", "-b", "status-worktree", worktree);
+		const loop = headless(fx);
+		await waitFor(fx, "g1's launch in the feed", () => feed(fx).some((e) => e.issue === "g1" && e.text.includes("▶")));
+
+		let v = await tower(false);
+		expect(row(v)[0]).toBe("running");
+		expect(row(v)[5]).toMatch(/^\d+s ago · ▶ generator g1 Issue one$/);
+		expect([v.head.updated, v.head.stale, v.sections[0].errors]).toEqual(["updated just now", false, []]);
+		expect(v.status[0].segments[0].text).toBe("alpha 1/8 busy"); // headless: 8 slots
+		expect(v.status[0].dirs).toContain(worktree);
+
+		v = await tower(true);
+		const [alpha] = v.sections;
+		expect(alpha.errors.flat().map((s) => s.t ?? s).join("")).toContain("main is unreadable");
+		expect(row(v)[0]).toBe("running (stale)");
+		expect(alpha.rows.find((r) => r.id.startsWith("run ")).cells[0].dot).toBe("muted");
+		expect(row(v)[5]).toMatch(/ago · ▶ generator g1 Issue one$/);
+		expect(v.head).toMatchObject({ stale: true, updated: expect.stringMatching(/^stale · alpha updated \d+s ago$/) });
+		expect(v.status[0].segments[1]).toEqual({ text: expect.stringMatching(/^stale · updated \d+s ago$/), tone: "warning" });
+		expect(v.status[0].dirs).toContain(worktree); // cached coverage survives the failed read
+		const snapshotFile = join(dataDir, "tower.json");
+		const snapshot = JSON.parse(readFileSync(snapshotFile, "utf8"));
+		snapshot.repos[fx.repo].at = fx.clock.now() - 4 * 60_000;
+		writeFileSync(snapshotFile, JSON.stringify(snapshot));
+		v = await tower(false, "tower failed");
+		expect(v.head).toMatchObject({ error: "tower failed", stale: true, updated: "stale · alpha updated 4m ago" });
+		expect(row(v)[0]).toBe("running (stale)");
+		expect(v.sections[0].errors.flat().map((s) => s.t ?? s).join("")).toContain("tower failed");
+		expect(v.status[0].dirs).toContain(worktree);
+		expect(v.status[0].segments[1]).toEqual({ text: "stale · updated 4m ago", tone: "warning" });
+
+		// a null entry and one without cwds are dropped; the good one still shows
+		snapshot.repos["/null"] = null;
+		snapshot.repos["/nocwds"] = { dir: "/nocwds", name: "nocwds", common: "/nocwds/.git", status: snapshot.repos[fx.repo].status };
+		writeFileSync(snapshotFile, JSON.stringify(snapshot));
+		v = await tower(false, "tower failed");
+		expect(v.sections).toHaveLength(1);
+		expect(row(v)[0]).toBe("running (stale)");
+		// an old-format or unrelated snapshot is an empty, valid view
+		for (const old of [{ repos: { "/y": null } }, [], null, "x"]) {
+			writeFileSync(snapshotFile, JSON.stringify(old));
+			v = await tower(false, "tower failed");
+			expect([v.sections, v.head.error]).toEqual([[], "tower failed"]);
+		}
+
+		v = await tower(false);
+		expect(row(v)[0]).toBe("running");
+		expect([v.head.updated, v.head.stale, v.sections[0].errors, [v.sections[0].row.cells[2]].flat().map((s) => s.t ?? s).join("").trim()]).toEqual(["updated just now", false, [], "1/8"]);
+		expect(v.status[0].segments[1].tone).not.toBe("warning");
+		fx.release("g1");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	// 85a5: tower.json is written whole and merged, never narrowed; any spelling of a project is one section in an outage.
+	// (Towers racing on the file as separate processes: test/cli.test.js.)
+	test("tower.json keeps repos a run didn't read, drops a forgotten one, and an outage maps symlink, slash and worktree spellings to one section", async () => {
+		const fx = await fixture({}, { name: "alpha" });
+		const dataDir = join(fx.dir, "plugin-data"), snapshotFile = join(dataDir, "tower.json");
+		const run = towerIn(fx, dataDir);
+		const beta = join(fx.dir, "beta");
+		mkdirSync(beta);
+		fx.model.repo(beta);
+		for (const r of [fx.repo, beta]) mkdirSync(join(r, ".git/roundhouse"), { recursive: true }); // state present: a read, not "never run"
+		const tower = (...args) => run(args);
+		const snapshot = () => JSON.parse(readFileSync(snapshotFile, "utf8")).repos;
+		const project = (dir) => ["--project", dir];
+
+		// a run with fewer or no projects keeps the others' clean reads
+		await tower(...project(fx.repo), ...project(beta));
+		expect(Object.keys(snapshot()).sort()).toEqual([fx.repo, beta].sort());
+		await tower(...project(fx.repo));
+		expect(Object.keys(snapshot()).sort()).toEqual([fx.repo, beta].sort());
+		await tower();
+		expect(Object.keys(snapshot()).sort()).toEqual([fx.repo, beta].sort());
+
+		// an entry newer than this run's read stays
+		const repos = snapshot(), future = fx.clock.now() + 3_600_000;
+		repos[fx.repo].at = future;
+		writeFileSync(snapshotFile, JSON.stringify({ repos }));
+		await tower(...project(fx.repo));
+		expect(snapshot()[fx.repo].at).toBe(future);
+
+		// --forget drops one project's entry (the host's Remove) and nothing else
+		await tower("--forget", `${beta}/`);
+		expect([beta in snapshot(), fx.repo in snapshot(), Object.keys(snapshot()).length]).toEqual([false, true, 1]);
+
+		// outage: the link, the trailing slash and a linked worktree of the project are the one section, with one error
+		const link = join(fx.dir, "alpha-link"), worktree = join(fx.dir, "alpha-wt");
+		symlinkSync(fx.repo, link);
+		await gitIn(fx, "worktree", "add", "-q", "-b", "alpha-wt", worktree);
+		const outage = (...dirs) => tower("--outage", "tower failed", ...dirs.flatMap(project));
+		for (const dirs of [[link], [`${fx.repo}/`], [worktree], [fx.repo, link, `${fx.repo}/`, worktree]]) {
+			const v = await outage(...dirs);
+			expect(v.sections.map((s) => s.name)).toEqual(["alpha"]);
+			expect(v.sections[0].errors).toHaveLength(1);
+		}
+		// never read: still one row per project, whichever spelling
+		const fresh = join(fx.dir, "fresh");
+		mkdirSync(fresh);
+		fx.model.repo(fresh);
+		expect((await outage(fresh, `${fresh}/`)).sections.map((s) => s.name)).toEqual(["fresh"]);
+	}, 60_000);
+
+	test("an alert goes to the feed (the block's toast) and the notify hook", async () => {
+		const fx = await fixture({ check: "exit 1", notify: NOTIFY_LOG });
+		setKata(fx, (s) => { delete s.issues.g1; });
+		const loop = headless(fx);
+		await waitFor(fx, "the alert in the feed", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("main fails the check")));
+		await waitFor(fx, "the hook", () => fx.lines("hook.log").some((l) => l.startsWith("main fails the check")));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(loop.printed).toBe("");
+	}, 30_000);
+
+	test("a run it blocks feeds the alert and the steps to clear it, and status --json carries the steps", async () => {
+		const fx = await fixture();
+		mkdirSync(runsDir(fx), { recursive: true });
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx)));
+		const loop = headless(fx);
+		await waitFor(fx, "the alert and the steps in the feed", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("g1 (generator) is blocked")) && feed(fx).some((e) => e.text.includes("4) Release only a claim")));
+		const s = await status(fx);
+		expect(s.pending.map((r) => [r.id, r.state])).toEqual([["g1", "blocked"]]);
+		const steps = feed(fx).find((e) => e.text.includes("4) Release only a claim")).text;
+		expect(steps.split("\n").map((l) => l.trim())).toEqual(stepLines(s.pending[0].clear));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(1); // a run left blocked for you
+	}, 30_000);
+
+	test("when Tern can't open a tab with no window open it waits, counting no infrastructure failure, and launches once a window opens", async () => {
+		const fx = await fixture({ limits: { infra: 1 } }); // one counted failure would drain it
+		writeFileSync(fx.f("no-window"), "");
+		writeFileSync(fx.f("refuse-new"), "");
+		const loop = headless(fx, ["--slots", "1"]);
+		const s = await until(fx, "waiting for a window", (s) => s.waitingForWindow && s.idle?.slots === 1); // once the claim is given back
+		expect(s).toMatchObject({ running: true, draining: false, idle: { slots: 1, reason: "waiting for a Tern window" } });
+		await waitFor(fx, "the claim given back", () => fx.issue().owner === null && !fx.issue().labels.includes("generating"));
+		expect(feed(fx).some((e) => e.text.includes("Waiting for a Tern window"))).toBe(true);
+		await fx.rounds("window", 3); // a few window checks: still nothing launched or claimed again
+		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+		const counters = join(fx.repo, ".git/roundhouse/counters.json");
+		expect(existsSync(counters) ? JSON.parse(readFileSync(counters, "utf8")).infra : 0).toBe(0);
+		rmSync(fx.f("refuse-new"));
+		rmSync(fx.f("no-window"));
+		fx.event({ event: "client_connected", kind: "window", conn: 2 }); // a window opens: what Tern's event stream says
+		await waitFor(fx, "the agent to start once a window opens", () => existsSync(fx.f("omp-g1.started")));
+		expect((await status(fx)).waitingForWindow).toBe(false);
+		expect(sessionOf(fx)).toEqual(["T"]);
+		fx.release();
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(loop.printed).toBe("");
+	}, 60_000);
+});
+
+// ── control from another terminal: --pause, --resume, --slots N ─────────────────────────────
+describe("controls of a running loop", () => {
+	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l));
+	const pauseFile = (fx) => join(fx.repo, ".git/roundhouse/paused");
+	// A loop's run is its start time on the clock, and what --pause and --slots write names it: the next loop starts
+	// later, as one started by hand or by the plugin after the last one's exit does.
+	const later = async (fx) => { const t = fx.clock.now(); fx.clock.setTimeout(() => {}, 1_000); await waitFor(fx, "the clock to move on", () => fx.clock.now() > t); };
+
+	test("say so when no loop runs; --now goes only with --stop", async () => {
+		const fx = await fixture();
+		for (const args of [["--stop"], ["--stop", "--now"], ["--pause"], ["--resume"]]) {
+			const r = await cli(fx, args);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain("No loop is running");
+		}
+		expect((await cli(fx, ["--now"])).code).toBe(2);
+		// --slots N: a whole number, 1 or more, for a running loop
+		const two = await cli(fx, ["--slots", "2"]);
+		expect(two).toMatchObject({ code: 1, out: "" });
+		expect(two.err.trim()).toBe("No loop is running.");
+		for (const v of ["0", "x"]) {
+			const r = await cli(fx, ["--slots", v]);
+			expect(r.code).toBe(2);
+			expect(r.err).toContain(`--slots takes a whole number, 1 or more, not "${v}".`);
+		}
+		expect((await cli(fx, ["--slots", "2", "--pause"])).code).toBe(2);
+		expect(existsSync(join(fx.repo, ".git/roundhouse/slots"))).toBe(false);
+	}, 30_000);
+
+	test("a paused loop finalizes its running generator but launches neither its evaluator nor another ready issue until --resume", async () => {
+		const fx = await fixture();
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const pid = fx.loopPid();
+		const r = await cli(fx, ["--pause"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain(`Paused loop ${pid}`);
+		await waitFor(fx, "the pause notice", () => loop.out.includes("⏸ Paused"));
+		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; }); // ready, with a slot free
+		const m = fx.mark();
+		fx.release(); // g1 ends: it marks itself needs-review, which an unpaused loop hands to an evaluator
+		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
+		await fx.rounds("admit", 1, m); // the admission its end runs, paused
+		expect(runs(fx)).toHaveLength(1);
+		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(await status(fx)).toMatchObject({ running: true, paused: true, idle: { slots: 2, reason: "paused" } });
+
+		const resumed = await cli(fx, ["--resume"]);
+		expect(resumed.code).toBe(0);
+		expect(resumed.out.trim()).toBe(`Resumed loop ${pid}.`);
+		const launched = () => runs(fx).slice(1).map((l) => /roundhouse-next (\w+ \w+)/.exec(l)[1]);
+		await waitFor(fx, "both to launch", () => launched().includes("evaluator g1") && launched().includes("generator g2")); // the fake evaluator may run again: it leaves g1 in review
+		expect(loop.out).toContain("▶ Resumed");
+		expect((await status(fx)).paused).toBe(false);
+		loop.stop();
+		fx.release("g2");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a loop started after the paused one stops starts unpaused", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing ready yet
+		const loop = startLoop(fx);
+		await until(fx, "the loop to run", (s) => s.running && s.paused === false);
+		expect((await cli(fx, ["--pause"])).code).toBe(0);
+		await until(fx, "paused", (s) => s.paused);
+		setKata(fx, (s) => { s.issues.g1.labels = []; }); // ready: a loop that isn't paused launches it
+		loop.stop();
+		expect(await exited(fx, loop, "the paused loop to exit")).toBe(0);
+		expect(existsSync(pauseFile(fx))).toBe(true); // what a later loop must not obey
+
+		await later(fx);
+		const next = startLoop(fx);
+		await waitFor(fx, "the next loop to launch g1", () => existsSync(fx.f("omp-g1.started")));
+		expect((await status(fx)).paused).toBe(false);
+		expect(existsSync(pauseFile(fx))).toBe(false);
+		next.stop();
+		fx.release();
+		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
+	}, 90_000);
+
+	test("a loop started later uses its own --slots and drops the count --slots set for the one before", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch
+		const slotsFile = join(fx.repo, ".git/roundhouse/slots");
+		const loop = startLoop(fx, ["--slots", "1"]);
+		await until(fx, "the loop at 1 slot", (s) => s.running && s.slots === 1);
+		const pid = fx.loopPid();
+		const r = await cli(fx, ["--slots", "3"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain(`Asked loop ${pid} to run 3 slots (was 1)`);
+		await until(fx, "3 slots", (s) => s.slots === 3);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(existsSync(slotsFile)).toBe(true); // what a later loop must not obey
+
+		await later(fx);
+		const next = startLoop(fx, ["--slots", "2"]);
+		expect((await until(fx, "the next loop", (s) => s.running && s.slots !== null)).slots).toBe(2);
+		expect(existsSync(slotsFile)).toBe(false);
+		next.stop();
+		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
+	}, 90_000);
+});
+
+// ── reply from a terminal: nothing posted twice, and a posted reply is never reported as lost ─
+describe("reply from outside a checkout and into an unwritable state dir", () => {
+	const waiting = (fx) => setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; s.issues.g1.comments = [{ author: "generator", body: "which one?", created_at: "2026-01-02T00:00:00Z" }]; });
+
+	test("run outside a repo it posts nothing and says so", async () => {
+		const fx = await fixture();
+		waiting(fx);
+		const away = scratchDir("rh-away-");
+		const r = await cli(fx, ["reply", "g1", "-m", "hi"], undefined, away);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("not a git repository");
+		expect(r.err).toContain("Nothing posted");
+		expect(fx.count("kata.log", /^comment g1\b/)).toBe(0);
+		expect(fx.issue().labels).toContain("needs-human");
+	}, 30_000);
+
+	test("with an unwritable replied/ it says the reply was posted, and the same command again posts nothing more", async () => {
+		const fx = await fixture();
+		waiting(fx);
+		const state = join(fx.repo, ".git/roundhouse");
+		mkdirSync(state, { recursive: true });
+		chmodSync(state, 0o555);
+		let r = await cli(fx, ["reply", "g1", "-m", "hi"]);
+		chmodSync(state, 0o755);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("Posted your reply on g1, but removing needs-human failed:");
+		expect(r.err).toContain("EACCES");
+		r = await cli(fx, ["reply", "g1", "-m", "hi"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("Your reply on g1 was already the newest comment, so nothing was posted again; removed needs-human.");
+		expect(fx.count("kata.log", /^comment g1 -m/)).toBe(1);
+	}, 30_000);
+});
+
+// ── restart ─────────────────────────────────────────────────────────────────────────────────
+describe("restart", () => {
+	test("a run that finished while no loop ran is finalized once", async () => {
+		const fx = await fixture();
+		const first = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		first.p.kill("SIGUSR1"); // --stop --now: detach, leaving the agent running
+		expect(await exited(fx, first, "the first loop to detach", 15_000)).toBe(0);
+		expect(fx.records()).toHaveLength(1);
+		const rec = JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/runs", fx.records()[0]), "utf8"));
+		expect(rec.state).toBe("running");
+		expect(fx.jsonl()).toEqual([]);
+
+		fx.release();
+		await waitFor(fx, "the agent to exit", () => existsSync(fx.f(`exited-${rec.tab}`)), 15_000); // its tab, kept open, holds its status
+		// Hold finalization until the new loop is draining, so its next evaluator cannot race the stop.
+		writeFileSync(fx.f("hold-show-g1"), "");
+
+		const second = startLoop(fx);
+		await waitFor(fx, "the second loop to pick the run up", () => second.out.includes("picked up from the last run"));
+		second.stop();
+		await waitFor(fx, "the recovered loop to drain", () => second.out.includes("Draining"));
+		rmSync(fx.f("hold-show-g1"));
+		expect(await exited(fx, second, "the second loop to finalize and exit")).toBe(0);
+
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", runId: rec.runId, exit: 0, omp: { session: "s-g1" } }]); // the omp sidecar sat in runs/ across the restart
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
+		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(fx.records()).toEqual([]);
+	}, 90_000);
+});
+
+test("a run's id is the claim's work.run token", async () => {
+	const fx = await fixture();
+	const loop = startLoop(fx);
+	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+	const token = fx.issue().metadata["work.run"];
+	expect(token).toMatch(/^[0-9A-Fa-f-]{36}$/);
+	expect(fx.records()).toEqual([`${token}.json`]);
+	loop.stop();
+	fx.release();
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	expect(fx.jsonl()).toMatchObject([{ runId: token }]);
+}, 60_000);
+
+// ── claims and startup recovery ─────────────────────────────────────────────────────────────
+describe("claiming", () => {
+	test("the token is on disk before kata claims; a loop killed mid-claim leaves a blocked record that names how to clear it, never an orphan", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("hold-claim"), "");
+		const first = startLoop(fx);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+		expect(fx.records()).toHaveLength(1);
+		const name = fx.records()[0], rec = readRecord(fx, name);
+		expect(rec).toMatchObject({ state: "claiming", id: "g1", role: "generator" });
+		expect(rec.token).toBe(rec.runId);
+		expect(name).toBe(`${rec.token}.json`);
+		expect(fx.issue().owner).toBeNull();
+		fx.kill9(first);
+		rmSync(fx.f("hold-claim"));
+		// A real kata claim outlives its loop and may still land: land it as it would, owned, and unstamped, since the
+		// loop isn't there to stamp it.
+		setKata(fx, (s) => { s.issues.g1.owner = "generator"; });
+
+		const second = startLoop(fx);
+		await waitFor(fx, "the restart to report the interrupted claim", () => second.out.includes("is blocked"));
+		expect(readRecord(fx, name)).toMatchObject({ state: "blocked" });
+		expect(fx.issue().owner).toBe("generator"); // not stolen, not released
+		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
+		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
+	}, 60_000);
+
+	test("a claim lost to someone else drops the intent and leaves their ownership alone", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("hold-claim"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+		expect(fx.records()).toHaveLength(1);
+		setKata(fx, (s) => Object.assign(s.issues.g1, owned("theirs", [])));
+		rmSync(fx.f("hold-claim"));
+		await waitFor(fx, "the record to be dropped", () => fx.records().length === 0);
+		const m = fx.mark();
+		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick
+		await fx.rounds("admit", 1, m); // a whole admission after the drop: the one that made the claim is over
+		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.run": "theirs" } });
+		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
+		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
+		expect(loop.handle.code).toBeUndefined();
+	}, 60_000);
+
+	test("a restart blocks an unfinished claiming intent whatever the issue says", async () => {
+		for (const state of [{ owner: null, labels: [], metadata: {} }, { owner: "generator", labels: [], metadata: {} }, owned("newer", [])]) {
+			const fx = await fixture();
+			setKata(fx, (s) => Object.assign(s.issues.g1, state));
+			mkdirSync(runsDir(fx), { recursive: true });
+			writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx)));
+			const loop = startLoop(fx);
+			await waitFor(fx, "the claiming intent to be reported", () => loop.out.includes("is blocked"));
+			expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked" });
+			expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			fx.kill9(loop);
+		}
+	}, 90_000);
+
+	test("a launching record whose tab is gone is blocked, visible in the record, and leaves the claim untouched", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
+		mkdirSync(runsDir(fx), { recursive: true });
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", launch: { started: true } })));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the block alert", () => loop.out.includes("is blocked"));
+		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked" });
+		expect(fx.issue()).toMatchObject({ owner: "generator", labels: ["generating"], metadata: { "work.run": "t1" } });
+		expect(fx.count("kata.log", /\b(unassign|label rm)\b/)).toBe(0);
+	}, 30_000);
+});
+
+describe("startup recovery", () => {
+	test("no admission while earlier records are still being registered, even when one finishes finalizing first", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => {
+			Object.assign(s.issues.g1, owned("tok1"));
+			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", ...owned("tok2") };
+			s.issues.g3 = { ...s.issues.g1, short_id: "g3", title: "Issue three", ...owned("tok3") };
+		});
+		mkdirSync(runsDir(fx), { recursive: true });
+		for (const n of ["x1", "x2", "x3"]) writeFileSync(join(runsDir(fx), `${n}.json`), "{}");
+		const [finName, laterName, heldName] = readdirSync(runsDir(fx)); // the order the loop will meet them in
+		const [fin, later, held] = [finName, laterName, heldName].map((n) => n.replace(".json", ""));
+		const finalizing = (runId, id, title, token) => claimRecord(fx, { runId, id, title, token, session: `${id}-${token}`, state: "finalizing", exit: 0, tab: "55", wt: fx.repo, launch: { started: true } });
+		writeFileSync(join(runsDir(fx), finName), JSON.stringify(finalizing(fin, "g1", "Issue one", "tok1")));
+		writeFileSync(join(runsDir(fx), laterName), JSON.stringify(finalizing(later, "g3", "Issue three", "tok3")));
+		writeFileSync(join(runsDir(fx), heldName), JSON.stringify(claimRecord(fx, { runId: held, id: "g2", title: "Issue two", token: "tok2", session: "g2-tok2", state: "claimed", wt: join(fx.repo, ".worktrees/g2") })));
+		writeFileSync(fx.f("hold-show-g2"), ""); // registering the claimed record stays stuck until released
+		writeFileSync(fx.f("hold-show-g3"), ""); // and so does the second finalizing record, until the first is in
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "the finalizing record to finish", () => fx.jsonl().some((r) => r.runId === fin));
+		// The first record's admission ran as it finished, before the test could see it: the second record finishing
+		// brings a whole admission after this mark, still during recovery.
+		const m = fx.mark();
+		rmSync(fx.f("hold-show-g3"));
+		await waitFor(fx, "the second finalizing record to finish", () => fx.jsonl().some((r) => r.runId === later));
+		await fx.rounds("admit", 1, m); // a whole admission after the finalized record, refused while recovery runs
+		expect(fx.count("kata.log", /^ready\b/)).toBe(0); // nothing was picked
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
+		rmSync(fx.f("hold-show-g2"));
+		await waitFor(fx, "the held record to be released", () => fx.count("kata.log", /\bunassign g2 --expect-owner generator/) >= 1);
+		expect(loop.handle.code).toBeUndefined();
+	}, 60_000);
+});
+
+// ── a lost lock: removed by hand or taken over, the loop drains and leaves the lock dir alone ───
+describe("a lost lock", () => {
+	const cases = {
+		// what another loop's acquireLock leaves: a fresh dir and its owner.json, naming a live process (the parent's, not
+		// this one's: the harness delivers signals to this pid's loops)
+		"taken over by another loop": (fx) => {
+			rmSync(fx.lockDir, { recursive: true, force: true });
+			mkdirSync(fx.lockDir);
+			writeFileSync(join(fx.lockDir, "owner.json"), JSON.stringify({ pid: process.ppid, protocol: 2, token: "another-loop", at: fx.clock.now() }));
+		},
+		removed: (fx) => rmSync(fx.lockDir, { recursive: true, force: true }),
+	};
+	for (const [name, lose] of Object.entries(cases)) {
+		test(`${name}: the running loop alerts and drains within seconds, finalizes its session and writes nothing into the lock dir`, async () => {
+			const fx = await fixture();
+			writeFileSync(fx.f("linger-g1"), "");
+			const loop = startLoop(fx);
+			await waitFor(fx, "g1 to launch and the board to be saved", () => existsSync(fx.f("omp-g1.started")) && existsSync(join(fx.lockDir, "board.json")));
+			const before = name === "removed" ? null : readFileSync(join(fx.lockDir, "owner.json"), "utf8");
+			lose(fx);
+			const lost = fx.clock.now();
+			const owner = name === "removed" ? null : readFileSync(join(fx.lockDir, "owner.json"), "utf8");
+			await waitFor(fx, "the lost-lock alert", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("The loop lost its lock")));
+			expect(fx.clock.now() - lost).toBeLessThan(5_000); // the loop's clock: within seconds
+			expect(feed(fx).some((e) => e.text.includes("Lost the lock") && e.text.includes("Draining"))).toBe(true);
+			fx.release("g1"); // its session ends: the drain finalizes it (feed lines that each used to rewrite board.json) and exits
+			expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+			expect(fx.jsonl().map((r) => r.id)).toEqual(["g1"]);
+			expect(fx.count("tern.log", /^tern new /)).toBe(1); // no evaluator for g1's hand-off
+			if (name === "removed") expect(existsSync(fx.lockDir)).toBe(false);
+			else {
+				expect(readdirSync(fx.lockDir)).toEqual(["owner.json"]); // no board.json in the other loop's lock
+				expect(readFileSync(join(fx.lockDir, "owner.json"), "utf8")).toBe(owner);
+				expect(owner).not.toBe(before);
+			}
+		}, 60_000);
+	}
+});
+
+// ── a session across restarts: of the loop ──────────────────────────────────────────────────
+// A restarted loop has no `tern wait` of the last one's: it adopts the session's tab and asks again. (A Tern restart's
+// relaunch of a live tab, which restarts the tab's real omp: test/cli.test.js.)
+describe("a session across restarts", () => {
+	test("a loop killed while a session runs and started again adopts its tab and finalizes the run with its omp's status", async () => {
+		const fx = await fixture();
+		const first = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		await waitFor(fx, "the first loop to wait on the tab", () => fx.count("tern.log", /^tern wait 101 /) === 1);
+		fx.kill9(first);
+		await exited(fx, first, "the first loop to die", 10_000);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the next loop to pick g1 up", () => loop.out.includes("picked up from the last run"));
+		loop.stop(); // drain: no evaluator after it
+		fx.release();
+		expect(await exited(fx, loop, "the loop to finalize g1 and exit")).toBe(0);
+		// g1's run, finalized once with that status: launched once, its claim released, no record left
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
+		expect(fx.records()).toEqual([]);
+		expect(fx.count("tern.log", /^tern close 101$/)).toBe(1); // exit 0 closes its tab
+		expect(fx.jsonl()[0].labels).toEqual(["needs-review"]);
+		expect(fx.count("tern.log", /^tern wait 101 --until exit --json$/)).toBe(2); // one per loop
+	}, 60_000);
+
+	test("a closed tab ends its run as -1 and counts as an infrastructure failure", async () => {
+		const fx = await fixture({ limits: { infra: 1 } }); // one counted failure drains it
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		fx.event({ event: "pane_closed", pane: 101, by: 9 }); // you closed it in Tern
+		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
+		expect(loop.out).toContain("1 infrastructure failures in a row");
+		expect(feed(fx).some((e) => e.level === "alert" && e.text.includes("repeated infrastructure failures"))).toBe(true);
 	}, 60_000);
 });

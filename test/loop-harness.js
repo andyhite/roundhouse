@@ -370,8 +370,8 @@ export async function fixture(config, opts) {
 		throw unknown(cmd.join(" "));
 	};
 	// A loop's lock names this process: nothing of it is killed, the in-process loops just end (cleanup() calls this
-	// before it removes the fixture, so none outlives it).
-	fx.kill9 = () => { for (const l of fx.inproc) l.handle.end(137); live.delete(fx); };
+	// before it removes the fixture, so none outlives it). A test that kills a loop has asked for its end, as for stop().
+	fx.kill9 = () => { for (const l of fx.inproc) { l.asked = true; l.handle.end(137); } live.delete(fx); };
 	live.add(fx);
 	fx.rounds = (name, n = 1, from = fx.mark()) => waitFor(fx, `${n} ${name} round(s) of the loop`, () => {
 		let started = 0, done = 0;
