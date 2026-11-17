@@ -23,15 +23,15 @@ function fixture() {
         f.owner.set(a[1], role);
         return result();
       case "label":
-        if (a[1] === "add") { if (f.fail.has("label")) return result(1); (f.labels[a[2]] ??= []).push(a[3]); }
+        if (a[1] === "add") { if (f.fail.has("label")) return result(1, "", "kata: label add failed"); (f.labels[a[2]] ??= []).push(a[3]); }
         else delete f.labels[a[2]];
         return result();
       case "meta":
-        if (f.fail.has("meta")) return result(1);
+        if (f.fail.has("meta")) return result(1, "", "kata: meta set failed\n");
         (f.meta[a[2]] ??= {})[a[3]] = a[4];
         return result();
       case "unassign":
-        if (f.fail.has("unassign")) return result(1);
+        if (f.fail.has("unassign")) return result(1, "", "kata: unassign failed");
         f.owner.delete(a[1]);
         return result();
     }
@@ -161,13 +161,14 @@ test("--claim reports non-conflict kata errors instead of skipping", async () =>
   expect(f.owner.has("b")).toBe(false);
 });
 
-test("--claim setup failure releases the claim and the lane label", async () => {
+test("--claim setup failure says kata's reason, then releases the claim and the lane label", async () => {
   const f = fixture();
   f.ready = [issue("a")];
   f.fail.add("meta");
   const r = await f.next("--claim");
   expect(r.code).toBe(1);
   expect(r.out).toBe("");
+  expect(r.err).toBe("kata: meta set failed\nSetup of a failed after claiming; released it.\n");
   expect(f.owner.has("a")).toBe(false);
   expect(f.labels.a).toBeUndefined();
 });
@@ -179,7 +180,7 @@ test("--claim setup failure that can't release says how to recover", async () =>
   f.fail.add("unassign");
   const r = await f.next("--claim");
   expect(r.code).toBe(1);
-  expect(r.err).toContain("unassign a --expect-owner generator");
+  expect(r.err).toBe("kata: label add failed\nClaimed a as generator but could not finish setup or release it; run: kata --as generator unassign a --expect-owner generator\n");
   expect(f.owner.get("a")).toBe("generator");
 });
 
@@ -190,7 +191,7 @@ test("--claim whose lane label alone fails releases the claim, unlabelled", asyn
   const r = await f.next("--claim");
   expect(r.code).toBe(1);
   expect(r.out).toBe("");
-  expect(r.err).toContain("Setup of a failed after claiming; released it.");
+  expect(r.err).toBe("kata: label add failed\nSetup of a failed after claiming; released it.\n");
   expect(f.owner.has("a")).toBe(false);
   expect(f.labels.a).toBeUndefined();
 });

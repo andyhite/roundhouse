@@ -56,7 +56,7 @@ export async function kataCall(argv, env) {
 		const s = load(), i = s.issues[sub];
 		const author = role ?? env.KATA_AUTHOR ?? "human";
 		switch (a[0]) {
-			// ready: open issues nothing open blocks, without needs-human (what next-issue's --no-label asks for)
+			// ready: open issues nothing open blocks, without needs-human (what roundhouse next's --no-label asks for)
 			case "ready": print(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human") && !Object.values(s.issues).some((o) => o.status === "open" && o.blocks?.some((b) => b.short_id === x.short_id)))); break;
 			// list: an issue's author defaults to human (whoami), as real kata always names one
 			case "list": { const l = a.includes("--label") ? a[a.indexOf("--label") + 1] : null; print({ issues: Object.values(s.issues).filter((x) => x.status === "open" && (!l || x.labels.includes(l))).map((x) => ({ author: "human", ...x })) }); break; }

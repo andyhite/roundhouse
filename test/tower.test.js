@@ -966,7 +966,7 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	x.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 6 }); // never alive: stopped
 	expect((await tower(x.dir)).sections[0].live).toBeNull(); });
 
-// 20zq: the Queue view, from each running loop's board queue (next-issue --queue, its picks' order).
+// 20zq: the Queue view, from each running loop's board queue (roundhouse next --queue, its picks' order).
 test("the Queue lists each running loop's ready issues in pick order: the first not held back next, a held one what it waits for, the rest queued; then what isn't ready, muted", async () => { const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), off = await repo(r, "off");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });

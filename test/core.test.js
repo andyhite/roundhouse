@@ -445,7 +445,7 @@ describe("dry-run skip reasons", () => {
 	test("not ready says why; the gate comes before limits; the evaluator's limit is asked for review", () => {
 		expect(skipReason(x({ metadata: { someday: true, "intake.done": "done" } }), c({ ready: new Set() }))).toBe("not ready: someday");
 		expect(skipReason(x({ metadata: {} }), c({ ready: new Set() }))).toBe("waiting for intake");
-		expect(skipReason(x(), c({ ready: new Set() }))).toBe("not ready: blocked"); // the word next-issue --queue uses for the same state
+		expect(skipReason(x(), c({ ready: new Set() }))).toBe("not ready: blocked"); // the word roundhouse next --queue uses for the same state
 		expect(skipReason(x(), c({ gate: { block: true }, limit: () => "over" }))).toBe("main fails the check and its repair issue isn't filed yet");
 		expect(skipReason(x(), c({ gate: { only: "x" } }))).toBe("no free slot (1 slot, 1 in use)"); // the repair issue itself isn't gated
 		expect(skipReason(x({ labels: ["acceptance", "needs-review"] }), c({ limit: (role) => role }))).toBe("evaluator");

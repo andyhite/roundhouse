@@ -2379,7 +2379,7 @@ export function normalizeShow(shown) {
 	return { ...shown, children: list(shown.children), links: list(shown.links), comments: list(shown.comments), labels: list(shown.labels) };
 }
 
-// Whose claim is this? next-issue --claim stamps work.run with a fresh token. A record may touch an
+// Whose claim is this? roundhouse next --claim stamps work.run with a fresh token. A record may touch an
 // issue's claim and lane labels only while the token still matches (a record with no token matches
 // only an issue with none), so a replayed finalization never disturbs a newer worker, even the same actor.
 export function claimState(shown, role, token) {

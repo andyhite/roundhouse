@@ -114,10 +114,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (c.code === 5) continue;
 		if (c.code) { stderr(`kata claim ${id} failed (${c.code}): ${[c.out, c.err].filter(Boolean).join("\n")}`); return 1; }
 		const lane = r === "evaluator" ? "evaluating" : "generating";
-		// work.run is this claim's token: a later claim by the same actor gets a different one.
+		// work.run is this claim's token: a later claim by the same actor gets a different one. A failed step's
+		// stderr says why the setup failed, so it goes out before the release (label rm and unassign stay quiet).
 		let set = true;
-		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ["label", "add", id, lane], ["meta", "set", id, "work.attention", "ok"]])
-			if ((await as(...a)).code) { set = false; break; }
+		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ["label", "add", id, lane], ["meta", "set", id, "work.attention", "ok"]]) {
+			const s = await as(...a);
+			if (s.code) { if (s.err?.trim()) stderr(s.err.trimEnd()); set = false; break; }
+		}
 		if (set) { stdout(`${r} ${id}`); return 0; }
 		// Claimed but not set up: hand the issue back so it isn't stranded.
 		await as("label", "rm", id, lane);
