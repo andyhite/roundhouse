@@ -118,15 +118,17 @@ export function pidAlive(pid) {
 }
 // .roundhouse.json `checks`: how many checks `roundhouse verify` runs at once, and over what. scope "repo" shares
 // the slots among this repo's checks; "machine" among every repo on this machine whose checks say machine.
+// timeout (seconds, optional, no default) ends a check that runs longer: verify TERMs then KILLs its process group.
 export const CHECKS = { concurrent: 1, scope: "repo" };
 export function checksProblem(v) {
 	if (v === undefined) return null;
-	if (!v || typeof v !== "object" || Array.isArray(v)) return "checks must be an object with concurrent and scope";
-	const extra = Object.keys(v).filter((k) => !(k in CHECKS));
+	if (!v || typeof v !== "object" || Array.isArray(v)) return "checks must be an object with concurrent, scope and timeout";
+	const extra = Object.keys(v).filter((k) => !(k in CHECKS) && k !== "timeout");
 	return [
-		extra.length && `checks has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only concurrent and scope`,
+		extra.length && `checks has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only concurrent, scope and timeout`,
 		"concurrent" in v && !(Number.isInteger(v.concurrent) && v.concurrent > 0) && `checks.concurrent ${JSON.stringify(v.concurrent)} must be a positive integer`,
 		"scope" in v && !["repo", "machine"].includes(v.scope) && `checks.scope ${JSON.stringify(v.scope)} must be repo or machine`,
+		"timeout" in v && !(Number.isFinite(v.timeout) && v.timeout > 0) && `checks.timeout ${JSON.stringify(v.timeout)} must be a positive number of seconds`,
 	].filter(Boolean).join("; ") || null;
 }
 // Where the slots' lock files, holders and tickets live for a repo whose git common dir is common.
@@ -190,7 +192,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // wins per top-level key, except limits, budget and model (both objects) merge one level and route merges tiers and
 // roles key by key. A project null switches a user setting back to the built-in default. Validation runs on the
 // merged result, each message naming the file(s) its key came from.
-// checks: { concurrent?, scope? } merged over CHECKS, see verifyDir; roundhouse verify reads main's committed copy.
+// checks: { concurrent?, scope?, timeout? } merged over CHECKS, see verifyDir; roundhouse verify reads main's committed copy.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"];
 const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, budget: null, notify: null, route: null });

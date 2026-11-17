@@ -764,9 +764,12 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", checks: { scope: "machine" } })).checks).toEqual({ concurrent: 1, scope: "machine" });
 		for (const [bad, why] of [[{ concurrent: 0 }, "checks.concurrent 0 must be a positive integer"], [{ concurrent: 1.5 }, "checks.concurrent 1.5 must be a positive integer"],
 			[{ concurrent: "2" }, 'checks.concurrent "2" must be a positive integer'], [{ scope: "host" }, 'checks.scope "host" must be repo or machine'],
-			[{ slots: 2, max: 1 }, "checks has unknown keys slots, max: only concurrent and scope"], [null, "checks must be an object"], [[2], "checks must be an object"]])
+			[{ timeout: 0 }, "checks.timeout 0 must be a positive number of seconds"], [{ timeout: -5 }, "checks.timeout -5 must be a positive number of seconds"],
+			[{ timeout: "60" }, 'checks.timeout "60" must be a positive number of seconds'], [{ timeout: null }, "checks.timeout null must be a positive number of seconds"],
+			[{ slots: 2, max: 1 }, "checks has unknown keys slots, max: only concurrent, scope and timeout"], [null, "checks must be an object"], [[2], "checks must be an object"]])
 			expect(() => loadConfig(at({ check: "x", checks: bad }))).toThrow(why);
-		expect(() => loadConfig(at({ check: "x", checks: { concurrent: -1, scope: "all", x: 1 } }))).toThrow("checks has unknown key x: only concurrent and scope; checks.concurrent -1 must be a positive integer; checks.scope \"all\" must be repo or machine");
+		expect(() => loadConfig(at({ check: "x", checks: { concurrent: -1, scope: "all", x: 1 } }))).toThrow("checks has unknown key x: only concurrent, scope and timeout; checks.concurrent -1 must be a positive integer; checks.scope \"all\" must be repo or machine");
+		expect(loadConfig(at({ check: "x", checks: { timeout: 90 } })).checks).toEqual({ concurrent: 1, scope: "repo", timeout: 90 });
 	});
 	test("route names a judge, any omp selector, and all three tiers; other shapes are refused, naming what's wrong", () => {
 		const tiers = { light: "a/l:low", standard: "a/s", heavy: "a/h:high" };

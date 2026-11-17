@@ -687,6 +687,31 @@ test("a bad committed checks runs nothing, naming each bad part", () => {
 	expect(r.order()).toEqual([]);
 }, backstop(30_000));
 
+test("a check that outlives checks.timeout is terminated with its children and exits 124; the slot frees and no pass is left for the commit", async () => {
+	const r = repo({ check: bodyCheck, checks: { timeout: 1 } });
+	const a = verify(r, "a", { body: "echo $$ > a.pid; sleep 30 & echo $! > sleeper.pid; wait" });
+	expect(await a.done).toBe(124);
+	expect(a.err).toContain("outlived checks.timeout (1s)");
+	expect(pidAlive(Number(readFileSync(join(r.dir, "sleeper.pid"), "utf8")))).toBe(false);
+	expect(pidAlive(Number(readFileSync(join(r.dir, "a.pid"), "utf8")))).toBe(false);
+	expect(readdirSync(r.vdir).filter((n) => n.startsWith("holder"))).toEqual([]);
+	expect(r.status().verify).toMatchObject({ holders: [], waiting: [] });
+	expect(r.feed().at(-1)).toMatchObject({ level: "warn", text: "a: the check outlived checks.timeout (1s) and was terminated" });
+	expect(result(r).exit).toBe(124); // recorded as a failure: merge, which needs exit 0, stops on it
+	const b = verify(r, "b", { body: "echo ran-b >> order.log" }); // not reused: it runs, and a check inside the timeout passes
+	expect(await b.done).toBe(0);
+	expect(r.order()).toEqual(["ran-b"]);
+	expect(result(r).exit).toBe(0);
+}, backstop(30_000));
+
+test("a check that ignores TERM is KILLed after the grace, and a check inside checks.timeout is untouched", async () => {
+	const r = repo({ check: bodyCheck, checks: { timeout: 30 } });
+	expect(await verify(r, "fast", { body: "exit 3" }).done).toBe(3);
+	const bad = repo({ check: bodyCheck, checks: { timeout: 1 } });
+	const stubborn = verify(bad, "s", { body: "trap '' TERM; echo ready >> order.log; while :; do sleep 0.1; done" });
+	expect(await stubborn.done).toBe(124);
+}, backstop(40_000));
+
 // omp/verify.js, the sessions' verify tool, driven as omp drives it: its factory gets a stand-in pi, its execute an
 // AbortSignal and onUpdate. It runs the real roundhouse verify with this process's env, so the env is set per test.
 async function verifyTool(env) {

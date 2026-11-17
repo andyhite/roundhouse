@@ -37,6 +37,8 @@
 // up runs nothing and exits 75 naming the holders. SIGINT, SIGTERM or SIGHUP cancel: a wait ends at once; a
 // running command is sent the signal and the slot is kept until it exits. Every exit removes this process's own
 // ticket and holder files. Exit: the check's status (128+n for a signal), 75 on timeout, 2 on a usage error or a command.
+// checks.timeout (seconds, optional) bounds the run itself: the command's process group is TERMed when it passes
+// (KILL 10 s later) and verify exits 124, recording that exit, so no pass stands for the commit.
 // Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees (in
 // <git common dir>/roundhouse/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
 // under a slot; lookup is repeated after waiting.
@@ -254,9 +256,20 @@ process.on("exit", () => { try { guard.kill("SIGKILL"); } catch {} }); // a norm
 child = spawn(cmd[0], cmd.slice(1), { cwd, stdio: "inherit", detached: true });
 guard.stdin.write(`${child.pid}\n`);
 atomicWrite(holderFile, me(Date.now(), { slot, guard: guard.pid }));
+// checks.timeout: a check still running after it is TERMed, KILLed 10 s on, as its group, and counts as exit 124.
+let timedOut = false;
+if (checks.timeout) setTimeout(() => {
+	if (!child) return;
+	timedOut = true;
+	console.error(`roundhouse verify: the check outlived checks.timeout (${checks.timeout}s); terminating it.`);
+	feed("warn", `${label}: the check outlived checks.timeout (${checks.timeout}s) and was terminated`);
+	const group = child.pid;
+	try { process.kill(-group, "SIGTERM"); } catch {}
+	setTimeout(() => { try { process.kill(-group, "SIGKILL"); } catch {} }, 10_000);
+}, Math.min(checks.timeout * 1000, 2 ** 31 - 1)); // setTimeout fires at once past 2^31-1 ms (~24 days)
 child.on("error", (e) => die(`roundhouse verify: can't run ${cmd[0]}: ${e.message}`, 127));
 child.on("exit", async (code, sig) => { // not close: a background process of its own may keep our stdio open
-	const exit = code ?? exitFor(sig);
+	const exit = timedOut ? 124 : code ?? exitFor(sig);
 	child = null; // later signals must not target the exited command's process group while we record
 	// The hold is the run: end it now (the holder file, the guard's and our descriptor), then record.
 	try { if (readJson(holderFile)?.pid === process.pid) rmSync(holderFile, { force: true }); } catch {}
