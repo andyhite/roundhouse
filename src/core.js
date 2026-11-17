@@ -830,7 +830,7 @@ export function releaseLock(dir, token) {
 // ── own source ──────────────────────────────────────────────────────────────────────────────
 // One digest of the tool's own files (names and contents): a loop records the one it started with (owner.json
 // hash), and `roundhouse tower` tells an installed update from it.
-const TOOL_DIRS = ["bin", "src", "libexec", "omp", "prompts"];
+const TOOL_DIRS = ["bin", "src", "omp", "prompts"];
 export function toolHash(dir) {
 	const h = new Bun.CryptoHasher("sha1");
 	for (const d of TOOL_DIRS) {

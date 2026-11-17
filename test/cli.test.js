@@ -663,7 +663,7 @@ describe("updates", () => {
 
 		const f = join(fx.tool, "src/loop.js");
 		writeFileSync(f, `${readFileSync(f, "utf8")}\nconsole.log("new code running");\n`);
-		for (const d of ["bin", "libexec", "omp", "prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
+		for (const d of ["bin", "omp", "prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
 		expect(await update()).toBe("installed; Stop, then Start, runs it");
 		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue g2", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 		fx.release(); // g1's generator ends: this loop finalizes it and admits g2 (and g1's evaluator)

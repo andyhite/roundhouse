@@ -234,7 +234,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo" } = 
 	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home")]) mkdirSync(d, { recursive: true });
 	const put = (path, text) => { writeFileSync(path, text); chmodSync(path, 0o755); };
 	const tool = ownTool ? join(dir, "tool") : join(import.meta.dir, "..");
-	if (ownTool) for (const d of ["bin", "src", "libexec", "omp", "prompts"]) cpSync(join(import.meta.dir, "..", d), join(tool, d), { recursive: true });
+	if (ownTool) for (const d of ["bin", "src", "omp", "prompts"]) cpSync(join(import.meta.dir, "..", d), join(tool, d), { recursive: true });
 	put(join(bin, "kata"), fakeKata);
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);

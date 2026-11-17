@@ -262,7 +262,7 @@ const start = async () => {
 	const files = Bun.spawnSync(["git", "ls-files", "-co", "--exclude-standard", "-z"], { cwd: repo }).stdout.toString().split("\0");
 	for (const f of files.filter((f) => f && existsSync(join(repo, f)))) {
 		cpSync(join(repo, f), join(plugin, f), { verbatimSymlinks: true });
-		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // libexec/ is run directly
+		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // bin/roundhouse is run directly
 	}
 	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/roundhouse"));
 	daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
