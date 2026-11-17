@@ -1,33 +1,26 @@
 import { expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { concurrent as test, onCleanup, scratchDir } from "./loop-fixture.js";
+import { main as initMain } from "../src/init.js";
+import { answer, repoWorld } from "./repo-world.js";
+import { concurrent as test } from "./loop-fixture.js";
 
-// Runs roundhouse init in a scratch git repo against a fake `kata`. Nothing touches the real tracker.
-const toolBin = join(import.meta.dir, "../bin/roundhouse");
-
-async function fixture() {
-	const root = scratchDir("init-"), repo = join(root, "Repo"), bin = join(root, "bin"), home = join(root, "home"), procs = [];
-	onCleanup(async () => {
-		for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch {}
-		await Promise.all(procs.map((p) => p.exited));
-		// scratchDir removes root at test end
+// Runs roundhouse init in-process on a repoWorld: git comes from the world's model, kata is answered here (project
+// uid UID1, metadata from a test) and every kata call is logged. Nothing touches the real tracker.
+function fixture({ commit = false } = {}) {
+	const w = repoWorld({ prefix: "init-" });
+	const r = w.repo(join(w.base, "Repo"), { commit }), repo = r.dir, home = w.home, log = [];
+	let metadata = "{}";
+	w.override((cmd) => {
+		if (cmd[0] !== "kata") return undefined;
+		log.push(cmd.slice(1).join(" "));
+		if (cmd[1] === "projects") return answer(0, `{"kata_api_version":1,"project":{"uid":"UID1","name":"${cmd[3]}","metadata":${metadata}},"aliases":[]}`);
+		return undefined; // init: the world's fake kata writes .kata.toml
 	});
-	for (const d of [repo, bin, home]) mkdirSync(d);
-	const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-	const run = async (cmd) => {
-		const p = Bun.spawn(cmd, { cwd: repo, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
-		procs.push(p);
-		const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
-		return { code, out: out + err };
-	};
-	writeFileSync(join(bin, "kata"), `#!/bin/sh\necho "$*" >> "${root}/kata.log"\n[ "$1" = init ] && printf 'version = 1\\n\\n[project]\\nname = "%s"\\n' "$3" > .kata.toml\nif [ "$1" = projects ]; then printf '{"kata_api_version":1,"project":{"uid":"UID1","name":"%s","metadata":%s},"aliases":[]}\\n' "$3" "$(cat "${root}/metadata" 2>/dev/null || echo '{}')"; fi\nexit 0\n`);
-	chmodSync(join(bin, "kata"), 0o755);
-	await run(["git", "init", "-q", "-b", "main"]);
-	const init = (...a) => run([toolBin, "init", ...a]);
+	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo }); return { code: o.code, out: o.out + o.err }; };
 	const lanes = join(home, "Library/Application Support/tern-kata/lanes.toml");
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
-	return { repo, run, init, lanes, seed, env, bin, metadata: (json) => writeFileSync(join(root, "metadata"), json), userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : ""), kataInits: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "").split("\n").filter((l) => l.startsWith("init ")) };
+	return { w, r, repo, init, lanes, seed, bin: w.bin, metadata: (json) => { metadata = json; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };
 }
 
 test("without a check it changes nothing and asks for one", async () => {
@@ -42,10 +35,7 @@ test("without a check it changes nothing and asks for one", async () => {
 for (const name of ["lockf"])
 	test(`on a PATH without ${name} it lists installing it as a next step`, async () => {
 		const f = (await fixture());
-		const sys = join(f.bin, "../sys");
-		mkdirSync(sys);
-		for (const t of ["bun", "git", "jq", "tern", "omp", "lockf"].filter((t) => t !== name)) symlinkSync(Bun.which(t) ?? process.execPath, join(sys, t)); // tern/omp only need to exist
-		f.env.PATH = `${f.bin}:${sys}`;
+		unlinkSync(join(f.bin, name));
 		const r = (await f.init("--check", "true"));
 		expect(r.code).toBe(0);
 		const next = r.out.slice(r.out.indexOf("Next:"));
@@ -68,21 +58,18 @@ test("a blank --check exits 1 naming the check and writes nothing, and a rerun w
 
 test("outside a git repository it exits 1 and writes nothing", async () => {
 	const f = (await fixture());
-	rmSync(join(f.repo, ".git"), { recursive: true });
-	f.env.GIT_CEILING_DIRECTORIES = join(f.repo, "..");
-	const r = (await f.init("--check", "true"));
+	const outside = join(f.w.base, "Outside");
+	mkdirSync(outside);
+	const o = await f.w.main(initMain, ["init", "--check", "true"], { cwd: outside }), r = { code: o.code, out: o.out + o.err };
 	expect(r.code).toBe(1);
 	expect(r.out).toBe("Run roundhouse init inside a git repository. Nothing changed.\n");
-	expect(readdirSync(f.repo)).toEqual([]);
+	expect(readdirSync(outside)).toEqual([]);
 	expect(f.kataLog()).toBe("");
 });
 
 test("without kata on PATH it exits 1 and writes nothing", async () => {
 	const f = (await fixture());
-	const sys = join(f.bin, "../sys");
-	mkdirSync(sys);
-	for (const t of ["bun", "git", "jq", "tern", "omp", "lockf"]) symlinkSync(Bun.which(t) ?? process.execPath, join(sys, t));
-	f.env.PATH = sys;
+	unlinkSync(join(f.bin, "kata"));
 	const r = (await f.init("--check", "true"));
 	expect(r.code).toBe(1);
 	expect(r.out).toBe("kata isn't on PATH: install it first. Nothing changed.\n");
@@ -126,7 +113,7 @@ test("an invalid check in the kept config exits 1 after kata init, saying it lef
 });
 
 test("binds kata, writes the config and links kata.js into the project and /roundhouse-next once; a second run keeps them", async () => {
-	const f = (await fixture());
+	const f = (await fixture({ commit: true }));
 	expect((await f.init("--check", "make test", "--worktrees", "../repo-loop")).code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
 	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", shared: [".evidence"] });
@@ -134,7 +121,7 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
 	expect(existsSync(f.userKata)).toBe(false);
 	expect(`\n${readFileSync(join(f.repo, ".git/info/exclude"), "utf8")}`).toContain("\n/.omp/extensions/kata.js\n"); // the world has no git template header
-	expect((await f.run(["git", "status", "--porcelain", "--untracked-files=all"])).out).not.toContain(".omp");
+	expect(f.r.status().join("\n")).not.toContain(".omp");
 	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/roundhouse-next.md"));
 
 	const again = (await f.init("--check", "make test", "--project", "repo", "--worktrees", "../repo-loop"));
