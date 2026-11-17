@@ -375,6 +375,19 @@ test("bare roundhouse and its pane-era flags start no loop: they point at the Ro
 	expect(existsSync(join(fx.repo, ".git/roundhouse"))).toBe(false);
 }, 30_000);
 
+// ── roundhouse tower's arguments, as the Tern plugin's host passes them ──────────────────────
+// process: bin/roundhouse exits with tower's usage error (2) and prints its usage on stderr, as the host sees them
+test("tower --project, --keep or --wanted with no value is a usage error: exit 2, usage on stderr, nothing drawn", async () => {
+	const fx = await fixture();
+	for (const flag of ["--project", "--keep", "--wanted", "--forget"]) {
+		for (const args of [[flag], ["--project", fx.repo, flag]]) {
+			const r = await cli(fx, ["tower", ...args]);
+			expect([args, r.code, r.out]).toEqual([args, 2, ""]);
+			expect(r.err).toStartWith("usage: roundhouse tower ");
+		}
+	}
+}, 30_000);
+
 
 // ── a session across restarts: of Tern ──────────────────────────────────────────────────────
 // A Tern restart runs a live tab's command again, env and all, in the same block (the fake tern's relaunch): the session

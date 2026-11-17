@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, usage } from "../src/core.js";
-import { applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, pendingClears, pidAlive, readFeed, readIntake, requestClear, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
+import { ago, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, outcomeOf, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
 // Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
 // global patched across an await: the fs/Date/Math/env patches below restore before their test next yields.
@@ -71,6 +71,13 @@ describe("paths the block shows", () => {
 			.toEqual(["~", "~/Code/x", "/Users/meg/x", "/tmp/x", ".evidence/a1", null]);
 		expect(homeText(".roundhouse.json is missing in /Users/me/Code/x: run init; /Users/meg/y stays", home))
 			.toBe(".roundhouse.json is missing in ~/Code/x: run init; /Users/meg/y stays");
+	});
+	test("homeText rewrites HOME only where a path starts, never inside another path", () => {
+		const home = "/Users/me";
+		expect(homeText("/mnt/Users/me/x", home)).toBe("/mnt/Users/me/x");
+		expect(homeText("/Users/me/x", home)).toBe("~/x");
+		expect(homeText("cp '/Users/me/a' /data/Users/me/b x=/Users/me/c (/Users/me/d)", home)).toBe("cp '~/a' /data/Users/me/b x=~/c (~/d)");
+		expect(homeText(null, home)).toBeNull();
 	});
 });
 
@@ -590,6 +597,25 @@ describe("admission", () => {
 		release();
 		await p1;
 		expect(passes).toBe(2);
+	});
+	test("issues skipped in a pass pile up in its exclude list after what's busy; the next pass asks for them again", async () => {
+		const seen = [], launched = [];
+		let queue = ["generator a1", "generator a2", "generator a3", "generator a4", ""];
+		const d = deps({
+			nextIssue: async ({ exclude }) => (seen.push(exclude.join(",")), queue.shift() ?? ""),
+			reserve: async (role, id) => (id === "a1" ? null : { id, role }), // someone else got a1
+			clash: async (r, id) => (id === "a2" ? { with: "z", why: "w" } : null),
+			allowed: async (r, id) => id !== "a3", // a3 waits (a budget, a limit)
+			launch: async (rec) => (launched.push(rec.id), true),
+			busy: () => launched,
+		});
+		d.slots = () => 5;
+		await makeFill(d)();
+		expect(seen).toEqual(["", "a1", "a1,a2", "a1,a2,a3", "a4,a1,a2,a3"]);
+		expect(launched).toEqual(["a4"]);
+		seen.length = 0; queue = [""];
+		await makeFill(d)();
+		expect(seen).toEqual(["a4"]);
 	});
 	test("a failing main admits only its repair issue; no repair issue yet admits nothing", async () => {
 		const only = [];
@@ -1203,6 +1229,17 @@ describe("main checks by SHA", () => {
 		expect(Object.keys(c.state.results)).toContain("x");
 		expect(Object.keys(c.state.results)).not.toContain("y");
 	});
+	test("results keep the newest 50 SHAs: the 50th recorded keeps all, the 51st evicts only the oldest", () => {
+		const f = join(tmp(), "checks.json"), c = makeChecks(f);
+		for (let i = 0; i < 50; i++) c.record(`s${i}`, "ok");
+		expect(Object.keys(c.state.results)).toHaveLength(50);
+		c.record("s50", "fail");
+		const kept = Object.keys(makeChecks(f).state.results); // as saved
+		expect(kept).toHaveLength(50);
+		expect(kept[0]).toBe("s1");
+		expect(kept.at(-1)).toBe("s50");
+		expect(c.needs("s0")).toBe(true); // evicted: checked again
+	});
 });
 
 describe("askModel", () => {
@@ -1445,6 +1482,50 @@ describe("session alerts", () => {
 		expect(stuck).toEqual({ kind: "stuck", why: "has run bash for 60 min: it looks stuck" });
 		const approval = sessionAlert({ state: "waiting_approval", since: at, activity: at, tool }, now);
 		expect(approval).toEqual({ kind: "approval", why: "is waiting for you to approve bash in its tab" });
+	});
+});
+
+describe("the block's small texts", () => {
+	const now = Date.parse("2026-01-01T01:00:00Z"), at = (min) => new Date(now - min * 60_000).toISOString();
+	test("mins: whole minutes, then hours; nothing for a bad or negative duration", () => {
+		expect([0, 29_999, 30_000, 59 * 60_000, 3_570_000, 3_600_000, 61 * 60_000, 25 * 3_600_000].map(mins)).toEqual(["0m", "0m", "1m", "59m", "1h00m", "1h00m", "1h01m", "25h00m"]);
+		expect([NaN, -60_000, -3_600_000, Infinity, undefined].map(mins)).toEqual(["", "", "", "", ""]);
+	});
+	test("ago: N ago, seconds under a minute with secs, bare without the word; nothing for a bad or future time", () => {
+		expect(ago(now, now - 3 * 60_000)).toBe("3m ago");
+		expect(ago(now, now - 4_500, { secs: true })).toBe("4s ago");
+		expect(ago(now, now - 4_500)).toBe("0m ago");
+		expect(ago(now, now - 90 * 60_000, { secs: true, bare: true })).toBe("1h30m");
+		expect([ago(now, now + 60_000), ago(now, now + 60_000, { secs: true }), ago(now, NaN), ago(now, undefined, { bare: true })]).toEqual(["", "", "", ""]);
+	});
+	test("outcomeOf: the first that holds of interrupted, tab closed, failed, closed, needs-human, blocked, sent back, to review, else unfinished", () => {
+		const all = { interrupted: true, exit: -1, status: "closed", labels: ["needs-human", "needs-work", "needs-review"], handoff: { reported: { blocker: "b" } } };
+		const drop = (r, k) => { const { [k]: _, ...rest } = r; return rest; };
+		let r = all;
+		const seen = [outcomeOf(r)];
+		r = drop(r, "interrupted"); seen.push(outcomeOf(r));
+		seen.push(outcomeOf({ ...r, exit: 2 }));
+		r = { ...r, exit: 0 }; seen.push(outcomeOf(r));
+		r = drop(r, "status"); seen.push(outcomeOf(r));
+		r = { ...r, labels: ["needs-work", "needs-review"] }; seen.push(outcomeOf(r));
+		r = drop(r, "handoff"); seen.push(outcomeOf(r));
+		r = { ...r, labels: ["needs-review"] }; seen.push(outcomeOf(r));
+		seen.push(outcomeOf({}));
+		expect(seen).toEqual(["interrupted", "tab closed", "failed", "closed", "needs-human", "blocked", "sent back", "to review", "unfinished"]);
+	});
+	test("retryLabel: the model and the first line of its error, cut at 120 characters; its model when none is named", () => {
+		expect(retryLabel({ model: "stub/m1", error: "429 rate limited\nretry-after: 30" })).toBe("stub/m1 (429 rate limited)");
+		expect(retryLabel({ model: "stub/m1", error: "x".repeat(200) })).toBe(`stub/m1 (${"x".repeat(120)})`);
+		expect([retryLabel({ model: "stub/m1" }), retryLabel({ error: "down" }), retryLabel(null)]).toEqual(["stub/m1", "its model (down)", "its model"]);
+	});
+	test("reportedText: approval, an answer, retrying with its model and minutes, a running tool's first line and minutes, else the state", () => {
+		expect(reportedText({ state: "waiting_approval", tool: { name: "bash", since: at(9) } }, now)).toBe("waiting for approval");
+		expect(reportedText({ state: "waiting_input" }, now)).toBe("waiting for an answer");
+		expect(reportedText({ state: "retrying", since: at(3), retry: { model: "stub/m1", error: "503" } }, now)).toBe("retrying stub/m1 (503) · 3 min");
+		expect(reportedText({ state: "working", tool: { name: "bash", command: "  bun test\n--watch", since: at(4) } }, now)).toBe("running bun test · 4 min");
+		expect(reportedText({ state: "working", tool: { name: "read", since: at(61) } }, now)).toBe("running read · 61 min");
+		expect(reportedText({ state: "working", tool: { name: "read", since: new Date(now + 60_000).toISOString() } }, now)).toBe("running read · 0 min"); // a clock ahead is never negative
+		expect(reportedText({ state: "idle" }, now)).toBe("idle");
 	});
 });
 

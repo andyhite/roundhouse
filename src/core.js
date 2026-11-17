@@ -1382,7 +1382,7 @@ export const mins = (ms) => {
 // Every "N ago" in the tower view: how long before `now` the time `t` was, as mins writes it ("3m ago"), to the
 // second under a minute with secs ("4s ago"), without the word with bare. "" for a time that isn't a finite
 // number or lies after now, so a caller never shows NaN, a negative or a dangling "ago".
-const ago = (now, t, { secs = false, bare = false } = {}) => {
+export const ago = (now, t, { secs = false, bare = false } = {}) => {
 	const ms = now - t;
 	const d = secs && ms >= 0 && ms < 60_000 ? `${Math.floor(ms / 1000)}s` : mins(ms);
 	return d && !bare ? `${d} ago` : d;
@@ -2199,8 +2199,9 @@ const cost = (omp) => (typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}`
 export function homePath(p, home = process.env.HOME || homedir()) {
 	return home && (p === home || p?.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p;
 }
-// A message as the block shows it: each path under HOME in it with ~.
-export const homeText = (s, home = process.env.HOME || homedir()) => (home && typeof s === "string" ? s.replaceAll(`${home}/`, "~/") : s);
+// A message as the block shows it: each path under HOME in it with ~, only where a path starts (not /mnt/Users/me/x).
+export const homeText = (s, home = process.env.HOME || homedir()) => (home && typeof s === "string"
+	? s.replaceAll(`${home}/`, (m, i) => (i === 0 || !/[\w.~/@+-]/.test(s[i - 1]) ? "~/" : m)) : s);
 // A finished session's worktree (its log record's wt): the path with ~, marked once cleanup or the user removed it.
 function endedWorktree(wt) {
 	if (!wt) return [{ t: "not recorded", s: "muted" }];
@@ -2231,22 +2232,30 @@ const DOCK_W = [10, 5, GROW, [9, BADGE], 22, [11, DOT], 5, [22, DOT], 7];
 const PROJECT_W = [null, [16, DOT], 14, 12, 4];
 const FEED_W = [10, [12, BADGE], [5, BADGE], GROW, GROW];
 const spanText = (s) => (typeof s === "string" ? s : s.t);
-const chars = (s) => [...s].length;
-// spans cut to n characters, the last of them "…"
+// display columns, as a terminal draws them: a CJK character or an emoji takes two
+const chars = (s) => Bun.stringWidth(s);
+const graphemes = new Intl.Segmenter();
+// spans cut to n columns, the last of them "…"; a wide character that won't fit whole is left out (the padding makes up its column)
 function cutSpans(spans, n) {
 	const out = [];
 	let left = n - 1;
 	for (const s of spans) {
-		const cs = [...spanText(s)];
-		if (cs.length <= left) { out.push(s); left -= cs.length; continue; }
-		const t = `${cs.slice(0, left).join("").trimEnd()}…`;
+		const text = spanText(s), w = chars(text);
+		if (w <= left) { out.push(s); left -= w; continue; }
+		let kept = "";
+		for (const { segment } of graphemes.segment(text)) {
+			const g = chars(segment);
+			if (g > left) break;
+			kept += segment; left -= g;
+		}
+		const t = `${kept.trimEnd()}…`;
 		out.push(typeof s === "string" ? t : { ...s, t });
 		break;
 	}
 	return out;
 }
 // A cell (a string, spans, a text cell or a badge) cut and padded to its column's width w (above).
-function fitCell(cell, w) {
+export function fitCell(cell, w) {
 	if (w === null) return cell;
 	const [n, mark = 0] = Array.isArray(w) ? w : [w];
 	if (cell?.badge) {

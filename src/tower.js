@@ -63,19 +63,22 @@ export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env,
 	};
 	// One spelling per dir: symlinks resolved (/var for /private/var), trailing slash gone. A dir that isn't there keeps its path as given.
 	const norm = (p) => { try { return realpathSync(p); } catch { return resolve(p ?? ""); } };
-	const listed = new Set(), keep = new Set(), wanted = new Set(), forget = [];
+	// --forget: a removed project's snapshot entry, so an outage doesn't bring it back
+	const listed = new Set(), keep = new Set(), wanted = new Set(), forget = new Set();
+	const dirFlags = new Map([["--project", listed], ["--keep", keep], ["--wanted", wanted], ["--forget", forget]]);
+	// a torn kv value (bad JSON, or not an { [pane]: … } object) only costs the live states
+	const paneMap = (s) => { try { const v = JSON.parse(s); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } };
 	let agents = {}, asked = {}, outage = null;
 	for (let a = argv.slice(1), i = 0; i < a.length; i++) {
-		if (a[i] === "--project") listed.add(norm(a[++i]));
-		else if (a[i] === "--keep") keep.add(norm(a[++i]));
-		else if (a[i] === "--wanted") wanted.add(norm(a[++i]));
+		const dirs = dirFlags.get(a[i]);
+		// a dir flag with no dir is the host's bug: a usage error, not the cwd (norm(undefined))
+		if (dirs && a[i + 1] !== undefined) dirs.add(norm(a[++i]));
 		else if (a[i] === "--outage") outage = a[++i] || "roundhouse tower failed";
-		else if (a[i] === "--agents") { try { agents = JSON.parse(a[++i]) ?? {}; } catch {} } // a torn kv value only costs the live states
-		else if (a[i] === "--asked") { try { asked = JSON.parse(a[++i]) ?? {}; } catch {} }
-		else if (a[i] === "--forget") forget.push(norm(a[++i])); // a removed project's snapshot entry, so an outage doesn't bring it back
+		else if (a[i] === "--agents") agents = paneMap(a[++i]);
+		else if (a[i] === "--asked") asked = paneMap(a[++i]);
 		else { stderr("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR..."); return 2; }
 	}
-	if (forget.length) { save({}, forget); return 0; }
+	if (forget.size) { save({}, forget); return 0; }
 	// Evidence is offered (and opened by the block) only for a real directory whose real path lies inside .evidence:
 	// a file, an executable or a symlink out of the folder, which every session can write, never qualifies.
 	const evidenceOf = (dir) => (id) => {

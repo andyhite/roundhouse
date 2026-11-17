@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mins, toolHash, towerView } from "../src/core.js";
+import { fitCell, mins, toolHash, towerView } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
 import { concurrent } from "./loop-fixture.js";
 import { repoWorld } from "./repo-world.js";
@@ -551,13 +551,15 @@ test("every table's cells keep their column's width whatever their text, the gro
 			pending: [{ runId: "r2", id: "a2", role: "evaluator", state: "blocked", reason: text, start: now - 60_000 }],
 			recent: [{ runId: "r0", id: "a0", role: "evaluator", title: text, model: `p/${model}`, start: at(30), end: at(20), exit: 0, status: "closed", landed: true, handoff: { commit: "c".repeat(40), acceptance: { closed: 1, total: 2 } }, publish: { push: "failed" } },
 				{ runId: "r9", id: "a9", role: "generator", title: text, start: at(3000), end: at(2900), exit: 1, status: "open" }] } }], now);
-	const width = (c) => (typeof c === "string" ? [...c].length : Array.isArray(c) ? c.reduce((n, s) => n + [...(typeof s === "string" ? s : s.t)].length, 0)
-		: c.badge ? [...c.badge.text].length + 2 : width(c.text) + (c.dot ? 3 : 0));
-	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name");
+	// display columns, as Tern draws them: a CJK character or an emoji takes two
+	const cols = (s) => Bun.stringWidth(typeof s === "string" ? s : s.t);
+	const width = (c) => (typeof c === "string" ? cols(c) : Array.isArray(c) ? c.reduce((n, s) => n + cols(s), 0)
+		: c.badge ? cols(c.badge.text) + 2 : width(c.text) + (c.dot ? 3 : 0));
+	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name"), wide = view("漢字テキスト🎉 ".repeat(30), "モデル".repeat(20), "プロジェクト名前");
 	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: v.feed.pages.all[0], projects: v.sections.map((s) => s.row) });
 	const grow = { sessions: [4], needs: [1, 2], recent: [2], feed: [3, 4] }; // Needs you's and Feed's Issue grow too (roundhouse#rgz5)
 	for (const [name, rows] of Object.entries(tables(short))) {
-		const all = [...rows, ...tables(long)[name]];
+		const all = [...rows, ...tables(long)[name], ...tables(wide)[name]];
 		expect(all.length).toBeGreaterThan(1);
 		all[0].cells.forEach((_, i) => {
 			if (name === "projects" && i === 0) return; // the project's name: it changes only as projects are added or removed
@@ -573,6 +575,23 @@ test("every table's cells keep their column's width whatever their text, the gro
 	expect(stuck.cells[5].title).toBe(`1m ago · ${"x ".repeat(120)}`);
 	expect([stuck.cells[5].text[0], stuck.cells[5].text.map((s) => (typeof s === "string" ? s : s.t)).join("")]).toEqual([{ t: "1m ago · ", s: "muted" }, expect.stringMatching(/^1m ago · x x .*x… *$/)]);
 	expect(stuck.cells[4]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) });
+});
+
+test("fitCell cuts and pads wide text to its column's display width: CJK and emoji take two columns, a wide character that won't fit whole is left for padding", () => {
+	const cols = (c) => (typeof c === "string" ? Bun.stringWidth(c) : Array.isArray(c) ? c.reduce((n, s) => n + cols(s), 0) : c.badge ? cols(c.badge.text) : "t" in c ? cols(c.t) : cols(c.text));
+	for (const text of ["漢字テキストです", "🎉🎉🎉🎉", "ab漢字cd", "a👨‍👩‍👧b👍🏽c", "日本", "x"]) for (const n of [5, 6, 7, 10]) {
+		const fit = fitCell(text, n);
+		expect([text, n, cols(fit)]).toEqual([text, n, n]);
+		if (Bun.stringWidth(text) > n) expect(fit).toMatchObject({ title: text, text: expect.anything() });
+		expect(cols(fitCell([{ t: text, s: "muted" }, " ", { t: "漢", s: "mono" }], n))).toBe(n);
+		expect(cols(fitCell({ badge: { text, tone: "info" } }, n))).toBe(n);
+	}
+	// the cut keeps whole graphemes: a family emoji (two columns) isn't split into its people
+	expect(fitCell("👨‍👩‍👧👨‍👩‍👧", 3)).toEqual({ text: "👨‍👩‍👧…", title: "👨‍👩‍👧👨‍👩‍👧" });
+	expect(fitCell("漢字テキスト", 6)).toEqual({ text: ["漢字…", { t: " ", s: "muted" }], title: "漢字テキスト" });
+	expect(fitCell("ab漢字", 6)).toBe("ab漢字"); // exactly fits: no cut, no padding
+	// a column whose cells carry a dot: a dotted cell's text fills n columns, one without its dot the dot's 3 more
+	expect([cols(fitCell({ dot: "success", text: "漢字テキスト" }, [10, 3])), cols(fitCell("漢字テキスト", [10, 3]))]).toEqual([10, 13]);
 });
 
 test("a session omp is retrying shows retrying with its provider's error, then provider failing once the watch alerts; a fallback shows in its model", async () => {
@@ -1434,4 +1453,79 @@ test("a read that started before tower --forget and saves after it doesn't bring
 	expect(snapshot()).toEqual(["alpha"]);
 	await run(a.dir, b.dir); // listed again: its read started after the forget
 	expect(snapshot()).toEqual(["alpha", "beta"]);
+});
+
+test("malformed towerView input costs only its project: a status of the wrong type or shape is its error, garbage kept state or a missing waiting list nothing, and non-object live maps are no agent data", () => {
+	const now = NOW;
+	const listed = (name, over) => ({ dir: `/x/${name}`, name, listed: true, last: null, error: null, waiting: [], ...over });
+	const repos = [listed("str", { status: "nope" }), listed("arr", { status: [] }), listed("main", { status: goodStatus({ main: "ok" }) }),
+		listed("last", { status: null, error: "boom", last: { at: "x", status: "y" } }), listed("nowait", { status: goodStatus(), waiting: null }),
+		listed("good", { status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now, tab: "0" }] }) })];
+	const v = towerView(repos, now);
+	expect(v.sections.map((s) => [s.name, err(s), s.rows.length])).toEqual([
+		["str", "roundhouse status --json has no usable active, pending, main", 0], ["arr", "roundhouse status --json has no usable active, pending, main", 0],
+		["main", "roundhouse status --json has no usable main", 0], ["last", "boom", 0], ["nowait", "", 0], ["good", "", 1]]);
+	expect(v.needs.map((r) => r.id)).toEqual(["unknown /x/str", "unknown /x/arr", "unknown /x/main", "unknown /x/last"]);
+	expect([v.title, v.head.meta, v.head.stale]).toEqual(["Roundhouse · 1/2 busy", "6 projects · 2 loops running", true]);
+	clean(v);
+	for (const [agents, asked] of [["x", "y"], [[1], [2]], [42, true]]) expect(towerView(repos, now, agents, asked)).toEqual(v);
+});
+
+test("an issue waiting on you twice counts once, in the title, the tab, the stats and its project's row", () => {
+	const now = NOW;
+	const q = (id) => ({ id, title: id, question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } });
+	const v = towerView([{ dir: "/x/alpha", name: "alpha", listed: true, status: goodStatus(), last: null, error: null, waiting: [q("q1"), q("q1"), q("q2"), q("q1")] }], now);
+	expect(v.needs.map((r) => r.id)).toEqual(["/x/alpha#q1", "/x/alpha#q2"]);
+	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, blockedTile: 0, projects: { alpha: 2 }, filtered: { alpha: 2 } });
+});
+
+// The plugin's data dir as the host passes it: where each read keeps its snapshot (tower.json).
+const withData = (data, ...args) => towerIn({ TERN_PLUGIN_DATA: data }, ...args);
+const keptDirs = (data) => Object.keys(JSON.parse(readFileSync(join(data, "tower.json"), "utf8")).repos).sort();
+
+test("tower with no arguments draws an empty block and keeps an empty snapshot", async () => {
+	const data = join(root(), "data");
+	const v = await withData(data);
+	expect([v.title, v.head.meta, v.sections, v.rows, v.needs, v.stats, v.notices]).toEqual(["Roundhouse", "0 projects · 0 loops running", [], [], [], null, []]);
+	expect(keptDirs(data)).toEqual([]);
+});
+
+test("a corrupt or old-format tower.json is dropped, never thrown on: an outage has nothing kept to draw, and the next clean read keeps a good snapshot", async () => {
+	const r = root(), a = await repo(r, "alpha"), data = join(r, "data"), file = join(data, "tower.json"), dir = realpathSync(a.dir);
+	a.put("runs/ok.json", { runId: "ok", id: "a1", role: "generator", title: "First", state: "recovery", start: NOW });
+	mkdirSync(data);
+	const old = { dir, status: goodStatus() }; // kept before name, common and cwds were
+	for (const bad of ["{", "", "null", '"x"', "[1]", '{"repos":null}', '{"repos":[1]}', JSON.stringify({ repos: { [dir]: old, "/x": null } })]) {
+		writeFileSync(file, bad);
+		const out = await withData(data, "--outage", "refresh failed", a.dir);
+		expect([bad, out.head.updated, out.sections.map((s) => [s.name, err(s), s.rows.length])]).toEqual([bad, expect.stringContaining("unavailable"), [["alpha", "refresh failed", 0]]]);
+		const v = await withData(data, a.dir);
+		expect([bad, v.head.stale, v.sections.map((s) => [s.name, s.errors])]).toEqual([bad, false, [["alpha", []]]]);
+		expect(keptDirs(data)).toEqual([dir]);
+	}
+});
+
+test("concurrent reads sharing a data dir each draw in full and leave one whole snapshot an outage can draw", async () => {
+	const r = root(), data = join(r, "data");
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
+	for (const x of [a, b]) x.put("runs/ok.json", { runId: "ok", id: "a1", role: "generator", title: "First", state: "recovery", start: NOW });
+	const views = await Promise.all(Array.from({ length: 8 }, () => withData(data, a.dir, b.dir)));
+	for (const v of views) expect(v.sections.map((s) => [s.name, s.errors])).toEqual([["alpha", []], ["beta", []]]);
+	expect(keptDirs(data)).toEqual([realpathSync(a.dir), realpathSync(b.dir)].sort());
+	const out = await withData(data, "--outage", "down", a.dir, b.dir);
+	expect(out.sections.map((s) => [s.name, err(s), s.rows.length])).toEqual([["alpha", "down", 1], ["beta", "down", 1]]);
+});
+
+// A live map the host passes that isn't an { [pane]: … } object (a torn kv value) is no agent data; an object still is.
+test("--agents or --asked JSON that isn't an object is ignored: the block draws as a run without it does", async () => {
+	const r = root(), a = await repo(r, "alpha");
+	// a session on tab 0, which an array or a string would index
+	a.put("runs/r1.json", { runId: "r1", id: "g1", role: "generator", title: "Issue one", state: "running", start: NOW, tab: "0" });
+	const waiting = JSON.stringify({ 0: "waiting_input" });
+	const plain = await tower(a.dir), asking = await tower("--agents", waiting, a.dir);
+	expect([plain.needs.map((row) => row.id), asking.needs.map((row) => row.id)]).toEqual([[], ["run r1"]]); // an object still counts
+	for (const bad of ['"x"', "[1]", '["waiting_input"]', '"waiting_input"', "42", "null", "{"]) {
+		expect([bad, await tower("--agents", bad, a.dir)]).toEqual([bad, plain]);
+		expect([bad, await tower("--agents", waiting, "--asked", bad, a.dir)]).toEqual([bad, asking]);
+	}
 });
