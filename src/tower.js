@@ -23,7 +23,9 @@ import { readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 const bin = join(import.meta.dir, "../bin/roundhouse");
 const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
 const file = process.env.TERN_PLUGIN_DATA ? join(process.env.TERN_PLUGIN_DATA, "tower.json") : null;
-const kept = (() => { try { return file ? JSON.parse(readFileSync(file, "utf8")).repos ?? {} : {}; } catch { return {}; } })(); // { [dir]: entry }
+// An entry is kept only if fromSnapshot can draw it: a null, torn or old-format one is dropped, not thrown on.
+const usable = (e) => e && typeof e === "object" && typeof e.dir === "string" && typeof e.name === "string" && typeof e.common === "string" && Array.isArray(e.cwds) && e.status && typeof e.status === "object";
+const kept = (() => { try { return Object.fromEntries(Object.entries(JSON.parse(readFileSync(file, "utf8")).repos).filter(([, e]) => usable(e))); } catch { return {}; } })(); // { [dir]: entry }; no file, bad JSON or no repos object: none
 const save = (repos) => { if (!file) return; try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify({ repos })); renameSync(`${file}.tmp`, file); } catch {} };
 const listed = new Set(), keep = new Set(), wanted = new Set();
 let agents = {}, asked = {}, outage = null;

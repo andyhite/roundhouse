@@ -205,6 +205,20 @@ describe("roundhouse run (no terminal)", () => {
 		expect(v.status[0].dirs).toContain(worktree);
 		expect(v.status[0].segments[1]).toEqual({ text: "stale · updated 4m ago", tone: "warning" });
 
+		// a null entry and one without cwds are dropped; the good one still shows
+		snapshot.repos["/null"] = null;
+		snapshot.repos["/nocwds"] = { dir: "/nocwds", name: "nocwds", common: "/nocwds/.git", status: snapshot.repos[fx.repo].status };
+		writeFileSync(snapshotFile, JSON.stringify(snapshot));
+		v = tower(false, "tower failed");
+		expect(v.sections).toHaveLength(1);
+		expect(row(v)[0]).toBe("running (stale)");
+		// an old-format or unrelated snapshot is an empty, valid view
+		for (const old of [{ repos: { "/y": null } }, [], null, "x"]) {
+			writeFileSync(snapshotFile, JSON.stringify(old));
+			v = tower(false, "tower failed");
+			expect([v.sections, v.head.error]).toEqual([[], "tower failed"]);
+		}
+
 		v = tower(false);
 		expect(row(v)[0]).toBe("running");
 		expect([v.head.updated, v.head.stale, v.sections[0].errors, [v.sections[0].row.cells[2]].flat().map((s) => s.t ?? s).join("").trim()]).toEqual(["updated just now", false, [], "1/8"]);
