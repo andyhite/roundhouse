@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
-import { makeTernView, pidAlive, readIntake, sessionAlert, verifyState } from "../src/core.js";
+import { makeTernView, mins, pidAlive, readIntake, sessionAlert, tabName, verifyState } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -1501,4 +1501,15 @@ describe("budget summary", () => {
 		expect(over.run.text).toContain("limit over by $0.50: the loop drains");
 		for (const b of [past, reached, over]) for (const s of [b.run, b.issues.x1]) expect(s.text).not.toMatch(/stop(ped|s)? (running|the session)|terminat|kill|cap/i);
 	});
+});
+
+test("a negative duration of any size is empty from mins, never 0m (Math.round(-1 / 60000) is -0)", () => {
+	expect([-1, -1000, -29_999, -60_000, -1e12].map(mins)).toEqual(["", "", "", "", ""]);
+	expect([0, 29_999, 30_000].map(mins)).toEqual(["0m", "0m", "1m"]);
+});
+
+test("a tab with no title is named by its issue, never undefined", () => {
+	expect(tabName("Fix it", "generator", "ab12")).toBe("Fix it · generator");
+	expect(tabName(undefined, "generator", "ab12")).toBe("ab12 · generator");
+	expect(tabName("", "evaluator", "ab12")).toBe("ab12 · evaluator");
 });

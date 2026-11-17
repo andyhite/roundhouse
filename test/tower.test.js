@@ -1218,3 +1218,42 @@ test("durations round to whole minutes first; a bad or negative time is empty te
 	expect(v.feed.pages.all[0].map((r) => cell(r.cells[0])).sort()).toEqual(["", "", "3m ago"]);
 	expect(JSON.stringify(v)).not.toMatch(/NaN|undefined|-\d+m\b/);
 	expect(v.needs.map((r) => cell(r.cells[3]))).toEqual([""]); });
+
+// element-level garbage in a status or its lists: the bad row (or project) costs only itself, and nothing draws NaN or undefined
+const clean = (v) => expect(JSON.stringify(v)).not.toMatch(/NaN|undefined|-\d+m\b/);
+
+test("null and non-object entries in active, pending, recent and waiting are dropped; the good rows beside them still draw", () => { const now = NOW;
+	const run = { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 60_000, tab: "5" };
+	const done = { runId: "r2", id: "a2", role: "generator", title: "Second", state: "done", end: new Date(now - 1000).toISOString() };
+	const junk = [null, undefined, 7, "x", [], {}, { id: null }];
+	const v = towerView([{ dir: "/a", name: "a", listed: true, waiting: [...junk, { id: "q1", title: "Q", question: { author: "g", body: "Why?" } }],
+		status: goodStatus({ active: [...junk, run], pending: [...junk, { runId: "r3", id: "a3", role: "generator", state: "blocked", reason: "no" }], recent: [...junk, done], waitingOnYou: junk }) }], now);
+	expect(v.sections[0].rows.map((r) => r.id)).toEqual(["run r1", "run r3"]);
+	expect(v.dock.map((r) => r.id)).toEqual(["done r2"]);
+	expect(v.needs.map((r) => r.id)).toContain("/a#q1");
+	expect(v.sessions["5"].issue).toBe("a1");
+	clean(v); });
+
+test("a waiting that isn't a list, an agents or asked map that is null, and feed entries that aren't objects draw as none", () => {
+	for (const waiting of ["oops", { id: "x" }, 5, [null]]) {
+		const v = towerView([{ dir: "/a", name: "a", listed: true, waiting, feed: [null, 3, "x"], status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: NOW, tab: "5" }] }) }], NOW, null, null);
+		expect(v.sections[0].rows.map((r) => r.id)).toEqual(["run r1"]);
+		expect(v.needs).toEqual([]);
+		expect(v.feed.pages.all.flat()).toEqual([]);
+		clean(v);
+	} });
+
+test("a recent that is a string is no records, not one per character; slots that isn't a count shows no number", () => {
+	const v = towerView([{ dir: "/a", name: "a", listed: true, status: goodStatus({ recent: "done", slots: "x" }) }], NOW);
+	expect(v.dock).toEqual([]);
+	expect(v.title).toBe("Roundhouse");
+	expect(projectRow(v.sections[0])).toContain("0/?");
+	clean(v); });
+
+test("a future time is empty in every ago, and a run with a tab but no title names its tab by its issue", () => { const now = NOW;
+	const feed = [{ time: new Date(now + 1000).toISOString(), level: "info", text: "later" }, { time: new Date(now + 3_600_000).toISOString(), level: "info", text: "much later" }];
+	const v = towerView([{ dir: "/a", name: "a", listed: true, feed, waiting: [{ id: "q1", question: { author: "g", body: "Q", at: new Date(now + 1000).toISOString() } }],
+		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 1000, tab: "5" }] }) }], now);
+	expect(v.feed.pages.all[0].map((r) => cell(r.cells[0]))).toEqual(["", ""]);
+	expect(v.sessions["5"].tab).toBe("a1 · generator");
+	expect(JSON.stringify(v)).not.toMatch(/0m ago|-0|undefined/); });

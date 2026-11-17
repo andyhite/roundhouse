@@ -1296,8 +1296,9 @@ export function runUsage(rec) {
 // ── time ────────────────────────────────────────────────────────────────────────────────────
 // Whole minutes first, then split into hours, so nothing renders as 60m or 1h60m; no duration (NaN, negative) is "".
 export const mins = (ms) => {
+	if (!(ms >= 0)) return ""; // NaN and every negative: Math.round would turn -1 into -0, which passes m < 0 as "0m"
 	const m = Math.round(ms / 60_000);
-	if (!Number.isFinite(m) || m < 0) return "";
+	if (!Number.isFinite(m)) return "";
 	return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
 };
 // Every "N ago" in the tower view: how long before `now` the time `t` was, as mins writes it ("3m ago"), to the
@@ -1476,7 +1477,7 @@ function problem(prefix, msg, dir, path = null) {
 }
 
 // The name the loop gives a session's tab.
-export const tabName = (title, role) => `${title} · ${role}`;
+export const tabName = (title, role, id) => `${title || id} · ${role}`;
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
 // repos = [{ dir, name, dirs, status | null, error | null, last: { at, status } | null (the last clean status
@@ -1619,7 +1620,11 @@ export const statusShapeError = (s) => {
 	if (!s?.main || typeof s.main !== "object") bad.push("main");
 	return bad.length ? `roundhouse status --json has no usable ${bad.join(", ")}` : null;
 };
-export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outage = null) {
+// A list of run records or issues as towerView draws them: what isn't a list is none, and an element that isn't an object with
+// an id is dropped, so one bad row costs only itself.
+const rowsOf = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object" && r.id != null) : []);
+export function towerView(repos, now = Date.now(), agents, asked, outage = null) {
+	agents ??= {}; asked ??= {}; // null from a caller is no map, as undefined is
 	let busy = 0, slots = 0, loops = 0, oldest = null;
 	const partial = [], unavailable = [];
 	const failing = [];
@@ -1653,8 +1658,10 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// a status (fresh or kept) of the wrong shape is no read at all: the repo shows as an error section, as for `error`
 		const badFresh = freshRead ? statusShapeError(freshRead) : null, badLast = last?.status ? statusShapeError(last.status) : null;
 		const fresh = badFresh ? null : freshRead, error = readError ?? badFresh ?? (fresh ? null : badLast);
-		const entries = feed.map((e) => (typeof e.level === "string" ? e : { ...e, level: "info" }));
-		const s = fresh ?? (badLast ? null : last?.status) ?? null;
+		const entries = (Array.isArray(feed) ? feed.filter((e) => e && typeof e === "object") : []).map((e) => (typeof e.level === "string" ? e : { ...e, level: "info" }));
+		const read = fresh ?? (badLast ? null : last?.status) ?? null;
+		// the shape statusShapeError can't check: the lists' elements, and slots that isn't a count
+		const s = read && { ...read, active: rowsOf(read.active), pending: rowsOf(read.pending), recent: rowsOf(read.recent), waitingOnYou: rowsOf(read.waitingOnYou), slots: Number.isFinite(read.slots) ? read.slots : null };
 		const partialRepo = Boolean(fresh && (error || fresh.unreadable?.length));
 		if (partialRepo) partial.push(name); else if (!s && error) unavailable.push(name);
 		const staleAt = !fresh && s ? last.at : null;
@@ -1682,7 +1689,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const unreadAll = !fresh && error ? error.split("\n")[0] : null;
 		const cant = unreadAll ?? (partialRepo ? (error ? error.split("\n")[0] : `${unread}${fresh.unreadable[0]}`) : waitingError ? `Can't list what's waiting on you: ${waitingError}` : null);
 		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, dir, "", cant, NaN, `${name} can't be read: ${cant}`);
-		const waiting = w ?? [];
+		const waiting = rowsOf(w);
 		// what this repo's reads call each issue: Needs you and Feed rows and the toasts name an issue by it
 		const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
 		for (const i of waiting) {
@@ -1706,7 +1713,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, issueCell(e.issue, titles.get(e.issue)),
 			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
 		], FEED_W) } }));
-		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: carlyCap(i.why || "waiting on you"), question: carlyCap(i.question?.body) }));
+		const waitingItems = waiting.map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: carlyCap(i.why || "waiting on you"), question: carlyCap(i.question?.body) }));
 		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
 		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
 		// The newest valid event naming the issue since this run started; a bad date or an older run's is skipped.
@@ -1812,7 +1819,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 				?? { dot: r.state === "running" ? "success" : "info", text: r.state };
 			return stale || partialRepo ? { dot: "muted", text: `${st.text} (${stale ? "stale" : "partial"})` } : st;
 		};
-		for (const r of active) if (r.tab) sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id, tab: tabName(r.title, r.role) };
+		for (const r of active) if (r.tab) sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id, tab: tabName(r.title, r.role, r.id) };
 		// a session's card: its facts, and its agent with cost and age, the age counting on while it runs
 		const started = (r) => ["Started", r.start ? [{ t: ago(now, r.start, { secs: true }), s: "mono" }] : unknown];
 		const agentOf = (r, live) => ({ name: r.id, task: r.title ?? r.id, status: live && !stale && !partialRepo ? "running" : "parked", badges: [{ text: r.role, tone: r.role === "evaluator" ? "accent" : "info" }],

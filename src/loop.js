@@ -885,7 +885,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		// omp runs in rec.tab now: a failure from here never releases the claim under it (fill's unreserve); it blocks.
 		try {
 			records.save(rec);
-			await run(["tern", "rename", rec.tab, tabName(rec.title, role)]); // a tab left unnamed still runs its session
+			await run(["tern", "rename", rec.tab, tabName(rec.title, role, rec.id)]); // a tab left unnamed still runs its session
 			rec.state = "running";
 			records.save(rec);
 		} catch (e) {
