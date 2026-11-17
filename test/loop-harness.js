@@ -9,7 +9,7 @@
 // once the tab's agent has exited or the tab is closed; anything else (git, roundhouse verify, a project's lock or
 // notify hook) is the real command. No real time passes for the loop: waitFor and exited move the clock to its next
 // timer whenever the loop isn't waiting on a command, until what they wait for is true.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { runCommand } from "../src/command.js";
@@ -119,7 +119,7 @@ function ompPrint(argv, dir) {
 
 // The agent a tab's command starts (env PATH=… KATA_AUTHOR=… … omp … '/roundhouse-next <role> <id>', in cwd), as the
 // fixture's fake omp: records itself, waits (at most 60 s of the clock) for release-<id>, hands the issue to review and
-// exits 0. linger-<id>: it waits for release-<id> without that bound, a minute of the clock at a time. cost-<id>: its
+// exits 0 (evaluate-<id> sends it down the send-back path instead: see below). linger-<id>: it waits for release-<id> without that bound, a minute of the clock at a time. cost-<id>: its
 // transcript costs that many USD. exit-<id>: it exits with that file's code at once, leaving the issue.
 // ask-<id>: first it asks you that file's text, as prompts/roundhouse-next.md's decision rule says: with ROUNDHOUSE_ASK_TIMEOUT
 // above 0 it reports waiting_input (omp/one-shot.js's state file, its ask tool running) and waits up to its --config overlay's
@@ -169,6 +169,24 @@ async function agent(fx, block, cwd, command) {
 	const linger = existsSync(join(dir, `linger-${id}`));
 	for (let n = 0; !existsSync(join(dir, `release-${id}`)) && existsSync(dir) && (linger || n < 600); n++) await fx.clock.sleep(linger ? 60_000 : 100);
 	if (!existsSync(join(dir, `release-${id}`))) return exit(99);
+	// evaluate-<id> (back or close): the send-back path. Its sessions consume release-<id> (one release lets one
+	// session through), so a test steps the issue through generator, evaluator, generator… as the real handoff tool
+	// labels them: an evaluator told back adds needs-work and takes needs-review off, one told close closes the
+	// issue, and a generator takes needs-work off as it hands the issue to review.
+	const verdictFile = join(dir, `evaluate-${id}`), role = last.split(" ").at(-2);
+	if (existsSync(verdictFile)) {
+		rmSync(join(dir, `release-${id}`), { force: true });
+		const verdict = readFileSync(verdictFile, "utf8").trim();
+		if (role === "evaluator" && verdict === "close") await kataCall(["close", id, "--done"], env);
+		else if (role === "evaluator") {
+			await kataCall(["label", "add", id, "needs-work"], env);
+			await kataCall(["label", "rm", id, "needs-review"], env);
+		} else {
+			await kataCall(["label", "rm", id, "needs-work"], env);
+			await kataCall(["label", "add", id, "needs-review"], env);
+		}
+		return exit(0);
+	}
 	await kataCall(["label", "add", id, "needs-review"], env);
 	exit(0);
 }

@@ -468,6 +468,27 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
+	test("the generator relaunched after a send-back runs a raised tier", async () => {
+		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		writeFileSync(fx.f("evaluate-g1"), "back");
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		try {
+			const loop = startLoop(fx);
+			const next = async (role) => { await waitFor(fx, `a ${role} on g1`, () => fx.lines("omp-g1.argv").at(-1)?.endsWith(`/roundhouse-next ${role} g1`)); };
+			await next("generator");
+			expect(modelOf(fx, "g1")).toBe("p/light");
+			fx.release("g1");
+			await next("evaluator");
+			fx.release("g1");
+			await waitFor(fx, "the second generator", () => fx.jsonl().length === 2 && fx.lines("omp-g1.argv").at(-1)?.endsWith("/roundhouse-next generator g1"));
+			expect(modelOf(fx, "g1")).toBe("p/std"); // the judge says light; the round raises it
+			expect(seen.at(-1).state).toMatchObject({ role: "generator", rounds: 1 });
+			loop.stop();
+			fx.release("g1");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
 	test("a role flag skips routing for that role only", async () => {
 		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
 		twoIssues(fx);
@@ -2616,6 +2637,81 @@ describe("asking you", () => {
 		expect(fx.issue().labels).toContain("needs-human");
 		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", question]]);
 		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toMatchObject([{ id: "g1", question: { author: "generator", body: question } }]);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+});
+
+// ── the send-back path: evaluator needs-work, round counting and the rounds limit ───────────
+// evaluate-g1 (see agent() in test/loop-harness.js) makes g1's evaluators label it needs-work (back) or close it;
+// each fx.release lets one session through, so a test steps g1 through its sessions in turn.
+describe("the send-back path", () => {
+	const turn = async (fx, role) => {
+		await waitFor(fx, `a ${role} on g1`, () => fx.lines("omp-g1.argv").at(-1)?.endsWith(`/roundhouse-next ${role} g1`));
+		fx.release("g1");
+	};
+	const counters = (fx) => { const f = join(fx.repo, ".git/roundhouse/counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { rounds: {} }; };
+	const launches = (fx) => fx.jsonl().map((r) => r.role);
+
+	test("an evaluator that sends the issue back makes the loop count one round and leaves needs-work on it", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("evaluate-g1"), "back");
+		const loop = startLoop(fx);
+		await turn(fx, "generator");
+		await turn(fx, "evaluator");
+		await waitFor(fx, "the round to be counted", () => counters(fx).rounds.g1 === 1);
+		expect(fx.issue().labels).toContain("needs-work");
+		expect(fx.issue().labels).not.toContain("needs-review");
+		expect(launches(fx)).toEqual(["generator", "evaluator"]);
+		loop.stop();
+		fx.release("g1"); // the relaunched generator
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a send-back at limits.rounds escalates to needs-human naming the rounds, and no third generator launches", async () => {
+		const fx = fixture({ limits: { rounds: 2 } });
+		writeFileSync(fx.f("evaluate-g1"), "back");
+		const loop = startLoop(fx);
+		for (const role of ["generator", "evaluator", "generator", "evaluator"]) await turn(fx, role);
+		await waitFor(fx, "needs-human", () => fx.issue().labels.includes("needs-human"));
+		expect(counters(fx).rounds.g1).toBe(2);
+		expect(fx.issue().comments.at(-1).body).toContain("2 evaluation rounds sent g1 back for work");
+		expect(loop.out).toContain("2 evaluation rounds sent g1 back for work");
+		await fx.rounds("admit", 2); // later admissions leave it alone
+		expect(launches(fx)).toEqual(["generator", "evaluator", "generator", "evaluator"]);
+		expect(fx.lines("omp-g1.argv").at(-1)).toEndWith("/roundhouse-next evaluator g1");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("after a send-back the issue is relaunched as a generator, with needs-work still on it", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("evaluate-g1"), "back");
+		const loop = startLoop(fx);
+		await turn(fx, "generator");
+		await turn(fx, "evaluator");
+		await waitFor(fx, "the second generator", () => fx.lines("omp-g1.argv").at(-1)?.endsWith("/roundhouse-next generator g1") && launches(fx).length === 2);
+		expect(fx.issue()).toMatchObject({ owner: "generator", labels: expect.arrayContaining(["needs-work", "generating"]) });
+		loop.stop();
+		fx.release("g1");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(launches(fx)).toEqual(["generator", "evaluator", "generator"]);
+		expect(fx.issue().labels).toContain("needs-review"); // it went on to another review
+		expect(fx.issue().labels).not.toContain("needs-work");
+	}, 60_000);
+
+	test("an evaluator that closes the issue is not relaunched, and its round count is gone", async () => {
+		const fx = fixture();
+		writeFileSync(fx.f("evaluate-g1"), "close");
+		const loop = startLoop(fx);
+		await turn(fx, "generator");
+		await turn(fx, "evaluator");
+		await waitFor(fx, "the evaluator to be finalized", () => launches(fx).length === 2);
+		expect(fx.issue().status).toBe("closed");
+		await fx.rounds("admit", 2);
+		expect(launches(fx)).toEqual(["generator", "evaluator"]);
+		expect(fx.lines("omp-g1.argv").at(-1)).toEndWith("/roundhouse-next evaluator g1");
+		expect(counters(fx).rounds.g1).toBeUndefined();
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
