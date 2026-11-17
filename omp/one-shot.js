@@ -146,12 +146,14 @@ export default function oneShot(pi) {
 		}, 1_000);
 	});
 	let timer, retrying = false;
-	// The pause lets a mechanical "Continue" nudge start its run before the check. A later
-	// agent_end (or the end of a retry) restarts the pause, so only one check is ever pending.
+	// The pause lets a mechanical "Continue" nudge start its run before the check. A check that finds the
+	// session busy pauses again, so a finished session always ends without a further agent_end; the
+	// clearTimeout keeps only one check pending.
 	const pause = (ctx) => {
 		clearTimeout(timer);
 		timer = setTimeout(() => {
 			if (!retrying && ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
+			else pause(ctx);
 		}, 10_000);
 	};
 	pi.on("agent_end", (_event, ctx) => pause(ctx));
