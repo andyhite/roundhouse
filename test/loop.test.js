@@ -2006,7 +2006,7 @@ describe("limits", () => {
 		const fx = fixture({ checks: { concurrent: 0, scope: "galaxy", fast: true } });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
-		expect(loop.out + loop.err).toContain("checks has unknown key fast: only concurrent and scope; checks.concurrent 0 must be a positive integer; checks.scope \"galaxy\" must be repo or machine");
+		expect(loop.out + loop.err).toContain("checks has unknown key fast: only concurrent, scope and timeout; checks.concurrent 0 must be a positive integer; checks.scope \"galaxy\" must be repo or machine");
 		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
 	}, 60_000);
 });
