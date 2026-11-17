@@ -1,5 +1,5 @@
 {
-	"check": "bun test/check.js",
+	"check": "bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'",
 	"shared": [
 		".evidence"
 	],

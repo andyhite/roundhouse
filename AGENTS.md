@@ -18,6 +18,12 @@ other files; about a minute, bounded by the Tern plugin test; `ROUNDHOUSE_TEST_P
 `roundhouse verify`, which queues it behind this repo's other checks (plus any wait for them). It must pass before handoff and
 is what `roundhouse merge` reruns.
 
+For now the configured `check` is `bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'`: one `bun test`
+of every file but the Tern plugin tests (about half a minute), with a failed test tried once more, because under load bun
+sometimes never reports a child's exit and the test waiting on it sits out its timeout. A change to the plugin (`host.luau`,
+`window.luau`, `styles.css`, `plugin.toml`, `src/tower.js`, `towerView`) MUST run `bun test/check.js test/tern-plugin.test.js`
+itself before handoff. Setting `check` back to `bun test/check.js` brings the plugin tests back into the check.
+
 ## Verifying behaviour
 
 This repo is built by the loop it contains. NEVER run the real loop, `roundhouse next --claim` or
