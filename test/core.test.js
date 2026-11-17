@@ -1,9 +1,9 @@
-import { describe, expect, spyOn } from "bun:test";
+import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
-import { loadConfig as loadConfigRaw, makeTernView, mins, pidAlive, readIntake, sessionAlert, tabName, verifyState } from "../src/core.js";
+import { applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, pendingClears, pidAlive, readFeed, readIntake, requestClear, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
 // Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
 // global patched across an await: the fs/Date/Math/env patches below restore before their test next yields.
@@ -1616,5 +1616,354 @@ describe("session prompt", () => {
 		for (const p of GUARDED) expect(rule).toContain(p);
 		expect(rule).toContain("pass that file as the `handoff` tool's `proposal`");
 		expect(prompt.slice(prompt.indexOf("## Evaluator"))).not.toContain("NEVER change `AGENTS.md`");
+	});
+});
+
+// Direct tests of the core functions the loop's decisions rest on, each against its header's documented cases.
+// bunTest.failing (bun's own: the concurrent wrapper has none) marks a case a bug filed elsewhere breaks today, named by
+// that bug's acceptance entry: fixing it fails the test, so the fix flips it to test.
+describe("shellCommands", () => {
+	test("quotes, escapes, redirections, heredocs, compounds, wrappers and comments", () => {
+		const cases = [
+			["echo 'a b' \"c d\" 'x\"y'", [["echo", "a b", "c d", 'x"y']]],
+			['echo "say \\"hi\\" \\$HOME \\n"', [["echo", 'say "hi" $HOME \\n']]],
+			["grep a\\ b f", [["grep", "a b", "f"]]],
+			["ls \\\n-l", [["ls", "-l"]]],
+			["echo '' x", [["echo", "", "x"]]],
+			["make 2>&1 | tail -5", [["make"], ["tail", "-5"]]],
+			["cmd > out.txt 2> err.txt arg", [["cmd", "arg"]]],
+			["cmd &> all.log; cmd >>log; cmd <in.txt arg", [["cmd"], ["cmd"], ["cmd", "arg"]]],
+			["a && b || c; d | e & f", [["a"], ["b"], ["c"], ["d"], ["e"], ["f"]]],
+			["(cd x; make)\nls", [["cd", "x"], ["make"], ["ls"]]],
+			["echo `whoami`", [["echo"], ["whoami"]]],
+			["x=$(roundhouse next --claim)", [["roundhouse", "next", "--claim"]]],
+			["FOO=1 BAR=2 env nohup time exec command make", [["make"]]],
+			["FOO=1", []],
+			["make # roundhouse merge\nls", [["make"], ["ls"]]],
+			["echo a#b", [["echo", "a#b"]]],
+			["cat <<-'EOF'\n\tbody\n\tEOF\nls", [["cat"], ["ls"]]],
+			['cat <<"E F"\nx\nE F\nls', [["cat"], ["ls"]]],
+			["cat <<\\EOF\nx\nEOF\nls", [["cat"], ["ls"]]],
+			["cat <<EOF | grep x\nroundhouse merge\nEOF", [["cat"], ["grep", "x"]]],
+			["cat <<EOF\nroundhouse merge never ends", [["cat"]]],
+			["cat <<EOF\n  EOF\nroundhouse merge\nEOF\nls", [["cat"], ["ls"]]], // only the delimiter alone ends <<
+		];
+		for (const [line, cmds] of cases) expect([line, shellCommands(line)]).toEqual([line, cmds]);
+	});
+});
+
+describe("handoffPlan branches", () => {
+	const other = "b".repeat(40);
+	const shown = (labels = [], branch = "feat") => ({ issue: { metadata: branch ? { "work.branch": branch } : {} }, labels: labels.map((label) => ({ label })), children: [{ short_id: "a1", status: "open", labels: [{ label: "acceptance" }] }] });
+	const env = (over = {}) => ({ shown: shown(), commit: sha, head: sha, exists: () => true, ...over });
+	const input = { commit: "abc1234", acceptance: ["a1"], evidence: ["bun test"], message: "done" };
+	const refused = (role, over, e) => handoffPlan(role, "x1", { ...input, ...over }, env(e)).error;
+	test("a commit that isn't one, an unset or unknown work.branch, and a commit off its head are refused", () => {
+		expect(refused("generator", {}, { commit: null })).toBe("handoff refused, nothing was written:\n- commit abc1234 is not a commit in this repository");
+		expect(refused("generator", {}, { head: null, shown: shown([], null) })).toContain("- work.branch is not set");
+		expect(refused("generator", {}, { head: null })).toContain("- work.branch (feat) names no branch");
+		expect(refused("generator", {}, { head: other })).toContain(`- commit ${sha} is not the head of work.branch feat (${other})`);
+	});
+	test("an evaluator without a pass or fail verdict, and an id that isn't a child, are refused, every reason listed", () => {
+		for (const verdict of [undefined, "maybe"]) expect(refused("evaluator", { verdict })).toContain("- an evaluator's verdict must be pass or fail");
+		expect(refused("generator", { acceptance: ["zz"], message: " " }, { commit: null })).toBe("handoff refused, nothing was written:\n- commit abc1234 is not a commit in this repository\n- acceptance zz is not a child of x1\n- message is empty: say the handoff in one line");
+		expect(handoffPlan("generator", "x1", { ...input, acceptance: ["roundhouse#a1"] }, env()).writes).toBeDefined(); // a project prefix is the same child
+	});
+	test("the handoff, attention and message are written first; attention follows the blocker unless given", () => {
+		const { writes } = handoffPlan("generator", "x1", input, env({ shown: shown(["needs-review"]) }));
+		expect(writes).toEqual([
+			["meta", "set", "x1", "work.handoff", JSON.stringify({ commit: sha, acceptance: ["a1"], evidence: ["bun test"], blocker: null }), "--json-value"],
+			["meta", "set", "x1", "work.attention", "ok"],
+			["meta", "set", "x1", "work.attention_msg", "done"],
+		]);
+		expect(handoffPlan("generator", "x1", { ...input, blocker: "main fails" }, env()).writes[1]).toEqual(["meta", "set", "x1", "work.attention", "stuck"]);
+		expect(handoffPlan("generator", "x1", { ...input, blocker: "q", attention: "needs-human" }, env()).writes[1]).toEqual(["meta", "set", "x1", "work.attention", "needs-human"]);
+	});
+	test("label flips: the generator hands over for review, a failing evaluator sends it back, a pass leaves them", () => {
+		const labels = (role, verdict, on) => handoffPlan(role, "x1", { ...input, verdict }, env({ shown: shown(on) })).writes.slice(3);
+		expect(labels("generator", undefined, ["needs-work"])).toEqual([["label", "rm", "x1", "needs-work"], ["label", "add", "x1", "needs-review"]]);
+		expect(labels("generator", undefined, ["needs-review"])).toEqual([]);
+		expect(labels("evaluator", "fail", ["needs-review"])).toEqual([["label", "rm", "x1", "needs-review"], ["label", "add", "x1", "needs-work"]]);
+		expect(labels("evaluator", "fail", ["needs-work"])).toEqual([]);
+		expect(labels("evaluator", "pass", ["needs-review"])).toEqual([]);
+	});
+});
+
+describe("verification slots", () => {
+	const deadPid = async () => { const p = Bun.spawn(["true"]); await p.exited; return p.pid; };
+	test("verifyState: live records only; merges first, then arrival, then pid; holders by slot", async () => {
+		const dir = tmp(), dead = await deadPid(), live = process.pid;
+		const put = (name, rec) => writeFileSync(join(dir, name), typeof rec === "string" ? rec : JSON.stringify(rec));
+		put("wait-100-50.json", { pid: live, for: "a", since: 100 });
+		put("wait-100-40.json", { pid: live, for: "b", since: 100 });
+		put("wait-200-1.json", { pid: live, for: "m", since: 2_000, merge: true });
+		put("wait-50-1.json", { pid: dead, for: "dead", since: 50 });
+		put("wait-60-1.json", "{torn");
+		put("wait-70-1.json", { pid: dead, guard: live, for: "guarded", since: 70 });
+		put("wait-x.json", { pid: live, for: "misnamed", since: 0 });
+		put("holder.2.json", { pid: live, for: "h2", since: 0 });
+		put("holder.0.json", { pid: live, for: "h0", since: 1_000 });
+		put("holder.1.json", { pid: dead, for: "gone", since: 0 });
+		const v = verifyState(dir, { concurrent: 3, scope: "machine", repo: "r" }, 1_500);
+		expect(pidAlive(dead)).toBe(false);
+		expect([v.scope, v.concurrent, v.repo]).toEqual(["machine", 3, "r"]);
+		expect(v.waiting.map((w) => [w.for, w.position, w.elapsedMs])).toEqual([["m", 1, 0], ["guarded", 2, 1_430], ["b", 3, 1_400], ["a", 4, 1_400]]);
+		expect(v.holders.map((h) => [h.for, h.slot, h.elapsedMs])).toEqual([["h0", 0, 500], ["h2", 2, 1_500]]);
+		expect(verifyState(join(dir, "missing"))).toEqual({ scope: "repo", concurrent: 1, repo: null, holders: [], waiting: [] });
+	});
+	test("verifyHeld names the holders of the slots a waiter can take", () => {
+		const name = (h) => h.for, held = (concurrent, holders) => verifyHeld({ concurrent, holders }, name);
+		expect(held(1, [])).toBe("held by another process");
+		expect(held(1, [{ slot: 0, for: "x" }])).toBe("held by x");
+		expect(held(1, [{ slot: 1, for: "y" }])).toBe("held by another process"); // a slot past concurrent isn't this waiter's
+		expect(held(3, [])).toBe("0 of 3 slots held");
+		expect(held(3, [{ slot: 0, for: "a" }, { slot: 2, for: "b" }, { slot: 3, for: "c" }])).toBe("2 of 3 slots held: a, b");
+	});
+	test("inLine gives English ordinals, teens included", () => {
+		expect([0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 21, 22, 23, 101, 111, 112, 113, 1011].map(inLine).map((s) => s.replace(" in line", "")))
+			.toEqual(["0th", "1st", "2nd", "3rd", "4th", "10th", "11th", "12th", "13th", "14th", "21st", "22nd", "23rd", "101st", "111th", "112th", "113th", "1011th"]);
+		expect(inLine(2)).toBe("2nd in line");
+	});
+	test("checksProblem: absent or valid is null; every bad part is named, in order", () => {
+		for (const ok of [undefined, {}, { concurrent: 2, scope: "machine", timeout: 1.5 }]) expect(checksProblem(ok)).toBeNull();
+		for (const bad of [null, [], "repo", 3]) expect(checksProblem(bad)).toBe("checks must be an object with concurrent, scope and timeout");
+		expect(checksProblem({ x: 1 })).toBe("checks has unknown key x: only concurrent, scope and timeout");
+		expect(checksProblem({ concurrent: 0, scope: "all", timeout: -1, a: 1, b: 2 })).toBe('checks has unknown keys a, b: only concurrent, scope and timeout; checks.concurrent 0 must be a positive integer; checks.scope "all" must be repo or machine; checks.timeout -1 must be a positive number of seconds');
+	});
+	test("bad checks, ask and intake values in one project config are all named, in that file", () => {
+		const root = tmp();
+		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", intake: { defaultPriority: 9 }, ask: { timeoutSeconds: -1 }, checks: { scope: "x" } }));
+		expect(() => readConfig(root, { HOME: tmp() })).toThrow(`${join(root, ".roundhouse.json")}: intake.defaultPriority 9 must be an integer from 0 to 4; ask.timeoutSeconds -1 must be a whole number of seconds, 0 or more; checks.scope "x" must be repo or machine`);
+	});
+});
+
+describe("user and project config merge", () => {
+	test("sources name each key's file; a project null puts a user setting back to its default", () => {
+		const home = tmp(), root = tmp();
+		mkdirSync(join(home, ".config/roundhouse"), { recursive: true });
+		writeFileSync(join(home, ".config/roundhouse/config.json"), JSON.stringify({ model: "u/m", limits: { rounds: 5 }, budget: { run: 9 }, notify: "say", push: false, route: { tiers: { light: "l", standard: "s", heavy: "h" }, roles: "light" } }));
+		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", model: "p/m", limits: null, budget: { issue: 1 }, notify: null, push: null }));
+		const { config, sources } = readConfig(root, { HOME: home });
+		expect(config).toMatchObject({ model: "p/m", limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: { run: 9, issue: 1 }, notify: null, push: true, route: { roles: "light" } });
+		expect(sources).toEqual({ worktrees: "default", shared: "default", caches: "default", busy: "default", lock: "default", push: "project", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", authors: "default", holdWhenLocked: "default" });
+	});
+});
+
+describe("intake judgments", () => {
+	const questions = { priority: {}, duplicate: { criteria: { d1: "x", none: "y" } } };
+	const answers = (over = {}) => ({ priority: { score: 1.4, probabilities: { 1: 0.6 } }, buildable: { noul: 0.9 }, size: { probabilities: { 2: 0.1 } }, duplicate: { choice: "d1", probabilities: { d1: 0.85 } }, ...over });
+	test("readIntake reads each asked question and throws on an answer out of shape", () => {
+		expect(readIntake(answers(), questions)).toEqual({ priority: { value: 1, p: 0.6 }, buildable: 0.9, oversized: 0.1, duplicate: { id: "d1", p: 0.85 } });
+		expect(readIntake(answers(), {})).toEqual({ priority: null, buildable: 0.9, oversized: 0.1, duplicate: null }); // unasked: not read
+		expect(readIntake(answers({ priority: { score: 4.4, probabilities: { 4: 1.2 } }, duplicate: { choice: "d1" } }), questions)).toMatchObject({ priority: { value: 4, p: null }, duplicate: { id: "d1", p: null } });
+		expect(readIntake(answers({ duplicate: { choice: "none", probabilities: { none: 0.9 } } }), questions).duplicate).toBeNull();
+		const bad = [
+			[{ priority: { score: 5 } }, "no answers.priority.score from 0 to 4"],
+			[{ priority: {} }, "no answers.priority.score from 0 to 4"],
+			[{ buildable: { noul: 1.1 } }, "no answers.buildable.noul in 0..1"],
+			[{ buildable: undefined }, "no answers.buildable.noul in 0..1"],
+			[{ size: { probabilities: { 1: 0.5 } } }, 'no answers.size.probabilities["2"] in 0..1'],
+			[{ duplicate: { choice: "zz" } }, "no answers.duplicate.choice among the candidates and none"],
+		];
+		for (const [over, why] of bad) expect(() => readIntake(answers(over), questions)).toThrow(`answered out of shape: ${why}`);
+	});
+	const judged = (buildable, oversized, dup) => ({ priority: { value: 0, p: 0.9 }, buildable, oversized, duplicate: dup });
+	test("intakeOutcome thresholds: unbuildable below 0.5, a split at 0.7, a duplicate at 0.8", () => {
+		const rows = [
+			[judged(0.49, 0, null), { ask: true, related: null }, "needs-human: no checkable criteria (0.49)"],
+			[judged(0.5, 0, null), { ask: false, related: null }, null],
+			[judged(0.9, 0.69, null), { ask: false }, null],
+			[judged(0.9, 0.7, null), { ask: false }, "split suggested (0.70)"],
+			[judged(0.9, 0, { id: "d1", p: 0.79 }), { related: null }, null],
+			[judged(0.9, 0, { id: "d1", p: 0.8 }), { related: "d1" }, "related to d1"],
+			[judged(0.9, 0, { id: "d1", p: null }), { related: null }, null],
+		];
+		for (const [j, outcome, line] of rows) {
+			const out = intakeOutcome({ priority: 1 }, j, 2);
+			expect(out).toMatchObject({ priority: null, source: null, ...outcome });
+			expect(out.feed).toEqual(["priority 1 (kept)", ...(line ? [line] : [])]);
+			expect(out.notes).toHaveLength(line ? 1 : 0);
+		}
+	});
+	test("an issue without a priority takes the judge's, else intake.defaultPriority, and nothing else without a judge", () => {
+		const byJudge = intakeOutcome({}, judged(0.9, 0, null), 2);
+		expect(byJudge).toMatchObject({ priority: 0, source: "judge", ask: false, feed: ["priority 0 (judge 0.90)"] });
+		expect(byJudge.notes[0]).toContain("the intake judge rates it urgent (0.90)");
+		expect(intakeOutcome({}, null, 3)).toMatchObject({ priority: 3, source: "default", ask: false, related: null, feed: ["priority 3 (default)"] });
+		expect(intakeOutcome({ priority: 2 }, null, 3)).toMatchObject({ priority: null, source: null, feed: ["priority 2 (kept)"], notes: [] });
+	});
+});
+
+describe("readFeed", () => {
+	const entry = (text) => JSON.stringify({ time: 0, level: "info", issue: null, text });
+	test("newest first, at most n; torn, textless and non-object lines are skipped; no file is none", () => {
+		const f = join(tmp(), "feed.jsonl");
+		expect(readFeed(f)).toEqual([]);
+		writeFileSync(f, [entry("1"), entry("2"), "{torn", JSON.stringify({ level: "info" }), JSON.stringify({ text: 5 }), "null", '"s"', entry("3"), '{"text":"cut'].join("\n"));
+		expect(readFeed(f).map((e) => e.text)).toEqual(["3", "2", "1"]);
+		expect(readFeed(f, 2).map((e) => e.text)).toEqual(["3", "2"]);
+		writeFileSync(f, Array.from({ length: 30 }, (_, i) => entry(String(i))).join("\n"));
+		expect(readFeed(f).map((e) => e.text)).toEqual(Array.from({ length: 20 }, (_, i) => String(29 - i)));
+	});
+	test("only the last 64 KiB are read, and a window starting mid-line skips that line even where its tail parses", () => {
+		const f = join(tmp(), "feed.jsonl"), tail = JSON.stringify({ text: "partial" });
+		const lines = [];
+		let len = 0;
+		for (let i = 0; len < 60_000; i++) { const l = entry(`e${i}`); lines.push(l); len += l.length + 1; }
+		const room = 65_536 - (tail.length + 1) - len; // the window's bytes after the partial line and the e lines
+		lines.push(JSON.stringify({ text: "last", pad: "p".repeat(room - JSON.stringify({ text: "last", pad: "" }).length - 1) }));
+		writeFileSync(f, `${entry("before the window")}\nx${tail}\n${lines.join("\n")}\n`); // the window starts at x's {
+		expect(fs.statSync(f).size - 65_536).toBe(entry("before the window").length + 2);
+		const read = readFeed(f, 10_000).map((e) => e.text);
+		expect(read).toHaveLength(lines.length);
+		expect([read[0], read.at(-1)]).toEqual(["last", "e0"]);
+		expect(read).not.toContain("partial");
+		expect(read).not.toContain("before the window");
+	});
+});
+
+describe("makeTernView", () => {
+	const enc = new TextEncoder();
+	// A fake `tern events` child: say(e) writes one JSON line, end(code, stderr) exits it.
+	const fakeTern = () => {
+		const kids = [];
+		const spawn = (cmd) => {
+			let out, err, done;
+			let open = true;
+			const k = { cmd, stdout: new ReadableStream({ start(c) { out = c; } }), stderr: new ReadableStream({ start(c) { err = c; } }), exited: new Promise((r) => { done = r; }) };
+			k.say = (e) => out.enqueue(enc.encode(`${typeof e === "string" ? e : JSON.stringify(e)}\n`));
+			k.end = (code, stderr = "") => { if (!open) return; open = false; if (stderr) err.enqueue(enc.encode(stderr)); err.close(); out.close(); done(code); };
+			k.kill = () => k.end(143);
+			kids.push(k);
+			return k;
+		};
+		return { kids, spawn };
+	};
+	const seen = (f) => until("the view's changes", f);
+	test("one tern inspect read, the lines that came meanwhile applied over it, then each event kind", async () => {
+		const { kids, spawn } = fakeTern(), timers = [], changed = [];
+		let answer;
+		const view = makeTernView({ spawn, inspect: () => new Promise((r) => { answer = r; }), after: (fn, ms) => timers.push({ fn, ms }), changed: (id) => changed.push(id ?? "read") });
+		try {
+			expect(kids[0].cmd).toEqual(["tern", "events", "--filter", TERN_EVENTS]);
+			expect([view.known(), view.block(1), view.windows(), view.hasSession("s")]).toEqual([false, null, null, false]);
+			kids[0].say({ event: "pane_spawned", pane: 9 });
+			await Bun.sleep(10);
+			expect(changed).toEqual([]); // held until the read lands
+			answer({ sessions: [{ name: "s", tabs: [{ blocks: [{ id: 1, exited: null }] }] }], clients: [{ kind: "window", conn: "c1" }, { kind: "cli", conn: "c2" }] });
+			await view.ready;
+			expect(view.known()).toBe(true);
+			expect(changed).toEqual(["9", "read"]);
+			expect(view.block("1")).toEqual({ id: 1, exited: null, session: "s" });
+			expect(view.block(9)).toEqual({ id: 9, exited: null });
+			expect([view.ids(), view.windows(), view.hasSession("s")]).toEqual([["1", "9"], 1, true]);
+			expect(timers.map((t) => t.ms)).toEqual([60_000]); // the backoff resets once this child has run a minute
+			for (const e of [{ event: "pane_exited", pane: 1, status: 2 }, { event: "pane_exited", pane: 5 }, { event: "pane_spawned", pane: 1 }, { event: "pane_closed", pane: 9 },
+				{ event: "client_connected", kind: "window", conn: "c3" }, { event: "client_connected", kind: "cli", conn: "c4" }, { event: "client_left", conn: "c1" }, "not json"]) kids[0].say(e);
+			await seen(() => changed.length === 6);
+			expect(changed.slice(2)).toEqual(["1", "5", "1", "9"]); // client events touch no block
+			expect(view.block(1)).toEqual({ id: 1, exited: 2, session: "s" });
+			expect(view.block(5)).toEqual({ id: 5, exited: -1 });
+			expect(view.block(9)).toBeUndefined();
+			expect(view.windows()).toBe(1);
+			view.add(7, "t");
+			expect([view.block("7"), view.hasSession("t")]).toEqual([{ id: 7, exited: null, session: "t" }, true]);
+		} finally { view.close(); }
+	});
+	test("an ended child is reported with its first stderr line, nothing is known, and it restarts after a doubling backoff capped at 60 s", async () => {
+		const { kids, spawn } = fakeTern(), timers = [], broke = [];
+		const view = makeTernView({ spawn, inspect: () => new Promise(() => {}), after: (fn, ms) => timers.push({ fn, ms }), broke: (w) => broke.push(w) });
+		for (let i = 0; i < 8; i++) {
+			kids[i].end(1, i ? "" : "\n  boom  \nmore");
+			await seen(() => timers.length === i + 1);
+			expect(view.block(1)).toBeNull();
+			timers[i].fn();
+			expect(kids).toHaveLength(i + 2);
+		}
+		expect(broke[0]).toBe("tern events exited 1: boom");
+		expect(broke[1]).toBe("tern events exited 1");
+		expect(timers.map((t) => t.ms)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]);
+		view.close(); // kills the child: no report, no restart
+		await Bun.sleep(10);
+		expect([broke.length, timers.length]).toEqual([8, 8]);
+		timers[7].fn();
+		expect(kids).toHaveLength(9);
+	});
+	test("a spawn that throws is reported, settles ready, and is retried", async () => {
+		const timers = [], broke = [];
+		let n = 0;
+		const view = makeTernView({ spawn: () => { if (n++ === 0) throw new Error("nope"); return fakeTern().spawn([]); }, inspect: () => new Promise(() => {}), after: (fn, ms) => timers.push({ fn, ms }), broke: (w) => broke.push(w) });
+		await view.ready;
+		expect([broke, timers.map((t) => t.ms), view.known()]).toEqual([["tern events didn't start: nope"], [1_000], false]);
+		timers[0].fn();
+		expect(n).toBe(2);
+		view.close();
+	});
+});
+
+describe("excludeFromGit", () => {
+	test("each path is added once, rooted with /, to info/exclude, after any line without a newline", () => {
+		const common = tmp(), file = join(common, "info", "exclude");
+		excludeFromGit(common, []);
+		expect(existsSync(file)).toBe(false);
+		excludeFromGit(common, [".omp/extensions/kata.js", "a b"]);
+		excludeFromGit(common, [".omp/extensions/kata.js"]);
+		expect(readFileSync(file, "utf8")).toBe("/.omp/extensions/kata.js\n/a b\n");
+		writeFileSync(file, "# mine\nx");
+		excludeFromGit(common, ["x"]);
+		expect(readFileSync(file, "utf8")).toBe("# mine\nx\n/x\n");
+	});
+});
+
+describe("reply clears", () => {
+	test("requested ids round-trip whatever their characters; applying clears each once and removes its file; dotfiles are ignored", () => {
+		const dir = tmp(), cleared = [];
+		expect(pendingClears(dir)).toEqual([]);
+		for (const id of ["proj#a1", "a/b%c", "x1", "x1"]) requestClear(dir, id);
+		writeFileSync(join(dir, "replied", ".DS_Store"), "");
+		expect(pendingClears(dir).sort()).toEqual(["a/b%c", "proj#a1", "x1"]);
+		applyClears(dir, { clearIssue: (id) => cleared.push(id) });
+		expect(cleared.sort()).toEqual(["a/b%c", "proj#a1", "x1"]);
+		expect(pendingClears(dir)).toEqual([]);
+		expect(fs.readdirSync(join(dir, "replied"))).toEqual([".DS_Store"]);
+	});
+	bunTest.failing("A stray file named `%zz` in `replied/` is skipped and `pendingClears` still returns the valid ids", () => {
+		const dir = tmp();
+		requestClear(dir, "x1");
+		writeFileSync(join(dir, "replied", "%zz"), "");
+		expect(pendingClears(dir)).toEqual(["x1"]);
+	});
+});
+
+describe("budgetSummary states", () => {
+	const runStart = Date.parse("2026-01-02T00:00:00Z");
+	const f = (() => { const p = join(tmp(), "log.jsonl"); writeFileSync(p, `${JSON.stringify({ runId: "a", id: "x1", end: "2026-01-03T00:00:00Z", omp: { cost: 2 } })}\n`); return p; })();
+	test("each state at its boundary, for the run and the issue alike", () => {
+		// [limit, active cost (undefined: none running, null: unknown), state, headroom, the limit half]
+		const rows = [
+			[null, 0.5, "no limit", null, (k) => `no ${k} limit configured`],
+			[3, 0.5, "ok", 0.5, (k) => `$3.00 ${k} limit; $0.50 left`],
+			[3, null, "ok", 1, (k) => `$3.00 ${k} limit; at most $1.00 left (incomplete: unknown costs not counted)`],
+			[2.5, 0.5, "running past", 0, (k) => `$2.50 ${k} limit; active sessions are past it: `],
+			[2, undefined, "reached", 0, (k) => `$2.00 ${k} limit; limit reached: `],
+			[1.5, undefined, "over", -0.5, (k) => `$1.50 ${k} limit; limit over by $0.50: `],
+		];
+		for (const [limit, active, state, headroom, half] of rows) {
+			// a record without omp has its usage computed (none readable here: unknown)
+			const records = active === undefined ? [] : [active === null ? { runId: "r", id: "x1" } : { runId: "r", id: "x1", omp: { cost: active } }];
+			const b = budgetSummary(f, { run: limit, issue: limit }, { run: runStart, records, ids: ["x1"] });
+			for (const [kind, s] of [["run", b.run], ["issue", b.issues.x1]]) {
+				expect([limit, kind, s.state, s.headroom, s.incomplete]).toEqual([limit, kind, state, headroom, active === null]);
+				expect(s.spentText).toBe(`$2.00 completed, ${active === null ? "unknown (1 cost unknown)" : `$${(active ?? 0).toFixed(2)}`} active`);
+				expect(s.limitText.startsWith(half(kind))).toBe(true);
+				expect(s.text).toBe(limit === null ? `${s.spentText}; ${s.limitText}` : `${s.spentText} of the ${s.limitText}`);
+			}
+		}
+		expect(budgetSummary(f, null, { run: runStart }).issues).toEqual({});
+	});
+	bunTest.failing("A sub-cent budget limit reads as a sentence with no `null` in it", () => {
+		const empty = join(tmp(), "log.jsonl");
+		writeFileSync(empty, "");
+		for (const b of [budgetSummary(empty, { run: 0.004 }, { run: 0 }).run, budgetSummary(empty, { issue: 0.004 }, { ids: ["x"] }).issues.x]) expect(b.text).not.toContain("null");
 	});
 });
