@@ -101,7 +101,14 @@ describe("the model a session ran", () => {
 });
 
 // A local SystemOne server behind test/fake-gateway.js: each request is kept; answer(req body) gives the response.
-const serve = (answer) => {
+// One at a time (each waits for the last one's stop()): several servers and gateway children at once in this process
+// left a judgment unanswered for 30 s, now and then, under load.
+let serving = Promise.resolve();
+const serve = async (answer) => {
+	const turn = serving;
+	let done;
+	serving = new Promise((resolve) => { done = resolve; });
+	await turn;
 	const seen = [], dir = tmp();
 	// on 127.0.0.1, which the gateway fetches: bound on 0.0.0.0, another process's 127.0.0.1 socket on the same port answers instead
 	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
@@ -115,7 +122,7 @@ const serve = (answer) => {
 		return Bun.spawn([process.execPath, join(import.meta.dir, "fake-gateway.js")], { ...opts, env: { ...process.env, FAKE_DIR: dir, FAKE_SYSTEMONE: `http://127.0.0.1:${server.port}` } });
 	};
 	const gateway = makeGateway({ spawn, after: (fn) => setTimeout(fn, 10) });
-	return { gateway, seen, spawned, dir, stop: () => { gateway.close(); server.stop(true); } };
+	return { gateway, seen, spawned, dir, stop: () => { gateway.close(); server.stop(true); done(); } };
 };
 
 describe("routing", () => {
@@ -129,7 +136,7 @@ describe("routing", () => {
 	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
 
 	test("a judgment is one line to `omp auth-gateway stdio`: the selector as the model, replies matched by id in any order", async () => {
-		const s = serve(async (b) => { if (b.state.title === "slow") await Bun.sleep(300); return tier(b.state.title === "slow" ? "heavy" : "light", 0.8); });
+		const s = await serve(async (b) => { if (b.state.title === "slow") await Bun.sleep(300); return tier(b.state.title === "slow" ? "heavy" : "light", 0.8); });
 		try {
 			const [slow, fast] = [judgeTier(s.gateway, "@judge", { title: "slow" }), judgeTier(s.gateway, "openrouter/typesafe/jev-1.14", { title: "fast" })];
 			expect(await fast).toEqual({ tier: "light", p: 0.8 });
@@ -145,11 +152,13 @@ describe("routing", () => {
 
 	test("the router maps the raised tier to its selector, and on errors, timeouts, out-of-shape answers or a dead gateway returns null, warning once per run of failures", async () => {
 		let next = () => tier("light", 1);
-		const s = serve(() => next());
+		const s = await serve(() => next());
 		const warned = [];
-		const timeoutMs = Math.round(300 * slack()); // includes the first gateway start
+		const timeoutMs = Math.round(patient(150)); // a warm round trip through the gateway child, on a loaded machine
 		const route = makeRouter({ judge: "typesafe/j", tiers }, s.gateway, (l) => warned.push(l), { timeoutMs });
+		const starts = () => (readFileSync(join(s.dir, "gateway.log"), "utf8").match(/^start /gm) ?? []).length;
 		try {
+			await checkJudges(s.gateway); // the gateway is up (its start has no budget here): timeoutMs covers only round trips
 			expect(await route({}, 0)).toEqual({ tier: "light", tierP: 1, model: "p/light" });
 			expect(await route({}, 1)).toEqual({ tier: "standard", tierP: 1, model: "p/std" });
 			next = () => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 });
@@ -168,11 +177,11 @@ describe("routing", () => {
 			// The child dies: judgments fail at once until it is started again, then go through the new one.
 			next = () => tier("light", 1);
 			expect(await route({}, 0)).toMatchObject({ tier: "light" });
-			const pid = Number(readFileSync(join(s.dir, "gateway.log"), "utf8").match(/^start (\d+)/m)[1]);
+			const pid = Number(readFileSync(join(s.dir, "gateway.log"), "utf8").match(/^start (\d+)/m)[1]), before = starts();
 			writeFileSync(join(s.dir, "gateway-down"), "");
 			process.kill(pid, "SIGKILL");
 			// The router has seen it exit once the gateway starts again (the fake is down, so that start fails at once).
-			await until("the gateway restarted after its kill", () => (readFileSync(join(s.dir, "gateway.log"), "utf8").match(/^start /gm) ?? []).length >= 2);
+			await until("the gateway restarted after its kill", () => starts() > before);
 			expect(await route({}, 0)).toBeNull();
 			expect(warned[2]).toContain("The routing judge typesafe/j failed (omp auth-gateway exited");
 			rmSync(join(s.dir, "gateway-down"));
@@ -184,8 +193,9 @@ describe("routing", () => {
 
 	test("a judgment that outlasts its timeout fails as a timeout, with its request in the gateway's log", async () => {
 		const timeoutMs = Math.round(200 * slack());
-		const s = serve(() => Bun.sleep(timeoutMs * 5).then(() => tier("light")));
+		const s = await serve(() => Bun.sleep(timeoutMs * 5).then(() => tier("light")));
 		try {
+			await checkJudges(s.gateway); // up first, so the request is written and the timeout is the answer's alone
 			await expect(judgeTier(s.gateway, "typesafe/j", {}, { timeoutMs })).rejects.toThrow(`no answer within ${timeoutMs / 1000} s`);
 			// the gateway took the request and was left waiting for the slow server: not a gateway that never started
 			await until("the request in gateway.log", () => readFileSync(join(s.dir, "gateway.log"), "utf8").includes("/v1/systemone"));
@@ -1129,7 +1139,7 @@ describe("askModel", () => {
 		expect(seen[1]).toBeNull();
 	});
 	test("the same over a systemOne body", async () => {
-		const s = serve(() => Response.json({ answers: { a: { type: "noul", noul: 0.5 } } }));
+		const s = await serve(() => Response.json({ answers: { a: { type: "noul", noul: 0.5 } } }));
 		const seen = [];
 		const opts = (more) => ({ systemOne: { gateway: s.gateway, judge: "typesafe/jev" }, onExec: (e) => seen.push(e?.message ?? null), ...more });
 		try {
@@ -1172,7 +1182,7 @@ describe("askModel", () => {
 	});
 	test("with systemOne: one request of noul questions through the gateway; each answer's noul back; failures, gaps, out-of-range, timeouts and oversized bodies are null and reach onExec", async () => {
 		let reply = () => Response.json({ answers: { a: { type: "noul", noul: 0.7 }, b: { type: "noul", noul: 0 } } });
-		const s = serve(() => reply());
+		const s = await serve(() => reply());
 		const errs = [];
 		const opts = (more = {}) => ({ systemOne: { gateway: s.gateway, judge: "typesafe/jev" }, exec: async () => { throw new Error("omp ran"); }, onExec: (e) => errs.push(e?.message ?? null), ...more });
 		const qs = { a: "Is it a?", b: "Is it b?" };
@@ -1195,7 +1205,7 @@ describe("askModel", () => {
 		} finally { s.stop(); }
 	});
 	test("makeJudge with systemOne warns once naming route.judge", async () => {
-		const s = serve(() => new Response("{}", { status: 503 }));
+		const s = await serve(() => new Response("{}", { status: 503 }));
 		const warned = [];
 		const judge = makeJudge("pi/smol", (l) => warned.push(l), async () => "{}", { gateway: s.gateway, judge: "typesafe/jev" });
 		try {
