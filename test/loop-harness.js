@@ -388,6 +388,17 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 		for (const l of fx.lines("rounds.log").slice(from)) if (l === name) started++; else if (l === `${name} done` && done < started) done++;
 		return done >= n;
 	});
+	// A negative wait: `minutes` of the loop's fake time pass (fx.step, as waitFor moves it), quiet() holding at every
+	// step (it fails the test with `what` the moment it doesn't), and the clock must have moved by then. waitFor alone
+	// returns at once on a predicate that already holds, so "nothing happens" asserted through it can pass with no time passing.
+	fx.assertQuiet = async (minutes, what = "something", quiet = () => true) => {
+		const from = fx.clock.now();
+		await waitFor(fx, `${minutes} quiet minute(s)`, async () => {
+			if (!(await quiet())) throw new Error(`${what} happened ${(fx.clock.now() - from) / 1000} s into ${minutes} quiet minute(s)${fx.dump()}`);
+			return fx.clock.now() - from >= minutes * 60_000;
+		});
+		if (!(fx.clock.now() > from)) throw new Error(`the loop's clock did not move in ${minutes} quiet minute(s): nothing was asserted`);
+	};
 	// One move: what's already due settles (a turn of the event loop), each `tern wait` looks at its tab; then, if no
 	// command started or ended meanwhile (fx.activity) and none is running, the clock goes to its next timer. Otherwise
 	// the caller looks again first, so a test sees each state the loop passes through, as it saw a spawned git's.

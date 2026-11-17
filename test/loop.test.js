@@ -88,10 +88,15 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		const handle = start({ argv: ["run", "--session", "pane", "--slots", "1"], cwd: repo, env, run, spawn, clock, exit: () => {} });
 		let code;
 		handle.exited.then((c) => { code = c; });
-		// Settle what's due, then move the clock to the next timer: no real time passes.
+		// Settle what's due, then move the clock to the next timer: no real time passes for the loop, but each round
+		// yields to real I/O (the fake kata's file writes) and a real-time deadline catches a loop that never gets there.
 		const until = async (what, pred) => {
-			for (let i = 0; i < 20_000 && !pred(); i++) { for (let j = 0; j < 20; j++) await null; if (!pred()) clock.next(); }
-			if (!pred()) throw new Error(`never happened: ${what}; unknown commands: ${unknown.join(" | ")}`);
+			for (const end = Date.now() + patient(20_000); !pred(); ) {
+				if (Date.now() > end) throw new Error(`never happened: ${what}; unknown commands: ${unknown.join(" | ")}`);
+				for (let j = 0; j < 20; j++) await null;
+				if (!pred()) clock.next();
+				await new Promise((r) => setImmediate(r));
+			}
 		};
 		const issue = () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1;
 		const started = clock.now();
@@ -120,6 +125,22 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		expect(clock.now() - started).toBeGreaterThan(0); // time passed on the fake clock alone
 	}
 });
+
+test("a negative wait moves the fake clock though what must not happen never had, and fails when it happens or the clock can't move", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.g1.status = "closed"; }); // nothing to launch: the loop just ticks
+	const loop = startLoop(fx);
+	const from = fx.clock.now();
+	await fx.assertQuiet(3, "a claim", () => fx.count("kata.log", /\bclaim\b/) === 0); // true before any time passes
+	expect(fx.clock.now() - from).toBeGreaterThanOrEqual(3 * 60_000);
+	const at = fx.clock.now();
+	// awaited before expect: bun's expect(pending).rejects stalls every concurrent test while the promise is pending
+	const happened = await fx.assertQuiet(2, "a minute passing", () => fx.clock.now() - at < 60_000).catch((e) => e);
+	expect(happened.message).toContain("a minute passing happened");
+	expect((await fx.assertQuiet(0).catch((e) => e)).message).toContain("the loop's clock did not move");
+	loop.stop();
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+}, 60_000);
 
 describe("worker model", () => {
 	const hostile = `x'; touch "$FAKE_DIR/pwned"; '$(touch "$FAKE_DIR/pwned")`;
@@ -1577,8 +1598,7 @@ describe("main check", () => {
 		await waitFor(fx, "the held-admission alert", () => loop.out.includes(alerted));
 		const first = fx.clock.now();
 		expect(checksFile(fx).results[sha].status).toBe("unknown");
-		await waitFor(fx, "4 minutes of ticks", () => fx.clock.now() - first > 4 * 60_000);
-		expect(ran()).toBe(1);
+		await fx.assertQuiet(4, "a rerun before the 5-minute backoff", () => ran() === 1);
 		await waitFor(fx, "the rerun's alert after the backoff", () => loop.out.split(alerted).length - 1 === 2);
 		expect(ran()).toBe(2);
 		expect(fx.clock.now() - first).toBeGreaterThan(5 * 60_000);
@@ -3083,9 +3103,7 @@ describe("asking you", () => {
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ISSUE=g1 ROUNDHOUSE_OMP="); // the issue's id, for omp/one-shot.js's compaction context
 		untouched(fx);
 		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one  g1"]]);
-		const from = fx.clock.now();
-		await waitFor(fx, "16 min of waiting", () => fx.clock.now() - from >= 16 * 60_000); // past the watch's 15 min
-		expect(alerts(fx)).toEqual([]);
+		await fx.assertQuiet(16, "an alert", () => alerts(fx).length === 0); // past the watch's 15 min
 		untouched(fx);
 		loop.stop(); // drain: no evaluator after it
 		writeFileSync(fx.f("answer-g1"), "sync");

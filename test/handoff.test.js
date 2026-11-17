@@ -46,7 +46,7 @@ esac
 jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show.json"
 `);
 	chmodSync(join(dir, "bin/kata"), 0o755);
-	const git = (...a) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo }).stdout.toString().trim();
+	const git = (...a) => Bun.spawnSync(["git", ...a], { cwd: repo, env: isolatedEnv() }).stdout.toString().trim();
 	git("init", "-q", "-b", "feat");
 	writeFileSync(join(repo, "AGENTS.md"), "main\n");
 	writeFileSync(join(repo, ".roundhouse.json"), config);

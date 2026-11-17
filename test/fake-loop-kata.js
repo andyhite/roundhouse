@@ -7,8 +7,86 @@
 // kata.json.lock (taken after the holds): the loop and a test's own `kata` call write concurrently, and an
 // unlocked load → save would drop the other's change. kataCall(argv, env) → { code, out, err }.
 // withKata(dir, fn) is the same lock and save for a test's own synchronous edit (setKata): fn(state) mutates it.
+// Both fakes (this and test/fake-kata.js) parse their argv with kataArgs, which refuses what the real kata refuses:
+// a flag its subcommand doesn't take exits 2, an unknown issue exits 4 (kata's not_found JSON on stderr with --json),
+// and output is JSON only with --json (kataOut: text otherwise, which a caller's JSON.parse rejects as kata's would).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 
+// kata's own flags (`kata <subcommand> --help`): true takes a value, false is a switch. GLOBAL go with every subcommand.
+const GLOBAL = { "--json": false, "--as": true, "--agent": false, "--format": true, "--project": true, "--workspace": true, "--teammate": true, "--daemon": true, "--quiet": false, "-q": false };
+const FLAGS = {
+	whoami: {},
+	list: { "--all": false, "--cursor": true, "--include-total": false, "--label": true, "--limit": true, "--max-priority": true, "--meta": true, "--no-label": true, "--owner": true, "--priority": true, "--priority-unset": false, "--sort": true, "--status": true, "--unowned": false },
+	ready: { "--all": false, "--label": true, "--limit": true, "--no-label": true, "--owner": true, "--unowned": false },
+	search: { "--cursor": true, "--hybrid": false, "--include-deleted": false, "--label": true, "--lexical": false, "--limit": true, "--no-label": true, "--semantic": false, "--status": true },
+	show: { "--inbound": true, "--kind": true, "--planning-dates": false, "--render": false, "--since": true, "--thread": true },
+	comment: { "-m": true, "--body": true, "--body-file": true, "--body-stdin": false, "--confirm": true, "--force": false, "--idempotency-key": true, "--refute": true, "--reply": true, "--supersede": true },
+	create: { "--blocked-by": true, "--blocks": true, "--body": true, "--body-file": true, "--body-stdin": false, "--force-new": false, "--idempotency-key": true, "--label": true, "--meta": true, "--owner": true, "--parent": true, "--priority": true, "--related": true },
+	edit: { "--blocked-by": true, "--blocks": true, "--body": true, "--comment": true, "--owner": true, "--parent": true, "--priority": true, "--related": true, "--remove-blocked-by": true, "--remove-blocks": true, "--remove-parent": true, "--remove-related": true, "--title": true },
+	close: { "--audit-no-change": false, "--comment": true, "--commit": true, "--done": false, "--dry": false, "--duplicate-of": true, "--evidence": true, "--idempotency-key": true, "--if-match": true, "-m": true, "--message": true, "--pr": true, "--reason": true, "--reviewed": true, "--superseded-by": true, "--test": true, "--wontfix": false },
+	reopen: { "--comment": true },
+	claim: { "--comment": true, "--force": false, "--if-unowned": false, "--ttl": true },
+	unassign: { "--comment": true, "--expect-owner": true },
+	"label add": { "--comment": true },
+	"label rm": { "--comment": true },
+	"meta set": { "--if-absent": false, "--if-match": true, "--if-value": true, "--json-value": false },
+	"projects list": {},
+	"projects show": {},
+	init: { "--agent-hooks": true, "--contract-only": false, "--reassign": false, "--replace": false, "--with-agent-hooks": true, "--with-agents": false, "--with-codex-hooks": false, "--with-hooks": false },
+	ui: {},
+};
+// The subcommands that act on an issue (their first argument): an unknown one is kata's not_found, exit 4.
+export const ON_ISSUE = new Set(["show", "comment", "edit", "close", "reopen", "claim", "unassign", "label add", "label rm", "meta set"]);
+
+// argv → { cmd ("label add" for a two-word one), pos (its arguments), flags ({ flag: [values] }, a switch's value
+// true), json, role (--as) } or, for what the real kata refuses, { code: 2, err }. Flags go anywhere, --flag=value
+// too; a value flag takes the next word whatever it is; after `--` everything is an argument.
+export function kataArgs(argv) {
+	const pos = [], flags = {};
+	let cmd = null, rest = false;
+	const refuse = (why) => ({ code: 2, err: `kata: ${why}\n` });
+	for (let k = 0; k < argv.length; k++) {
+		const x = argv[k];
+		if (rest || !x.startsWith("-") || x === "-") {
+			if (cmd !== null) pos.push(x);
+			else if (x in FLAGS) cmd = x;
+			else if (["label", "meta", "projects"].includes(x) && `${x} ${argv[k + 1]}` in FLAGS) cmd = `${x} ${argv[++k]}`;
+			else return refuse(`unknown command "${x}"`);
+			continue;
+		}
+		if (x === "--") { rest = true; continue; }
+		const eq = x.indexOf("="), name = eq > 0 ? x.slice(0, eq) : x, spec = { ...GLOBAL, ...FLAGS[cmd] };
+		if (!(name in spec)) return refuse(`unknown flag: ${name}`);
+		let value = true;
+		if (spec[name]) {
+			if (eq > 0) value = x.slice(eq + 1);
+			else if (k + 1 < argv.length) value = argv[++k];
+			else return refuse(`flag needs an argument: ${name}`);
+		} else if (eq > 0) return refuse(`flag ${name} takes no value`);
+		(flags[name] ??= []).push(value);
+	}
+	if (cmd === null) return refuse("no command");
+	if (ON_ISSUE.has(cmd) && !pos.length) return refuse(`${cmd} needs an issue`);
+	return { cmd, pos, flags, json: "--json" in flags, role: flags["--as"]?.at(-1) ?? null };
+}
+// kata's not-found failure for an issue
+export const notFound = (json) => ({ code: 4, out: "", err: json ? `${JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })}\n` : "kata: issue not found\n" });
+// What a call prints: v as JSON with --json, else a text line per issue, result or project (never JSON).
+export function kataOut(v, json) {
+	if (json) return `${JSON.stringify(v)}\n`;
+	const rows = Array.isArray(v) ? v : v.issues ?? v.results?.map((r) => r.issue) ?? v.projects ?? [v.issue ?? v.project ?? v];
+	return rows.map((x) => `○ ${[x.short_id ?? x.name ?? `actor=${x.actor}`, x.title].filter(Boolean).join("  ")}\n`).join("");
+}
+// list/ready/search's filters: --label (repeatable or comma-separated, all of them), --no-label (none of them),
+// --owner, --unowned, --status (open|closed|all; `status` when not given) and --limit (0: no limit; `limit` when not given).
+export function kataFilter(issues, flags, { status = "open", limit = 0 } = {}) {
+	const words = (f) => (flags[f] ?? []).flatMap((v) => v.split(","));
+	const want = words("--label"), not = words("--no-label"), owner = flags["--owner"]?.at(-1), st = flags["--status"]?.at(-1) ?? status;
+	const n = Number(flags["--limit"]?.at(-1) ?? limit);
+	const kept = issues.filter((x) => (st === "all" || x.status === st) && want.every((l) => x.labels.includes(l)) && !not.some((l) => x.labels.includes(l))
+		&& (owner === undefined || x.owner === owner) && (!("--unowned" in flags) || !x.owner));
+	return n > 0 ? kept.slice(0, n) : kept;
+}
 // Through a temp file and a rename, so a reader never sees a truncated kata.json.
 const kataSave = (file, s) => {
 	const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
@@ -28,22 +106,23 @@ export function withKata(dir, fn) {
 export async function kataCall(argv, env) {
 	const dir = env.FAKE_DIR, file = `${dir}/kata.json`;
 	appendFileSync(`${dir}/kata.log`, `${argv.join(" ")}\n`);
-	let a = argv.filter((x) => x !== "--json"), role = null;
-	if (a[0] === "--as") { role = a[1]; a = a.slice(2); }
+	const parsed = kataArgs(argv);
+	if (parsed.code) return { code: parsed.code, out: "", err: parsed.err };
+	const { cmd, pos, flags, json, role } = parsed, id = pos[0], opt = (f) => flags[f]?.at(-1);
 	const load = () => JSON.parse(readFileSync(file, "utf8"));
 	const save = (s) => kataSave(file, s);
 	let out = "", err = "";
-	const print = (v) => { out += `${JSON.stringify(v)}\n`; };
-	const sub = a[0] === "label" || a[0] === "meta" ? a[2] : a[1];
-	if (a[0] === "show") while (existsSync(`${dir}/hold-show-${a[1]}`)) await Bun.sleep(50);
-	if (a[0] === "show" && existsSync(`${dir}/fail-show-${a[1]}`)) return { code: 4, out, err: readFileSync(`${dir}/fail-show-${a[1]}`, "utf8") || "show failed\n" };
-	if (a[0] === "comment") {
-		if (existsSync(`${dir}/hold-comment-${a[1]}`)) appendFileSync(`${dir}/comment-started`, `${a[1]}\n`);
-		while (existsSync(`${dir}/hold-comment-${a[1]}`)) await Bun.sleep(50);
+	const print = (v) => { out += kataOut(v, json); };
+	if (cmd === "show") while (existsSync(`${dir}/hold-show-${id}`)) await Bun.sleep(50);
+	if (cmd === "show" && existsSync(`${dir}/fail-show-${id}`)) return { code: 4, out, err: readFileSync(`${dir}/fail-show-${id}`, "utf8") || "show failed\n" };
+	if (cmd === "comment") {
+		if (existsSync(`${dir}/hold-comment-${id}`)) appendFileSync(`${dir}/comment-started`, `${id}\n`);
+		while (existsSync(`${dir}/hold-comment-${id}`)) await Bun.sleep(50);
 	}
-	if ((a[0] === "comment" || a[0] === "meta") && existsSync(`${dir}/fail-${a[0]}-${sub}`)) return { code: 1, out, err: `${a[0]} failed\n` };
-	if (a[0] === "claim" && existsSync(`${dir}/hold-claim`)) {
-		appendFileSync(`${dir}/claim-started`, `${a[1]}\n`);
+	const verb = cmd.split(" ")[0];
+	if ((verb === "comment" || verb === "meta") && existsSync(`${dir}/fail-${verb}-${id}`)) return { code: 1, out, err: `${verb} failed\n` };
+	if (cmd === "claim" && existsSync(`${dir}/hold-claim`)) {
+		appendFileSync(`${dir}/claim-started`, `${id}\n`);
 		while (existsSync(`${dir}/hold-claim`)) await Bun.sleep(50);
 	}
 	const lock = `${file}.lock`;
@@ -53,28 +132,25 @@ export async function kataCall(argv, env) {
 		await Bun.sleep(5);
 	}
 	try {
-		const s = load(), i = s.issues[sub];
+		const s = load(), i = s.issues[id], all = Object.values(s.issues);
+		if (ON_ISSUE.has(cmd) && !i) return notFound(json);
 		const author = role ?? env.KATA_AUTHOR ?? "human";
-		switch (a[0]) {
-			// ready: open issues nothing open blocks, without needs-human (what roundhouse next's --no-label asks for)
-			case "ready": print(Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes("needs-human") && !Object.values(s.issues).some((o) => o.status === "open" && o.blocks?.some((b) => b.short_id === x.short_id)))); break;
+		switch (cmd) {
+			// ready: open issues nothing open blocks
+			case "ready": print({ issues: kataFilter(all.filter((x) => !all.some((o) => o.status === "open" && o.blocks?.some((b) => b.short_id === x.short_id))), flags) }); break;
 			// list: an issue's author defaults to human (whoami), as real kata always names one
-			case "list": { const l = a.includes("--label") ? a[a.indexOf("--label") + 1] : null; print({ issues: Object.values(s.issues).filter((x) => x.status === "open" && (!l || x.labels.includes(l))).map((x) => ({ author: "human", ...x })) }); break; }
-			// search: every open issue without --no-label's label, up to --limit, whatever the query (the tests pick the candidates)
-			case "search": {
-				const no = a.includes("--no-label") ? a[a.indexOf("--no-label") + 1] : null, limit = a.includes("--limit") ? Number(a[a.indexOf("--limit") + 1]) : 20;
-				print({ results: Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes(no)).slice(0, limit).map((issue) => ({ issue, score: 1 })) });
-				break;
-			}
+			case "list": print({ issues: kataFilter(all, flags, { limit: 200 }).map((x) => ({ author: "human", ...x })) }); break;
+			// search: the issues the filters keep, whatever the query (the tests pick the candidates)
+			case "search": print({ results: kataFilter(all, flags, { status: "all", limit: 20 }).map((issue) => ({ issue, score: 1 })) }); break;
 			// edit: --priority, --related (symmetric), and --title and --body (a landing's check of the issues tied to it)
 			case "edit":
-				if (a.includes("--priority")) i.priority = Number(a[a.indexOf("--priority") + 1]);
-				if (a.includes("--title")) i.title = a[a.indexOf("--title") + 1];
-				if (a.includes("--body")) i.body = a[a.indexOf("--body") + 1];
-				if (a.includes("--related")) {
-					const o = a[a.indexOf("--related") + 1];
+				if ("--priority" in flags) i.priority = Number(opt("--priority"));
+				if ("--title" in flags) i.title = opt("--title");
+				if ("--body" in flags) i.body = opt("--body");
+				if ("--related" in flags) {
+					const o = opt("--related");
 					i.related = [...new Set([...(i.related ?? []), o])];
-					s.issues[o].related = [...new Set([...(s.issues[o].related ?? []), sub])];
+					s.issues[o].related = [...new Set([...(s.issues[o].related ?? []), id])];
 				}
 				save(s);
 				break;
@@ -82,38 +158,38 @@ export async function kataCall(argv, env) {
 			// show: children are the issue's own list if it has one, else the issues whose parent it is; links as real kata
 			// gives them (parent: child → parent, blocks: blocker → blocked, related: either way) from parent, blocks and related.
 			case "show": {
-				if (!i) return { code: 4, out, err: `${JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })}\n` };
-				const all = Object.values(s.issues), link = (type, from, to) => ({ type, from: { short_id: from }, to: { short_id: to } });
+				const link = (type, from, to) => ({ type, from: { short_id: from }, to: { short_id: to } });
 				const links = [
-					...(i.parent ? [link("parent", sub, i.parent)] : []), ...all.filter((o) => o.parent === sub).map((o) => link("parent", o.short_id, sub)),
-					...(i.blocks ?? []).map((b) => link("blocks", sub, b.short_id)), ...all.filter((o) => o.blocks?.some((b) => b.short_id === sub)).map((o) => link("blocks", o.short_id, sub)),
-					...(i.related ?? []).map((r) => link("related", sub, r)),
+					...(i.parent ? [link("parent", id, i.parent)] : []), ...all.filter((o) => o.parent === id).map((o) => link("parent", o.short_id, id)),
+					...(i.blocks ?? []).map((b) => link("blocks", id, b.short_id)), ...all.filter((o) => o.blocks?.some((b) => b.short_id === id)).map((o) => link("blocks", o.short_id, id)),
+					...(i.related ?? []).map((r) => link("related", id, r)),
 				];
-				print({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: i.children ?? all.filter((o) => o.parent === sub), links, comments: i.comments ?? [] }); break;
+				print({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: i.children ?? all.filter((o) => o.parent === id), links, comments: i.comments ?? [] }); break;
 			}
-			case "comment": i.comments = [...(i.comments ?? []), { author: env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
+			case "comment": i.comments = [...(i.comments ?? []), { author: env.KATA_AUTHOR ?? "human", body: opt("-m") ?? opt("--body"), created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 			case "create": print({ issue: { short_id: "fix1" } }); break;
 			case "reopen": i.status = "open"; save(s); break;
 			case "close": i.status = "closed"; save(s); break;
-			case "claim":
-				if (i.owner) return { code: 5, out, err: "already owned\n" };
+			case "claim": // another's claim always refuses; --if-unowned refuses one's own too
+				if (i.owner && ("--if-unowned" in flags || i.owner !== role)) return { code: 5, out, err: "already owned\n" };
 				i.owner = role; save(s);
 				break;
 			case "unassign":
-				if (i.owner !== a[a.indexOf("--expect-owner") + 1]) return { code: 4, out, err };
+				if (i.owner !== opt("--expect-owner")) return { code: 4, out, err };
 				i.owner = null; save(s);
 				break;
-			case "label":
-				if (a[1] === "rm" && existsSync(`${dir}/fail-label-rm`)) return { code: 1, out, err: "label rm failed\n" };
-				if (a[1] === "add") { i.labels = [...new Set([...i.labels, a[3]])]; i.labelBy = { ...i.labelBy, [a[3]]: author }; }
-				else { i.labels = i.labels.filter((l) => l !== a[3]); delete i.labelBy?.[a[3]]; }
-				if (a.includes("--comment")) i.comments = [...(i.comments ?? []), { author, body: a[a.indexOf("--comment") + 1], created_at: "2026-01-03T00:00:00Z" }];
+			case "label add": case "label rm":
+				if (cmd === "label rm" && existsSync(`${dir}/fail-label-rm`)) return { code: 1, out, err: "label rm failed\n" };
+				if (cmd === "label add") { i.labels = [...new Set([...i.labels, pos[1]])]; i.labelBy = { ...i.labelBy, [pos[1]]: author }; }
+				else { i.labels = i.labels.filter((l) => l !== pos[1]); delete i.labelBy?.[pos[1]]; }
+				if ("--comment" in flags) i.comments = [...(i.comments ?? []), { author, body: opt("--comment"), created_at: "2026-01-03T00:00:00Z" }];
 				save(s);
 				break;
-			case "meta": i.metadata[a[3]] = a[4]; save(s); break;
-			case "projects":
+			case "meta set": i.metadata[pos[1]] = pos[2]; save(s); break;
+			case "projects show":
 				if (existsSync(`${dir}/fail-projects`)) return { code: 1, out, err: "projects show failed\n" };
-				print({ project: { name: a[2], uid: `uid-${a[2]}`, metadata: {} } }); break;
+				print({ project: { name: id, uid: `uid-${id}`, metadata: {} } }); break;
+			default: return { code: 2, out, err: `fake kata: ${cmd} is not faked\n` };
 		}
 		return { code: 0, out, err };
 	} finally { rmSync(lock, { recursive: true, force: true }); }

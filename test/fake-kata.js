@@ -2,54 +2,59 @@
 // A fake kata for the tower and plugin tests, enough for `roundhouse waiting`, `reply`, `project`, `init`,
 // `--dry-run` and a loop with nothing to launch: its state is fake-kata.json in the nearest folder up from
 // the working directory holding one (none: no issues), and every call is logged to fake-kata.log beside
-// it. `ready` is the open issues without needs-human and no `blocked` field. While fail-label-rm exists
-// there, `label rm` fails; while fail-kata exists there, every call fails as kata does when its daemon can't be
-// reached. `projects list|show` read $HOME/fake-kata-projects.json, { name: [aliases] }:
+// it. `ready` is the open issues with no `blocked` field. While fail-label-rm exists there, `label rm` fails; while
+// fail-kata exists there, every call fails as kata does when its daemon can't be reached.
+// `projects list|show` read $HOME/fake-kata-projects.json, { name: [aliases] }:
 // a path is a local:// alias, anything else (github.com/o/r) a git one. `init --project <name>` writes .kata.toml
 // (and appends to .gitignore while $HOME/kata-init-gitignore exists), and fails while $HOME/fail-kata-init exists.
-// `ui <ref>` prints the web UI address it would open.
-// Run as a program (the plugin tests put it on PATH), or in-process: fakeKata(argv, { cwd, home }) answers one call
-// as runCommand would ({ code, out, err }, out trimmed).
+// `ui <ref>` prints the web UI address it would open. Its argv, filters, output and not-found failure are
+// test/fake-loop-kata.js's (kataArgs): a flag kata refuses exits 2, an unknown issue 4, JSON only with --json.
+// Run as a program (the plugin tests put a symlink to it on PATH: it imports that module beside it), or in-process:
+// fakeKata(argv, { cwd, home }) answers one call as runCommand would ({ code, out, err }, out trimmed).
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { kataArgs, kataFilter, kataOut, notFound, ON_ISSUE } from "./fake-loop-kata.js";
 
 export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 	let dir = cwd, stdout = "";
 	while (!existsSync(join(dir, "fake-kata.json")) && dirname(dir) !== dir) dir = dirname(dir);
 	const file = join(dir, "fake-kata.json"), found = existsSync(file);
-	const a = argv.filter((x) => x !== "--json");
-	if (found) appendFileSync(join(dir, "fake-kata.log"), `${a.join(" ")}\n`);
-	const s = found ? JSON.parse(readFileSync(file, "utf8")) : { issues: {} };
-	const save = () => { writeFileSync(`${file}.tmp`, JSON.stringify(s)); renameSync(`${file}.tmp`, file); };
-	const out = (v) => { stdout += `${JSON.stringify(v)}\n`; };
+	if (found) appendFileSync(join(dir, "fake-kata.log"), `${argv.filter((x) => x !== "--json").join(" ")}\n`);
 	const done = (code = 0, err = "") => ({ code, out: stdout.trim(), err, signal: null, timedOut: false });
 	if (found && existsSync(join(dir, "fail-kata"))) return done(1, "kata: can't reach the kata daemon");
-	const issue = s.issues[a[0] === "label" ? a[2] : a[1]];
-	switch (a[0]) {
+	const parsed = kataArgs(argv);
+	if (parsed.code) return done(parsed.code, parsed.err);
+	const { cmd, pos, flags, json } = parsed, opt = (f) => flags[f]?.at(-1);
+	const s = found ? JSON.parse(readFileSync(file, "utf8")) : { issues: {} };
+	const save = () => { writeFileSync(`${file}.tmp`, JSON.stringify(s)); renameSync(`${file}.tmp`, file); };
+	const out = (v) => { stdout += kataOut(v, json); };
+	const issue = s.issues[pos[0]], all = Object.values(s.issues);
+	if (ON_ISSUE.has(cmd) && !issue) { const nf = notFound(json); return done(nf.code, nf.err); }
+	switch (cmd) {
 		case "whoami": out({ actor: "human" }); break;
-		case "list": out({ issues: Object.values(s.issues).filter((i) => i.status === "open" && (!a.includes("--label") || i.labels.includes(a[a.indexOf("--label") + 1]))) }); break;
-		case "ready": out({ issues: Object.values(s.issues).filter((i) => i.status === "open" && !i.labels.includes("needs-human") && !i.blocked) }); break;
+		case "list": out({ issues: kataFilter(all, flags, { limit: 200 }) }); break;
+		case "ready": out({ issues: kataFilter(all.filter((i) => !i.blocked), flags) }); break;
 		case "show": out({ issue, labels: issue.labels.map((label) => ({ label })), comments: issue.comments }); break;
-		case "comment": issue.comments.push({ author: "human", body: a[a.indexOf("-m") + 1], created_at: new Date().toISOString() }); save(); break;
-		case "label":
+		case "comment": issue.comments.push({ author: "human", body: opt("-m") ?? opt("--body"), created_at: new Date().toISOString() }); save(); break;
+		case "label rm":
 			if (existsSync(join(dir, "fail-label-rm"))) return done(1, "kata: label rm failed");
-			issue.labels = issue.labels.filter((l) => l !== a[3]); save(); break;
-		case "projects": {
+			issue.labels = issue.labels.filter((l) => l !== pos[1]); save(); break;
+		case "projects list": case "projects show": {
 			const file = join(home, "fake-kata-projects.json");
-			const all = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+			const known = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 			const project = (name) => ({ uid: `uid-${name}`, name, metadata: {}, active: true });
-			if (a[1] === "list") out({ projects: Object.keys(all).map(project) });
-			else out({ project: project(a[2]), aliases: (all[a[2]] ?? []).map((p) => p.startsWith("/") ? { alias_identity: `local://${p}`, alias_kind: "local" } : { alias_identity: p, alias_kind: "git" }) });
+			if (cmd === "projects list") out({ projects: Object.keys(known).map(project) });
+			else out({ project: project(pos[0]), aliases: (known[pos[0]] ?? []).map((p) => p.startsWith("/") ? { alias_identity: `local://${p}`, alias_kind: "local" } : { alias_identity: p, alias_kind: "git" }) });
 			break;
 		}
 		case "init":
 			if (existsSync(join(home, "fail-kata-init"))) return done(1, "kata: init refused: no daemon");
-			writeFileSync(join(cwd, ".kata.toml"), `[project]\nname = ${JSON.stringify(a[a.indexOf("--project") + 1])}\n`);
+			writeFileSync(join(cwd, ".kata.toml"), `[project]\nname = ${JSON.stringify(opt("--project"))}\n`);
 			if (existsSync(join(home, "kata-init-gitignore"))) appendFileSync(join(cwd, ".gitignore"), ".kata/\n");
 			break;
-		case "ui": stdout += `web UI: http://kata.invalid/issues/${a[1]}\n`; break;
-		default: return done(2, `fake kata: ${a.join(" ")}`);
+		case "ui": stdout += `web UI: http://kata.invalid/issues/${pos[0]}\n`; break;
+		default: return done(2, `fake kata: ${argv.join(" ")}`);
 	}
 	return done();
 }
@@ -58,6 +63,6 @@ if (import.meta.main) {
 	let r;
 	try { r = fakeKata(process.argv.slice(2)); } catch (e) { console.error(e.stack); process.exit(1); }
 	if (r.out) console.log(r.out);
-	if (r.err) console.error(r.err);
+	if (r.err) process.stderr.write(r.err.endsWith("\n") ? r.err : `${r.err}\n`);
 	process.exitCode = r.code; // not process.exit: that can cut off what's still going to a pipe
 }

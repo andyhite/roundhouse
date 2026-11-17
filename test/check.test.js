@@ -1,41 +1,67 @@
-// Exercise the real check runner against scratch suites: overlap, serial fallback, each runner's failure and times.
+// Exercise the real check runner against scratch suites: overlap, serial fallback, each runner's failure and times,
+// the ROUNDHOUSE_TEST_PARALLEL setting, signals and the git config it gives its runners.
 import { expect } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pidAlive } from "../src/core.js";
 import { runCommand } from "../src/command.js";
-import { concurrent as test, onCleanup } from "./loop-fixture.js";
+import { concurrent as test, onCleanup, patient } from "./loop-fixture.js";
 
 const check = join(import.meta.dir, "check.js");
-async function suite({ overlap = false, fail = null } = {}) {
+const PLUGINS = ["plugin", "plugin2"];
+// Scratch tests: tern-plugin.test.js ("plugin"), tern-plugin-2.test.js ("plugin2"), other.test.js ("other") and one
+// more file per name in `more` (a path under test/). Each logs "<name> start"/"<name> end" to events and
+// "<name> <pid> <ppid>" to procs, and writes <name>.started. overlap: plugin, plugin2 and other each wait for the
+// others' .started; hang: each then sleeps on; git: each records `git config` of core.fsmonitor and roundhouse.preset
+// in <name>.git. env: added to the suite's env, which starts with no GIT_CONFIG_COUNT entries (this test's own check
+// gave it some).
+async function suite({ overlap = false, fail = null, hang = false, git = false, more = [], env: extra = {} } = {}) {
 	const cwd = mkdtempSync("/tmp/roundhouse-check-"); // not tmpdir(): see the fixtures' base in test/loop-fixture.js
 	onCleanup(() => rmSync(cwd, { recursive: true, force: true }));
-	const env = { ...process.env, HOME: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-	const git = await runCommand(["git", "init", "-q"], { cwd, env });
-	if (git.code) throw new Error(git.err);
-	mkdirSync(join(cwd, "test"));
-	const files = { plugin: "tern-plugin.test.js", plugin2: "tern-plugin-2.test.js", other: "other.test.js" };
+	const parent = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(k)));
+	const env = { ...parent, HOME: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...extra };
+	const init = await runCommand(["git", "init", "-q"], { cwd, env });
+	if (init.code) throw new Error(init.err);
+	const base = { plugin: "tern-plugin.test.js", plugin2: "tern-plugin-2.test.js", other: "other.test.js" };
+	const files = { ...base, ...Object.fromEntries(more.map((name) => [name, `${name}.test.js`])) };
 	for (const [name, file] of Object.entries(files)) {
-		const peers = Object.keys(files).filter((n) => n !== name);
-		writeFileSync(join(cwd, "test", file), `
+		const peers = Object.keys(base).filter((n) => n !== name), path = join(cwd, "test", file), flat = name.replaceAll("/", "-");
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, `
 import { test, expect } from "bun:test";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 test(${JSON.stringify(name)}, async () => {
   appendFileSync("events", ${JSON.stringify(name + " start\n")});
-  writeFileSync(${JSON.stringify(name + ".started")}, String(process.pid));
-  ${overlap ? `const until = Date.now() + 10000;
+  appendFileSync("procs", ${JSON.stringify(name)} + " " + process.pid + " " + process.ppid + "\\n");
+  ${git ? `writeFileSync(${JSON.stringify(flat + ".git")}, ["core.fsmonitor", "roundhouse.preset"].map((k) => Bun.spawnSync(["git", "config", "--get", k]).stdout.toString().trim()).join(" "));` : ""}
+  writeFileSync(${JSON.stringify(flat + ".started")}, String(process.pid));
+  ${overlap && name in base ? `const until = Date.now() + ${patient(10_000)};
   const all = () => ${JSON.stringify(peers)}.every((p) => existsSync(p + ".started"));
   while (!all() && Date.now() < until) await Bun.sleep(10);
-  expect(all()).toBe(true);` : "await Bun.sleep(200);"}
+  expect(all()).toBe(true);` : hang ? "await Bun.sleep(600_000);" : "await Bun.sleep(200);"}
   appendFileSync("events", ${JSON.stringify(name + " end\n")});
   ${fail === name ? 'expect("intentional failure").toBe("pass");' : ""}
-});
+}${hang ? ", 600_000" : ""});
 `);
 	}
+	const read = (name) => (existsSync(join(cwd, name)) ? readFileSync(join(cwd, name), "utf8").trim().split("\n") : []);
+	const runEnv = (workers) => ({ ...env, ROUNDHOUSE_TEST_PARALLEL: String(workers) });
 	return {
-		run: (workers, ...args) => runCommand([process.execPath, check, ...args], { cwd, env: { ...env, ROUNDHOUSE_TEST_PARALLEL: String(workers) } }),
-		events: () => readFileSync(join(cwd, "events"), "utf8").trim().split("\n"),
+		run: (workers, ...args) => runCommand([process.execPath, check, ...args], { cwd, env: runEnv(workers) }),
+		spawn: (workers) => {
+			const p = Bun.spawn([process.execPath, check], { cwd, env: runEnv(workers), stdout: "ignore", stderr: "pipe" });
+			onCleanup(() => { try { p.kill("SIGKILL"); } catch {} });
+			return p;
+		},
+		events: () => read("events"),
+		procs: () => read("procs").map((l) => { const [name, pid, ppid] = l.split(" "); return { name, pid: Number(pid), ppid: Number(ppid) }; }),
+		started: (name) => existsSync(join(cwd, `${name}.started`)),
+		git: (name) => readFileSync(join(cwd, `${name}.git`), "utf8"),
 	};
 }
+const until = async (what, ok, ms = 10_000) => {
+	for (const end = Date.now() + patient(ms); !ok(); await Bun.sleep(25)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+};
 
 test("parallel check runs each plugin file in its own runner beside the worker suite, and prints each one's run time", async () => {
 	const fx = await suite({ overlap: true });
@@ -71,4 +97,46 @@ for (const fail of ["plugin", "other"]) test(`${fail} failure fails the check af
 	const why = 'expect\\(received\\)\\.toBe\\(expected\\) Expected: "pass" Received: "intentional failure"';
 	expect(result.err).toMatch(new RegExp(`check: \\d+\\.\\d s, ${fail === "plugin" ? "tern-plugin\\.test\\.js" : "the other files on 2 workers"} \\(failed: ${fail}: ${why}\\)`));
 	expect(fx.events().sort()).toEqual(["other end", "other start", "plugin end", "plugin start", "plugin2 end", "plugin2 start"]);
+});
+
+for (const value of ["0", "abc", "2.5", ""]) test(`ROUNDHOUSE_TEST_PARALLEL=${JSON.stringify(value)} is refused before any test runs`, async () => {
+	const fx = await suite();
+	const result = await fx.run(value);
+	expect(result.code).toBe(1);
+	expect(result.err).toContain("check: ROUNDHOUSE_TEST_PARALLEL must be a positive integer");
+	expect(fx.events()).toEqual([]);
+});
+
+test("every non-plugin file runs once in the worker group, each plugin file once in a runner of its own", async () => {
+	const fx = await suite({ more: ["third", "sub/deep"] });
+	expect((await fx.run(2)).code).toBe(0);
+	const procs = fx.procs(), plugins = procs.filter((p) => PLUGINS.includes(p.name)), workers = procs.filter((p) => !PLUGINS.includes(p.name));
+	expect(procs.map((p) => p.name).sort()).toEqual(["other", "plugin", "plugin2", "sub/deep", "third"]);
+	expect(new Set(plugins.map((p) => p.pid)).size).toBe(2);
+	// the worker group: processes of one `bun test --parallel` coordinator, which is neither a plugin runner nor its parent
+	expect(new Set(workers.map((p) => p.ppid)).size).toBe(1);
+	for (const w of workers) for (const p of plugins) expect([p.pid, p.ppid]).not.toContain(w.ppid);
+	for (const p of plugins) expect(workers.map((w) => w.pid)).not.toContain(p.pid);
+});
+
+test("SIGTERM to the check ends every runner and fails the check", async () => {
+	const fx = await suite({ hang: true }); // tests that sleep past the check's own --timeout: only the signal ends them
+	const p = fx.spawn(2);
+	let code;
+	p.exited.then((c) => { code = c; });
+	await until("every runner's test to start", () => ["plugin", "plugin2", "other"].every(fx.started));
+	// each plugin runner, the worker running other.test.js and that worker's coordinator, the other runner
+	const pids = fx.procs().flatMap((p) => (PLUGINS.includes(p.name) ? [p.pid] : [p.pid, p.ppid]));
+	onCleanup(() => { for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch {} });
+	p.kill("SIGTERM");
+	await until("the check to exit", () => code !== undefined);
+	expect(code).not.toBe(0);
+	await until("the runners' processes to end", () => pids.every((pid) => !pidAlive(pid)));
+	expect(fx.events().filter((e) => e.endsWith(" end"))).toEqual([]);
+});
+
+test("a runner's git sees core.fsmonitor=false beside a GIT_CONFIG_COUNT entry the caller already set", async () => {
+	const fx = await suite({ git: true, env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "roundhouse.preset", GIT_CONFIG_VALUE_0: "kept" } });
+	expect((await fx.run(2)).code).toBe(0);
+	for (const name of ["plugin", "plugin2", "other"]) expect(fx.git(name)).toBe("false kept");
 });

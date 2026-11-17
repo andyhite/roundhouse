@@ -289,7 +289,7 @@ const start = async () => {
 	mkdirSync(env.TMPDIR);
 	mkdirSync(join(env.HOME, ".bun/bin"), { recursive: true });
 	mkdirSync(join(tmp, "ws/crates/plugins/fixtures"), { recursive: true });
-	cpSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata"));
+	symlinkSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata")); // a link: it imports test/fake-loop-kata.js beside it
 	mkdirSync(ws, { recursive: true });
 	const repo = resolve(import.meta.dir, "..");
 	const files = Bun.spawnSync(["git", "ls-files", "-co", "--exclude-standard", "-z"], { cwd: repo }).stdout.toString().split("\0");

@@ -213,10 +213,18 @@ export function scratchDir(prefix, root = base) {
 	return dir;
 }
 
-// The env a test gives a spawned bin/roundhouse: the parent's, minus every ROUNDHOUSE_, KATA_ and XDG_ variable (a
-// managed session's identity, the developer's overrides), with HOME and the XDG dirs in an empty temp dir so the user's
-// ~/.config/roundhouse/config.json (push, notify, ...) and machine-scope verify state are never read or written, and
-// git's own config shut out. `extra` wins.
+// core.fsmonitor off for every git a test runs, whatever the developer's or machine's git config says, added to
+// (never replacing) any GIT_CONFIG_COUNT entries the env already has: on, a git status in a test's temp repo starts a
+// `git fsmonitor--daemon` that outlives the repo by hours. test/check.js adds the same for a full check; this covers a
+// focused `bun test <file>` too.
+export function noFsmonitor(env) {
+	const n = Number(env.GIT_CONFIG_COUNT) || 0;
+	return { ...env, GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: "core.fsmonitor", [`GIT_CONFIG_VALUE_${n}`]: "false" };
+}
+// The env a test gives a spawned bin/roundhouse (and its own git): the parent's, minus every ROUNDHOUSE_, KATA_ and XDG_
+// variable (a managed session's identity, the developer's overrides), with HOME and the XDG dirs in an empty temp dir so
+// the user's ~/.config/roundhouse/config.json (push, notify, ...) and machine-scope verify state are never read or
+// written, and git's own config shut out and fsmonitor off (noFsmonitor). `extra` wins.
 let isolatedHome;
 export function isolatedEnv(extra = {}) {
 	if (!isolatedHome) {
@@ -225,7 +233,7 @@ export function isolatedEnv(extra = {}) {
 	}
 	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ROUNDHOUSE_|KATA_|XDG_)/.test(k)));
 	return {
-		...env, HOME: isolatedHome, XDG_CONFIG_HOME: join(isolatedHome, ".config"), XDG_STATE_HOME: join(isolatedHome, ".state"),
+		...noFsmonitor(env), HOME: isolatedHome, XDG_CONFIG_HOME: join(isolatedHome, ".config"), XDG_STATE_HOME: join(isolatedHome, ".state"),
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...extra,
 	};
@@ -250,13 +258,13 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" } };
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
-	const env = {
+	const env = noFsmonitor({
 		PATH: `${bin}:${guard}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
 		ROUNDHOUSE_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
 		ROUNDHOUSE_ROUNDS: join(fake, "rounds.log"), // fx.rounds() waits on these
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
-	};
+	});
 	const git = async (...args) => { const r = await runCommand(["git", ...args], { cwd: repo, env }); if (r.code) throw new Error(`fixture: git ${args[0]} failed: ${r.err}`); return r.out; };
 	const exclude = () => { mkdirSync(join(repo, ".git/info"), { recursive: true }); writeFileSync(join(repo, ".git/info/exclude"), ".check/\n"); };
 	try {

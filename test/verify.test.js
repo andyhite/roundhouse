@@ -702,7 +702,7 @@ test("status reports distinct hold and wait durations in text and JSON", async (
 
 // ── 3. what only a process shows: real `roundhouse verify` processes ─────────────────────────
 async function realGit(r, ...args) {
-	const p = await runCommand(["git", ...args], { cwd: r.dir });
+	const p = await runCommand(["git", ...args], { cwd: r.dir, env: base }); // base: fsmonitor off (noFsmonitor)
 	if (p.code) throw new Error(`git ${args.join(" ")}: ${p.err}`);
 	return p.out;
 }
