@@ -28,7 +28,7 @@ async function fixture() {
 	const init = (...a) => run([toolBin, "init", ...a]);
 	const lanes = join(home, "Library/Application Support/tern-kata/lanes.toml");
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
-	return { repo, run, init, lanes, seed, metadata: (json) => writeFileSync(join(root, "metadata"), json), userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : ""), kataInits: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "").split("\n").filter((l) => l.startsWith("init ")) };
+	return { repo, run, init, lanes, seed, env, bin, metadata: (json) => writeFileSync(join(root, "metadata"), json), userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : ""), kataInits: () => (existsSync(join(root, "kata.log")) ? readFileSync(join(root, "kata.log"), "utf8") : "").split("\n").filter((l) => l.startsWith("init ")) };
 }
 
 test("without a check it changes nothing and asks for one", async () => {
@@ -39,6 +39,20 @@ test("without a check it changes nothing and asks for one", async () => {
 	expect(f.kataLog()).toBe("");
 	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
 });
+
+for (const name of ["lockf", "uuidgen"])
+	test(`on a PATH without ${name} it lists installing it as a next step`, async () => {
+		const f = (await fixture());
+		const sys = join(f.bin, "../sys");
+		mkdirSync(sys);
+		for (const t of ["bun", "git", "jq", "tern", "omp", "lockf", "uuidgen"].filter((t) => t !== name)) symlinkSync(Bun.which(t) ?? process.execPath, join(sys, t)); // tern/omp only need to exist
+		f.env.PATH = `${f.bin}:${sys}`;
+		const r = (await f.init("--check", "true"));
+		expect(r.code).toBe(0);
+		const next = r.out.slice(r.out.indexOf("Next:"));
+		expect(next).toContain(`Install ${name}, or put it on PATH.`);
+		expect(next).not.toContain("Install git");
+	});
 
 test("a blank --check fails naming the check and writes nothing, and a rerun with a real check works", async () => {
 	const f = (await fixture());

@@ -11,15 +11,17 @@
 # work.attention ok) and prints it. If another session claimed it first, the next eligible
 # issue is tried; any other kata error exits 1. Without --claim nothing changes. The loop picks without
 # --claim, then claims its pick with --only <id> --role <role> --run <token>: the token (work.run) is
-# one it saved first, so a crash mid-claim can be told from someone else's claim. --role skips picks of the other role.
+# one it saved first, so a crash mid-claim can be told from someone else's claim. --role (with --claim) skips picks of the other role.
 # --released <id> (repeatable) picks as if that issue's claim were already given back (no owner, no
 # generating/evaluating label): --dry-run, for a dead loop's claim its startup recovery will release.
 # --queue prints every pick in order instead, as JSON, for the loop's status (the block's Queue tab):
 # {"ready": [{role, id, title, priority}], "notReady": [{id, title, priority, why}]}. ready is the order the picks
 # above come from (one jq definition, picks); notReady, in the same order, is the open issues no role would pick yet
-# and why: blocked by open issues, scheduled for later, someday, or waiting for intake. It claims nothing.
+# and why: blocked by open issues, scheduled for later, someday, or waiting for intake. It claims nothing, so it takes
+# no --claim, --role or --run; nor do --role and --run come without --claim. Both are usage errors (exit 2).
 set -eu
 
+usage='usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]'
 exclude='[]' released='[]' only= claim= role= token= queue=
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -30,9 +32,13 @@ while [ $# -gt 0 ]; do
 	--run) [ $# -ge 2 ] || { echo "--run needs a token" >&2; exit 2; }; token=$2; shift 2 ;;
 	--claim) claim=1; shift ;;
 	--queue) queue=1; shift ;;
-	*) echo "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--role <role>] [--claim [--run <token>] | --queue]" >&2; exit 2 ;;
+	-h|--help) echo "$usage"; exit 0 ;;
+	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
+# --role and --run only shape a claim; --queue claims nothing, so either with it is a mistake, not a no-op.
+if [ -n "$queue" ] && [ -n "$claim$role$token" ]; then echo "--queue takes no --claim, --role or --run. $usage" >&2; exit 2; fi
+if [ -z "$claim" ] && [ -n "$role$token" ]; then echo "--role and --run need --claim. $usage" >&2; exit 2; fi
 
 # The pick order, the one definition both the picks and --queue use: highest priority first, then issues for
 # review, then the oldest; acceptance entries are never picked.
@@ -71,7 +77,8 @@ if [ -z "$claim" ]; then printf '%s\n' "$picks" | sed -n 1p; exit 0; fi
 
 lane() { if [ "$1" = evaluator ]; then echo evaluating; else echo generating; fi; }
 
-printf '%s\n' "$picks" | while read -r role id; do
+# The picks come in on fd 3 and the loop's stdin is /dev/null: a kata call that reads stdin can't swallow them.
+while read -r role id <&3; do
 	rc=0
 	out=$(kata --as "$role" claim "$id" --if-unowned 2>&1) || rc=$?
 	if [ "$rc" -ne 0 ]; then
@@ -93,4 +100,6 @@ printf '%s\n' "$picks" | while read -r role id; do
 	fi
 	echo "Setup of $id failed after claiming; released it." >&2
 	exit 1
-done
+done </dev/null 3<<EOF
+$picks
+EOF

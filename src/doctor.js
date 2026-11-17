@@ -9,7 +9,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSy
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, toolFindings, userConfigFile } from "./core.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
@@ -29,15 +29,7 @@ async function check(area, fn) { try { await fn(); } catch (e) { add(area, "unkn
 
 let here = null, root = null, common = null, config = null;
 
-await check("tools", () => {
-	add("tools", "ok", `bun ${Bun.version} at ${process.execPath}`, null, { name: "bun", path: process.execPath, version: Bun.version });
-	// Only bun reports a version here: running tern or omp could start a daemon or a session.
-	for (const name of ["git", "jq", "kata", "tern", "omp"]) {
-		const path = Bun.which(name);
-		if (path) add("tools", "ok", `${name} at ${path}`, null, { name, path, version: null });
-		else add("tools", "fail", `${name} isn't on PATH: the loop needs it.`, `Install ${name}, or put it on PATH.`, { name, path: null, version: null });
-	}
-});
+await check("tools", () => findings.push(...toolFindings({ version: Bun.version, path: process.execPath })));
 
 await check("repo", async () => {
 	const r = await git(process.cwd(), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");

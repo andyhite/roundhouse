@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { clearSteps, makeChecks, stepLines } from "../src/core.js";
+import { MIN_BUN, clearSteps, makeChecks, stepLines, toolFindings } from "../src/core.js";
 import { cli, concurrent, fixture } from "./loop-fixture.js";
 
 // A healthy project: committed config with models, a check and a lock that each leave a trace if run,
@@ -37,7 +37,7 @@ async function healthy() {
 	// Only fakes and git/jq on PATH, so a removed fake can't be found further down the user's PATH.
 	const sys = join(fx.dir, "sys");
 	mkdirSync(sys);
-	for (const name of ["git", "jq"]) symlinkSync(Bun.which(name), join(sys, name));
+	for (const name of ["git", "jq", "lockf", "uuidgen"]) symlinkSync(Bun.which(name), join(sys, name));
 	fx.env.PATH = `${join(fx.dir, "bin")}:${sys}`;
 	fx.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"; // bun's own cache under HOME isn't doctor's write, but would hide one
 	writeFileSync(fx.f("model-roles.json"), JSON.stringify({ default: "anthropic/claude-opus-5-5:medium", smol: "anthropic/claude-haiku-5-5:low" })); // what the fake omp's `config get modelRoles` answers
@@ -200,6 +200,23 @@ concurrent("doctor isolates each broken prerequisite with its own next step, rea
 	expect(find("config", /main's committed check/)[0].status).toBe("ok");
 	expect(find("runs", /g1/)[0].status).toBe("ok");
 	expect(find("main check", /inconclusive/)[0]).toMatchObject({ status: "unknown", data: { sha, status: "unknown" } });
+});
+
+for (const name of ["lockf", "uuidgen"])
+	concurrent(`doctor fails on a PATH without ${name}, naming it`, async () => {
+		const { fx } = await healthy();
+		rmSync(join(fx.dir, "sys", name));
+		const { code, find } = await doctor(fx);
+		expect(code).toBe(1);
+		expect(find("tools", new RegExp(`^${name} isn't on PATH`))[0]).toMatchObject({ status: "fail", next: `Install ${name}, or put it on PATH.`, data: { name, path: null } });
+	});
+
+concurrent("a Bun older than the README's minimum is a failing tools finding naming it", () => {
+	const [old] = toolFindings({ version: "1.3.14", path: "/x/bun" }, () => "/bin/x");
+	expect(old).toMatchObject({ area: "tools", status: "fail", data: { name: "bun", version: "1.3.14" } });
+	expect(old.text).toContain(MIN_BUN);
+	expect(old.next).toContain(MIN_BUN);
+	for (const version of [MIN_BUN, "1.10.0"]) expect(toolFindings({ version, path: "/x/bun" }, () => "/bin/x")[0].status).toBe("ok");
 });
 
 concurrent("doctor reports an unparseable config once and still shows a worktree's own check; a plain prompt file in HOME isn't git rm'd", async () => {

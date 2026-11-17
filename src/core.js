@@ -10,6 +10,27 @@ export const WORKING = ["generating", "evaluating"];
 // infrastructure failures in a row before the loop drains. .roundhouse.json `limits` overrides them.
 export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
+// ── tools ───────────────────────────────────────────────────────────────────────────────────
+// What the loop runs besides bun: merge-to-main and verify take their locks with lockf; next-issue stamps
+// work.run with uuidgen. MIN_BUN is the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069).
+export const TOOLS = ["git", "jq", "kata", "tern", "omp", "lockf", "uuidgen"];
+export const MIN_BUN = "1.4.3";
+// The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.
+// Only bun reports a version: running tern or omp could start a daemon or a session.
+export function toolFindings({ version, path }, which = Bun.which) {
+	const old = Bun.semver.order(version, MIN_BUN) < 0;
+	const out = [old
+		? { area: "tools", status: "fail", text: `bun ${version} at ${path} is older than ${MIN_BUN}, the oldest roundhouse runs on (older releases have a subprocess-wait bug).`, next: `Upgrade Bun to ${MIN_BUN} or newer (bun upgrade).`, data: { name: "bun", path, version } }
+		: { area: "tools", status: "ok", text: `bun ${version} at ${path}`, next: null, data: { name: "bun", path, version } }];
+	for (const name of TOOLS) {
+		const at = which(name);
+		out.push(at
+			? { area: "tools", status: "ok", text: `${name} at ${at}`, next: null, data: { name, path: at, version: null } }
+			: { area: "tools", status: "fail", text: `${name} isn't on PATH: the loop needs it.`, next: `Install ${name}, or put it on PATH.`, data: { name, path: null, version: null } });
+	}
+	return out;
+}
+
 // ── args ────────────────────────────────────────────────────────────────────────────────────
 export const usage = `usage: roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl
        roundhouse --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop
@@ -18,7 +39,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse --slots N     the running loop runs N slots from now on, without a restart: more start work now; fewer let running sessions finish, and nothing new starts until it is under N
        roundhouse --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 8; --json: as one object, for the block)
        roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
-       roundhouse next [--exclude <id>]... [--only <id>] [--role <role>] [--claim [--run <token>]]   the role and issue the next session takes
+       roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]   the role and issue the next session takes
        roundhouse status [--json]   read-only: saved sessions, main check and recent outcomes
        roundhouse history [--limit N] [--json]   read-only: finished sessions from the log
        roundhouse doctor [--json]   read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)

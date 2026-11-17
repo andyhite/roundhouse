@@ -52,6 +52,15 @@ expect(r.code).toBe(2);
 expect(r.out).toContain("usage:");
 expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha); });
 
+test("--help prints usage on stdout and exits 0; nothing is checked or merged", async () => { const f = await fixture();
+for (const flag of ["--help", "-h"]) {
+  const r = await runCommand([toolBin, "merge", flag], { cwd: f.root, env: isolatedEnv({}) });
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("usage: roundhouse merge <branch> --verified <full-sha>");
+  expect(r.err).toBe("");
+}
+expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha); });
+
 // Under ROUNDHOUSE_MANAGED=1 merge needs the evaluator of an issue that owns the branch; kata is a fake on PATH
 // whose `list --json` prints `issues` (a JSON array).
 async function managed(f, author, issues) {

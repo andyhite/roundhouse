@@ -34,7 +34,8 @@ async function fixture() {
 case $1 in
 ready) cat "$FAKE/ready.json" ;;
 list) cat "$FAKE/list.json" ;;
-claim) [ -e "$FAKE/claimerr/$2" ] && { echo "kata: daemon unavailable" >&2; exit 1; }
+claim) [ -e "$FAKE/claimreads" ] && cat >/dev/null
+       [ -e "$FAKE/claimerr/$2" ] && { echo "kata: daemon unavailable" >&2; exit 1; }
        mkdir "$FAKE/claimed/$2" 2>/dev/null || { echo "kata: issue is already assigned to someone" >&2; exit 5; }
        echo "$role" >"$FAKE/claimed/$2/owner" ;;
 label) [ "$2" = add ] && { [ -e "$FAKE/labelfail" ] && exit 1; echo "$4" >>"$FAKE/labels/$3"; }
@@ -175,12 +176,40 @@ test("--claim --run stamps the caller's token, which is how a loop recognises it
 test("--role skips picks of the other role and claims nothing", async () => {
   const f = (await fixture());
   f.set("ready.json", JSON.stringify([issue("rev", { labels: ["needs-review"] })]));
-  expect((await f.next("--only", "rev", "--role", "generator")).out).toBe("");
   const r = (await f.next("--claim", "--only", "rev", "--role", "generator", "--run", "t"));
   expect(r.code).toBe(0);
   expect(r.out).toBe("");
   expect(f.has("claimed/rev")).toBe(false);
-  expect((await f.next("--only", "rev", "--role", "evaluator")).out).toBe("evaluator rev\n");
+  expect((await f.next("--claim", "--only", "rev", "--role", "evaluator", "--run", "t")).out).toBe("evaluator rev\n");
+});
+
+test("a kata claim that reads stdin doesn't swallow the remaining picks", async () => {
+  const f = (await fixture());
+  f.set("ready.json", JSON.stringify([issue("a"), issue("b", { n: 2 }), issue("c", { n: 3 })]));
+  f.set("claimreads");
+  mkdirSync(join(f.fake, "claimed/a")); // its claim reads stdin, then exits 5
+  const r = (await f.next("--claim"));
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("generator b\n");
+  expect(f.read("claimed/b/owner")).toBe("generator\n");
+});
+
+test("--queue with --claim, --role or --run, and --role or --run without --claim, exit 2 with usage and claim nothing", async () => {
+  const f = (await fixture());
+  f.set("ready.json", JSON.stringify([issue("a")]));
+  for (const args of [["--queue", "--claim"], ["--queue", "--role", "generator"], ["--queue", "--run", "t"], ["--role", "generator"], ["--run", "t"], ["--only", "a", "--role", "generator", "--run", "t"]]) {
+    const r = await f.next(...args);
+    expect([args, r.code]).toEqual([args, 2]);
+    expect(r.err).toContain("usage: roundhouse next");
+    expect(r.out).toBe("");
+  }
+  expect(f.has("claimed/a")).toBe(false);
+  for (const flag of ["--help", "-h"]) {
+    const r = await f.next(flag);
+    expect(r.code).toBe(0);
+    expect(r.out).toStartWith("usage: roundhouse next");
+    expect(r.err).toBe("");
+  }
 });
 
 test("--role rejects anything but generator|evaluator with exit 2 and claims nothing", async () => {

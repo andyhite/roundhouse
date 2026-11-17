@@ -7,7 +7,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, readJson } from "./core.js";
+import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, readJson, toolFindings } from "./core.js";
 import { runCommand } from "./command.js";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
@@ -33,9 +33,9 @@ if (!isAbsolute(here) || !isAbsolute(common)) fail(`git rev-parse printed no pat
 const main = dirname(common);
 const done = [], todo = [];
 
-const missing = ["git", "jq", "kata", "tern", "omp"].filter((b) => !Bun.which(b));
-if (missing.includes("kata")) fail("kata isn't on PATH: install it first.");
-if (missing.length) todo.push(`Install ${missing.join(", ")}: the loop needs ${missing.length === 1 ? "it" : "them"}.`);
+const tools = toolFindings({ version: Bun.version, path: process.execPath });
+if (tools.some((f) => f.data.name === "kata" && f.status === "fail")) fail("kata isn't on PATH: install it first.");
+todo.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));
 // A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
 const kept = readJson(join(here, CONFIG), null);
 let keptProject;

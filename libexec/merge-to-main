@@ -36,6 +36,7 @@
 # ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default 120): then it is stopped and recorded failed.
 set -eu
 usage='usage: roundhouse merge <branch> --verified <full-sha>'
+case ${1-} in -h|--help) echo "$usage"; exit 0;; esac
 [ $# -eq 3 ] && [ "$2" = --verified ] || { echo "$usage" >&2; exit 2; }
 branch=$1 sha=$3
 case $sha in *[!0-9a-f]*) echo "Stopping: --verified needs a full lowercase hex sha. $usage" >&2; exit 2;; esac
