@@ -32,7 +32,7 @@ const plugin = join(tmp, "package");
 const ws = join(tmp, "ws/crates/tern"); // the fixture root: `plugins fixtures` reads ../plugins/fixtures
 const shots = process.env.TERN_SHOTS ? resolve(process.env.TERN_SHOTS) : join(tmp, "shots");
 const env = {
-	...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("TERN_"))),
+	...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(TERN_|ROUNDHOUSE_|KATA_|XDG_)/.test(k))),
 	TERN_CONFIG_DIR: join(tmp, "config"),
 	TERN_DAEMON_SOCKET: join(tmp, "daemon.sock"),
 	TERN_BLOB_DIR: join(tmp, "blobs"),
@@ -44,6 +44,7 @@ const env = {
 	SHELL: "/bin/zsh",
 	// machine-scope verification slots (checks.scope "machine") live under it: never the user's
 	XDG_STATE_HOME: join(tmp, "state"),
+	XDG_CONFIG_HOME: join(tmp, "xdg-config"),
 	// the host half's polls every 0.2 s, not 2 s (10 s idle: 1 s), its supervise rounds every 0.2 s (host.luau)
 	ROUNDHOUSE_TIME_SCALE: "0.1",
 };

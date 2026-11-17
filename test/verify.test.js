@@ -5,10 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pidAlive } from "../src/core.js";
-import { backstop, patient } from "./loop-fixture.js";
+import { backstop, isolatedEnv, patient } from "./loop-fixture.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
-const { ROUNDHOUSE_SESSION: _s, ROUNDHOUSE_VERIFY_TIMEOUT: _t, ...base } = process.env;
+const base = isolatedEnv();
 const scratch = [], procs = [];
 afterEach(() => {
 	for (const p of procs.splice(0)) try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} }
@@ -716,8 +716,8 @@ test("a check that ignores TERM is KILLed after the grace, and a check inside ch
 // AbortSignal and onUpdate. It runs the real roundhouse verify with this process's env, so the env is set per test.
 async function verifyTool(env) {
 	const saved = { ...process.env };
-	for (const k of ["ROUNDHOUSE_SESSION", "ROUNDHOUSE_VERIFY_TIMEOUT", "KATA_AUTHOR"]) delete process.env[k];
-	Object.assign(process.env, env);
+	for (const k of Object.keys(process.env)) if (/^(ROUNDHOUSE_|KATA_|XDG_)/.test(k)) delete process.env[k];
+	Object.assign(process.env, isolatedEnv(env));
 	const chain = () => ({ optional: chain, describe: chain });
 	let tool = null;
 	try { (await import("../omp/verify.js")).default({ zod: { object: (o) => o, boolean: chain }, registerTool: (t) => { tool = t; } }); }

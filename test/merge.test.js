@@ -2,7 +2,7 @@ import { test, expect, afterEach } from "bun:test";
 import { existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { backstop, patient } from "./loop-fixture.js";
+import { backstop, isolatedEnv, patient } from "./loop-fixture.js";
 
 const scratch = [], procs = [];
 // Spawned processes run detached; their whole groups go even when a test fails before releasing them.
@@ -16,10 +16,8 @@ const until = async (what, ok, ms = 10_000) => {
 };
 const spawnTracked = (cmd, opts) => { const p = Bun.spawn(cmd, { ...opts, detached: true }); procs.push(p); return p; };
 const toolBin = join(import.meta.dir, "../bin/roundhouse");
-// The tests run inside managed sessions too: scrub the session's identity so only a test's own env decides.
-const { ROUNDHOUSE_MANAGED: _m, KATA_AUTHOR: _a, ...cleanEnv } = process.env;
 const run = (cwd, cmd, env = {}) => {
-  const p = Bun.spawnSync(cmd, { cwd, env: { ...cleanEnv, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...env } });
+  const p = Bun.spawnSync(cmd, { cwd, env: isolatedEnv(env) });
   return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
 };
 const git = (cwd, ...a) => { const r = run(cwd, ["git", ...a]); if (r.code) throw new Error(r.out); return r.out.trim(); };
@@ -350,7 +348,7 @@ function holding() {
   f.setCheck(f.wt, `echo start-feat >> "${log}"; until [ -e "${go}" ]; do sleep 0.02; done`);
   git(f.wt, "commit", "-qam", "holding check");
   const sha = git(f.wt, "rev-parse", "HEAD");
-  const start = (b = "feat", s = sha, env = {}) => spawnTracked([mergeScript, b, "--verified", s], { cwd: f.root, env: { ...cleanEnv, ROUNDHOUSE_SESSION: "", ...env }, stdout: "pipe", stderr: "pipe" });
+  const start = (b = "feat", s = sha, env = {}) => spawnTracked([mergeScript, b, "--verified", s], { cwd: f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "", ...env }), stdout: "pipe", stderr: "pipe" });
   const ran = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
   const out = async (p) => await new Response(p.stdout).text() + await new Response(p.stderr).text();
   return { f, sha, go, start, ran, out, started: () => until("feat's check to start", () => ran().includes("start-feat")) };
@@ -444,7 +442,7 @@ test("a merge killed during its check frees the publish lock, and the next merge
 test("killing the roundhouse merge wrapper with SIGTERM during the check leaves no merge running and main unpublished", async () => {
   const h = holding();
   const before = git(h.f.root, "rev-parse", "main");
-  const a = spawnTracked([toolBin, "merge", "feat", "--verified", h.sha], { cwd: h.f.root, env: { ...cleanEnv, ROUNDHOUSE_SESSION: "" }, stdout: "pipe", stderr: "pipe" });
+  const a = spawnTracked([toolBin, "merge", "feat", "--verified", h.sha], { cwd: h.f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "" }), stdout: "pipe", stderr: "pipe" });
   await h.started();
   a.kill("SIGTERM");
   await a.exited;
@@ -459,7 +457,7 @@ test("killing the roundhouse merge wrapper with SIGHUP while it waits for the pu
   const h = holding();
   const sha2 = second(h, h.sha);
   const a = h.start(); await h.started();
-  const b = spawnTracked([toolBin, "merge", "feat2", "--verified", sha2], { cwd: h.f.root, env: { ...cleanEnv, ROUNDHOUSE_SESSION: "" }, stdout: "pipe", stderr: "pipe" });
+  const b = spawnTracked([toolBin, "merge", "feat2", "--verified", sha2], { cwd: h.f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "" }), stdout: "pipe", stderr: "pipe" });
   await until("the waiter to start", () => run(h.f.root, ["pgrep", "-f", "merge-to-main feat2"]).code === 0);
   b.kill("SIGHUP");
   await b.exited;
@@ -472,8 +470,7 @@ test("killing the roundhouse merge wrapper with SIGHUP while it waits for the pu
 // verify runs only a committed check, so the holder runs main's from the root checkout, which waits for go when HOLD is set.
 const holdCheck = 'if [ -n "$HOLD" ]; then until [ -e "$HOLD" ]; do sleep 0.02; done; fi';
 const holdVerify = (root, go) => {
-  const { ROUNDHOUSE_SESSION: _, ...env } = cleanEnv;
-  const p = spawnTracked([toolBin, "verify", "--fresh", "--for", "session check"], { cwd: root, env: { ...env, HOLD: go }, stdout: "ignore", stderr: "ignore" });
+  const p = spawnTracked([toolBin, "verify", "--fresh", "--for", "session check"], { cwd: root, env: isolatedEnv({ HOLD: go }), stdout: "ignore", stderr: "ignore" });
   const holder = join(root, ".git/roundhouse/verify/holder.0.json");
   return { p, held: () => until("the holder to hold", () => existsSync(holder)) };
 };
@@ -486,7 +483,7 @@ test("the merge's check waits for the verification lock another check holds, the
   const go = join(f.root, "../go");
   const h = holdVerify(f.root, go);
   await h.held();
-  const m = spawnTracked([toolBin, "merge", "feat", "--verified", sha], { cwd: f.root, env: { ...cleanEnv, ROUNDHOUSE_SESSION: "" }, stdout: "pipe", stderr: "pipe" });
+  const m = spawnTracked([toolBin, "merge", "feat", "--verified", sha], { cwd: f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "" }), stdout: "pipe", stderr: "pipe" });
   const waits = join(f.root, ".git/roundhouse/verify");
   await until("the merge's check to wait", () => readdirSync(waits).some((n) => n.startsWith("wait-")));
   await Bun.sleep(300);
@@ -657,7 +654,7 @@ test("outcomes survive re-reading, stay bound to their own SHA, and an interrupt
   const mark = join(f.root, "..", "mark");
   hook(origin, `touch "${mark}.started"; sleep 2; touch "${mark}.done"; exit 1`);
   // the script itself, not the bin/roundhouse wrapper, so SIGKILL lands on the process recording the push
-  const p = Bun.spawn([join(import.meta.dir, "../libexec/merge-to-main"), "feat", "--verified", sha2], { cwd: f.root, env: { ...cleanEnv, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdout: "ignore", stderr: "ignore" });
+  const p = Bun.spawn([join(import.meta.dir, "../libexec/merge-to-main"), "feat", "--verified", sha2], { cwd: f.root, env: isolatedEnv(), stdout: "ignore", stderr: "ignore" });
   for (let i = 0; i < 600 && !existsSync(`${mark}.started`); i++) await Bun.sleep(100);
   expect(pub(f, sha2).push).toBe("pending");
   p.kill("SIGKILL");

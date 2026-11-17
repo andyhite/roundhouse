@@ -196,6 +196,23 @@ exit 0
 const base = `/tmp/roundhouse-cli-${process.getuid()}`;
 mkdirSync(base, { recursive: true });
 
+// The env a test gives a spawned bin/roundhouse: the parent's, minus every ROUNDHOUSE_, KATA_ and XDG_ variable (a
+// managed session's identity, the developer's overrides), with HOME and the XDG dirs in an empty temp dir so the user's
+// ~/.config/roundhouse/config.json (push, notify, ...) and machine-scope verify state are never read or written, and
+// git's own config shut out. `extra` wins.
+let isolatedHome;
+export function isolatedEnv(extra = {}) {
+	if (!isolatedHome) {
+		isolatedHome = mkdtempSync(join(base, "home-"));
+		process.on("exit", () => rmSync(isolatedHome, { recursive: true, force: true }));
+	}
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ROUNDHOUSE_|KATA_|XDG_)/.test(k)));
+	return {
+		...env, HOME: isolatedHome, XDG_CONFIG_HOME: join(isolatedHome, ".config"), XDG_STATE_HOME: join(isolatedHome, ".state"),
+		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...extra,
+	};
+}
 // ownTool: run a private copy of the tool, so a test can change its source under a running loop.
 // name: the repo's folder name (the Tern block shows sections by it).
 export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {

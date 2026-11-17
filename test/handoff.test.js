@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import oneShot from "../omp/one-shot.js";
 import { parseHandoff } from "../src/core.js";
+import { isolatedEnv } from "./loop-fixture.js";
 
 // The handoff tool (omp/one-shot.js) end to end: the real extension, a real git repo, a fake `kata` on PATH that
 // serves a fixed `show` and records every other call, as what a session's `kata` would have been asked to write.
@@ -37,7 +38,7 @@ function fixture({ role, labels = [], children = ["c1"] }) {
 	const tools = [];
 	const chain = new Proxy(() => chain, { get: (_t, k) => (k === "then" ? undefined : chain) }); // a schema builder: any chain
 	const exec = async (cmd, args, { cwd }) => {
-		const p = Bun.spawn([cmd, ...args], { cwd, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+		const p = Bun.spawn([cmd, ...args], { cwd, env: isolatedEnv({ PATH: `${join(dir, "bin")}:${process.env.PATH}` }), stdout: "pipe", stderr: "pipe" });
 		const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
 		return { code, stdout, stderr };
 	};

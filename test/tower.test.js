@@ -4,12 +4,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toolHash, towerView } from "../src/core.js";
+import { isolatedEnv } from "./loop-fixture.js";
 
 const tool = join(import.meta.dir, "../bin/roundhouse");
 const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-bin-")));
 symlinkSync(join(import.meta.dir, "fake-kata.js"), join(fakeBin, "kata"));
 // ROUNDHOUSE_DEADLINE_SCALE: these tests read what the tower shows, not how fast; under a parallel check a 3 s status read can run late.
-const env = { ...process.env, ROUNDHOUSE_DEADLINE_SCALE: "10", PATH: `${fakeBin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const env = isolatedEnv({ ROUNDHOUSE_DEADLINE_SCALE: "10", PATH: `${fakeBin}:${process.env.PATH}` });
 const roots = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 afterAll(() => rmSync(fakeBin, { recursive: true, force: true }));
