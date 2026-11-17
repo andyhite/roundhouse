@@ -585,9 +585,8 @@ describe("reply", () => {
 	test("run outside a repo it posts nothing and says so", async () => {
 		const fx = await fixture();
 		waiting(fx);
-		const away = mkdtempSync(join(tmpdir(), "rh-away-"));
+		const away = scratchDir("rh-away-");
 		const r = await cli(fx, ["reply", "g1", "-m", "hi"], undefined, away);
-		rmSync(away, { recursive: true, force: true });
 		expect(r.code).toBe(1);
 		expect(r.err).toContain("not a git repository");
 		expect(r.err).toContain("Nothing posted");
