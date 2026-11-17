@@ -403,6 +403,32 @@ const restartTern = async (more = {}) => {
 	ctl("resize", "3900", "900"); // room for the tables' fixed-width columns in their pane beside the inspector's
 };
 
+// A set-up project: .roundhouse.json committed (with `extra`), its fake issues beside it.
+const project = (name, extra = {}, issues = {}) => {
+	const r = repo(name);
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "true", ...extra }));
+	writeFileSync(join(r.dir, ".git/info/exclude"), "fake-kata.*\n");
+	writeFileSync(join(r.dir, "fake-kata.json"), JSON.stringify({ issues }));
+	for (const args of [["add", ".roundhouse.json"], ["commit", "-qm", "set up"]]) expect(Bun.spawnSync(["git", ...args], { cwd: r.dir, env: gitEnv }).exitCode).toBe(0);
+	return r;
+};
+
+// In tern serve, a session made after start-up stops the blocks already open from polling (see zeta's test):
+// a new block, opened beside the focused shell, takes over. It's the only one: every Roundhouse block in the
+// session's tabs is closed first, whatever earlier tests left open (a failing one leaves its block).
+const reopenBlock = async () => {
+	for (let tab = ctl("state").tabs.length; tab > 0; tab--) {
+		ctl("tab", String(tab));
+		// each pane once; a close starts the count again over the panes left
+		for (let left = ctl("state").panes.length; left > 0; left--) {
+			if (!ctl("state").focused.label.startsWith("Roundhouse")) ctl("focus", "next");
+			else left = (ctl("close"), ctl("state").panes.length + 1);
+		}
+	}
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("the reopened block", () => button("Add project"), 10_000);
+};
+
 // The temp daemon stops once idle with no session (a file's tests before may have used serve's only): start it
 // again if so.
 const daemonUp = async () => {
@@ -416,7 +442,7 @@ export {
 	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
 	chooseProject, classed, click, ctl, daemonUp, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads,
 	has, headed, heads, isButton, isTab, listed, node, nodes, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd,
-	primaries, projectRow, projectTags, region, repo, restartTern, run, running, sends, setKv, setProjects, shellIn, shot, shots, shown,
-	shownIn, showView, start, stop, tabOf, tablesIn, test, textOf, texts, textsIn, tmp, until, within,
+	primaries, project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv, setProjects, shellIn,
+	shot, shots, shown, shownIn, showView, start, stop, tabOf, tablesIn, test, textOf, texts, textsIn, tmp, until, within,
 };
 
