@@ -410,10 +410,28 @@ describe("dry-run skip reasons", () => {
 	test("not ready says why; the gate comes before limits; the evaluator's limit is asked for review", () => {
 		expect(skipReason(x({ metadata: { someday: true, "intake.done": "done" } }), c({ ready: new Set() }))).toBe("not ready: someday");
 		expect(skipReason(x({ metadata: {} }), c({ ready: new Set() }))).toBe("waiting for intake");
-		expect(skipReason(x(), c({ ready: new Set() }))).toBe("not ready: scheduled for later");
+		expect(skipReason(x(), c({ ready: new Set() }))).toBe("not ready: blocked"); // the word next-issue --queue uses for the same state
 		expect(skipReason(x(), c({ gate: { block: true }, limit: () => "over" }))).toBe("main fails the check and its repair issue isn't filed yet");
 		expect(skipReason(x(), c({ gate: { only: "x" } }))).toBe("no free slot (1 slot, 1 in use)"); // the repair issue itself isn't gated
 		expect(skipReason(x({ labels: ["acceptance", "needs-review"] }), c({ limit: (role) => role }))).toBe("evaluator");
+	});
+	test("every branch, in order, with its wording", () => {
+		const rows = [
+			[x({ owner: "andy" }), {}, "owned by andy"],
+			[x({ owner: "generator", labels: ["generating"] }), {}, "owned by generator (generating)"],
+			[x({ labels: ["evaluating"] }), {}, "labelled evaluating with no owner"],
+			[x({ labels: ["needs-human"] }), {}, "needs-human: waiting on you"],
+			[x({ labels: ["acceptance"] }), {}, "acceptance criterion: its parent's evaluator checks it"],
+			[x({ metadata: {} }), {}, "waiting for intake"],
+			[x(), { ready: new Set(), open: [{ short_id: "b", blocks: [{ short_id: "x" }] }, { short_id: "c", blocks: [] }] }, "not ready: blocked by b"],
+			[x(), { ready: new Set() }, "not ready: blocked"],
+			[x(), { gate: { block: true } }, "main fails the check and its repair issue isn't filed yet"],
+			[x(), { gate: { only: "y" } }, "main fails the check: only its repair issue y is admitted"],
+			[x(), { limit: () => "over its limit" }, "over its limit"],
+			[x(), { paused: true }, "the running loop is paused (roundhouse --resume resumes it)"],
+			[x(), { slots: 2, inUse: 2 }, "no free slot (2 slots, 2 in use)"],
+		];
+		for (const [issue, over, why] of rows) expect(skipReason(issue, c(over))).toBe(why);
 	});
 });
 
@@ -1064,6 +1082,38 @@ describe("askModel", () => {
 		expect(await askModel({}, q, says("{}"))).toBeNull();
 		expect(await askModel({ big: "x".repeat(200) }, q, { ...says('{"a": 0.5}'), maxRequest: 100 })).toBeNull();
 		expect(await askModel({}, q, { exec: async () => { throw new Error("omp failed"); } })).toBeNull();
+	});
+	test("a request over maxRequest is never sent and reaches onExec with its size and the limit; one under it reports success", async () => {
+		const seen = [], sent = [];
+		const exec = async (p) => { sent.push(p); return '{"a": 0.5}'; };
+		const opts = (more) => ({ exec, onExec: (e) => seen.push(e?.message ?? null), ...more });
+		expect(await askModel({ big: "x".repeat(200) }, q, opts({ maxRequest: 100 }))).toBeNull();
+		expect(seen).toEqual([expect.stringMatching(/^request too large \(\d+ > 100\)$/)]);
+		expect(sent).toEqual([]);
+		expect(await askModel({}, q, opts())).toEqual({ a: 0.5 });
+		expect(seen).toHaveLength(2);
+		expect(seen[1]).toBeNull();
+	});
+	test("the same over a systemOne body", async () => {
+		const s = serve(() => Response.json({ answers: { a: { type: "noul", noul: 0.5 } } }));
+		const seen = [];
+		const opts = (more) => ({ systemOne: { gateway: s.gateway, judge: "typesafe/jev" }, onExec: (e) => seen.push(e?.message ?? null), ...more });
+		try {
+			expect(await askModel({ big: "x".repeat(200) }, q, opts({ maxRequest: 100 }))).toBeNull();
+			expect(seen).toEqual([expect.stringMatching(/^request too large \(\d+ > 100\)$/)]);
+			expect(s.seen).toHaveLength(0);
+			expect(await askModel({}, q, opts())).toEqual({ a: 0.5 });
+			expect(seen[1]).toBeNull();
+		} finally { s.stop(); }
+	});
+	test("an oversized request warns once through makeJudge", async () => {
+		const warned = [];
+		const judge = makeJudge("x/judge", (l) => warned.push(l), async () => '{"a": 0.5}');
+		// makeJudge fixes maxRequest at its default, so a state past 100 000 characters is what trips it
+		expect(await judge({ big: "x".repeat(100_001) }, q)).toBeNull();
+		expect(await judge({ big: "x".repeat(100_001) }, q)).toBeNull();
+		expect(warned).toHaveLength(1);
+		expect(warned[0]).toContain("request too large");
 	});
 	test("the call uses the judge model it is given, pi/smol by default", async () => {
 		const seen = [];

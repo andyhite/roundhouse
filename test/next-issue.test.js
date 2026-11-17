@@ -254,6 +254,7 @@ test("--queue's notReady: open issues no role picks yet, in pick order, with why
     issue("blk", { title: "Blocked", priority: 2, blocked_by: [{ short_id: "go", status: "open" }, { short_id: "old", status: "closed" }] }),
     issue("later", { title: "Later", priority: 1, n: 2, scheduled_on: "2999-01-01T09:00:00Z" }),
     issue("idea", { title: "Idea", priority: 4, metadata: { someday: true } }),
+    issue("plain", { title: "Plain", priority: 3, n: 3 }), // not ready, no blocker, schedule or someday: dry-run says "not ready: blocked" too
     issue("mine", { owner: "andy", priority: 0 }),
     issue("ask", { labels: ["needs-human"], priority: 0 }),
     issue("acc", { labels: ["acceptance"], priority: 0 }),
@@ -265,6 +266,7 @@ test("--queue's notReady: open issues no role picks yet, in pick order, with why
     { id: "new", title: "New", priority: 0, why: "waits for intake" },
     { id: "later", title: "Later", priority: 1, why: "scheduled for 2999-01-01" },
     { id: "blk", title: "Blocked", priority: 2, why: "blocked by go" },
+    { id: "plain", title: "Plain", priority: 3, why: "blocked" },
     { id: "idea", title: "Idea", priority: 4, why: "someday" },
   ]);
 });

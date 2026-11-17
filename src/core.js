@@ -2102,7 +2102,8 @@ export function makeFill(d) {
 }
 
 // roundhouse --dry-run: why an open issue (a kata list entry) wouldn't launch now, first reason wins.
-// c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, slots, inUse }
+// c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, paused, slots, inUse }
+// A not-ready issue with no open blocker and no someday flag says "blocked", the word libexec/next-issue's --queue uses.
 export function skipReason(issue, c) {
 	const id = issue.short_id, labels = issue.labels ?? [], has = (l) => labels.includes(l);
 	const working = labels.filter((l) => WORKING.includes(l));
@@ -2113,7 +2114,7 @@ export function skipReason(issue, c) {
 	if (issue.metadata?.["intake.done"] == null) return "waiting for intake";
 	if (!c.ready.has(id)) {
 		const by = c.open.filter((o) => o.blocks?.some((b) => b.short_id === id)).map((o) => o.short_id);
-		return `not ready: ${by.length ? `blocked by ${by.join(", ")}` : issue.metadata?.someday ? "someday" : "scheduled for later"}`;
+		return `not ready: ${by.length ? `blocked by ${by.join(", ")}` : issue.metadata?.someday ? "someday" : "blocked"}`;
 	}
 	if (c.gate?.block) return "main fails the check and its repair issue isn't filed yet";
 	if (c.gate?.only && c.gate.only !== id) return `main fails the check: only its repair issue ${c.gate.only} is admitted`;
@@ -2142,13 +2143,15 @@ export function clashReason({ linked, mineFiles, theirFiles, score = null, thres
 // fails or answers out of shape. With systemOne ({ gateway, judge }: route.judge through makeGateway) they go as one
 // SystemOne request of noul questions, which answer the probability natively; otherwise the judge model
 // (pi/smol unless configured) is asked through omp -p for a JSON object of them.
-// onExec(error | null) hears whether the call itself failed, so a broken judge isn't silent; for SystemOne
-// an answer missing a question or out of 0..1 is such a failure, since its shape is fixed.
+// onExec(error | null) hears whether the call itself failed, so a broken judge isn't silent; a request over maxRequest
+// is such a failure (it is never sent), and for SystemOne an answer missing a question or out of 0..1 is too, since its shape is fixed.
+const tooLarge = (size, max) => new Error(`request too large (${size} > ${max})`);
 export async function askModel(state, questions, { model = "pi/smol", exec = ompPrint, systemOne: s1, timeoutMs = 60_000, maxRequest = 100_000, onExec = () => {} } = {}) {
 	const inRange = (answers) => Object.keys(questions).every((k) => typeof answers?.[k] === "number" && answers[k] >= 0 && answers[k] <= 1);
 	if (s1) {
 		const body = { state, questions: Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, { type: "noul", instructions: q }])) };
-		if (JSON.stringify(body).length > maxRequest) return null; // Jev takes about 33k tokens
+		const size = JSON.stringify(body).length; // Jev takes about 33k tokens
+		if (size > maxRequest) return onExec(tooLarge(size, maxRequest)), null;
 		try {
 			const got = await systemOne(s1.gateway, s1.judge, body, { timeoutMs });
 			const answers = Object.fromEntries(Object.keys(questions).map((k) => [k, got?.[k]?.noul]));
@@ -2163,7 +2166,7 @@ export async function askModel(state, questions, { model = "pi/smol", exec = omp
 	const prompt = "Answer each question about the state below with the probability, from 0 to 1, that the answer is yes. "
 		+ "Reply with only a JSON object mapping each question id to its number.\n\n"
 		+ `QUESTIONS:\n${JSON.stringify(questions, null, 1)}\n\nSTATE:\n${JSON.stringify(state, null, 1)}`;
-	if (prompt.length > maxRequest) return null;
+	if (prompt.length > maxRequest) return onExec(tooLarge(prompt.length, maxRequest)), null;
 	let out;
 	try {
 		out = await exec(prompt, timeoutMs, model);
