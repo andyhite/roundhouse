@@ -2,7 +2,7 @@
 // what a pane's exit shows between polls. Each test restarts serve at a time scale of its own. In a Tern of its own
 // (test/tern-harness.js), beside the other plugin test files.
 import { afterAll, beforeAll, expect } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { slack } from "./loop-fixture.js";
 import { block, board, button, cardOf, cardText, ctl, env, focusedNodes, has, owner, poll, polls, repo, restartTern, running, setKv, setProjects, shellIn, shot, shots, shown, start, stop, test, textsIn, tmp, until } from "./tern-harness.js";
@@ -28,14 +28,19 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	};
 	await until("kappa in the tower", () => busy() === "kappa 0/2 busy", 15_000);
 	// each change lands a whole idle period after the poll that showed the last one: the first right after a poll,
-	// not after the setup above, whose commands let app time run ahead of the test's
+	// not after the setup above, whose commands let app time run ahead of the test's. A gap runs from that poll's write
+	// of tower.json to the write of the poll that shows the change, not from when this test noticed either: on a loaded
+	// machine the test's own loop can notice a poll late, and counted from then the first 5 s gap read 3.5 s.
+	const polled = () => statSync(join(tmp, "config/plugin-data/roundhouse/tower.json")).mtimeMs;
 	await polls(1);
+	let last = polled();
 	const gaps = [];
 	for (const [n, change] of [[1, () => running(kappa, { runId: "k1", id: "k1", title: "Kappa one" })], [0, () => unlinkSync(kappa.state("runs/k1.json"))]]) {
 		change();
-		const at = Date.now();
 		await until(`kappa ${n}/2 busy`, () => busy() === `kappa ${n}/2 busy`, 15_000);
-		gaps.push(Date.now() - at);
+		const at = polled();
+		gaps.push(at - last);
+		last = at;
 	}
 	for (const g of gaps) {
 		expect(g).toBeGreaterThan(idle * 0.8);

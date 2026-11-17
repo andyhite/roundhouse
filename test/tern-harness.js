@@ -74,12 +74,10 @@ const ctl = (...args) => {
 // rounds, the window's): it passes only while something draws or a command lets it pass (`wait MS`, at once), and
 // runs ahead while a command settles. A real Tern's daemon runs them on real time, the time this test's bounds are
 // in, so while serve runs keepTime lets app time pass to keep up with the test's clock; ahead, it counts from there.
-// Real time is read before `ctl stats` starts, not after it answers: on a loaded machine starting `tern ctl` is slow,
-// and read after, that delay let app time run ahead of real time (an idle poll came 1.5 s early, roundhouse#hhps).
 let clock = null, timeKeeper = null; // clock { serve, real, app }: a point where app time had kept up with real time
 const keepTime = () => {
 	try {
-		const real = performance.now(), app = ctl("stats").now;
+		const app = ctl("stats").now, real = performance.now();
 		const behind = clock?.serve === serve ? clock.app + (real - clock.real) - app : -1; // a new serve starts its own clock
 		if (behind < 0) clock = { serve, real, app };
 		else if (behind > 20) ctl("wait", String(Math.round(behind)));
