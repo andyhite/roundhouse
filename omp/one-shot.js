@@ -31,9 +31,9 @@ function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
 	pi.on("tool_call", (event, ctx) => {
 		if (event.toolName !== "bash" || typeof event.input?.command !== "string") return;
-		let check = null;
-		try { check = JSON.parse(readFileSync(join(ctx.cwd, ".roundhouse.json"), "utf8")).check; } catch {} // none: no check to refuse
-		const reason = bashRefusal(event.input.command, { role, check, id });
+		let config = {};
+		try { config = JSON.parse(readFileSync(join(ctx.cwd, ".roundhouse.json"), "utf8")) ?? {}; } catch {} // none: no check to refuse
+		const reason = bashRefusal(event.input.command, { role, check: config.check, precheck: config.precheck, id });
 		if (reason) return { block: true, reason };
 	});
 	if (!id) return;

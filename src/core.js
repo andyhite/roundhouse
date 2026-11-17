@@ -159,6 +159,8 @@ export function checksProblem(v) {
 export const verifyDir = (common, checks, env = process.env) => checks.scope === "machine"
 	? join(env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local/state"), "roundhouse/verify")
 	: join(common, "roundhouse/verify");
+// The precheck's line (`roundhouse verify --pre`): its own slot, tickets and holder, always the repo's own.
+export const precheckDir = (common) => join(common, "roundhouse/verify/pre");
 // A repo's name in the slots' records: its main checkout's folder.
 export const repoName = (common) => basename(dirname(common));
 // The queue's ranks, lowest first: a merge's check (landing is what finishes work) and a main check while main is
@@ -208,7 +210,9 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 
 // ── config ──────────────────────────────────────────────────────────────────────────────────
 // .roundhouse.json at the repo root, committed. check (required): the command, run with sh -c in a
-// worktree, that passes with exit 0. worktrees: where sessions' worktrees go, relative to the root.
+// worktree, that passes with exit 0. precheck (optional): the check's fast part, which a generator's verify tool runs
+// instead (src/verify.js --pre); the full check still runs at merge.
+// worktrees: where sessions' worktrees go, relative to the root.
 // shared: root paths (globs allowed), files or folders, symlinked into every worktree; never created. caches: paths cloned into a new
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
@@ -230,7 +234,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors"];
 const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
-const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "model", "limits", "intake", "ask", "checks"];
+const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks"];
 export const userConfigFile = (env = process.env) =>
 	join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(env.HOME || homedir(), ".config"), "roundhouse/config.json");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -253,7 +257,7 @@ export function readConfig(root, env = process.env) {
 	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
-	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || ["check", "intake", "ask", "checks"].includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
+	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || ["check", "precheck", "intake", "ask", "checks"].includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
 	const c = { ...DEFAULTS, ...user }, from = {};
 	for (const k of PROJECT_KEYS) from[k] = "default";
 	for (const k of Object.keys(user)) from[k] = "user";
@@ -266,6 +270,7 @@ export function readConfig(root, env = process.env) {
 	const escaping = (k) => { const e = c[k].find((s) => s.split("/").includes("..")); return e !== undefined && `${k} entry ${JSON.stringify(e)} must not contain a .. segment`; };
 	const bad = [
 		["check", (typeof c.check !== "string" || !c.check.trim()) && "check must be a command"],
+		["precheck", c.precheck !== undefined && (typeof c.precheck !== "string" || !c.precheck.trim()) && "precheck must be a command (or left out)"],
 		["worktrees", (typeof c.worktrees !== "string" || !c.worktrees) && "worktrees must be a path"],
 		["shared", !strings(c.shared) ? "shared must be a list of relative paths" : escaping("shared")],
 		["caches", !strings(c.caches) ? "caches must be a list of relative paths" : escaping("caches")],
@@ -1042,10 +1047,11 @@ export function shellCommands(line) {
 	const wrappers = ["env", "command", "exec", "nohup", "time", "sudo", "!", "{", "if", "then", "elif", "else", "while", "until", "do"];
 	return cmds.map((w) => { let k = 0; while (k < w.length && (/^[A-Za-z_]\w*=/.test(w[k]) || wrappers.includes(w[k]))) k++; return w.slice(k); }).filter((w) => w.length);
 }
-// Why a managed session's bash command must not run, or null. role is KATA_AUTHOR, check the .roundhouse.json
-// check: it is refused only as typed (its own simple commands, in order, word for word, wherever they appear), so
-// the same command with test files appended still runs.
-export function bashRefusal(command, { role, check, id }) {
+// Why a managed session's bash command must not run, or null. role is KATA_AUTHOR, check (and precheck) the
+// .roundhouse.json commands: each is refused only as typed (its own simple commands, in order, word for word, wherever
+// they appear), so the same command with test files appended still runs. The precheck only for a generator: it runs
+// through `roundhouse verify --pre`, its own line; an evaluator may run it among the tests it exercises.
+export function bashRefusal(command, { role, check, precheck, id }) {
 	const cmds = shellCommands(command);
 	for (const [bin, sub, ...rest] of cmds) {
 		if (bin !== "roundhouse" && !bin.endsWith("/roundhouse")) continue;
@@ -1053,13 +1059,17 @@ export function bashRefusal(command, { role, check, id }) {
 		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, record work.handoff, then label the issue needs-review for the evaluator.";
 		if (sub === "verify" && role === "evaluator") return "roundhouse: an evaluator never runs `roundhouse verify` (the full check): `roundhouse merge <branch> --verified <full-sha>` runs it. It did not run. Verify the acceptance criteria by exercising them, running only the tests that cover them.";
 	}
-	const own = typeof check === "string" ? shellCommands(check) : [];
 	const same = (a, b) => a.length === b.length && a.every((w, k) => w === b[k]);
-	if (own.length && cmds.some((_, i) => own.every((w, j) => cmds[i + j] && same(cmds[i + j], w)))) {
+	const typed = (line) => {
+		const own = typeof line === "string" ? shellCommands(line) : [];
+		return own.length > 0 && cmds.some((_, i) => own.every((w, j) => cmds[i + j] && same(cmds[i + j], w)));
+	};
+	if (typed(check)) {
 		return role === "evaluator"
 			? `roundhouse: an evaluator never runs the full check (\`${check}\`) itself: \`roundhouse merge <branch> --verified <full-sha>\` runs it. It did not run. To run single test files, append them to the command.`
 			: `roundhouse: the full check (\`${check}\`) runs through \`roundhouse verify\`, which waits its turn behind this repo's other checks. It did not run: run \`roundhouse verify\` instead. To run single test files, append them to the command.`;
 	}
+	if (role !== "evaluator" && typed(precheck)) return `roundhouse: the precheck (\`${precheck}\`) runs through \`roundhouse verify --pre\` (the verify tool), which waits its turn behind this repo's other prechecks. It did not run. To run single test files, append them to the command.`;
 	return null;
 }
 // Why a managed session may not end yet, or null: work.handoff must read valid as finalize reads it (snapshot,

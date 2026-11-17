@@ -49,7 +49,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -1393,8 +1393,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			for (const t of active) {
 				const reported = readReported(t.stateFile), a = sessionAlert(reported, time.now());
 				if (reported?.fallback?.to && reported.fallback.to !== t.fallback) { t.fallback = reported.fallback.to; records.save(t); }
-				// a check waiting its turn for a verification slot is waiting, not stuck: the block shows who holds them
-				const kind = a?.kind === "stuck" && verifyState(verifyDir(common, config.checks, env)).waiting.some((w) => w.session === t.session) ? null : a?.kind ?? null;
+				// a check waiting its turn for a verification slot (or a precheck for its own) is waiting, not stuck: the block shows who holds them
+				const inLine = () => [verifyDir(common, config.checks, env), precheckDir(common)].some((dir) => verifyState(dir).waiting.some((w) => w.session === t.session));
+				const kind = a?.kind === "stuck" && inLine() ? null : a?.kind ?? null;
 				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`);
 				t.alerted = kind;
 				overBudget(t);

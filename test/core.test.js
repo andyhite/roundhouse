@@ -833,10 +833,16 @@ describe("loadConfig", () => {
 	});
 	test("an unknown top-level key is refused, naming it and the file; every known key still loads", () => {
 		const root = at({ check: "x", budjet: { run: 1 } });
-		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, caches, busy, lock, push, holdWhenLocked, budget, notify, route, authors, check, model, limits, intake, ask, checks`);
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, caches, busy, lock, push, holdWhenLocked, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
 		expect(() => loadConfig(at({ check: "x", chek: 1, worktree: "y" }))).toThrow(/chek, worktree are not settings/);
 		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], caches: ["b"], busy: "p", lock: "l", push: false, holdWhenLocked: true, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
 		expect(() => loadConfig(at({ check: "x", holdWhenLocked: "yes" }))).toThrow(/holdWhenLocked must be true or false/);
+	});
+	test("precheck is optional; a blank or non-string one is refused, naming the key; it is project-only", () => {
+		expect(loadConfig(at({ check: "x", precheck: "bun test fast" })).precheck).toBe("bun test fast");
+		expect(loadConfig(at({ check: "x" })).precheck).toBeUndefined();
+		for (const precheck of ["", "  ", 3, null, ["a"]]) expect(() => loadConfig(at({ check: "x", precheck }))).toThrow(/precheck must be a command/);
+		expect(() => loadConfig(at({ check: "x" }), withUser({ precheck: "y" }))).toThrow(/precheck is project-only/);
 	});
 	test("a shared or caches entry with a .. segment is refused; nested paths and dotted names are fine", () => {
 		expect(() => loadConfig(at({ check: "x", shared: ["../x"] }))).toThrow(/shared entry "\.\.\/x" must not contain a \.\. segment/);
@@ -975,7 +981,7 @@ describe("loadConfig", () => {
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
 			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
-			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", holdWhenLocked: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
+			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", holdWhenLocked: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
 		});
 	});
 });
@@ -1102,6 +1108,13 @@ describe("session guard", () => {
 		expect(bashRefusal("npm run lint; npm test", both)).not.toBeNull();
 		expect(bashRefusal("npm test", both)).toBeNull();
 		expect(bashRefusal("bun test/check.js", { ...gen, check: null })).toBeNull();
+	});
+	test("a generator's typed precheck is refused like the check; an evaluator may run it; with files appended it runs", () => {
+		const pre = { ...gen, precheck: "bun test test/core.test.js" };
+		expect(bashRefusal("bun test test/core.test.js 2>&1 | tail", pre)).toContain("runs through `roundhouse verify --pre`");
+		expect(bashRefusal("bun test test/core.test.js", { ...pre, role: "evaluator" })).toBeNull();
+		expect(bashRefusal("bun test test/core.test.js test/x.test.js", pre)).toBeNull();
+		expect(bashRefusal("bun test/check.js", pre)).toContain("run `roundhouse verify` instead");
 	});
 	test("a session ends only with a valid work.handoff that changed while it ran", () => {
 		const good = { commit: sha, acceptance: ["e1"], evidence: ["bun test"], blocker: null };

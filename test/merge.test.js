@@ -559,11 +559,11 @@ const sleepIn = async (f) => { const p = join(f.root, "..", "sleep"); symlinkSyn
 const hook = (dir, name, body) => { const h = join(dir, "hooks", name); writeFileSync(h, `#!/bin/sh\n${body}\n`); chmodSync(h, 0o755); };
 
 // A real repo: main with scripts/check as its check, feat one commit ahead in its own worktree.
-async function fixture(checkBody = "exit 0") {
+async function fixture(checkBody = "exit 0", config = {}) {
 	const base = scratchDir("gate-"), root = join(base, "repo"), wt = join(base, "wt");
 	mkdirSync(join(root, "scripts"), { recursive: true });
 	await git(root, "init", "-q", "-b", "main");
-	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "scripts/check" }));
+	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "scripts/check", ...config }));
 	const setCheck = (dir, body) => { writeFileSync(join(dir, "scripts/check"), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, "scripts/check"), 0o755); };
 	setCheck(root, checkBody);
 	await git(root, "add", "-A"); await git(root, "commit", "-qm", "init");
@@ -605,6 +605,24 @@ test("end to end (a process): roundhouse merge runs main's check through roundho
 	expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${sha}.json`), "utf8"))).toMatchObject({ sha, branch: "feat", remote: "origin", push: "pushed" });
 	expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${sha}.json`]);
 	expect(await lockFree(f)).toBe(true);
+}, 20_000);
+
+test("a precheck pass at the candidate SHA (a process) doesn't let merge skip the full check", async () => {
+	const f = await fixture("exit 0", { push: false, precheck: "echo pre >> ../pre.log" });
+	const marker = join(f.base, "check.log");
+	f.setCheck(f.wt, `echo ran >> "${marker}"`);
+	await git(f.wt, "commit", "-qam", "logging check");
+	const sha = await git(f.wt, "rev-parse", "HEAD");
+	const pre = await run(f.wt, [toolBin, "verify", "--pre"]);
+	expect(pre.code).toBe(0);
+	expect(pre.out).toContain("roundhouse verify: precheck `echo pre >> ../pre.log`");
+	expect(readFileSync(join(f.base, "pre.log"), "utf8")).toBe("pre\n");
+	expect(existsSync(marker)).toBe(false);
+	const r = await f.merge(sha);
+	expect(r.code).toBe(0);
+	expect(r.out).not.toContain("not rerun");
+	expect(readFileSync(marker, "utf8")).toBe("ran\n");
+	expect(await git(f.root, "rev-parse", "main")).toBe(sha);
 }, 20_000);
 
 test("SIGTERM to roundhouse merge (a process) during its check stops the check, frees the publish lock and publishes nothing", async () => {

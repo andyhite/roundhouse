@@ -1,4 +1,4 @@
-// roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]: runs the configured check once,
+// roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]: runs the configured check once,
 // holding one of the verification slots, so the expensive checks that compete for this machine run at most
 // `checks.concurrent` at a time, per repo or across every repo on the machine (`checks.scope`). Every check
 // roundhouse runs or asks for goes through here: a session's check (the session prompt says to run it this way),
@@ -48,6 +48,13 @@
 // <git common dir>/roundhouse/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
 // under a slot; lookup is repeated after waiting.
 //
+// --pre (the generator's verify tool always passes it) runs HEAD's committed `precheck` instead, when it has one: the
+// fast part of the check, which a generator hands off on while the full check runs at merge. Prechecks have a line of
+// their own (precheckDir: one slot per repo, whatever checks.scope says, same tickets and holder files), so a precheck
+// never waits behind a full check and two of one repo never run at once. Its result is never recorded or reused, so a
+// precheck pass never stands in for the check. It says `roundhouse verify: precheck …` on stderr before anything else,
+// which is how the tool names what ran. With no precheck at HEAD, --pre is a plain verify.
+//
 // startVerify(deps) runs one verify in this process and returns its handle at once. Every effect goes through
 // deps, so tests run what verify decides (who is next in line, when a wait gives up, what a timeout does, what
 // may be reused) in-process with fakes and a fake clock (test/verify-harness.js); bin/roundhouse passes the real
@@ -70,9 +77,9 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, readJson, readJsonSafe, repoName, sessionIssue, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
-const usage = "usage: roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]";
+const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 const STOPPED = Symbol("stopped"); // what an exit throws, so nothing after it runs (process.exit doesn't return)
 // The guard: fd 3 is the slot's lock; its stdin closes when this process is gone, however it went.
@@ -133,16 +140,18 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	handle.cleanups.push(() => { for (const t of timers) clock.clearTimeout(t); });
 	const after = (fn, n) => { const t = clock.setTimeout(() => { timers.delete(t); if (!gone()) fn(); }, n); timers.add(t); };
 
-	let label = null, timeout = env.ROUNDHOUSE_VERIFY_TIMEOUT || "1800", fresh = false, fromMain = false, command = false;
+	let label = null, timeout = env.ROUNDHOUSE_VERIFY_TIMEOUT || "1800", fresh = false, fromMain = false, wantPre = false, command = false;
 	for (let a = argv.slice(1), i = 0; i < a.length; i++) {
 		if (a[i] === "--for" && i + 1 < a.length) label = a[++i];
 		else if (a[i] === "--timeout" && i + 1 < a.length) timeout = a[++i];
 		else if (a[i] === "--fresh") fresh = true;
 		else if (a[i] === "--main") fromMain = true;
+		else if (a[i] === "--pre") wantPre = true;
 		else if (a[i] === "--") { command = true; break; }
 		else if (a[i] === "--help" || a[i] === "-h") { stdout(usage); quit(0); }
 		else die(usage, 2);
 	}
+	if (fromMain && wantPre) die(`roundhouse verify: --pre runs HEAD's precheck, --main main's check: not both. ${usage}`, 2);
 	if (!/^\d+$/.test(timeout)) die(`roundhouse verify: the timeout must be whole seconds, got '${timeout}'.`, 2);
 
 	const here = { cwd: start, env };
@@ -170,13 +179,17 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		const check = config?.check;
 		return typeof check === "string" && check.trim() ? { check, config, problem: null } : { check: null, config, problem: `.roundhouse.json at ${name} has no check` };
 	};
-	let cmd = null;
+	let cmd = null, pre = null; // pre: whether this verify runs the precheck, settled by the first prepare (it picks the line)
 	const prepare = async () => {
 		const state = await snapshot();
 		const head = await committed(state.sha, state.sha?.slice(0, 8));
 		const own = fromMain ? await committed("refs/heads/main", "main") : head;
-		if (!own.check) die(`roundhouse verify: ${own.problem}; nothing ran.`);
-		cmd = ["sh", "-c", own.check];
+		const precheck = wantPre ? head.config?.precheck : undefined;
+		if (precheck !== undefined && (typeof precheck !== "string" || !precheck.trim())) die(`roundhouse verify: .roundhouse.json at ${state.sha?.slice(0, 8)} has a precheck that isn't a command; nothing ran.`);
+		pre ??= precheck !== undefined;
+		if (pre && precheck === undefined) die(`roundhouse verify: .roundhouse.json at ${state.sha?.slice(0, 8)} no longer has a precheck; nothing ran.`);
+		if (!pre && !own.check) die(`roundhouse verify: ${own.problem}; nothing ran.`);
+		cmd = ["sh", "-c", pre ? precheck : own.check];
 		return { ...state, check: own.check, configured: own.check === head.check };
 	};
 	if (command) {
@@ -193,7 +206,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	};
 	const signature = (key, payload) => createHmac("sha256", key).update(JSON.stringify(payload)).digest("hex");
 	const reuse = (state, key) => {
-		if (fresh || !state.sha || !state.clean || !state.configured || !key) return false;
+		if (pre || fresh || !state.sha || !state.clean || !state.configured || !key) return false;
 		try {
 			const record = readJson(join(results, `${state.sha}.json`));
 			if (!record || Array.isArray(record)) return false;
@@ -211,12 +224,15 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		} catch { return false; }
 	};
 	let before = await prepare();
+	if (pre) stderr(`roundhouse verify: precheck \`${cmd[2]}\`, not the check; the full check runs at merge.`);
 	if (reuse(before, readKey())) quit(0);
 	// The slots: main's committed checks (HEAD's when main has no .roundhouse.json), read once, before the wait.
 	const policy = (await committed("refs/heads/main", "main")).config ?? (await committed(before.sha, "HEAD")).config;
 	const bad = checksProblem(policy?.checks);
 	if (bad) die(`roundhouse verify: .roundhouse.json: ${bad}; nothing ran.`);
-	const checks = { ...CHECKS, ...policy?.checks }, repo = repoName(common), slotDir = verifyDir(common, checks, env);
+	// A precheck's line is the repo's own, one at a time: it never waits behind a full check.
+	const checks = { ...CHECKS, ...policy?.checks, ...(pre && { concurrent: 1, scope: "repo" }) }, repo = repoName(common);
+	const slotDir = pre ? precheckDir(common) : verifyDir(common, checks, env), what = pre ? "the precheck" : "verification";
 	mkdirSync(dir, { recursive: true });
 	mkdirSync(slotDir, { recursive: true });
 	// A waiter killed outright leaves its ticket; readers already skip it, this keeps the folder small. A ticket's name
@@ -289,7 +305,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		if (said === null && (got = await take()) !== null) break; // nobody ahead and a slot free: taken silently
 		const now = position() ?? place;
 		if (now !== said) { // every new place is said before a slot is asked for in it
-			const text = `waiting for verification: ${inLine(now)}, ${held()}`;
+			const text = `waiting for ${what}: ${inLine(now)}, ${held()}`;
 			feed("info", `${label}: ${text}`);
 			stderr(`roundhouse verify: ${text}${said === null ? `; giving up after ${timeout}s` : ""}.`);
 			said = now;
@@ -299,7 +315,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		else up(await new Promise((r) => after(r, 200)));
 	}
 	if (got === 75) {
-		const text = `${label}: gave up after ${timeout}s waiting for verification, ${held()}; nothing ran. Holders keep their slots while they live: retry later, or raise ROUNDHOUSE_VERIFY_TIMEOUT.`;
+		const text = `${label}: gave up after ${timeout}s waiting for ${what}, ${held()}; nothing ran. Holders keep their slots while they live: retry later, or raise ROUNDHOUSE_VERIFY_TIMEOUT.`;
 		feed("warn", text);
 		die(`roundhouse verify: ${text}`, 75);
 	}
@@ -308,11 +324,11 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	holderFile = join(slotDir, `holder.${slot}.json`);
 	atomicWrite(holderFile, me(clock.now(), { slot }));
 	rmSync(waitFile, { force: true });
-	if (said !== null) feed("info", `${label}: verification starts after waiting ${Math.round((clock.now() - since) / 1000)}s`);
+	if (said !== null) feed("info", `${label}: ${what} starts after waiting ${Math.round((clock.now() - since) / 1000)}s`);
 	before = await prepare(); // the checkout may have changed while this verify waited
 	if (reuse(before, readKey())) quit(0);
 	let key = null;
-	if (before.sha) {
+	if (before.sha && !pre) { // a precheck's result is never recorded: it must not stand in for the check
 		key = readKey();
 		if (!key) {
 			let keyFd;
@@ -359,7 +375,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		hold.release();
 		hold = null;
 		try {
-			if (before.sha) {
+			if (before.sha && !pre) {
 				try {
 					const end = await snapshot();
 					const payload = { sha: before.sha, clean: before.clean && end.clean && before.sha === end.sha, check: before.check,

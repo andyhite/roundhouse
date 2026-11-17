@@ -329,6 +329,31 @@ test("a bad committed checks runs nothing, naming each bad part", async () => {
 	expect(r.order).toEqual([]);
 });
 
+test("a precheck runs at once while a full check holds its slot and another waits; two prechecks of one repo never run at once", async () => {
+	const w = verifyWorld(), r = w.repo({ check: "the check", precheck: "the precheck" }), line = join(r.vdir, "pre");
+	const pre = (name) => w.verify(r, name, { args: ["--pre", "--for", name] });
+	const h = await holding(w, r, "h");
+	const { c } = await w.queue(r, ["c"]); // a full check waiting behind h
+	const p1 = pre("p1");
+	await w.until("p1 to run beside h", () => r.order.includes("enter-p1"));
+	expect([h.command, p1.command]).toEqual(["the check", "the precheck"]);
+	expect(p1.err).toContain("roundhouse verify: precheck `the precheck`, not the check");
+	const p2 = pre("p2");
+	await w.until("p2 to wait", () => r.waiting(line).some((x) => x.pid === p2.pid));
+	await w.pass(1000);
+	expect(r.order).toEqual(["enter-h", "enter-p1"]);
+	expect(p2.err).toContain(`roundhouse verify: waiting for the precheck: 1st in line, held by p1 (pid ${p1.pid})`);
+	p1.exit();
+	await w.until("p2 to run", () => r.order.includes("enter-p2"));
+	p2.exit();
+	h.exit();
+	await w.until("c to run", () => r.order.includes("enter-c"));
+	c.exit();
+	for (const v of [h, c, p1, p2]) expect(await w.ended(v)).toBe(0);
+	expect(r.order).toEqual(["enter-h", "enter-p1", "exit-p1", "enter-p2", "exit-p2", "exit-h", "enter-c", "exit-c"]);
+	expect(r.line(line)).toMatchObject({ holders: [], waiting: [] });
+});
+
 test("a check that outlives checks.timeout is terminated and exits 124; the slot frees and no pass is left for the commit", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { timeout: 60 } });
 	const a = await holding(w, r, "a"), started = w.clock.now();
@@ -413,8 +438,8 @@ async function repo(config = { check: bodyCheck }, { unborn = false } = {}) {
 	const feed = () => (existsSync(join(dir, ".git/roundhouse/feed.jsonl")) ? readFileSync(join(dir, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 	return { dir, procs, order, status, waiting, vdir, feed, go: (name) => writeFileSync(join(dir, `go-${name}`), "") };
 }
-async function committedRepo(check = `${markerCheck}; ${bodyCheck}`) {
-	const r = await repo({ check }, { unborn: true });
+async function committedRepo(check = `${markerCheck}; ${bodyCheck}`, extra = {}) {
+	const r = await repo({ check, ...extra }, { unborn: true });
 	writeFileSync(join(r.dir, ".gitignore"), ".evidence/\n");
 	writeFileSync(join(r.dir, "tracked.txt"), "committed\n");
 	await git(r, "add", ".");
@@ -425,6 +450,33 @@ const invoke = (r, args = [], { cwd = r.dir, env = {} } = {}) => verifyHere(cwd,
 const runs = (r) => existsSync(join(r.dir, ".evidence/runs.log")) ? readFileSync(join(r.dir, ".evidence/runs.log"), "utf8").trim().split("\n") : [];
 const resultFile = async (r, sha) => join(r.vdir, "results", `${sha ?? await git(r, "rev-parse", "HEAD")}.json`);
 const result = async (r, sha) => JSON.parse(readFileSync(await resultFile(r, sha), "utf8"));
+const preMarker = "mkdir -p .evidence; printf 'pre\\n' >> .evidence/runs.log";
+
+test("a precheck pass is never recorded: the next verify runs the full check, and a full pass recorded first is still reused after a precheck", async () => {
+	const r = await committedRepo(markerCheck, { precheck: preMarker });
+	const p = await invoke(r, ["--pre"]);
+	expect(p.code).toBe(0);
+	expect(p.err).toContain("roundhouse verify: precheck `" + preMarker + "`, not the check");
+	expect(runs(r)).toEqual(["pre"]);
+	expect(existsSync(await resultFile(r))).toBe(false);
+	const full = await invoke(r);
+	expect(full.code).toBe(0);
+	expect(full.out).not.toContain("not rerun");
+	expect(runs(r)).toEqual(["pre", "run"]);
+	const observed = await result(r);
+	expect((await invoke(r, ["--pre"])).code).toBe(0);
+	expect(runs(r)).toEqual(["pre", "run", "pre"]); // a recorded full pass doesn't stand in for the precheck either
+	expect(await result(r)).toEqual(observed);
+	const reused = await invoke(r);
+	expect(reused.out).toContain(`check passed at ${observed.sha} (run ${observed.at}, by `);
+	expect(runs(r)).toEqual(["pre", "run", "pre"]);
+	expect((await invoke(r, ["--pre", "--main"])).code).toBe(2); // HEAD's precheck or main's check: not both
+	// without a precheck, --pre is a plain verify: it runs the check, records it and reuses that pass
+	const plain = await committedRepo(markerCheck);
+	expect((await invoke(plain, ["--pre"])).code).toBe(0);
+	expect((await invoke(plain, ["--pre"])).out).toContain("not rerun");
+	expect(runs(plain)).toEqual(["run"]);
+});
 
 test("the check's status comes through; it runs HEAD's check at the checkout root", async () => {
 	const r = await committedRepo("pwd > .evidence/where.log; exit 3");
@@ -871,5 +923,19 @@ test("aborting the verify tool ends its wait, or its check's process group, and 
 		expect(await w.done).toBe(0); // the next waiter proceeds
 		expect(r.order()).toEqual(["enter-h", "exit-h", "enter-t", "enter-w"]);
 		expect(readdirSync(r.vdir).filter((n) => /^(wait-|holder\.)/.test(n))).toEqual([]);
+	} finally { t.restore(); }
+}));
+
+test("with a precheck set, the verify tool runs only the precheck and says so, pass or fail", () => alone(async () => {
+	const r = await repo({ check: "echo check >> check.log", precheck: 'echo precheck >> precheck.log; [ -z "$PRE_FAIL" ] || { echo the-precheck-says-this; exit 4; }' });
+	const t = await verifyTool({ KATA_AUTHOR: "generator", ROUNDHOUSE_SESSION: session("i9") });
+	try {
+		const ok = await call(t.tool, r).res;
+		expect(ok.content[0].text).toStartWith("the precheck passed: roundhouse verify exited 0\n");
+		expect(existsSync(join(r.dir, "check.log"))).toBe(false);
+		expect(readFileSync(join(r.dir, "precheck.log"), "utf8")).toBe("precheck\n");
+		process.env.PRE_FAIL = "1";
+		await expect(call(t.tool, r).res).rejects.toThrow("the precheck failed: roundhouse verify exited 4\n");
+		expect(existsSync(join(r.dir, "check.log"))).toBe(false);
 	} finally { t.restore(); }
 }));
