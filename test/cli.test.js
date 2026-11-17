@@ -239,6 +239,17 @@ describe("roundhouse run (no terminal)", () => {
 		expect(loop.out).toBe("");
 	}, 30_000);
 
+	test("setKata keeps kata.json whole and loses no write of a concurrent kata call", async () => {
+		const fx = fixture();
+		const script = `const { kataCall } = await import(${JSON.stringify(join(import.meta.dir, "fake-loop-kata.js"))}); for (let i = 0; i < 200; i++) await kataCall(["label", "add", "g1", "l" + i], process.env);`;
+		const child = Bun.spawn([process.execPath, "-e", script], { env: fx.env, stdout: "pipe", stderr: "pipe" });
+		for (let i = 0; i < 200; i++) setKata(fx, (s) => { s.issues.g1.metadata[`m${i}`] = i; });
+		expect(await child.exited).toBe(0);
+		const g1 = fx.issue();
+		expect(g1.labels.length).toBe(200);
+		expect(Object.keys(g1.metadata).length).toBe(201); // intake.done and m0..m199
+	}, 30_000);
+
 	test("a run it blocks feeds the alert and the steps to clear it, and status --json carries the steps", async () => {
 		const fx = fixture();
 		mkdirSync(runsDir(fx), { recursive: true });

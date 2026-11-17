@@ -6,16 +6,32 @@
 // comment-started first); fail-comment-<id> and fail-meta-<id> fail a comment or meta write on <id> (exit 1). Calls run one at a time under
 // kata.json.lock (taken after the holds): the loop and a test's own `kata` call write concurrently, and an
 // unlocked load → save would drop the other's change. kataCall(argv, env) → { code, out, err }.
+// withKata(dir, fn) is the same lock and save for a test's own synchronous edit (setKata): fn(state) mutates it.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 
+// Through a temp file and a rename, so a reader never sees a truncated kata.json.
+const kataSave = (file, s) => {
+	const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+	writeFileSync(tmp, JSON.stringify(s));
+	renameSync(tmp, file);
+};
+
+export function withKata(dir, fn) {
+	const file = `${dir}/kata.json`, lock = `${file}.lock`;
+	for (;;) {
+		try { mkdirSync(lock); break; } catch { if (!existsSync(dir)) throw new Error(`${dir} is gone`); } // held, unless cleanup removed the fixture
+		try { if (Date.now() - statSync(lock).mtimeMs > 5000) rmSync(lock, { recursive: true, force: true }); } catch {} // a killed holder
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+	}
+	try { const s = JSON.parse(readFileSync(file, "utf8")); fn(s); kataSave(file, s); } finally { rmSync(lock, { recursive: true, force: true }); }
+}
 export async function kataCall(argv, env) {
 	const dir = env.FAKE_DIR, file = `${dir}/kata.json`;
 	appendFileSync(`${dir}/kata.log`, `${argv.join(" ")}\n`);
 	let a = argv.filter((x) => x !== "--json"), role = null;
 	if (a[0] === "--as") { role = a[1]; a = a.slice(2); }
 	const load = () => JSON.parse(readFileSync(file, "utf8"));
-	const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
-	const save = (s) => { writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, file); };
+	const save = (s) => kataSave(file, s);
 	let out = "", err = "";
 	const print = (v) => { out += `${JSON.stringify(v)}\n`; };
 	const sub = a[0] === "label" || a[0] === "meta" ? a[2] : a[1];

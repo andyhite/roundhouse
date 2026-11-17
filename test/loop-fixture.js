@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
+import { withKata } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;
@@ -325,7 +326,7 @@ export const exited = async (fx, loop, what, ms = 25_000) => {
 // ── what the loop tests read and set (test/cli.test.js, test/loop.test.js) ──────────────────
 export const status = async (fx) => JSON.parse((await cli(fx, ["status", "--json"])).out);
 export const runsDir = (fx) => join(fx.repo, ".git/roundhouse/runs");
-export const setKata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
+export const setKata = (fx, change) => withKata(fx.f(""), change);
 export const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx), name), "utf8"));
 // Async: Bun.spawnSync can return exit 0 with no output under load, an empty sha (roundhouse#3rn5).
 export const gitIn = async (fx, ...args) => { const r = await runCommand(["git", ...args], { cwd: fx.repo, env: fx.env }); if (r.code) throw new Error(`git ${args}: ${r.err}`); return r.out; };
