@@ -31,7 +31,7 @@ ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 
 Open **Roundhouse** from Tern's command palette, or press ⌃⌥⇧R.
 
-1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`). It opens over the block: type to filter it, ↑↓ and ↵ or a click to choose, Other folder… to type a path, Esc to close.
+1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`). It opens over the block: type to filter it, ↑↓ and ↵ or a click to choose, Other folder… to type a path, Esc to close. Its field (and Set up's) edits at the caret, which ←→, Home, End and a click move.
 2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.kata.toml`, `.gitignore` and `.roundhouse.json`; Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
 3. **File the work** as kata issues:
    - Children labelled `acceptance` are what the evaluator checks.
@@ -115,14 +115,15 @@ A bar pinned to the block's bottom holds hints for the keys that act on what's s
 | Key or button | Does |
 |---|---|
 | ⇥ / ⇧⇥, `[` / `]`, click a tab | Switch between Sessions, Needs you, Queue, Projects, Recent and Feed |
-| ← / →, the pager's arrows | Previous or next page of Recent or Feed |
-| ↑ / ↓, click | Select a row in the view (placeholders are skipped) |
+| ← / →, the pager's arrows | Previous or next page of Recent or Feed; a selected row the new page doesn't show is dropped |
+| ↑ / ↓, click | Select a row in the view (placeholders are skipped). A selected row that leaves the view (its session ends, its project is removed) is dropped |
 | ↵, double-click, Show tab | Show a running session's Tern tab |
+| ↵ on a project's row | Press its card's primary button: Start, Set up, or Start loop on an open Start panel |
 | `e`, Evidence | Open the issue's `.evidence/<id>/` |
 | `i`, Open issue | Open the issue in kata's web UI (`kata ui <id>` in its project) |
 | `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish. `p`, `s` and ⇧S act on the selected row's own project's loop (a project with no running loop: nothing), and on the only running one when nothing is selected |
-| Start, Set up, Cancel start, Add | In the selected project's action row, under its head: open the Start panel, set the project up, stop a starting loop from starting, or list a loop the block doesn't |
-| Stop | Ask in a confirm strip at the block's bottom: Let them finish, Stop now or Cancel (Esc). While the loop drains it offers only Stop now |
+| Start, Set up, Cancel start, Add | In the selected project's action row, under its head: open the Start panel, set the project up, stop a starting loop from starting (until the block has launched its process: from then on Stop stops it), or list a loop the block doesn't |
+| Stop | Ask in a confirm strip at the block's bottom: Let them finish, Stop now or Cancel (Esc). While the loop drains it offers only Stop now. The strip closes if the loop stops by itself or its project is removed |
 | `s` | Open Stop's strip with Let them finish on ↵: running sessions finish, then the loop exits |
 | ⇧S | Open Stop's strip with Stop now on ↵: the loop exits at once; running sessions keep going and the next loop picks them up |
 | Right-click a row | Its actions that can run there, each doing what its key does: a session's Show tab (↵), Open evidence (`e`), Open issue (`i`), Pause or Resume loop (`p`), Stop loop (`s`, opens the strip); Recent's Open evidence and Open issue; Needs you's Reply (selects it), Show tab and Open issue. One that can't run (no tab, no evidence folder, no running loop) is left out |

@@ -1005,6 +1005,13 @@ test("with 60 finished sessions Recent shows 20 and its pager moves through all 
 	await until("back to the second page", () => issues() === page(20), 5_000);
 	ctl("key", "ArrowLeft");
 	await until("back to the first page, by ←", () => issues() === page(0) && /^1\D+20\D+60\b/.test(range()), 5_000);
+	// roundhouse#jvww: a row selected on page 1 isn't on page 2: → drops it with its card, and ↓ then takes page 2's first row
+	click(cellOf("o57"));
+	await until("o57's card", () => cardWith("o57") !== null, 5_000);
+	ctl("key", "ArrowRight");
+	await until("page 2 with nothing selected", () => issues() === page(20) && cardWith("o57") === null && shown().includes("No session selected"), 5_000);
+	ctl("key", "ArrowDown");
+	await until("page 2's first row selected", () => cardWith("o39") !== null, 5_000);
 }, 60_000);
 
 // Eta runs two sessions, e1 and e2, each in a tab of the Tern session "agents" where a fake omp (a shell
@@ -2573,6 +2580,35 @@ test("p, s and ⇧S act only on the selected row's own project's loop: a stopped
 	ctl("resize", "3600", "900");
 }, 90_000);
 
+// roundhouse#jvww: vga's session row is selected when its record goes; vgb runs a loop too, so p with nothing selected
+// acts on neither loop. The row's card goes with it, p pauses nothing, and the row coming back isn't selected again.
+test("a selected row a poll no longer lists is dropped from the selection, its card with it", async () => {
+	const va = repo("vga"), vb = repo("vgb"), now = Date.now();
+	for (const r of [va, vb]) {
+		r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 1, run: now - 60_000 }); // a run id, which --pause needs
+		board(r, {});
+	}
+	const record = { runId: "vga1", id: "vga1", title: "vga session" };
+	running(va, record);
+	setProjects(va.dir, vb.dir);
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("vga's session row", () => activeView() === "Sessions" && shown().includes("vga session"), 10_000);
+	click(nodes(MAIN).find((n) => n.text === "vga session"));
+	await until("its card", () => cardWith("vga1") !== null, 5_000);
+	rmSync(va.state("runs/vga1.json"));
+	await until("the row gone, its card with it", () => !shown().includes("vga session") && cardWith("vga1") === null && shown().includes("No session selected"), 10_000);
+	ctl("type", '"p"');
+	await polls(2);
+	expect([existsSync(va.state("paused")), existsSync(vb.state("paused"))]).toEqual([false, false]);
+	running(va, record); // the same row again: nothing selects it
+	await until("the row back", () => shown().includes("vga session"), 10_000);
+	await polls(1);
+	expect([cardWith("vga1"), shown().includes("No session selected")]).toEqual([null, true]);
+	ctl("close");
+	setProjects();
+}, 60_000);
+
 // roundhouse#yp2p: gra and grb each run two sessions (the first alerting) and finished two, grb's ending between gra's;
 // grc runs nothing. Sessions, Needs you and Recent draw each project's rows as a table of its own under a rule naming
 // it, with no Project column; the rules select nothing, ↑/↓ moves across the tables, and the Project filter leaves
@@ -2719,6 +2755,87 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 	await polls(2); // a poll later, sigma is still gone
 	expect(block()).not.toContain("sigma");
 }, 120_000);
+
+// roundhouse#jvww: hm's (fake) loop is asked to stop and exits by itself before an answer; later its project is removed
+// while the strip asks again. Neither leaves the strip's state behind: ↵ presses the card's primary button (Start).
+test("Stop's strip closes when its loop stops by itself or its project is removed, and ↵ then presses the project's primary button", async () => {
+	const hm = project("hm");
+	board(hm, {});
+	const loop = () => {
+		const p = Bun.spawn(["sh", "-c", `while [ -d "$0" ]; do sleep 0.1; done`, hm.dir]); // ends with its repo
+		hm.put("loop.lock/owner.json", { pid: p.pid, protocol: 2, token: "t", slots: 1 });
+		return p;
+	};
+	const asks = () => bar().includes("Stop hm's loop?");
+	let fake = loop();
+	try {
+		setProjects(hm.dir);
+		ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
+		await reopenBlock();
+		await showView("Projects");
+		await until("hm running, with Stop", () => button("Stop", "hm"), 10_000);
+		press("Stop", "hm");
+		await until("Stop's strip", asks, 5_000);
+		fake.kill();
+		await until("hm stopped, with Start, and the strip gone", () => button("Start", "hm") && !asks(), 10_000);
+		ctl("key", "Enter"); // Start, the card's primary: its panel opens
+		await until("Start's panel", () => button("Start loop", "hm"), 10_000);
+		shot("strip-gone-enter-starts");
+		press("Cancel", "hm");
+		await until("the panel closed", () => !button("Start loop", "hm"), 5_000);
+		fake = loop();
+		await until("hm running again", () => button("Stop", "hm"), 10_000);
+		press("Stop", "hm");
+		await until("Stop's strip again", asks, 5_000);
+		press("Remove", "hm");
+		await until("hm gone, the strip with it", () => cardOf("hm") === null && !asks(), 10_000);
+		setProjects(hm.dir); // listed again, its loop still running: no strip comes back
+		await until("hm listed again", () => button("Stop", "hm"), 10_000);
+		await polls(2);
+		expect(asks()).toBe(false);
+	} finally {
+		fake.kill();
+	}
+}, 90_000);
+
+// roundhouse#jvww: the Add project overlay's path field edits at its caret, which ←/→ move a character at a time (an
+// astral one, two UTF-16 units, at once); Backspace deletes the character before it.
+test("the Add project overlay's field moves its caret with ←/→ and edits mid-text, multibyte text included", async () => {
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
+	await reopenBlock();
+	await pressAdd();
+	click(overlay().find((n) => n.text === "Other folder…"));
+	await until("the path field", () => overlay().some((n) => n.text === "Full path of the project's checkout"), 5_000);
+	const field = () => ctl("tree", ".sf-overlay .sf-input").nodes[0]?.text ?? "";
+	const reads = (want) => until(`the field reading "${want}"`, () => field().includes(want), 5_000).catch((e) => { throw new Error(`${e.message}; it reads "${field()}"`); });
+	ctl("type", '"/srv/ab"');
+	await reads("/srv/ab");
+	ctl("key", "ArrowLeft");
+	ctl("key", "ArrowLeft");
+	ctl("type", '"X"');
+	await reads("/srv/Xab");
+	ctl("type", '"é"');
+	await reads("/srv/Xéab");
+	ctl("key", "Backspace");
+	await reads("/srv/Xab");
+	ctl("type", JSON.stringify("😀"));
+	await reads("/srv/X😀ab");
+	ctl("key", "ArrowLeft");
+	ctl("type", '"Y"');
+	await reads("/srv/XY😀ab");
+	ctl("key", "ArrowRight");
+	ctl("key", "Backspace");
+	await reads("/srv/XYab");
+	ctl("key", "Home");
+	ctl("type", '"~"');
+	await reads("~/srv/XYab");
+	ctl("key", "End");
+	ctl("type", '"/"');
+	await reads("~/srv/XYab/");
+	shot("add-field-caret");
+	ctl("key", "Escape");
+	await until("the overlay closed", () => overlay().length === 0, 5_000);
+}, 60_000);
 
 // Start runs the real bin/roundhouse headless under the plugin's host half (here serve's), with no tab or
 // pane of its own. $HOME/.local/bin, which the plugin puts on its processes' PATH ahead of Tern's own, holds
@@ -3035,6 +3152,38 @@ test("a loop that exits at startup shows its error on the stopped project and is
 	expect(JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at).toBe(at);
 	expect(cardText("pi").split("\n")).toContain("stopped");
 	shot("start-failed");
+}, 120_000);
+
+// roundhouse#jvww: cs's loop process is launched but held before it takes its lock (a bun first on the host's PATH that
+// waits for a file before `run --session`): its card says starting and offers no Cancel start, since the block can't
+// cancel a launched loop, only Stop it once it's up.
+test("Cancel start isn't offered once the block has launched the loop's process", async () => {
+	loopTools();
+	const cs = project("cs");
+	const wrapper = join(env.HOME, ".bun/bin/bun"), held = join(tmp, "run-held"), go = join(tmp, "run-go");
+	writeFileSync(wrapper, `#!/bin/sh\ncase " $* " in *" run --session "*) touch "${held}"; while [ ! -e "${go}" ]; do sleep 0.05; done;; esac\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+	try {
+		setProjects(cs.dir);
+		ctl("plugins", "fixtures"); // its PATH now has the folders loopTools made
+		await reopenBlock();
+		await showView("Projects");
+		await until("cs with Start", () => button("Start", "cs"), 10_000);
+		await startPanel("cs", 1);
+		press("Start loop", "cs");
+		await until("the loop's process launched and held", () => existsSync(held), 10_000);
+		await polls(2);
+		expect(cardText("cs").split("\n")).toContain("starting");
+		expect(button("Cancel start", "cs")).toBe(null);
+		shot("launched-no-cancel-start");
+		writeFileSync(go, "");
+		await until("cs running, with Stop", () => statusOf(cs.dir).running === true && button("Stop", "cs"), 15_000);
+		expect(button("Cancel start", "cs")).toBe(null);
+	} finally {
+		writeFileSync(go, "");
+		rmSync(wrapper, { force: true });
+		stopLoop(cs.dir);
+	}
+	await until("cs no longer kept running", () => !keptRunning(cs.dir), 10_000);
 }, 120_000);
 
 // kappa runs a loop the plugin didn't start (none is marked to run) and, after a fresh Tern, no block is

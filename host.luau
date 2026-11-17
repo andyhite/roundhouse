@@ -17,7 +17,7 @@
 --   every loop's feed entries newest first with a range pager. Sessions, Needs you and Recent draw one table per
 --   project under a rule naming it (tableView); Queue and Feed one table with a Project column. Sessions, Needs you, Queue, Recent and Feed carry one
 --   Project filter (towerView's filters), a quiet select of All and each project in a toolbar over the table (the
---   inspector stays beside it): one choice for all five, Projects has none. ←/→ page Recent and Feed. A bar pinned under the view (the
+--   inspector stays beside it): one choice for all five, Projects has none. ←/→ page Recent and Feed, dropping a selected row the new page doesn't show. A bar pinned under the view (the
 --   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title, tab: its waiting-agent picks and tab titles),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
@@ -35,15 +35,18 @@
 -- field; Add on a loop it doesn't list adds that repo, and either goes through `project resolve`. Set up
 -- opens one with the check (towerView's suggestion filled in) and runs `project setup` (roundhouse init),
 -- then lists what it wrote and says to commit it; Remove only drops the entry. An overlay never takes the
--- keyboard: while one is open (state.dialog) every key goes to it, as typing goes to the drafts.
+-- keyboard: while one is open (state.dialog) every key goes to it, as typing goes to the drafts. Its field edits at
+-- a caret that ←/→, Home, End and a click move.
 --
 -- Start (a listed, set-up, stopped project) opens a panel in its card: the slot count (the project's
 -- kv entry keeps the last one used; else 8) in a stepper field, and `roundhouse --dry-run --json` for that
 -- count, rerun on each change. Start loop keeps the count and marks the project to keep running: the host half runs its
 -- loop headless, with no tab or pane of its own, and keeps it running (see "keeping loops running" below).
--- Its row and card show it starting (Cancel start drops the mark), then running or the loop's startup error.
+-- Its row and card show it starting (Cancel start drops the mark until the loop's process is launched; from then on
+-- it's stopped, not cancelled), then running or the loop's startup error.
 --
--- Row actions: a click selects a row (each view keeps its own selection), ↑/↓ move it within the active view.
+-- Row actions: a click selects a row (each view keeps its own selection), ↑/↓ move it within the active view; a
+-- selected row a poll no longer lists is dropped, its card with it.
 -- The selected session's card (towerView's target detail) shows, under its head, its Show tab, Evidence and Open issue buttons
 -- (every card has its action row there), then its facts and its agent with a live timer. ↵, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
@@ -63,7 +66,8 @@
 -- Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
 -- first in a confirm strip in the dock, above the key legend, so it stays in sight while the table scrolls: Let
 -- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
--- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it. A loop
+-- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it, and so does its loop
+-- stopping by itself or its project's removal. A loop
 -- stopped from here stays shown, as stopped, until it runs again (`--keep`).
 -- A running loop that isn't draining (towerView's `live`) has, in its card, a Slots stepper that only changes the
 -- field; Apply runs `roundhouse --slots N` in the repo once (enabled while the field differs from the count the loop
@@ -82,7 +86,7 @@
 --
 -- One button on screen is primary (the design guide's rule; primary below): an open overlay's, else an open confirm strip's, else
 -- the selected field's Send, else Start loop on the panel opened or stepped last, else the selected project's
--- Start or Set up. The rest draw default.
+-- Start or Set up. The rest draw default. ↵ on a project's row in Projects presses its card's primary.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
 -- one being sent) and their cursors, the view, its selected row and the Project filter. Its first poll drops a selection or filter that's gone.
 
@@ -187,12 +191,20 @@ local function at16(s: string, u: number): number
 	return #s + 1
 end
 
--- Puts text over UTF-16 range from..to of draft key, the caret after it (or at caret when given).
-local function splice(state: any, key: string, from: number, to: number, text: string, caret: number?)
-	local d = state.drafts[key] or ""
+-- Puts text over UTF-16 range from..to of texts[key], the caret (carets[key]) after it, or at caret when given: a
+-- reply or answer draft (state.drafts, state.cursors) or an overlay's field (the dialog and its carets).
+local function splice(texts: any, carets: any, key: string, from: number, to: number, text: string, caret: number?)
+	local d = texts[key] or ""
 	local head = string.sub(d, 1, at16(d, math.min(from, to)) - 1) .. text
-	state.drafts[key] = head .. string.sub(d, at16(d, math.max(from, to)))
-	state.cursors[key] = caret or u16(head)
+	texts[key] = head .. string.sub(d, at16(d, math.max(from, to)))
+	carets[key] = caret or u16(head)
+end
+
+-- The UTF-16 offset of the character boundary before (by -1) or after (by 1) offset c in s, clamped to its ends.
+local function step16(s: string, c: number, by: number): number
+	local b = at16(s, c)
+	local to = if by < 0 then (if b > 1 then utf8.offset(s, -1, b) else 1) else (if b <= #s then utf8.offset(s, 2, b) else #s + 1)
+	return u16(string.sub(s, 1, (to :: number) - 1))
 end
 
 -- The node id of the view's only editor (the reply or answer field), as the worker names it: each child
@@ -388,6 +400,9 @@ end
 local function launch(p: any, args: { string }, since: number, delay: number)
 	local dir, started = p.path, tern.now()
 	procs[dir], exits[dir], due[dir], backoff[dir] = true, nil, nil, delay
+	for cx in blocks do -- its card stops offering Cancel start now, not a poll later
+		cx:render()
+	end
 	setEntry(dir, { since = since })
 	local ok, err = pcall(roundhouse, args, dir, RUN_LIMIT_MS, function(r)
 		procs[dir] = nil
@@ -516,6 +531,27 @@ function pollNow()
 	end
 end
 
+local function section(state: any, dir: string): any
+	for _, s in (if state.data then state.data.sections else {}) do
+		if s.dir == dir then
+			return s
+		end
+	end
+	return nil
+end
+
+-- The control (towerView's controls entry, or one of Stop's choices) of the loop in dir that runs act.
+local function choice(s: any, act: string): any
+	for _, c in (if s then s.controls else {}) do
+		for _, x in (if c.confirm then c.confirm.choices else { c }) do
+			if x.act == act and x.args then
+				return x
+			end
+		end
+	end
+	return nil
+end
+
 -- Hands the last poll's answer (latest) to every open block; poll `at` is the one that produced it.
 local function publish(at: number)
 	local panes = {}
@@ -534,10 +570,16 @@ local function publish(at: number)
 						state.hidden[key] = nil
 					end
 				end
-				-- an answered question has left the list: its selection goes with it, so typing edits no hidden draft
+				-- a selected row this answer doesn't list is dropped with its card, so nothing acts on it and typing edits
+				-- no hidden draft; a sent reply's or answer's row stays selected until a later poll
 				local sel = state.sel
-				if sel and string.find(sel, "#", 1, true) and not state.data.ids[sel] and not state.hidden[sel] then
+				if sel and not state.data.ids[sel] and not state.hidden[sel] then
 					state.sel = nil
+				end
+				-- Stop's strip closes once its loop no longer offers its ↵ choice: the loop stopped by itself, or drains
+				local want = state.confirm
+				if want and not choice(section(state, want.dir), want.act) then
+					state.confirm = nil
 				end
 				notify(state, cx, latest.data)
 			end
@@ -706,9 +748,15 @@ end
 -- The overlay's one text field; the caret shows in it once it's the surface's focus.
 local FIELD = "layer.ask.field"
 local function openDialog(state: any, cx: BlockCx, d: any)
+	d.carets = {} -- the field's caret, UTF-16 like the drafts' (none: at its end)
 	state.dialog = d
 	cx:render()
 	cx:frame({ { "focus", FIELD } })
+end
+
+-- Set up's overlay for section s, its check filled in with towerView's suggestion.
+local function openSetup(state: any, cx: BlockCx, s: any)
+	openDialog(state, cx, { kind = "setup", dir = s.dir, name = s.name, text = if type(s.setup.check) == "string" then s.setup.check else "" })
 end
 
 local function addProject(state: any, cx: BlockCx)
@@ -795,6 +843,9 @@ local function remove(state: any, cx: BlockCx, dir: string)
 	tern.kv.set(PROJECTS, keep)
 	pollNow()
 	state.setups[dir], state.starts[dir], kept[dir] = nil, nil, nil
+	if state.confirm and state.confirm.dir == dir then
+		state.confirm = nil
+	end
 	cx:render()
 end
 
@@ -861,11 +912,29 @@ local function submit(state: any, cx: BlockCx)
 	end
 end
 
--- Keys while an overlay is open: Esc closes it, ↵ submits, ↑/↓ move the add list's selection, typing,
--- paste and ⌫ edit its field at the end (newlines become spaces: every field is one line).
+-- The overlay's field: Set up's check, Other folder…'s path, else the add list's filter.
+local function dialogField(d: any): string
+	return if d.kind == "setup" then "text" elseif d.path then "path" else "query"
+end
+
+-- Puts text over UTF-16 range from..to of the overlay's field, the caret after it (or at caret); newlines become
+-- spaces (every field is one line). A change to the filter selects its first row again.
+local function dialogEdit(d: any, from: number, to: number, text: string, caret: number?)
+	local f = dialogField(d)
+	local before, clean = d[f], string.gsub(text, "[\r\n]+", " ")
+	splice(d, d.carets, f, from, to, clean, if clean == text then caret else nil)
+	if f == "query" and d.query ~= before then
+		d.sel = 1
+	end
+end
+
+-- Keys while an overlay is open: Esc closes it, ↵ submits, ↑/↓ move the add list's selection, ←/→, Home and End
+-- move the field's caret, and typing, paste and ⌫ edit the field at it.
 local function dialogKey(state: any, key: Key, cx: BlockCx): boolean
 	local d = state.dialog
-	local f = if d.kind == "setup" then "text" elseif d.path then "path" else "query"
+	local f = dialogField(d)
+	local s = d[f]
+	local c = d.carets[f] or u16(s)
 	if key.name == "escape" then
 		state.dialog = nil
 	elseif key.name == "enter" then
@@ -875,12 +944,14 @@ local function dialogKey(state: any, key: Key, cx: BlockCx): boolean
 			return false
 		end
 		d.sel = math.clamp(d.sel + (if key.name == "down" then 1 else -1), 1, #choices(d))
+	elseif key.name == "left" or key.name == "right" then
+		d.carets[f] = step16(s, c, if key.name == "left" then -1 else 1)
+	elseif key.name == "home" or key.name == "end" then
+		d.carets[f] = if key.name == "home" then 0 else u16(s)
 	elseif key.name == "backspace" then
-		local s = d[f]
-		d[f], d.sel = if s == "" then s else string.sub(s, 1, (utf8.offset(s, -1) :: number) - 1), 1
+		dialogEdit(d, step16(s, c, -1), c, "")
 	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
-		d[f] ..= (string.gsub(key.text, "[\r\n]+", " "))
-		d.sel = 1
+		dialogEdit(d, c, c, key.text)
 	else
 		return false
 	end
@@ -896,19 +967,20 @@ end
 -- The overlay state.dialog asks with, in the block's layer.
 local function dialogOverlay(d: any): any
 	local body, head, icon, primary = {}, "Add project", "plus", nil
-	local function field(text: string, placeholder: string, fieldIcon: string?)
-		table.insert(body, tern.ui.node("input", { key = "field", text = text, cursor = u16(text), placeholder = placeholder, icon = fieldIcon }))
+	local function field(placeholder: string, fieldIcon: string?)
+		local f = dialogField(d)
+		table.insert(body, tern.ui.node("input", { key = "field", text = d[f], cursor = d.carets[f] or u16(d[f]), placeholder = placeholder, icon = fieldIcon }))
 	end
 	if d.kind == "setup" then
 		head, icon = `Set up {d.name}`, "check"
 		table.insert(body, keyed(tern.ui.text(tern.ui.span(`Check command for {d.name}: exits 0 when it builds and its tests pass.`, "muted")), "about"))
-		field(d.text, "Check command")
+		field("Check command")
 		primary = tern.ui.button("Set up", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.text) == "" then "Type a check command first" else nil, actions = { click = "ask-ok" } })
 	elseif d.path then
-		field(d.path, "Full path of the project's checkout", "folder")
+		field("Full path of the project's checkout", "folder")
 		primary = tern.ui.button("Add", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.path) == "" then "Type a path first" else nil, actions = { click = "ask-ok" } })
 	else
-		field(d.query, "Filter projects", "search")
+		field("Filter projects", "search")
 		if d.error then
 			table.insert(body, keyed(tern.ui.text({ tern.ui.span("kata's projects aren't listed: ", "error"), tern.ui.span(d.error, "error") }), "error"))
 		end
@@ -1122,11 +1194,11 @@ local function livePanel(state: any, s: any): { any }
 	return nodes
 end
 
--- The selected project's section when its loop runs (the Projects view's card shows its Slots field), else nil.
-local function pickedLive(state: any): any
+-- The selected project's section (a row of the Projects view), else nil.
+local function picked(state: any): any
 	for _, x in (if state.data then state.data.sections else {}) do
 		if x.row.id == state.sel then
-			return if x.live then x else nil
+			return x
 		end
 	end
 	return nil
@@ -1243,27 +1315,6 @@ local function send(state: any, cx: BlockCx, key: string)
 			cx:render()
 		end
 	end)
-end
-
-local function section(state: any, dir: string): any
-	for _, s in (if state.data then state.data.sections else {}) do
-		if s.dir == dir then
-			return s
-		end
-	end
-	return nil
-end
-
--- The control (towerView's controls entry, or one of Stop's choices) of the loop in dir that runs act.
-local function choice(s: any, act: string): any
-	for _, c in (if s then s.controls else {}) do
-		for _, x in (if c.confirm then c.confirm.choices else { c }) do
-			if x.act == act and x.args then
-				return x
-			end
-		end
-	end
-	return nil
 end
 
 -- Runs a control of the loop in dir; one at a time per loop.
@@ -1456,6 +1507,14 @@ local function order(state: any): { string }
 	return ids
 end
 
+-- A selected row the active view doesn't show (another page, the Project filter, another view) is dropped, its card
+-- with it, so ↑/↓ start from the first or last row shown.
+local function dropHidden(state: any)
+	if state.sel and not table.find(order(state), state.sel) then
+		state.sel = nil
+	end
+end
+
 -- The views, in tab order. Each keeps its own selection: switching puts the one left aside and takes up
 -- the one the view had, if its row is still there.
 local VIEWS = { "sessions", "needs", "queue", "projects", "recent", "feed" }
@@ -1467,10 +1526,7 @@ local function switch(state: any, to: string)
 	state.view = to
 	local back = state.picked[to]
 	state.sel = if back and state.data and state.data.ids[back] then back else nil
-	-- a row the Project filter hides isn't selected
-	if state.sel and not table.find(order(state), state.sel) then
-		state.sel = nil
-	end
+	dropHidden(state) -- a row the Project filter hides isn't selected
 end
 
 local function target(state: any): any
@@ -1518,12 +1574,33 @@ local function openIssue(state: any, cx: BlockCx): boolean
 	return true
 end
 
+-- ↵ on a project's row in Projects presses its card's primary button as projectsView draws it: Start loop on its
+-- open Start panel, else Start or Set up. Nothing while another button is primary (a confirm strip, a field's Send).
+local function pressPrimary(state: any, cx: BlockCx): boolean
+	local s = state.view == "projects" and picked(state)
+	local b = s and s.buttons[1]
+	if not b then
+		return false
+	end
+	local p = primary(state)
+	if p == "start=" .. s.dir and b.act == "start" and state.starts[s.dir] then
+		start(state, cx, s.dir)
+	elseif p == nil and b.variant == "primary" and b.act == "start" then
+		openStart(state, cx, s.dir)
+	elseif p == nil and b.variant == "primary" and b.act == "setup" then
+		openSetup(state, cx, s)
+	else
+		return false
+	end
+	return true
+end
+
 -- What a row key does on the selection: ↵ (enter) shows its tab, e its evidence, i opens the issue, p
 -- pauses or resumes, s and ⇧S (S) open Stop's strip with Let them finish or Stop now on ↵, when Stop offers it.
 -- The keys and the rows' right-click menus (towerView's `row=<key>` items) both run it.
 local function rowKey(state: any, cx: BlockCx, k: string): boolean
 	if k == "enter" then
-		return reveal(state, cx)
+		return reveal(state, cx) or pressPrimary(state, cx)
 	elseif k == "e" then
 		return evidence(state, cx)
 	elseif k == "i" then
@@ -1782,6 +1859,9 @@ local function projectsView(state: any): any
 		local other = primary(state)
 		local buttons = {}
 		for _, b in s.buttons do
+			if b.act == "unwant" and procs[s.dir] then
+				continue -- its loop's process is launched: it's stopped (Stop, once it's up), not cancelled
+			end
 			table.insert(buttons, tern.ui.button(b.label, {
 				key = b.act,
 				size = "sm",
@@ -1969,7 +2049,14 @@ tern.block.define("loops", {
 			-- Native editing: Tern's selection typed or deleted over, or the caret placed by a click. An edit
 			-- computed against another text than the draft (len) is stale: dropped.
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(state.drafts[state.sel] or "") then
-				splice(state, state.sel, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
+				splice(state.drafts, state.cursors, state.sel, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
+			end
+		elseif ev.ev == "edit" and ev.id == FIELD and state.dialog then
+			-- the overlay's field, edited the same way
+			local d = state.dialog
+			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(d[dialogField(d)]) then
+				dialogEdit(d, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
+				cx:render()
 			end
 		elseif ev.ev == "focus" and type(ev.id) == "string" then
 			cx:frame({ { "focus", ev.id } })
@@ -1981,10 +2068,7 @@ tern.block.define("loops", {
 			state.filter = if ev.ev == "select" then ev.item else ev.value
 			state.pages.recent = 1
 			state.pages.feed = 1
-			-- a selected row it hides is dropped
-			if state.sel and not table.find(order(state), state.sel) then
-				state.sel = nil
-			end
+			dropHidden(state) -- a selected row it hides is dropped
 			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel = ev.item
@@ -2026,7 +2110,7 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "setup" and type(ev.value) == "string" then
 			for _, s in (if state.data then state.data.sections else {}) do
 				if s.dir == ev.value and s.setup then
-					openDialog(state, cx, { kind = "setup", dir = s.dir, name = s.name, text = if type(s.setup.check) == "string" then s.setup.check else "" })
+					openSetup(state, cx, s)
 				end
 			end
 		elseif ev.ev == "action" and ev.act == "answered" and type(ev.value) == "string" then
@@ -2085,15 +2169,19 @@ tern.block.define("loops", {
 			state.liveSlots[ev.value] = nil
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "unwant" and type(ev.value) == "string" then
-			-- Cancel start: a loop that's starting or waiting to restart isn't started again
-			setEntry(ev.value, { run = false })
-			due[ev.value] = nil
+			-- Cancel start: a loop that's starting or waiting to restart isn't started again. Once this VM launched its
+			-- process the card no longer offers it (a click on a card drawn before that does nothing): Stop stops it.
+			if not procs[ev.value] then
+				setEntry(ev.value, { run = false })
+				due[ev.value] = nil
+			end
 			cx:render()
 		elseif ev.ev == "toggle" and type(ev.id) == "string" and string.match(ev.id, "%.bar%.filter$") then
 			state.filterOpen = ev.open == true
 			cx:render()
 		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.pager$") and type(ev.value) == "number" then
 			state.pages[state.view] = ev.value
+			dropHidden(state)
 			cx:render()
 		end
 	end,
@@ -2114,7 +2202,7 @@ tern.block.define("loops", {
 		end
 		-- Esc puts the selected running loop's Slots field back to the count the loop runs
 		if key.name == "escape" and state.view == "projects" and state.sel then
-			local s = pickedLive(state)
+			local s = picked(state)
 			if s and state.liveSlots[s.dir] then
 				state.liveSlots[s.dir] = nil
 				return true
@@ -2148,17 +2236,13 @@ tern.block.define("loops", {
 				local d = state.drafts[sel] or ""
 				local c = state.cursors[sel] or u16(d)
 				if key.name == "enter" then
-					splice(state, sel, c, c, "\n")
+					splice(state.drafts, state.cursors, sel, c, c, "\n")
 					return true
 				elseif key.name == "backspace" then
-					local b = at16(d, c)
-					if b > 1 then
-						local prev = utf8.offset(d, -1, b) :: number
-						splice(state, sel, u16(string.sub(d, 1, prev - 1)), c, "")
-					end
+					splice(state.drafts, state.cursors, sel, step16(d, c, -1), c, "")
 					return true
 				elseif key.text then
-					splice(state, sel, c, c, key.text)
+					splice(state.drafts, state.cursors, sel, c, c, key.text)
 					return true
 				end
 			end
@@ -2176,6 +2260,7 @@ tern.block.define("loops", {
 				return false
 			end
 			state.pages[state.view] = math.clamp(p + (if key.name == "right" then 1 else -1), 1, #pages)
+			dropHidden(state)
 			return true
 		end
 		if key.name == "up" or key.name == "down" then
