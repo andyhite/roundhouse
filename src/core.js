@@ -2278,7 +2278,8 @@ async function ompProbe(model, timeoutMs = 60_000) {
 
 // ── main checks, by SHA ─────────────────────────────────────────────────────────────────────
 // results[sha] = { status: ok | fail | unknown, at }. A failing main restricts admission to its
-// repair issue until a later SHA passes. unknown (interrupted, couldn't run) is never ok.
+// repair issue until a later SHA passes. unknown (interrupted, couldn't run) is never ok. broken keeps the
+// failing check's output (detail), so a repair issue whose filing failed is filed with it later.
 export function makeChecks(file, now = Date.now) {
 	const s = readJson(file, null) ?? {}; // only a missing file starts empty; corrupt JSON throws
 	s.results ??= {}; s.broken ??= null; s.repair ??= null;
@@ -2289,11 +2290,11 @@ export function makeChecks(file, now = Date.now) {
 			const r = s.results[sha];
 			return !r || (r.status === "unknown" && now() - r.at > 5 * 60_000);
 		},
-		record(sha, status, check = null) {
+		record(sha, status, check = null, detail = null) {
 			delete s.results[sha]; // re-recording moves the SHA to newest: eviction drops the oldest
 			s.results[sha] = { status, at: now() };
 			for (const k of Object.keys(s.results).slice(0, -50)) delete s.results[k];
-			if (status === "ok") { s.broken = null; s.repair = null; } else if (status === "fail") s.broken = { sha, at: now(), check };
+			if (status === "ok") { s.broken = null; s.repair = null; } else if (status === "fail") s.broken = { sha, at: now(), check, detail };
 			save();
 		},
 		setRepair(sha, issue) { s.repair = { sha, issue }; save(); },

@@ -1195,8 +1195,31 @@ describe("config", () => {
 		const wt = join(fx.repo, ".worktrees/g1");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		expect(fx.lines("cp.log").some((l) => l.endsWith(` ${join(wt, ".build")}`))).toBe(true); // seeded from the main checkout or .main-check
+		expect(fx.lines("cp.log").some((l) => l.endsWith(` ${join(wt, ".build.partial")}`))).toBe(true); // seeded from the main checkout or .main-check
 		expect(existsSync(join(wt, ".build"))).toBe(false);
+		expect(existsSync(join(wt, ".build.partial"))).toBe(false);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a cache copy a killed loop left half done (<cache>.partial) is removed and copied again, even into an existing worktree", async () => {
+		const fx = await fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
+		mkdirSync(join(fx.repo, ".build"));
+		writeFileSync(join(fx.repo, ".build/object"), "");
+		const wt = join(fx.repo, ".worktrees/g1");
+		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		mkdirSync(join(wt, ".build.partial")); // what a loop killed mid-copy leaves
+		writeFileSync(join(wt, ".build.partial/half"), "");
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(readdirSync(join(wt, ".build"))).toEqual(["object"]);
+		expect(existsSync(join(wt, ".build.partial"))).toBe(false);
+		await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]);
+		const mc = join(fx.repo, ".worktrees/.main-check"); // a new worktree: copied whole, nothing partial left
+		expect(readdirSync(join(mc, ".build"))).toEqual(["object"]);
+		expect(existsSync(join(mc, ".build.partial"))).toBe(false);
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -1364,6 +1387,26 @@ describe("main check", () => {
 		expect(realpathSync(body.match(/Its full output is in (\S+)\.log\./)[1] + ".log")).toBe(realpathSync(log));
 		const shown = body.split("\n").filter((l) => /^line \d+ /.test(l));
 		expect(shown).toEqual(Array.from({ length: 20 }, (_, i) => `line ${481 + i} DB_URL=secret`));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a repair issue whose filing failed is filed on a later round with the failing check's output", async () => {
+		const fx = await fixture({ check: "echo the-failing-check-said-this; exit 1" });
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const real = fx.loopRun;
+		let creates = 0; // the first kata create fails, as a kata that's down would
+		fx.loopRun = (cmd, opts) => (basename(cmd[0]) === "kata" && cmd[1] === "create" && !creates++ ? Promise.resolve({ code: 1, out: "", err: "kata is down", signal: null, timedOut: false }) : real(cmd, opts));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the failed filing", () => loop.out.includes("kata is down"));
+		expect(checksFile(fx)).toMatchObject({ results: { [sha]: { status: "fail" } }, repair: null });
+		await waitFor(fx, "the repair issue, filed on a later round", () => checksFile(fx)?.repair?.issue === "fix1");
+		expect(creates).toBe(2);
+		const log = fx.lines("kata.log").join("\n"); // the create is the only kata call that carries the check's output
+		expect(log).toContain("the-failing-check-said-this");
+		expect(log).not.toContain("details were in the loop's output");
+		expect(checksFile(fx).results[sha].status).toBe("fail"); // never taken for a pass
+		await waitFor(fx, "admission to narrow to it", () => loop.out.includes("fix1 is the only work admitted"));
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
@@ -1548,6 +1591,48 @@ describe("launch failures", () => {
 		writeFileSync(fx.f("fail-close"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the close failure", () => loop.out.includes("couldn't close tab 101 (g1): no such block"));
+	}, 30_000);
+
+	test("a run record that can't be saved once the tab opened blocks the run, naming its tab, and keeps the claim", async () => {
+		const fx = await fixture();
+		const runs = runsDir(fx), real = fx.loopRun;
+		// runs/ turns unwritable as tern new answers: every save after the tab opened fails until the test restores it
+		fx.loopRun = async (cmd, opts) => { const r = await real(cmd, opts); if (basename(cmd[0]) === "tern" && cmd[1] === "new") chmodSync(runs, 0o555); return r; };
+		const loop = startLoop(fx);
+		try {
+			await waitFor(fx, "g1 to be blocked", () => loop.handle.state?.().pending.some((r) => r.id === "g1"));
+		} finally { chmodSync(runs, 0o755); }
+		const [rec] = loop.handle.state().pending;
+		expect(rec).toMatchObject({ id: "g1", state: "blocked", tab: "101" });
+		expect(rec.reason).toContain("its session runs in tab 101 in session pane, but its run record couldn't be saved");
+		expect(loop.out).toContain("g1 (generator) is blocked: its session runs in tab 101");
+		expect(fx.count("kata.log", /\bunassign g1\b/)).toBe(0); // the claim stays
+		expect(fx.records()).toHaveLength(1); // so does the record (as last saved: launching, omp started)
+		expect(readRecord(fx, fx.records()[0])).toMatchObject({ id: "g1", state: "launching", launch: { started: true } });
+		expect(fx.count("tern.log", /^tern close /)).toBe(0); // and the tab omp runs in
+		expect(loop.handle.state().running).toEqual([]);
+	}, 30_000);
+
+	test("a launching record with no tab saved (killed between tern new and the save) is blocked naming the tab at its worktree", async () => {
+		const fx = await fixture();
+		const wt = join(fx.repo, ".worktrees/g1");
+		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
+		mkdirSync(runsDir(fx), { recursive: true });
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", wt, launch: { started: true } })));
+		mkdirSync(fx.f("tabs"), { recursive: true });
+		mkdirSync(fx.f("where"), { recursive: true });
+		writeFileSync(fx.f("tabs/101"), wt); // the tab tern made for it, its omp running there
+		writeFileSync(fx.f("where/101"), "pane");
+		writeFileSync(fx.f("tabs/102"), "/somewhere/else"); // another tab in the session: not named
+		writeFileSync(fx.f("where/102"), "pane");
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 to be blocked", () => loop.handle.state?.().pending.some((r) => r.id === "g1"));
+		const [rec] = loop.handle.state().pending;
+		expect(rec.reason).toBe(`launch state unknown: no tab was recorded, but tab 101 in session pane is at its worktree ${wt}, where its omp may run`);
+		expect(loop.out).not.toContain("its tab is gone");
+		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked", reason: rec.reason });
+		expect(fx.count("kata.log", /\bunassign g1\b/)).toBe(0);
+		expect(fx.count("tern.log", /^tern close /)).toBe(0);
 	}, 30_000);
 });
 

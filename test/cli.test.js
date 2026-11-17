@@ -131,6 +131,32 @@ describe("graceful shutdown", () => {
 		await waitFor(fx, "the check to be gone", () => !pidAlive(check));
 		expect(pidAlive(agent)).toBe(true);
 	}, 60_000);
+
+	test("a loop killed outright mid main check leaves the check running; the next loop stops it before it resets .main-check", async () => {
+		// The first run (the killed loop's) marks .main-check with an untracked file and sleeps; on SIGTERM it says whether
+		// that file is still there, which a reset (git clean) of .main-check under it would have removed. The next run passes.
+		const fx = await fixture({ check: `if [ -e "$FAKE_DIR/old-started" ]; then touch "$FAKE_DIR/new-started"; exit 0; fi; touch "$FAKE_DIR/old-started" built-here; trap 'if [ -e built-here ]; then echo intact; else echo reset; fi > "$FAKE_DIR/old-ended"; exit 143' TERM; sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch: the first loop only checks main
+		// Not fx.loop(): its bun --no-orphans would pass the flag down to the loop's verify, which then dies with the loop,
+		// as a loop the plugin starts doesn't. What this loop leaves running is killed by the fixture's path below.
+		const first = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "run", "--session", "pane", "--slots", "1"], { cwd: fx.repo, env: fx.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
+		fx.procs.push(first);
+		try {
+			await waitFor(fx, "the first loop's main check to start", () => existsSync(fx.f("check.pid")));
+			const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
+			process.kill(fx.loopPid(), "SIGKILL");
+			first.kill("SIGKILL");
+			await first.exited;
+			await Bun.sleep(300);
+			expect(pidAlive(check)).toBe(true); // its check outlives it
+			const loop = startLoop(fx);
+			await waitFor(fx, "the next loop's own main check", () => existsSync(fx.f("new-started")));
+			expect(readFileSync(fx.f("old-ended"), "utf8").trim()).toBe("intact"); // ended before any reset of .main-check
+			expect(pidAlive(check)).toBe(false);
+			expect(loop.out).toMatch(/an earlier main check \(roundhouse verify pid \d+\) still runs in \S+\.main-check: asked it to stop/);
+			await waitFor(fx, "the pass recorded", async () => checksFile(fx)?.results?.[await gitIn(fx, "rev-parse", "main")]?.status === "ok");
+		} finally { await runCommand(["pkill", "-9", "-f", fx.dir]); }
+	}, 60_000);
 });
 
 

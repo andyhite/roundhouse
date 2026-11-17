@@ -44,7 +44,7 @@
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in core.js); budget.run drains
 // the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -365,7 +365,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 	// Build caches (config caches) cloned (APFS, no extra disk) into a new worktree, only from a source
 	// proven idle: the loop's main check when it isn't running, else the main checkout when nothing
-	// matching config busy runs. Otherwise the worktree builds from scratch.
+	// matching config busy runs. Otherwise the worktree builds from scratch. A copy goes to <cache>.partial and is
+	// renamed into place once whole, so a cache is never half a copy; a .partial left by a loop killed mid-copy is
+	// removed and its cache copied again, even into a worktree that already exists (fresh: one just made).
 	const mainCheck = join(wtDir, ".main-check");
 	let checking = false, checkingSha = null, seeding = 0, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
 	async function idleSource(dir) {
@@ -373,32 +375,36 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (!config.busy) return false; // nothing says what a build looks like: never assume it's idle
 		return (await run(["pgrep", "-f", config.busy])).code === 1; // 1 = nothing found; anything else is unknown
 	}
-	async function seedCaches(wt) {
+	async function seedCaches(wt, fresh) {
 		seeding++;
 		try {
 			for (const cache of config.caches) {
-				if (existsSync(join(wt, cache))) continue;
+				const to = resolve(wt, cache), partial = `${to}.partial`; // resolve: a trailing slash would put .partial inside it
+				const torn = existsSync(partial);
+				if (torn) rmSync(partial, { recursive: true, force: true });
+				if (existsSync(to) || !(fresh || torn)) continue;
 				let from = null;
 				for (const dir of [mainCheck, root]) {
-					const path = join(dir, cache);
-					if (path !== join(wt, cache) && existsSync(path) && (await idleSource(dir))) { from = path; break; }
+					const path = resolve(dir, cache);
+					if (path !== to && existsSync(path) && (await idleSource(dir))) { from = path; break; }
 				}
 				if (!from) continue;
-				mkdirSync(dirname(join(wt, cache)), { recursive: true });
-				const r = await run(["cp", "-c", "-R", from, join(wt, cache)], { timeout: 0 }); // size has no short deadline
-				// A partial copy would be taken for a seeded cache (the existsSync skip above): drop it and build from scratch.
-				if (r.code) rmSync(join(wt, cache), { recursive: true, force: true });
+				mkdirSync(dirname(to), { recursive: true });
+				const r = await run(["cp", "-c", "-R", from, partial], { timeout: 0 }); // size has no short deadline
+				if (r.code) rmSync(partial, { recursive: true, force: true }); // build from scratch
+				else renameSync(partial, to);
 			}
 		} finally { seeding--; }
 	}
 	async function worktree(id) {
 		const wt = join(wtDir, id);
-		if (!existsSync(wt)) {
+		const fresh = !existsSync(wt);
+		if (fresh) {
 			// -f: a folder deleted while still registered makes a plain add refuse ("missing but already
 			// registered"). It overrides only that for this path; --detach means no branch is in use anywhere.
 			await must(["git", "worktree", "add", "-f", "--detach", wt, "main"]);
-			await seedCaches(wt);
 		}
+		await seedCaches(wt, fresh);
 		for (const path of shared) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
 			const link = join(wt, path);
 			if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
@@ -438,7 +444,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			alert(`main still fails the check at ${b.sha.slice(0, 8)}: ${prev} is reopened and the only work admitted.`);
 			status = "open";
 		} else if (same && status !== "deleted") return;
-		const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${detail ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
+		const text = detail ?? b.detail; // a round with no fresh failure files with the output checks.json kept
+		const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${text ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
 		if (status === "open") {
 			await kataDo(["comment", prev, "-m", body], "roundhouse");
 			checks.setRepair(b.sha, prev);
@@ -481,10 +488,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// Only the loop's own .main-check is reset: tracked changes dropped, untracked (not ignored) files cleaned,
 	// then detached at sha. Ignored build caches stay. Anything that isn't that worktree is left alone.
 	async function refreshMainCheck(sha) {
-		if (!existsSync(mainCheck)) {
-			await must(["git", "worktree", "add", "-f", "--detach", mainCheck, sha]); // -f: see worktree()
-			await seedCaches(mainCheck);
-		} else {
+		const fresh = !existsSync(mainCheck);
+		if (fresh) await must(["git", "worktree", "add", "-f", "--detach", mainCheck, sha]); // -f: see worktree()
+		else {
 			const git = (...a) => must(["git", ...a], { cwd: mainCheck });
 			const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
 			if (realpathSync(top) !== realpathSync(mainCheck) || realpathSync(gc) !== realpathSync(common)) throw new Error(`${mainCheck} isn't this repository's worktree; left alone`);
@@ -492,9 +498,31 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			await git("clean", "-fdq");
 			await git("switch", "--detach", "-q", sha);
 		}
+		await seedCaches(mainCheck, fresh);
 		const drift = await mainCheckDrift(sha);
 		if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
 	}
+	// A main check this loop didn't start can still be building in .main-check: roundhouse verify runs in a process group
+	// of its own, so a loop killed outright (SIGKILL) leaves its check running, and resetting .main-check under it would
+	// make it pass or fail spuriously. The live verifies for the main check at .main-check (verifyState: a holder whose
+	// pid or guard lives, or a waiting ticket), their pids. Each one ps confirms is a roundhouse verify is sent SIGTERM
+	// once, which verify passes on to its check's process group, keeping its slot until that exits. A record whose pid
+	// is alive but no longer a roundhouse verify (reused) is stale: skipped.
+	const termed = new Set();
+	async function earlierChecks() {
+		const real = (dir) => { try { return realpathSync(dir); } catch { return dir; } };
+		const v = verifyState(verifyDir(common, config.checks, env), config.checks), here = real(mainCheck), live = [];
+		for (const r of [...v.holders, ...v.waiting]) {
+			if (r.for !== MAIN_CHECK || !r.cwd || real(r.cwd) !== here) continue;
+			if (pidAlive(r.pid)) {
+				if (!/\broundhouse verify\b/.test((await run(["ps", "-o", "command=", "-p", String(r.pid)])).out)) continue;
+				if (!termed.has(r.pid)) { termed.add(r.pid); try { process.kill(r.pid, "SIGTERM"); } catch {} }
+			}
+			live.push(r.pid);
+		}
+		return live;
+	}
+	let checkSoon = false, toldEarlier = "";
 	// While a check (or its wait for the verification lock) runs at X, main moving on stops it: X's result no
 	// longer says anything about main. Asked on each tick and after each finalize, which call checkMain().
 	async function stopIfMainMoved() {
@@ -534,6 +562,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			const closedRepair = await ensureRepair();
 			const sha = await must(["git", "rev-parse", "main"]);
 			if (!checks.needs(sha)) return;
+			const earlier = await earlierChecks();
+			if (earlier.length) { // nothing recorded: this SHA is checked once they're gone, polled every 2 s
+				if (toldEarlier !== String(earlier)) say(yellow(`${clock()}  an earlier main check (roundhouse verify pid ${earlier.join(", ")}) still runs in ${mainCheck}: asked it to stop; checking main at ${sha.slice(0, 8)} waits until it has ended`));
+				toldEarlier = String(earlier);
+				if (!checkSoon) { checkSoon = true; after(() => { checkSoon = false; void checkMain(); }, ms(2000)); }
+				return;
+			}
 			let status = "unknown", detail, check = null, why = "it couldn't run";
 			try {
 				check = await committedCheck(sha); // missing or invalid is never a pass
@@ -564,7 +599,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			const tip = await must(["git", "rev-parse", "main"]);
 			if (tip !== sha) return void (again = true, say(yellow(`${clock()}  the check at ${sha.slice(0, 8)} ended ${status}, but main is now ${tip.slice(0, 8)}: not recorded; checking ${tip.slice(0, 8)}`)));
 			const wasBroken = !!checks.state.broken, repair = checks.state.repair;
-			checks.record(sha, status, check);
+			checks.record(sha, status, check, detail);
 			if (status === "fail") await ensureRepair(detail);
 			else if (status === "unknown" && closedRepair) alert(`the check couldn't be rerun at ${sha.slice(0, 8)} (${why}); ${closedRepair} is closed, so no work is admitted until it reruns in 5 minutes.`);
 			else {
@@ -836,7 +871,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			before = new Set(tern.known() ? tern.ids() : (await sessionBlocks()).map((b) => String(b.id)));
 			rec.tab = String(await openTab(rec.wt, command, made));
 			before = null;
-			records.save(rec);
 		} catch (e) {
 			// A deadline means tern may still open the tab, with omp in it: only the human can say.
 			if (e.timedOut) {
@@ -848,9 +882,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 			return clean(e.message);
 		}
-		await run(["tern", "rename", rec.tab, tabName(rec.title, role)]); // a tab left unnamed still runs its session
-		rec.state = "running";
-		records.save(rec);
+		// omp runs in rec.tab now: a failure from here never releases the claim under it (fill's unreserve); it blocks.
+		try {
+			records.save(rec);
+			await run(["tern", "rename", rec.tab, tabName(rec.title, role)]); // a tab left unnamed still runs its session
+			rec.state = "running";
+			records.save(rec);
+		} catch (e) {
+			block(rec, `its session runs in tab ${rec.tab} in session ${ternSession}, but its run record couldn't be saved: ${e.message}`);
+			return "keep";
+		}
 		clashes.delete(id);
 		say(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
 		watchExit(rec);
@@ -863,11 +904,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const diff = role === "evaluator" && branch ? (await run(["git", "diff", "--stat", `main...${branch}`], { cwd: wt })).out.slice(0, 4000) : undefined;
 		return { role, title: i.title, body: String(i.body ?? "").slice(0, 8000), labels: shown.labels.map((l) => l.label ?? l), priority: i.priority ?? null, rounds: counters.state.rounds[i.short_id] ?? 0, ...(diff !== undefined ? { diff } : {}) };
 	}
-	// Ambiguous: only the human can say what happened. The claim, tab and worktree stay.
+	// Ambiguous: only the human can say what happened. The claim, tab and worktree stay. A record that can't be saved
+	// is still blocked here (and said so): throwing would let a caller release what it blocks.
 	function block(rec, why) {
 		rec.state = "blocked";
 		rec.reason = why;
-		records.save(rec);
+		try { records.save(rec); } catch (e) { why += ` (its blocked record couldn't be saved either: ${e.message}; the record on disk is older)`; }
 		running.delete(rec.runId);
 		pending.set(rec.runId, rec);
 		alert(`${rec.id} (${rec.role}) is blocked: ${why}`);
@@ -1437,11 +1479,24 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			running.set(rec.runId, rec);
 			if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
 			// A tab that's there, running or exited (kept open, its status still to be had), is the run's.
-			if (rec.state === "launching" && !(rec.tab && tern.block(rec.tab))) { block(rec, "launch state unknown and its tab is gone"); continue; }
+			if (rec.state === "launching" && !(rec.tab && tern.block(rec.tab))) { block(rec, rec.tab ? "launch state unknown and its tab is gone" : await unrecordedTab(rec, saved)); continue; }
 			if (rec.state === "launching") { rec.state = "running"; rec.notes.push("launch was interrupted: adopted its running tab"); records.save(rec); }
 			say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
 			watchExit(rec);
 		}
+	}
+	// A loop that died between tern new and saving the tab left omp running in a tab no record names. Tabs in this
+	// session at the run's worktree that no other record holds are named for the human, never adopted: a session kept
+	// open after it failed, or a shell, can sit at the same worktree. Returns the blocked record's reason.
+	async function unrecordedTab(rec, saved) {
+		const wt = [rec.wt, (() => { try { return realpathSync(rec.wt); } catch { return rec.wt; } })()];
+		const others = new Set(saved.filter((r) => r !== rec && r.tab).map((r) => String(r.tab)));
+		let tabs;
+		try { tabs = (await sessionBlocks()).filter((b) => wt.includes(b.cwd) && !others.has(String(b.id))).map((b) => String(b.id)); } catch (e) {
+			return `launch state unknown: no tab was recorded, and tern couldn't be asked for one at ${rec.wt} (${e.message}); its omp may run in a tab of session ${ternSession} there`;
+		}
+		return tabs.length ? `launch state unknown: no tab was recorded, but tab ${tabs.join(", ")} in session ${ternSession} is at its worktree ${rec.wt}, where its omp may run`
+			: `launch state unknown: no tab was recorded and session ${ternSession} has none at its worktree ${rec.wt}`;
 	}
 	// Worktrees nobody here knows about are reported, never removed.
 	{
