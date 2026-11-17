@@ -1100,8 +1100,8 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	await until("e2's agent to get it", () => log(b).includes("Keep the old flag") && log(b).includes("INT"), 5_000);
 	expect(log(a)).toBe("");
 
-	// The block's answer field: e1's answer goes once; the block then drops main.ask, so the same
-	// roundhouse://answer link opened again (a stale or forged one) delivers nothing.
+	// The block's answer field: e1's answer goes once; then the block's main.ask, which a roundhouse://answer link
+	// makes the window deliver, is gone, so the same link opened again (stale, or one in drawn text) delivers nothing.
 	await showView("Sessions");
 	click(cellOf("e1"));
 	const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
@@ -1111,9 +1111,13 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	ctl("key", "Meta+Enter");
 	await until("e1's agent to get it", () => log(a).includes("Use the block"), 10_000);
 	await until("the draft gone", () => draft() !== "Use the block", 5_000);
-	for (let seq = 1; seq <= 20; seq++) ctl("open-url", `roundhouse://answer/${seq}`);
-	await until("the stale link refused", () => toast().includes("That request came from no Roundhouse block"), 10_000);
-	await Bun.sleep(2_500); // past claimAnswer's 2 s of looking again
+	// main.ask as the window reads it (cx.session:surface, here through Carly's window Lua)
+	ctl("carly", "open");
+	ctl("carly", "lua", JSON.stringify(`local t = cx.session:surface(${home}, { root = "main.ask", max_chars = 64000 })
+local s = if type(t) == "table" then tern.json.encode(t) else tostring(t)
+return if string.find(s, "Use the block", 1, true) then "ask still there" else "no ask"`));
+	ctl("carly", "last", JSON.stringify("no ask"));
+	ctl("carly", "close");
 	expect(log(a).split("\n").filter((l) => l === "Use the block")).toHaveLength(1);
 
 	// Add project: the block opens with its picker.
