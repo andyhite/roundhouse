@@ -1041,6 +1041,7 @@ return "no h4"`));
 // makes Tern ask before closing it. Answering clears that. A failing main is an error entry naming the project.
 test("the block reports to Tern: a question waiting on you as blocked until it's answered, a failing main as an error", async () => {
 	const phi = repo("phi"), now = Date.now();
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
 	const fakeLoop = Bun.spawn(["sh", "-c", `while [ -d "$0" ]; do sleep 0.1; done`, phi.dir]); // ends with its repo
 	try {
 		phi.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });

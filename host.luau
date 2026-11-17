@@ -584,7 +584,8 @@ local function publish(at: number)
 				end
 				notify(state, cx, latest.data)
 			end
-			if latest.data then
+			-- cx:status came in Tern 0.9.24; an older Tern has none, and calling it would end this publish before render
+			if latest.data and cx.status then
 				local bs = latest.data.blockStatus
 				if bs then
 					cx:status(bs.state, { msg = bs.msg, kind = bs.kind })
