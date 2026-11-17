@@ -470,7 +470,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("the generator relaunched after a send-back runs a raised tier", async () => {
-		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
 		writeFileSync(fx.f("evaluate-g1"), "back");
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
 		try {
@@ -2655,7 +2655,7 @@ describe("the send-back path", () => {
 	const launches = (fx) => fx.jsonl().map((r) => r.role);
 
 	test("an evaluator that sends the issue back makes the loop count one round and leaves needs-work on it", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("evaluate-g1"), "back");
 		const loop = startLoop(fx);
 		await turn(fx, "generator");
@@ -2670,7 +2670,7 @@ describe("the send-back path", () => {
 	}, 60_000);
 
 	test("a send-back at limits.rounds escalates to needs-human naming the rounds, and no third generator launches", async () => {
-		const fx = fixture({ limits: { rounds: 2 } });
+		const fx = await fixture({ limits: { rounds: 2 } });
 		writeFileSync(fx.f("evaluate-g1"), "back");
 		const loop = startLoop(fx);
 		for (const role of ["generator", "evaluator", "generator", "evaluator"]) await turn(fx, role);
@@ -2686,7 +2686,7 @@ describe("the send-back path", () => {
 	}, 60_000);
 
 	test("after a send-back the issue is relaunched as a generator, with needs-work still on it", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("evaluate-g1"), "back");
 		const loop = startLoop(fx);
 		await turn(fx, "generator");
@@ -2702,7 +2702,7 @@ describe("the send-back path", () => {
 	}, 60_000);
 
 	test("an evaluator that closes the issue is not relaunched, and its round count is gone", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("evaluate-g1"), "close");
 		const loop = startLoop(fx);
 		await turn(fx, "generator");
