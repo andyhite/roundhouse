@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, usage } from "../src/core.js";
 import { applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, pendingClears, pidAlive, readFeed, readIntake, requestClear, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
 // Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
@@ -33,6 +33,34 @@ describe("args", () => {
 		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2 });
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		for (const bad of [["run"], ["run", "--session"], ["run", "--session", "--slots"], ["--session", "T"], ["run", "--session", "T", "--stop"], ["run", "--session", "T", "--dry-run"], ["--slots", "1", "run", "--session", "T"]]) expect(parseArgs(bad).error).toBeTruthy();
+	});
+});
+
+describe("help text and README", () => {
+	const readme = readFileSync(join(import.meta.dir, "../README.md"), "utf8");
+	const line = (form) => usage.split("\n").find((l) => l.includes(`roundhouse ${form} `));
+	const row = (cmd) => readme.split("\n").find((l) => l.startsWith(`| \`roundhouse ${cmd}`));
+	test("usage lists each form's flags, the model flags' scope, and indents every continuation line alike", () => {
+		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(line("next")).toContain(flag);
+		expect(line("status")).toContain("--watch [--interval SECONDS]");
+		expect(line("tower")).toContain("--outage WHY");
+		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"]) expect(line("run")).toContain(flag);
+		expect(usage).toMatch(/--model, --generator-model, --evaluator-model, --judge-model <selector> .*any of the forms above/);
+		const indents = usage.split("\n").slice(1).map((l) => l.match(/^ */)[0].length);
+		expect(new Set(indents).size).toBe(1);
+	});
+	test("the README's run, next and status rows name the same flags", () => {
+		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(row("next")).toContain(flag);
+		expect(row("status")).toContain("--watch [--interval SECONDS]");
+		for (const flag of ["--model <selector>", "--generator-model <selector>", "--evaluator-model <selector>", "--judge-model <selector>"]) expect(row("run")).toContain(flag);
+		expect(readme).toContain("--outage WHY");
+	});
+	test("the README names every environment variable, state file and the absolute-only XDG rule", () => {
+		for (const name of ["ROUNDHOUSE_MANAGED", "ROUNDHOUSE_OMP", "ROUNDHOUSE_STATE", "ROUNDHOUSE_INBOX", "ROUNDHOUSE_NOW", "KATA_AUTHOR", "TERN_PLUGIN_DATA", "XDG_CONFIG_HOME"])
+			expect(readme).toMatch(new RegExp(`^\\| \`${name}\``, "m"));
+		expect(readme).toMatch(/`XDG_CONFIG_HOME`.*must be an absolute path/);
+		for (const file of ["loop.lock/", "runs/", "replied/", "stopped.json", "start-error.json", "checks.json", "counters.json"])
+			expect(readme).toMatch(new RegExp(`^\\| \`${file.replace(".", "\\.")}\``, "m"));
 	});
 });
 

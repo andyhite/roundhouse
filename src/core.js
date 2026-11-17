@@ -40,17 +40,18 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 8; --json: as one object, for the block)
        roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]   the role and issue the next session takes
-       roundhouse status [--json]   read-only: saved sessions, main check and recent outcomes
+       roundhouse status [--json | --watch [--interval SECONDS]]   read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, default 2; not with --json)
        roundhouse history [--limit N] [--json]   read-only: finished sessions from the log
        roundhouse doctor [--json]   read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)
-      roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON)
-      roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
-      roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
+       roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error
+       roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
+       roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
        roundhouse waiting       JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff
        roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
        roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; 75 when waiting timed out
+       --model, --generator-model, --evaluator-model, --judge-model <selector>   the argument parser takes them in any of the forms above, but only \`run\` uses them: the model for new sessions (--model: both roles) and for the judge
        roundhouse --help`;
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
 export const paneless = `roundhouse no longer runs a loop in a terminal pane. Loops are started from the Roundhouse block in Tern: open it from the palette (Roundhouse), Add project, then Start. With no block, run one headless: roundhouse run --session <name> [--slots N].`;
