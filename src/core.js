@@ -1273,9 +1273,20 @@ export function runUsage(rec) {
 }
 
 // ── time ────────────────────────────────────────────────────────────────────────────────────
-export const mins = (ms) => (ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3_600_000)}h${String(Math.round((ms % 3_600_000) / 60_000)).padStart(2, "0")}m`);
-// An age to the second under a minute ("4s"), else as mins does.
-const age = (ms) => (ms < 60_000 ? `${Math.floor(Math.max(0, ms) / 1000)}s` : mins(ms));
+// Whole minutes first, then split into hours, so nothing renders as 60m or 1h60m; no duration (NaN, negative) is "".
+export const mins = (ms) => {
+	const m = Math.round(ms / 60_000);
+	if (!Number.isFinite(m) || m < 0) return "";
+	return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
+};
+// Every "N ago" in the tower view: how long before `now` the time `t` was, as mins writes it ("3m ago"), to the
+// second under a minute with secs ("4s ago"), without the word with bare. "" for a time that isn't a finite
+// number or lies after now, so a caller never shows NaN, a negative or a dangling "ago".
+const ago = (now, t, { secs = false, bare = false } = {}) => {
+	const ms = now - t;
+	const d = secs && ms >= 0 && ms < 60_000 ? `${Math.floor(ms / 1000)}s` : mins(ms);
+	return d && !bare ? `${d} ago` : d;
+};
 
 // ── a session's inbox ───────────────────────────────────────────────────────────────────────
 // The loop's messages to a running session: one JSON line {at, text} each in the run's inboxFile, which launch creates
@@ -1397,8 +1408,8 @@ function issueHistory(records, live, now) {
 	const attemptRows = attempts.map((a, i) => [
 		[{ t: String(i + 1), s: "mono" }],
 		[{ t: a.role ?? "unknown", ...(a.role ? {} : { s: "muted" }) }],
-		Number.isFinite(a.start) ? [{ t: `${mins(Math.max(0, now - a.start))} ago`, s: "mono" }] : unknown,
-		a.live ? [{ t: "—", s: "muted" }] : Number.isFinite(a.start) && Number.isFinite(a.end) ? [{ t: mins(Math.max(0, a.end - a.start)), s: "mono" }] : unknown,
+		Number.isFinite(a.start) ? [{ t: ago(now, a.start), s: "mono" }] : unknown,
+		a.live ? [{ t: "—", s: "muted" }] : Number.isFinite(a.start) && Number.isFinite(a.end) ? [{ t: mins(a.end - a.start), s: "mono" }] : unknown,
 		a.outcome,
 		typeof a.cost === "number" ? [{ t: money(a.cost), s: "mono" }] : unknown,
 	]);
@@ -1590,7 +1601,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
 	const need = (key, rank, id, [kind, dot], dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
-		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, Number.isFinite(at) ? mins(Math.max(0, now - at)) : ""], NEED_W),
+		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, ago(now, at, { bare: true })], NEED_W),
 	} });
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
@@ -1620,7 +1631,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		if (partialRepo) partial.push(name); else if (!s && error) unavailable.push(name);
 		const staleAt = !fresh && s ? last.at : null;
 		if (staleAt !== null && (oldest === null || staleAt < oldest.at)) oldest = { at: staleAt, name };
-		const stale = staleAt !== null ? `stale · updated ${age(now - staleAt)} ago` : null;
+		const stale = staleAt !== null ? `stale · updated ${ago(now, staleAt, { secs: true })}` : null;
 		// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
 		// (wanted: it keeps the loop running, so a stopped one is about to start).
 		const canStart = listed && !setup && !error && !wanted && (s ? s.running === false : true);
@@ -1647,7 +1658,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		// what this repo's reads call each issue: Needs you and Feed rows and the toasts name an issue by it
 		const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
 		for (const i of waiting) {
-			const from = i.question ? `${i.question.author} · ${mins(Math.max(0, now - Date.parse(i.question.at)))} ago` : "";
+			const from = i.question ? [i.question.author, ago(now, Date.parse(i.question.at))].filter(Boolean).join(" · ") : "";
 			const question = i.question?.body ?? null, id = `${dir}#${i.id}`;
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(`question ${i.id} ${i.title} ${question}`)) {
@@ -1664,7 +1675,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		}
 		// time muted, project its tag, level a badge in its tone; warn, alert and error text tinted that tone
 		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { id: `feed ${dir} ${i}`, dir, cells: fitRow([
-			[{ t: now - Date.parse(e.time) < 86_400_000 ? `${mins(Math.max(0, now - Date.parse(e.time)))} ago` : String(e.time).slice(0, 10), s: "muted" }],
+			[{ t: now - Date.parse(e.time) < 86_400_000 ? ago(now, Date.parse(e.time)) : Number.isFinite(Date.parse(e.time)) ? String(e.time).slice(0, 10) : "", s: "muted" }],
 			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, issueCell(e.issue, titles.get(e.issue)),
 			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
 		], FEED_W) } }));
@@ -1680,7 +1691,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 				const t = Date.parse(c.time);
 				if (c.issue === r.id && Number.isFinite(t) && t >= r.start && t > at) { e = c; at = t; }
 			}
-			return e ? [{ t: `${age(now - at)} ago · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
+			return e ? [{ t: ago(now, at, { secs: true }) && `${ago(now, at, { secs: true })} · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
 				: [{ t: "no recorded activity", s: "muted" }];
 		};
 		// the Projects view's row: Project, State, Busy, Main, Needs you. Its name stays plain text: every row there is a
@@ -1775,7 +1786,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		};
 		for (const r of active) if (r.tab) sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id, tab: tabName(r.title, r.role) };
 		// a session's card: its facts, and its agent with cost and age, the age counting on while it runs
-		const started = (r) => ["Started", r.start ? [{ t: `${age(now - r.start)} ago`, s: "mono" }] : unknown];
+		const started = (r) => ["Started", r.start ? [{ t: ago(now, r.start, { secs: true }), s: "mono" }] : unknown];
 		const agentOf = (r, live) => ({ name: r.id, task: r.title ?? r.id, status: live && !stale && !partialRepo ? "running" : "parked", badges: [{ text: r.role, tone: r.role === "evaluator" ? "accent" : "info" }],
 			stats: { ...(typeof r.omp?.cost === "number" ? { cost: r.omp.cost } : {}), ...(r.start ? { age: Math.max(0, now - r.start) } : {}) } });
 		const stateFact = (st) => ["State", [{ t: st.text, s: st.dot }]];
@@ -1832,7 +1843,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const dock = finished.sort((a, b) => endMs(b.r) - endMs(a.r)).slice(0, DOCK).map(({ repo, r }) => {
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
 		const commit = landedOf(r) && r.handoff?.commit ? { dot: pushOf(r.publish)[1], text: `${r.handoff.commit.slice(0, 8)} ${pushOf(r.publish)[0]}` } : "";
-		const when = ended < 86_400_000 ? `${mins(Math.max(0, ended))} ago` : String(r.end ?? "").slice(0, 10);
+		const when = ended < 86_400_000 ? ago(now, Date.parse(r.end)) : String(r.end ?? "").slice(0, 10);
 		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
@@ -1847,7 +1858,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	const projects = repos.filter((r) => r.listed).length;
 	const bad = [...partial, ...unavailable];
 	const head = { meta: `${count(projects, "project")} · ${count(loops, "loop")} running`, error: outage,
-		updated: [oldest && `stale · ${oldest.name} updated ${age(now - oldest.at)} ago`, bad.length && `${oldest ? "" : "partial · "}${bad.join(", ")} not fully read`,
+		updated: [oldest && `stale · ${oldest.name} updated ${ago(now, oldest.at, { secs: true })}`, bad.length && `${oldest ? "" : "partial · "}${bad.join(", ")} not fully read`,
 			outage && !oldest && "unavailable · no data read yet"].filter(Boolean).join(" · ") || "updated just now",
 		stale: Boolean(oldest || bad.length || outage) };
 	const stats = projects ? [

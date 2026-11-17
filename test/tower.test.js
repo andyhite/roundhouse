@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { toolHash, towerView } from "../src/core.js";
+import { mins, toolHash, towerView } from "../src/core.js";
 import { isolatedEnv } from "./loop-fixture.js";
 import { runCommand } from "../src/command.js";
 
@@ -1145,3 +1145,13 @@ test("a recent run record without end renders in the dock with an empty date", a
 	const v = towerView([{ dir: "/a", name: "a", status: goodStatus({ recent }) }], 1_000);
 	expect(v.dock.map((r) => r.id)).toEqual(["done r2", "done r1"]);
 	expect(cell(v.dock[1].cells[0])).toBe(""); });
+
+test("durations round to whole minutes first; a bad or negative time is empty text, never 60m, NaN, a negative or undefined", async () => { const now = Date.now(), at = (ms) => new Date(now - ms).toISOString();
+	expect([3_580_000, 7_199_999, 59_999, 90_000].map(mins)).toEqual(["1h00m", "2h00m", "1m", "2m"]);
+	expect([NaN, undefined, -60_000, Infinity].map(mins)).toEqual(["", "", "", ""]);
+	const v = towerView([{ dir: "/a", name: "a", listed: true, last: null, error: null, waiting: [{ id: "q1", title: "T", question: { author: "generator", body: "Q?" } }],
+		feed: [{ level: "info", text: "hi" }, { time: "not a date", level: "info", text: "hi" }, { time: at(3 * 60_000), level: "info", text: "hi" }],
+		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 10 * 60_000 }] }) }], now);
+	expect(v.feed.pages.all[0].map((r) => cell(r.cells[0])).sort()).toEqual(["", "", "3m ago"]);
+	expect(JSON.stringify(v)).not.toMatch(/NaN|undefined|-\d+m\b/);
+	expect(v.needs.map((r) => cell(r.cells[3]))).toEqual([""]); });
