@@ -426,10 +426,10 @@ const project = (name, extra = {}, issues = {}) => {
 	return r;
 };
 
-// In tern serve, a session made after start-up stops the blocks already open from polling (see zeta's test):
-// a new block, opened beside the focused shell, takes over. It's the only one: every Roundhouse block in the
-// session's tabs is closed first, whatever earlier tests left open (a failing one leaves its block).
-const reopenBlock = async () => {
+// Closes every Roundhouse block in the session's tabs, whatever earlier tests left open (a failing one leaves its
+// block). One in the background that has something waiting on you puts Tern's banner over the window's top right,
+// where a click meant for the focused block's toolbar lands on the banner and goes to that block's tab instead.
+const closeBlocks = () => {
 	for (let tab = ctl("state").tabs.length; tab > 0; tab--) {
 		ctl("tab", String(tab));
 		// each pane once; a close starts the count again over the panes left
@@ -438,6 +438,11 @@ const reopenBlock = async () => {
 			else left = (ctl("close"), ctl("state").panes.length + 1);
 		}
 	}
+};
+// In tern serve, a session made after start-up stops the blocks already open from polling (see zeta's test):
+// a new block, opened beside the focused shell, takes over. It's the only one: every other is closed first.
+const reopenBlock = async () => {
+	closeBlocks();
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the reopened block", () => button("Add project"), 10_000);
 };
@@ -453,7 +458,7 @@ const daemonUp = async () => {
 
 export {
 	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
-	chooseProject, classed, click, ctl, daemonUp, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads,
+	chooseProject, classed, click, closeBlocks, ctl, daemonUp, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads,
 	has, headed, heads, isButton, isTab, listed, node, nodes, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd,
 	primaries, project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv, setProjects, shellIn,
 	shot, shots, shown, shownIn, showView, start, stop, tabOf, tablesIn, test, textOf, texts, textsIn, tmp, until, within,

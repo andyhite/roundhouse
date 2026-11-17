@@ -7,7 +7,7 @@ import { patient, slack } from "./loop-fixture.js";
 import { basename, dirname, join } from "node:path";
 import {
 	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
-	chooseProject, classed, click, ctl, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads, has,
+	chooseProject, classed, click, closeBlocks, ctl, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads, has,
 	heads, isButton, isTab, listed, node, nodes, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd, primaries,
 	project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv, setProjects, shellIn, shot,
 	shots, shown, shownIn, showView, start, stop, tabOf, tablesIn, test, textOf, texts, textsIn, tmp, until, within,
@@ -1079,6 +1079,8 @@ test("the block reports to Tern: a question waiting on you as blocked until it's
 // selected, the Feed filter on All and no error, even once they're back.
 test("the block keeps drafts, the selection and the Project filter across a plugin reload; a sent reply or a row that's gone isn't restored", async () => {
 	const tau = repo("tau"), ups = repo("upsilon"), now = Date.now();
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
+	closeBlocks(); // earlier tests' blocks would list tau's waiting issues too, and Tern's banner for them covers the Project filter
 	const fakeLoop = Bun.spawn(["sh", "-c", `trap : USR2; while [ -d "$0" ]; do sleep 0.1; done`, tau.dir]); // a reply wakes it with SIGUSR2; it ends with its repo
 	try {
 		tau.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
