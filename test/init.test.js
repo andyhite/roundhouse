@@ -1,18 +1,17 @@
 import { expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { concurrent as test, onCleanup } from "./loop-fixture.js";
+import { concurrent as test, onCleanup, scratchDir } from "./loop-fixture.js";
 
 // Runs roundhouse init in a scratch git repo against a fake `kata`. Nothing touches the real tracker.
 const toolBin = join(import.meta.dir, "../bin/roundhouse");
 
 async function fixture() {
-	const root = mkdtempSync(join(tmpdir(), "init-")), repo = join(root, "Repo"), bin = join(root, "bin"), home = join(root, "home"), procs = [];
+	const root = scratchDir("init-"), repo = join(root, "Repo"), bin = join(root, "bin"), home = join(root, "home"), procs = [];
 	onCleanup(async () => {
 		for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch {}
 		await Promise.all(procs.map((p) => p.exited));
-		rmSync(root, { recursive: true, force: true });
+		// scratchDir removes root at test end
 	});
 	for (const d of [repo, bin, home]) mkdirSync(d);
 	const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };

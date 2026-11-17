@@ -303,7 +303,13 @@ test("the Roundhouse command opens the block on a skeleton until the first poll 
 	const skeleton = () => ctl("tree", ".sf-skeleton").nodes.length > 0;
 	await until("the loading skeleton", () => { expect(shown()).not.toContain("No projects yet"); return skeleton(); }, 10_000);
 	expect(ctl("state").focused.label).toBe("Roundhouse");
-	for (let i = 0; i < 5; i++, await Bun.sleep(100)) expect([skeleton(), shown().includes("No projects yet")]).toEqual([true, false]);
+	// each look draws frames first (`wait` runs app time forward): the skeleton stays through them, the poll's FIFO unanswered
+	for (let i = 0; i < 5; i++) {
+		const t0 = ctl("stats").now;
+		ctl("wait", "100");
+		expect(ctl("stats").now).toBeGreaterThan(t0);
+		expect([skeleton(), shown().includes("No projects yet")]).toEqual([true, false]);
+	}
 	shot("loading");
 	// the poll's answer: nothing kept, no project listed
 	const answer = Bun.spawn(["sh", "-c", 'printf "{}" > "$0"', towerFile]);
@@ -475,7 +481,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		["alpha Lexer rewrite a7 P1 blocked by a4"],
 	]);
 	ctl("key", "Down");
-	await Bun.sleep(300);
+	await polls(1); // a poll redrew after the key
 	expect(cardsIn(/\bsf-main\b/)).toBe(0);
 	shot("queue");
 	// Projects: one table of the four projects and no card (none selected yet): no project cards, and no
@@ -604,7 +610,7 @@ return table.concat(out, "; ")`));
 		const before = selected().join();
 		ctl("key", k);
 		await until(`${k} to move or settle`, () => selected().join() !== before || moves.length === 4, 5_000);
-		if (moves.length === 4) await Bun.sleep(500); // the last ↓ has nowhere to go: give it time to (not) move
+		if (moves.length === 4) await polls(1); // the last ↓ has nowhere to go: a poll's redraw after it shows it didn't move
 		moves.push(selected().join());
 	}
 	expect(moves).toEqual(["Parse the config", "Check the parser", "Parse the config", "claim intent left by a crashed loop", "claim intent left by a crashed loop"]);
@@ -612,7 +618,7 @@ return table.concat(out, "; ")`));
 	expect(placeholders.length).toBeGreaterThanOrEqual(2);
 	for (const p of placeholders) {
 		click(p);
-		await Bun.sleep(500);
+		ctl("wait", "500"); // frames drawn after the click
 		expect(selected()).toEqual(["claim intent left by a crashed loop"]);
 	}
 	shot("placeholders-unselectable");
@@ -2299,7 +2305,7 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 		// content as far below the pane's top edge as right of its left one
 		pick(row);
 		await until(`${view}'s card`, () => box().card !== null, 5_000);
-		await Bun.sleep(300); // a poll can redraw the card's content; its box stays
+		await polls(1); // a poll can redraw the card's content; its box stays
 		b = box();
 		expect([b.list, b.side]).toEqual([none.list, none.side]); // the panes are where they were: only the inspector's content changed
 		for (const t of [nothing, "Select a row to see its details here."]) expect(b.shown).not.toContain(t);
@@ -2358,12 +2364,12 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 	shot("inspector-card-scrolled");
 	// a sideways wheel over the card moves nothing: the inspector never scrolls sideways
 	for (let i = 0; i < 3; i++) ctl("wheel", "400", "0");
-	await Bun.sleep(300);
+	ctl("wait", "300"); // frames drawn after the wheel
 	expect([box().content[0], box().card[0]]).toEqual([carded.content[0], carded.card[0]]);
 	const top = before.at("Roundhouse");
 	ctl("move", String(top[0] + top[2] / 2), String(top[1] + top[3] / 2));
 	ctl("wheel", "0", "400");
-	await Bun.sleep(300);
+	ctl("wait", "300");
 	const atHead = box();
 	expect([still(atHead), head(atHead), atHead.at("Inspect 29")]).toEqual([still(before), head(carded), carded.at("Inspect 29")]);
 	// the inspector keeps its size whatever the block's: a wider block widens only the table
@@ -3002,7 +3008,7 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	// the stepper never goes below one slot
 	await startPanel("xi", 1);
 	step("xi", "dec");
-	await Bun.sleep(1_500);
+	await polls(1); // the stepper's click answered by a poll's redraw
 	expect(settled("xi", 1)).toBe(true);
 	shot("start-preview-1");
 	press("Cancel", "xi");

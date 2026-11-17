@@ -6,11 +6,10 @@
 // a running loop, supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts. What the
 // loop decides is tested in-process in test/loop.test.js.
 import { afterAll, describe, expect } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive, stepLines } from "../src/core.js";
-import { checksFile, claimRecord, cleanup, cli, concurrent as test, exited, fixture, gitIn, owned, patient, readRecord, runsDir, setKata, startLoop, status, waitFor } from "./loop-fixture.js";
+import { checksFile, claimRecord, cleanup, cli, concurrent as test, exited, fixture, gitIn, owned, patient, readRecord, runsDir, scratchDir, setKata, startLoop, status, waitFor } from "./loop-fixture.js";
 import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;
@@ -899,12 +898,12 @@ describe("a session across restarts", () => {
 
 // fixture() proves its init commit with rev-parse HEAD, so a git that returns exit 0 and no output (roundhouse#3rn5) fails loudly in setup.
 test("fixture names the step when git leaves it without a HEAD", async () => {
-	const shim = mkdtempSync(join(tmpdir(), "no-head-")), real = Bun.which("git");
+	const shim = scratchDir("no-head-"), real = Bun.which("git");
 	writeFileSync(join(shim, "git"), `#!/bin/sh\ncase "$*" in *commit*|*rev-parse*) exit 0;; esac\nexec ${real} "$@"\n`);
 	chmodSync(join(shim, "git"), 0o755);
 	const path = process.env.PATH;
 	process.env.PATH = `${shim}:${path}`;
 	let made; // fixture() reads PATH before its first await: restoring it at once keeps concurrent tests off the shim
 	try { made = fixture(); } finally { process.env.PATH = path; }
-	try { await expect(made).rejects.toThrow("fixture: initial commit left the repo without a HEAD"); } finally { rmSync(shim, { recursive: true, force: true }); }
+	await expect(made).rejects.toThrow("fixture: initial commit left the repo without a HEAD");
 });

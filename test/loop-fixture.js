@@ -196,6 +196,15 @@ exit 0
 // fake kata, loop and cli call in a fixture there took 0.1 s to start alone and 2 s under this file's load.
 const base = `/tmp/roundhouse-cli-${process.getuid()}`;
 mkdirSync(base, { recursive: true });
+// A test's scratch directory, under base for the same reason: the concurrent test running when it is made removes
+// it as it finishes; one made outside a test (a file's shared fake bin) goes when the process exits. root: only for
+// what must not be under /tmp (test/project.test.js: `project candidates` hides /tmp checkouts as temp folders).
+export function scratchDir(prefix, root = base) {
+	const dir = realpathSync(mkdtempSync(join(root, prefix)));
+	const remove = () => rmSync(dir, { recursive: true, force: true });
+	if (mine.getStore()) onCleanup(remove); else process.on("exit", remove);
+	return dir;
+}
 
 // The env a test gives a spawned bin/roundhouse: the parent's, minus every ROUNDHOUSE_, KATA_ and XDG_ variable (a
 // managed session's identity, the developer's overrides), with HOME and the XDG dirs in an empty temp dir so the user's

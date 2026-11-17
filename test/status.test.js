@@ -1,15 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isolatedEnv } from "./loop-fixture.js";
-
-const roots = [];
-afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+import { concurrent as test, isolatedEnv, scratchDir } from "./loop-fixture.js";
 const tool = join(import.meta.dir, "../bin/roundhouse");
 function fixture() {
-	const dir = mkdtempSync(join(tmpdir(), "roundhouse-status-"));
-	roots.push(dir);
+	const dir = scratchDir("status-");
 	const env = isolatedEnv({ TERN_PANE: "" });
 	const run = (args) => { const p = Bun.spawnSync(args, { cwd: dir, env }); return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() }; };
 	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(run(["git", ...args]).code).toBe(0);

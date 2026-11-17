@@ -1,13 +1,17 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
-import { makeTernView, mins, pidAlive, readIntake, sessionAlert, tabName, verifyState } from "../src/core.js";
-// Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
-const scratch = [];
-const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
-afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
+import { loadConfig as loadConfigRaw, makeTernView, mins, pidAlive, readIntake, sessionAlert, tabName, verifyState } from "../src/core.js";
+import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
+// Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
+// global patched across an await: the fs/Date/Math/env patches below restore before their test next yields.
+const tmp = () => scratchDir("roundhouse-core-");
+// A positive poll: waits (up to a load-scaled deadline) for the thing the test then asserts on, so a path that never runs fails here.
+const until = async (what, pred, ms = 5000) => {
+	for (const end = Date.now() + patient(ms); !(await pred()); await Bun.sleep(10)) if (Date.now() > end) throw new Error(`never saw ${what}`);
+};
 const sha = "a".repeat(40);
 
 describe("args", () => {
@@ -143,13 +147,14 @@ describe("routing", () => {
 		let next = () => tier("light", 1);
 		const s = serve(() => next());
 		const warned = [];
-		const route = makeRouter({ judge: "typesafe/j", tiers }, s.gateway, (l) => warned.push(l), { timeoutMs: 300 });
+		const timeoutMs = Math.round(300 * slack()); // includes the first gateway start
+		const route = makeRouter({ judge: "typesafe/j", tiers }, s.gateway, (l) => warned.push(l), { timeoutMs });
 		try {
 			expect(await route({}, 0)).toEqual({ tier: "light", tierP: 1, model: "p/light" });
 			expect(await route({}, 1)).toEqual({ tier: "standard", tierP: 1, model: "p/std" });
 			next = () => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 });
 			expect(await route({}, 0)).toBeNull();
-			next = () => Bun.sleep(1000).then(() => tier("light"));
+			next = () => Bun.sleep(timeoutMs * 4).then(() => tier("light"));
 			expect(await route({}, 0)).toBeNull();
 			next = () => tier("enormous");
 			expect(await route({}, 0)).toBeNull();
@@ -166,19 +171,25 @@ describe("routing", () => {
 			const pid = Number(readFileSync(join(s.dir, "gateway.log"), "utf8").match(/^start (\d+)/m)[1]);
 			writeFileSync(join(s.dir, "gateway-down"), "");
 			process.kill(pid, "SIGKILL");
-			await Bun.sleep(100);
+			// The router has seen it exit once the gateway starts again (the fake is down, so that start fails at once).
+			await until("the gateway restarted after its kill", () => (readFileSync(join(s.dir, "gateway.log"), "utf8").match(/^start /gm) ?? []).length >= 2);
 			expect(await route({}, 0)).toBeNull();
 			expect(warned[2]).toContain("The routing judge typesafe/j failed (omp auth-gateway exited");
 			rmSync(join(s.dir, "gateway-down"));
-			for (let n = 0; !(await route({}, 0)) && n < 100; n++) await Bun.sleep(50);
+			await until("the new gateway answering", async () => !!(await route({}, 0)), 10_000);
 			expect(await route({}, 0)).toMatchObject({ tier: "light" });
 			expect(s.spawned.length).toBeGreaterThanOrEqual(3);
 		} finally { s.stop(); }
 	});
 
-	test("a judgment that outlasts its timeout fails as a timeout", async () => {
-		const s = serve(() => Bun.sleep(1000).then(() => tier("light")));
-		try { await expect(judgeTier(s.gateway, "typesafe/j", {}, { timeoutMs: 200 })).rejects.toThrow("no answer within 0.2 s"); } finally { s.stop(); }
+	test("a judgment that outlasts its timeout fails as a timeout, with its request in the gateway's log", async () => {
+		const timeoutMs = Math.round(200 * slack());
+		const s = serve(() => Bun.sleep(timeoutMs * 5).then(() => tier("light")));
+		try {
+			await expect(judgeTier(s.gateway, "typesafe/j", {}, { timeoutMs })).rejects.toThrow(`no answer within ${timeoutMs / 1000} s`);
+			// the gateway took the request and was left waiting for the slow server: not a gateway that never started
+			await until("the request in gateway.log", () => readFileSync(join(s.dir, "gateway.log"), "utf8").includes("/v1/systemone"));
+		} finally { s.stop(); }
 	});
 });
 
@@ -272,7 +283,7 @@ describe("degraded Tern and omp", () => {
 		expect(view.known()).toBe(false);
 		expect(broke[0]).toBe("tern inspect: it answered nothing usable");
 		expect(killed).toEqual([0]);
-		for (let i = 0; i < 100 && !view.known(); i++) await Bun.sleep(10);
+		await until("the second tern inspect", () => view.known(), 1000);
 		expect(view.hasSession("s")).toBe(true);
 	});
 	test("an omp gateway that never says ready is killed and started again", async () => {
@@ -287,7 +298,7 @@ describe("degraded Tern and omp", () => {
 		});
 		try {
 			await expect(gw.request("/x", {}, { timeoutMs: 1000 })).rejects.toThrow("said nothing within 0.03 s and was killed");
-			for (let i = 0; i < 100 && n < 2; i++) await Bun.sleep(10);
+			await until("the gateway started again", () => n >= 2, 1000);
 			expect(killed[0]).toBe(0);
 			expect(n).toBeGreaterThanOrEqual(2);
 		} finally { gw.close(); }
@@ -782,10 +793,10 @@ describe("finalize", () => {
 
 describe("loadConfig", () => {
 	const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config)); return dir; };
-	// No user config unless a test writes one: the developer's own ~/.config/roundhouse never leaks in. Restored after, so later files' tests keep theirs.
-	let savedXdg;
-	beforeAll(() => { savedXdg = process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME = tmp(); });
-	afterAll(() => { if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = savedXdg; });
+	// No user config unless a test writes one: the developer's own ~/.config/roundhouse never leaks in. The env is passed, not patched
+	// into process.env, which concurrent tests share. A HOME of its own with no config file, for every call that names no env.
+	const noUser = { HOME: scratchDir("roundhouse-core-home-") };
+	const loadConfig = (root, env = noUser) => loadConfigRaw(root, env);
 	const withUser = (user) => { const home = tmp(); mkdirSync(join(home, ".config/roundhouse"), { recursive: true }); writeFileSync(join(home, ".config/roundhouse/config.json"), JSON.stringify(user)); return { HOME: home }; };
 	test("a missing config points at init", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
@@ -1174,9 +1185,10 @@ describe("askModel", () => {
 			expect(await askModel({}, qs, opts())).toBeNull();
 			reply = () => Response.json({ answers: { a: { noul: 0.5 }, b: { noul: -0.1 } } });
 			expect(await askModel({}, qs, opts())).toBeNull();
-			reply = () => Bun.sleep(300).then(() => Response.json({}));
-			expect(await askModel({}, qs, opts({ timeoutMs: 50 }))).toBeNull();
-			expect(errs).toEqual([null, "HTTP 500", expect.stringContaining("answered out of shape"), expect.stringContaining("answered out of shape"), "no answer within 0.05 s"]);
+			const ms = Math.round(50 * slack());
+			reply = () => Bun.sleep(ms * 6).then(() => Response.json({}));
+			expect(await askModel({}, qs, opts({ timeoutMs: ms }))).toBeNull();
+			expect(errs).toEqual([null, "HTTP 500", expect.stringContaining("answered out of shape"), expect.stringContaining("answered out of shape"), `no answer within ${ms / 1000} s`]);
 			const n = s.seen.length;
 			expect(await askModel({ big: "x".repeat(200) }, qs, opts({ maxRequest: 200 }))).toBeNull(); // the body, not just the state, is measured
 			expect(s.seen).toHaveLength(n);
@@ -1299,11 +1311,12 @@ describe("omp usage", () => {
 	test("the extension's running cost, subagents included, matches ompUsage over the transcripts", async () => {
 		const d = tmp(), file = join(d, "s.jsonl"), rec = { ompFile: join(d, "omp.json"), stateFile: join(d, "state.json") };
 		const handlers = {};
+		const oneShot = (await import("../omp/one-shot.js")).default; // imported before the env patch: that stays synchronous, so no other concurrent test sees it
 		const saved = process.env.ROUNDHOUSE_MANAGED; // a managed session's guard needs omp's zod, which this fake lacks
 		delete process.env.ROUNDHOUSE_MANAGED;
 		const savedState = process.env.ROUNDHOUSE_STATE;
 		process.env.ROUNDHOUSE_STATE = rec.stateFile;
-		try { (await import("../omp/one-shot.js")).default({ on: (name, fn) => (handlers[name] ??= []).push(fn) }); }
+		try { oneShot({ on: (name, fn) => (handlers[name] ??= []).push(fn) }); }
 		finally { if (savedState === undefined) delete process.env.ROUNDHOUSE_STATE; else process.env.ROUNDHOUSE_STATE = savedState; }
 		if (saved !== undefined) process.env.ROUNDHOUSE_MANAGED = saved;
 		const main = { agent: { kind: "main" } }, sub = { agent: { kind: "sub" } };

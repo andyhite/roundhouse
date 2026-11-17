@@ -1,16 +1,15 @@
 // roundhouse project: the Add project picker's candidates, typed paths and Set up, against temp repos, a
 // temp HOME and TMPDIR, and the fake kata (test/fake-kata.js).
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
-import { concurrent as test, onCleanup, patient } from "./loop-fixture.js";
+import { concurrent as test, patient, scratchDir } from "./loop-fixture.js";
 
 const tool = join(import.meta.dir, "../bin/roundhouse");
 function fixture() {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-project-")));
-	onCleanup(() => rmSync(root, { recursive: true, force: true }));
+	// /var/tmp, not scratchDir's /tmp: `project candidates` hides anything under /tmp as a temp folder.
+	const root = scratchDir("roundhouse-project-", "/var/tmp");
 	const home = join(root, "home"), bin = join(root, "bin"), temp = join(root, "tmp"), code = join(root, "code");
 	for (const d of [home, bin, temp, code]) mkdirSync(d);
 	symlinkSync(join(import.meta.dir, "fake-kata.js"), join(bin, "kata"));

@@ -3,15 +3,14 @@
 // it had there); what only a process shows (signals, drains, --stop --now, a change to the tool's own files under a
 // running loop, supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts) stays there.
 import { afterAll, describe, expect } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
 import { tell, towerView } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
 import { exited, fakeClock, fixture, startLoop, waitFor } from "./loop-harness.js";
-import { checksFile, claimRecord, cleanup, cli, concurrent as test, gitIn, owned, patient, readRecord, runsDir, setKata, status } from "./loop-fixture.js";
+import { checksFile, claimRecord, cleanup, cli, concurrent as test, gitIn, owned, patient, readRecord, runsDir, scratchDir, setKata, status } from "./loop-fixture.js";
 
 afterAll(() => cleanup());
 // The Tern block's toasts for this loop's repo: `roundhouse tower`'s notices, each of which host.luau toasts once.
@@ -24,8 +23,8 @@ const until = async (fx, what, pred) => { const end = Date.now() + patient(20_00
 // Every command it runs is answered here (git too) and anything else fails the test, so no child process
 // runs; time is the fake clock's, moved only by next(), so nothing waits for real time.
 test("startLoop admits an issue, launches it, finalizes it and drains, all in-process on a fake clock", async () => {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-startloop-")));
-	try {
+	const dir = scratchDir("roundhouse-startloop-");
+	{
 		const repo = join(dir, "repo"), common = join(repo, ".git"), fake = join(dir, "fake");
 		for (const d of [common, fake, join(fake, "tabs")]) mkdirSync(d, { recursive: true });
 		writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
@@ -120,7 +119,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		expect(unknown).toEqual([]);
 		expect(spawned.filter((c) => c.split(" ")[0] !== "caffeinate")).toEqual(["tern events", "tern wait"]); // one tern events for the whole run, one tern wait for its session
 		expect(clock.now() - started).toBeGreaterThan(0); // time passed on the fake clock alone
-	} finally { rmSync(dir, { recursive: true, force: true }); }
+	}
 });
 
 describe("worker model", () => {

@@ -1,8 +1,7 @@
 import { expect } from "bun:test";
-import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, mkdirSync, chmodSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { concurrent as test, onCleanup } from "./loop-fixture.js";
+import { concurrent as test, onCleanup, scratchDir } from "./loop-fixture.js";
 
 // Runs roundhouse next in a scratch git repo against a fake `kata`. Nothing touches the real tracker.
 
@@ -11,11 +10,11 @@ const iso = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GI
 const bin = (path, body) => { writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); };
 
 async function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "next-")), procs = [];
+  const root = scratchDir("next-"), procs = [];
   onCleanup(async () => {
     for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch {}
     await Promise.all(procs.map((p) => p.exited));
-    rmSync(root, { recursive: true, force: true });
+    // scratchDir removes root at test end
   });
   const repo = join(root, "repo"), fake = join(root, "fake"), fb = join(root, "bin"), home = join(root, "home");
   for (const d of [repo, fb, home, ...["claimed", "claimerr", "labels", "meta"].map((n) => join(fake, n))]) mkdirSync(d, { recursive: true });

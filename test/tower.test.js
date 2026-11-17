@@ -1,14 +1,13 @@
 // roundhouse tower: the Tern block's data, from fake loop state in temp repos and a fake kata (test/fake-kata.js).
-import { afterAll, afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect } from "bun:test";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mins, toolHash, towerView } from "../src/core.js";
-import { isolatedEnv } from "./loop-fixture.js";
+import { concurrent as test, isolatedEnv, scratchDir } from "./loop-fixture.js";
 import { runCommand } from "../src/command.js";
 
 const tool = join(import.meta.dir, "../bin/roundhouse");
-const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-bin-")));
+const fakeBin = scratchDir("tower-bin-"); // only read by the tests (the kata symlink), so concurrent tests share it; removed at exit
 symlinkSync(join(import.meta.dir, "fake-kata.js"), join(fakeBin, "kata"));
 // ROUNDHOUSE_DEADLINE_SCALE: these tests read what the tower shows, not how fast; under a parallel check a 3 s status read can run late.
 // One clock for the whole file: ages and durations are computed against ROUNDHOUSE_NOW, never the wall clock, so they can't flip by a minute under load.
@@ -16,10 +15,7 @@ const NOW = Date.now();
 // Far above any platform's maximum pid (macOS 99_999, Linux 4_194_304): never alive.
 const DEAD_PID = 999_999_999;
 const env = isolatedEnv({ ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW), PATH: `${fakeBin}:${process.env.PATH}` });
-const roots = [];
-afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-afterAll(() => rmSync(fakeBin, { recursive: true, force: true }));
-const root = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-"))); roots.push(d); return d; };
+const root = () => scratchDir("tower-");
 async function repo(parent, name) {
 	const dir = join(parent, name);
 	mkdirSync(dir);
