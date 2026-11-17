@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
-// The project's check (.roundhouse.json). A full check runs test/tern-plugin.test.js in a bun test process of its
-// own (it drives a real Tern, which shares the machine badly with others in one worker pool) beside one
-// `bun test --parallel=N` of every other file: N workers, min(4, half the cores), each file in one; either
-// failing fails the check. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every file
+// The project's check (.roundhouse.json). A full check runs each Tern plugin test file (test/tern-plugin*.test.js)
+// in a bun test process of its own, each with a Tern of its own (test/tern-harness.js; a real Tern shares the
+// machine badly with others in one worker pool), all beside one `bun test --parallel=N` of every other file: N
+// workers, min(4, half the cores), each file in one; any group failing fails the check, and each group's own run
+// time prints beside the total. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every file
 // serially in one bun test, as before. Arguments (files, filters) pass through to a single bun test.
 // It takes no lock of its own: every check of this repo queues through `roundhouse verify` (sessions,
 // `roundhouse merge` and the loop's main check run it that way), so there is one queue. Tests without a
 // timeout get 60 s (see patient() in test/loop-fixture.js).
+import { readdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
 
 const args = process.argv.slice(2);
@@ -18,9 +20,10 @@ if (setting !== undefined && (!/^\d+$/.test(setting) || !Number.isSafeInteger(pa
 }
 
 // Let Bun own argument parsing, filtering and shared output files; only split an unfiltered full check.
-const groups = parallel === 1 || args.length ? [args] : [
-	["./test/tern-plugin.test.js"],
-	[`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin.test.js"],
+const plugin = readdirSync("test").filter((f) => /^tern-plugin.*\.test\.js$/.test(f)).sort();
+const groups = parallel === 1 || args.length ? [{ name: "one bun test", args }] : [
+	...plugin.map((f) => ({ name: f, args: [`./test/${f}`] })),
+	{ name: `the other files on ${parallel} workers`, args: [`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin*.test.js"] },
 ];
 
 // core.fsmonitor off for every git the tests and what they start run, whatever the user's ~/.gitconfig says:
@@ -33,8 +36,15 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
 	for (const runner of runners) runner.kill(signal);
 });
 const started = Date.now();
-for (const group of groups) runners.push(Bun.spawn([process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group], { env, stdio: ["inherit", "inherit", "inherit"] }));
-const codes = await Promise.all(runners.map((runner) => runner.exited));
-// its own run time, without any wait in roundhouse verify's queue: what the check's speed is measured by
-console.error(`check: ${((Date.now() - started) / 1000).toFixed(1)} s, ${groups.length > 1 ? `the plugin test beside ${parallel} workers` : "one bun test"}`);
-process.exit(codes.find((code) => code !== 0) ?? 0);
+const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
+for (const group of groups) {
+	const runner = Bun.spawn([process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group.args], { env, stdio: ["inherit", "inherit", "inherit"] });
+	runners.push(runner);
+	group.done = runner.exited.then((code) => ({ code, took: Date.now() - started }));
+}
+const results = await Promise.all(groups.map((group) => group.done));
+// Each group's own run time and the total, without any wait in roundhouse verify's queue: the total is what the
+// check's speed is measured by, the groups' show which one bounds it.
+if (groups.length > 1) groups.forEach((group, i) => console.error(`check: ${secs(results[i].took)}, ${group.name}${results[i].code ? " (failed)" : ""}`));
+console.error(`check: ${secs(Date.now() - started)}, ${groups.length > 1 ? `${plugin.length} plugin test files beside ${parallel} workers` : "one bun test"}`);
+process.exit(results.find((r) => r.code !== 0)?.code ?? 0);

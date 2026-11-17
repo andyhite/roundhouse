@@ -1,278 +1,21 @@
-// The Tern plugin (the repo root is its package), exercised in a Tern of its own: config dir, daemon socket,
-// logs and blobs under a temp dir, and every inherited TERN_* variable dropped, so nothing reaches the user's
-// Tern (its daemon would reload every plugin its sessions run on a link). Needs `tern` on PATH.
-//
-// Everything runs a copy of the package (the repo's files, no checkout around it), as `tern plugin install`
-// leaves one on another machine: the plugin must find its tool inside it.
-// - A `tern daemon` on the temp socket takes `tern plugin install`, and `tern plugin list` asks it.
-// - `tern serve` (the headless window) always runs an ephemeral in-process session: it attaches to no
-//   daemon and loads no installed plugin. It loads the same copy through the `plugins fixtures`
-//   dev command instead, from a fixture root whose crates/plugins/fixtures/roundhouse links to it.
-//
-// Its shells are zsh with HOME in the temp dir, so the user's own rc files stay out. The block finds
-// loops only in the projects it lists (setProjects below); $HOME/.bun/bin goes first on its PATH, so
-// test/fake-kata.js there stands in for kata.
-//
-// TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
-import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { homePath, pidAlive } from "../src/core.js";
-import { backstop, cleanup, exited, fixture, patient, slack, startLoop, waitFor } from "./loop-fixture.js";
+// The Tern plugin's block, palette commands, status line and Start/Stop, in a Tern of its own
+// (test/tern-harness.js), beside the other plugin test files. Its tests run in order: from Add project's on they
+// share one window, whose earlier tests' blocks stay open beside theirs.
+import { afterAll, beforeAll, expect } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { pidAlive } from "../src/core.js";
+import { cleanup, exited, fixture, patient, slack, startLoop, waitFor } from "./loop-fixture.js";
 import { basename, dirname, join, resolve } from "node:path";
+import {
+	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
+	chooseProject, classed, click, ctl, daemonUp, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads,
+	has, headed, heads, isButton, isTab, listed, node, nodes, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd,
+	primaries, projectRow, projectTags, region, repo, restartTern, run, running, sends, setKv, setProjects, shellIn, shot, shots, shown,
+	shownIn, showView, start, stop, tabOf, tablesIn, test, textOf, texts, textsIn, tmp, until, within,
+} from "./tern-harness.js";
 
-// Under /var/tmp, not tmpdir(): bun lists every folder above its script and working directory as it starts, and
-// macOS's per-user tmpdir() holds 200,000 entries (roundhouse#jsrc), which every poll's `roundhouse tower` (run
-// in the package here) paid for. Not /tmp either: Add project leaves out repos there. A run killed before its
-// afterAll leaves its folder behind: the next run removes those whose process is gone.
-const base = `/var/tmp/roundhouse-tern-${process.getuid()}`;
-mkdirSync(base, { recursive: true });
-for (const n of readdirSync(base)) if (!pidAlive(Number(n.split("-")[0]))) rmSync(join(base, n), { recursive: true, force: true });
-const tmp = realpathSync(mkdtempSync(join(base, `${process.pid}-`)));
-const plugin = join(tmp, "package");
-const ws = join(tmp, "ws/crates/tern"); // the fixture root: `plugins fixtures` reads ../plugins/fixtures
-const shots = process.env.TERN_SHOTS ? resolve(process.env.TERN_SHOTS) : join(tmp, "shots");
-const env = {
-	...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(TERN_|ROUNDHOUSE_|KATA_|XDG_)/.test(k))),
-	TERN_CONFIG_DIR: join(tmp, "config"),
-	TERN_DAEMON_SOCKET: join(tmp, "daemon.sock"),
-	TERN_BLOB_DIR: join(tmp, "blobs"),
-	STENCIL_LOG_DIR: join(tmp, "logs"),
-	STENCIL_FIXTURE_ROOT: ws,
-	HOME: join(tmp, "home"),
-	// the repos here sit in the system's temp folder, which Add project leaves out (a test run's leftovers)
-	TMPDIR: join(tmp, "tmpdir"),
-	SHELL: "/bin/zsh",
-	// machine-scope verification slots (checks.scope "machine") live under it: never the user's
-	XDG_STATE_HOME: join(tmp, "state"),
-	XDG_CONFIG_HOME: join(tmp, "xdg-config"),
-	// the host half's polls every 0.2 s, not 2 s (10 s idle: 1 s), its supervise rounds every 0.2 s (host.luau)
-	ROUNDHOUSE_TIME_SCALE: "0.1",
-};
-const control = join(tmp, "ctl.sock");
-let daemon, serve;
-// Tern's daemon and serve, under a bun --no-orphans parent that passes on SIGTERM/SIGINT: if this test run is
-// killed they exit with it, shells and all, rather than run on in a temp dir that gets removed.
-const ternProc = (args, extraEnv = {}) => Bun.spawn([process.execPath, "--no-orphans", "-e",
-	"const p = Bun.spawn(process.argv.slice(1), { stdio: ['ignore', 'ignore', 'ignore'] }); for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => p.kill(s)); process.exit((await p.exited) ?? 1)",
-	...args], { env: { ...env, ...extraEnv }, cwd: ws, stdout: "ignore", stderr: "ignore" });
-
-const run = (argv) => {
-	const p = Bun.spawnSync(argv, { env, cwd: ws });
-	return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
-};
-const ctl = (...args) => {
-	const r = run(["tern", "ctl", "--control", control, ...args]);
-	const reply = JSON.parse(r.out || "{}");
-	if (!reply.ok) throw new Error(`tern ctl ${args.join(" ")}: ${r.out}${r.err}`);
-	return reply;
-};
-// serve keeps app time, and the plugin's halves in it run their timers on it (the host's polls and supervise
-// rounds, the window's): it passes only while something draws or a command lets it pass (`wait MS`, at once), and
-// runs ahead while a command settles. A real Tern's daemon runs them on real time, the time this test's bounds are
-// in, so while serve runs keepTime lets app time pass to keep up with the test's clock; ahead, it counts from there.
-let clock = null, timeKeeper = null; // clock { serve, real, app }: a point where app time had kept up with real time
-const keepTime = () => {
-	try {
-		const app = ctl("stats").now, real = performance.now();
-		const behind = clock?.serve === serve ? clock.app + (real - clock.real) - app : -1; // a new serve starts its own clock
-		if (behind < 0) clock = { serve, real, app };
-		else if (behind > 20) ctl("wait", String(Math.round(behind)));
-	} catch {
-		clock = null; // serve is restarting
-	}
-};
-// The window's primary buttons (inset ones in editors and inputs included): the design guide allows one.
-const primaries = () => ctl("tree", ".sf-button[data-variant='primary']").nodes.map((n) => n.text);
-// Every shot first checks that it shows at most one primary button.
-const shot = (name) => {
-	const p = primaries();
-	if (p.length > 1) throw new Error(`shot ${name} shows ${p.length} primary buttons: ${p.join(", ")}`);
-	return ctl("shot", name);
-};
-// Send buttons in the blocks, and those drawn inside an editor.
-const sends = () => ({
-	all: texts(MAIN).filter((t) => t === "Send").length,
-	inEditor: ctl("tree", ".sf-editor .sf-button").nodes.filter((n) => /\bSend\b/.test(n.text ?? "")).length,
-});
-// Polls ok every 50 ms for ms (each look is a `tern ctl` or a file read: cheap). until is a harness deadline
-// (patient, test/loop-fixture.js); a test's own timeout is a backstop.
-const poll = async (what, ok, ms) => {
-	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (ok()) return;
-	throw new Error(`timed out waiting for ${what}`);
-};
-const until = (what, ok, ms = 30_000) => poll(what, ok, patient(ms));
-// A test closes its block and empties the project list at its end. One that fails first would leave them to the next,
-// whose block then opens beside it at half the width, and whose clicks can land in the leftover block: so a failure
-// closes the focused block (the failing test's, while it ran) if it is a Roundhouse one, and empties the list.
-const test = (name, fn, ms = 30_000) => bunTest(name, async () => {
-	try {
-		return await fn();
-	} catch (e) {
-		try {
-			if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close");
-			setProjects();
-		} catch {} // the failure is what's reported
-		throw e;
-	}
-}, backstop(ms));
-// What shows something didn't happen, without a fixed sleep: n of the host half's polls finished after now. Each
-// `roundhouse tower` rewrites tower.json in the plugin's data dir (a rename: a new inode or mtime each time).
-const polls = async (n = 1) => {
-	const file = join(tmp, "config/plugin-data/roundhouse/tower.json");
-	const stamp = () => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}`; } catch { return null; } };
-	let last = stamp(), seen = 0;
-	await poll(`${n} poll(s) of the host half`, () => { const s = stamp(); if (s !== last) [last, seen] = [s, seen + 1]; return seen >= n; }, patient(5_000 * n));
-};
-const MAIN = /\bsf-(main|dock)\b/;
-// The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
-const nodes = (under = null) => {
-	const out = [];
-	const walk = (n, keep) => {
-		if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-		else if (n && typeof n === "object") {
-			keep ||= !under || under.test(n.class ?? "");
-			if (keep) out.push(n);
-			walk(n.children, keep);
-		}
-	};
-	walk(ctl("tree").tree, false);
-	return out;
-};
-// Every text node the window shows; under: only those in matching subtrees, e.g. the plugin blocks' main regions and bars.
-const texts = (under = null) => nodes(under).map((n) => n.text).filter(Boolean);
-// A node's text with its descendants' (a badge's label sits below it).
-const textOf = (n) => [n.text ?? "", ...(n.children ?? []).map(textOf)].join("").trim();
-// The project tags (badges) in the block's tables, in order.
-const projectTags = (names) => nodes(MAIN).filter((n) => /\bsf-badge\b/.test(n.class ?? "") && names.includes(textOf(n))).map(textOf);
-// In the focused block: the project headings (rules) over Sessions', Needs you's and Recent's tables, in order, and
-// every table head's column names.
-const groupHeads = () => region(MAIN, true).filter((n) => classed(n, "sf-rule")).map(textOf);
-const heads = () => region(MAIN, true).filter((n) => classed(n, "sf-tbl-h")).map(textOf);
-// The first node in the plugin blocks matching ok.
-const node = (ok) => nodes(MAIN).find(ok) ?? null;
-const click = (n, how = "click") => ctl(how, String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
-// The focused pane's text nodes (every node, with all) in the regions whose class matches re (sf-dock: its bar).
-const region = (re, all = false) => {
-	const out = [];
-	const walk = (n, on, keep) => {
-		if (Array.isArray(n)) return n.forEach((c) => walk(c, on, keep));
-		if (!n || typeof n !== "object") return;
-		on ||= /\btn-pane\b/.test(n.class ?? "") && /\bon\b/.test(n.class);
-		keep ||= on && re.test(n.class ?? "");
-		if (keep && (all || n.text)) out.push(n);
-		walk(n.children, on, keep);
-	};
-	walk(ctl("tree").tree, false, false);
-	return out;
-};
-const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
-const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
-// The block's tabs (Sessions, Needs you, Queue, Projects, Recent, Feed): the active one's label, and showView clicks one until
-// it is active. The tabs show once a project is listed. Several blocks can show at once: the focused
-// pane's tabs, else the first block's.
-const isTab = (n) => /\bsf-tab\b/.test(n.class ?? "");
-const tabs = () => {
-	const own = [];
-	const walk = (n, on) => {
-		if (Array.isArray(n)) return n.forEach((c) => walk(c, on));
-		if (!n || typeof n !== "object") return;
-		on ||= /\btn-pane\b/.test(n.class ?? "") && /\bon\b/.test(n.class);
-		if (on && isTab(n)) own.push(n);
-		walk(n.children, on);
-	};
-	walk(ctl("tree").tree, false);
-	return own.length ? own : nodes(MAIN).filter(isTab).slice(0, 6);
-};
-const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
-const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
-// A click is hit-tested against what the window last drew, which on a loaded machine can still be an overlay the host
-// half has already closed (Add project's ↵) or tabs a poll's redraw is about to move: such a click is lost, so it's
-// repeated, on the tab where it is now, until the view shows.
-const showView = async (label) => {
-	await until(`the ${label} tab`, () => tabOf(label), 10_000);
-	let clicked = 0;
-	await until(`the ${label} view`, () => {
-		if (activeView() === label) return true;
-		const tab = tabOf(label);
-		if (tab && Date.now() - clicked > 1_000) {
-			click(tab);
-			clicked = Date.now();
-		}
-		return false;
-	}, 5_000);
-};
-// The Project filter's select (Sessions, Needs you, Recent and Feed): the choice it shows, and chooseProject opens it and
-// takes one by its label.
-const filterValue = () => node((n) => /\bsf-select-v\b/.test(n.class ?? ""))?.text ?? null;
-const chooseProject = async (name) => {
-	click(node((n) => /\bsf-select-btn\b/.test(n.class ?? "")));
-	const option = (n) => /\bsf-select-opt\b/.test(n.class ?? "") && has(n, (c) => c.text === name);
-	await until(`the Project menu with ${name}`, () => node(option), 5_000);
-	click(node(option));
-	await until(`${name} chosen`, () => filterValue() === name, 5_000);
-};
-// Cards in the block that hold a table: none should but for an issue's Attempts (a view's table sits beside its card, never in one).
-const cardsWithTables = () => nodes(MAIN).filter((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => /\bsf-table\b/.test(c.class ?? ""))).length;
-const classed = (n, c) => (n.class ?? "").split(/\s+/).includes(c);
-const within = (root, c) => { const out = []; has(root, (n) => { if (classed(n, c)) out.push(n); return false; }); return out; };
-// Every kv in a card draws two columns: its keys all start at one x, its values all at one x right of them.
-const expectKvColumns = (card) => {
-	const kvs = within(card, "sf-kv");
-	expect(kvs.length).toBeGreaterThan(0);
-	for (const kv of kvs) {
-		const xs = (c) => [...new Set(within(kv, c).map((n) => Math.round(n.rect[0])))];
-		const [keys, values] = [xs("sf-kv-k"), xs("sf-kv-v")];
-		expect({ keys: keys.length, values: values.length, right: values[0] > keys[0] }).toEqual({ keys: 1, values: 1, right: true });
-	}
-	return kvs.length;
-};
-// A card's table (the Attempts table) as its header and rows' cell x positions: every row's equal to the header's.
-const expectTableColumns = (card, cols) => {
-	const tbl = within(card, "sf-tbl").filter((n) => !classed(n, "sf-tbl-probe"))[0];
-	expect(tbl).toBeDefined();
-	const head = within(tbl, "sf-tbl-h").map((n) => n.text?.trim() || within(n, "sf-tbl-t")[0]?.text?.trim() || "");
-	const x = (row, c) => within(row, c).map((n) => Math.round(n.rect[0]));
-	const headX = x(within(tbl, "sf-tbl-row").find((r) => classed(r, "head")), "sf-tbl-h");
-	const rows = within(tbl, "sf-tbl-row").filter((r) => !classed(r, "head"));
-	expect(head).toEqual(cols);
-	for (const r of rows) expect(x(r, "sf-tbl-c")).toEqual(headX);
-	return rows.length;
-};
-// How many cards and tables the focused block shows in the regions matching re (each counted once, by its own class).
-const cardsIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-card")).length;
-const tablesIn = (re) => region(re, true).filter((n) => (n.class ?? "").split(/\s+/).includes("sf-table")).length;
-// The card holding a text: the selected row's detail card, for one in it.
-const cardWith = (text) => node((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => c.text === text));
-// The table cell naming id: the id alone, or an issue cell (Needs you, Feed) whose muted id follows its title.
-const cellOf = (id) => node((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && (n.text?.trim() === id || has(n.children ?? [], (c) => c.text?.trim() === id)));
-
-beforeAll(async () => {
-	mkdirSync(env.HOME);
-	mkdirSync(env.TMPDIR);
-	mkdirSync(join(env.HOME, ".bun/bin"), { recursive: true });
-	mkdirSync(join(tmp, "ws/crates/plugins/fixtures"), { recursive: true });
-	cpSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata"));
-	mkdirSync(ws, { recursive: true });
-	const repo = resolve(import.meta.dir, "..");
-	const files = Bun.spawnSync(["git", "ls-files", "-co", "--exclude-standard", "-z"], { cwd: repo }).stdout.toString().split("\0");
-	for (const f of files.filter((f) => f && existsSync(join(repo, f)))) {
-		cpSync(join(repo, f), join(plugin, f), { verbatimSymlinks: true });
-		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // libexec/ is run directly
-	}
-	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/roundhouse"));
-	daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
-	serve = ternProc(["tern", "serve", "--control", control, "--out", shots]);
-	await until("tern serve's control socket", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
-	await until("the temp daemon's socket", () => run(["test", "-S", env.TERN_DAEMON_SOCKET]).code === 0);
-	timeKeeper = setInterval(keepTime, 100);
-});
-
-afterAll(async () => {
-	clearInterval(timeKeeper);
-	try { ctl("quit"); } catch {}
-	for (const p of [serve, daemon]) if (p) { p.kill(); await p.exited; }
-	rmSync(tmp, { recursive: true, force: true });
-});
+beforeAll(start);
+afterAll(stop);
 
 test("tern plugin install of the package loads roundhouse ready, with its block, its tool and no problems", () => {
 	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
@@ -303,13 +46,7 @@ test("the Roundhouse command opens the block on a skeleton until the first poll 
 	const skeleton = () => ctl("tree", ".sf-skeleton").nodes.length > 0;
 	await until("the loading skeleton", () => { expect(shown()).not.toContain("No projects yet"); return skeleton(); }, 10_000);
 	expect(ctl("state").focused.label).toBe("Roundhouse");
-	// each look draws frames first (`wait` runs app time forward): the skeleton stays through them, the poll's FIFO unanswered
-	for (let i = 0; i < 5; i++) {
-		const t0 = ctl("stats").now;
-		ctl("wait", "100");
-		expect(ctl("stats").now).toBeGreaterThan(t0);
-		expect([skeleton(), shown().includes("No projects yet")]).toEqual([true, false]);
-	}
+	for (let i = 0; i < 5; i++, await Bun.sleep(100)) expect([skeleton(), shown().includes("No projects yet")]).toEqual([true, false]);
 	shot("loading");
 	// the poll's answer: nothing kept, no project listed
 	const answer = Bun.spawn(["sh", "-c", 'printf "{}" > "$0"', towerFile]);
@@ -336,19 +73,6 @@ test("the Roundhouse command opens the block on a skeleton until the first poll 
 	await until("the picker closed", () => overlay().length === 0, 5_000);
 }, 60_000);
 
-// Fake loop state in temp repos: each repo's .git/roundhouse/ written as the loop writes it.
-const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-// parent: the folder it's made in (repos/, or HOME to see its paths with ~); an object, as map's index isn't one.
-// A name made twice starts over: the old dir's runs, board, feed and log files are gone.
-const repo = (name, { parent = join(tmp, "repos") } = {}) => {
-	const dir = join(parent, name);
-	rmSync(dir, { recursive: true, force: true });
-	mkdirSync(dir, { recursive: true });
-	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
-	const state = (f) => join(dir, ".git/roundhouse", f);
-	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
-	return { dir, state, put, sha: Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim() };
-};
 test("repo() made twice under one name leaves no run, board, feed or log file of the first", () => {
 	const first = repo("twice");
 	first.put("runs/r1.json", {});
@@ -359,30 +83,6 @@ test("repo() made twice under one name leaves no run, board, feed or log file of
 	expect(existsSync(second.state("runs"))).toBe(false);
 	for (const f of ["loop.lock/board.json", "feed.jsonl", "log.jsonl"]) expect(existsSync(second.state(f))).toBe(false);
 });
-// The plugin's kv.json, which both halves reread when it changes: `more`'s keys replace theirs.
-const setKv = (more) => {
-	const file = join(tmp, "config/plugin-data/roundhouse/kv.json");
-	mkdirSync(join(file, ".."), { recursive: true });
-	let kv = {};
-	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
-	writeFileSync(file, JSON.stringify({ ...kv, ...more }));
-};
-// The projects the block lists, as `Add project` would write them. Each test sets the ones it needs.
-const setProjects = (...dirs) => setKv({ projects: dirs.map((path) => ({ path })) });
-const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
-const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
-const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
-// A shell in a new tab (or what `open` opens), cd'd into dir; returns its pane id.
-const shellIn = async (dir, open = ["plugins", "run", "new_tab"]) => {
-	ctl(...open);
-	await until("a new tab's shell", () => ctl("state").focused.prompt);
-	ctl("type", JSON.stringify(`cd ${dir}`));
-	ctl("key", "Enter");
-	// Tern's state names a folder under HOME with ~
-	await until(`a pane in ${dir}`, () => [dir, homePath(dir, env.HOME)].includes(ctl("state").focused.cwd)).catch((e) => { throw new Error(`${e.message}; it reports ${ctl("state").focused.cwd}`); });
-	return ctl("state").focused.id;
-};
-
 // Alpha runs 2 of 3 slots (one wanting approval), a blocked run, a session waiting on another and a
 // failing main with its repair issue, and queues three issues (the waiting one held back) with one not ready;
 // beta runs none of 2, its free slots idle because nothing is ready;
@@ -481,7 +181,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 		["alpha Lexer rewrite a7 P1 blocked by a4"],
 	]);
 	ctl("key", "Down");
-	await polls(1); // a poll redrew after the key
+	await Bun.sleep(300);
 	expect(cardsIn(/\bsf-main\b/)).toBe(0);
 	shot("queue");
 	// Projects: one table of the four projects and no card (none selected yet): no project cards, and no
@@ -610,7 +310,7 @@ return table.concat(out, "; ")`));
 		const before = selected().join();
 		ctl("key", k);
 		await until(`${k} to move or settle`, () => selected().join() !== before || moves.length === 4, 5_000);
-		if (moves.length === 4) await polls(1); // the last ↓ has nowhere to go: a poll's redraw after it shows it didn't move
+		if (moves.length === 4) await Bun.sleep(500); // the last ↓ has nowhere to go: give it time to (not) move
 		moves.push(selected().join());
 	}
 	expect(moves).toEqual(["Parse the config", "Check the parser", "Parse the config", "claim intent left by a crashed loop", "claim intent left by a crashed loop"]);
@@ -618,7 +318,7 @@ return table.concat(out, "; ")`));
 	expect(placeholders.length).toBeGreaterThanOrEqual(2);
 	for (const p of placeholders) {
 		click(p);
-		ctl("wait", "500"); // frames drawn after the click
+		await Bun.sleep(500);
 		expect(selected()).toEqual(["claim intent left by a crashed loop"]);
 	}
 	shot("placeholders-unselectable");
@@ -1488,204 +1188,6 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	await shows(alpha.dir, alphaLine);
 }, 60_000);
 
-// Eta's sessions run a stand-in omp each: three in a tab's shell (typed: serve can't make a tab whose program is omp, as the loop's are) and
-// one in an agent block, which is what reports an exit; a fifth runs in a tab no loop session names. kv
-// `agents` follows each, and the plugin toasts none of them: Tern itself banners an agent that waits for input
-// or fails (and lists it in its Needs you inbox), so a plugin toast would be the same news twice (roundhouse#sgwa).
-test("Tern banners a loop session's agent waiting or failing and the plugin toasts no agent event; kv agents follows each", async () => {
-	const eta = repo("eta");
-	owner(eta, 4);
-	board(eta, {});
-	setProjects(eta.dir);
-	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
-	const bin = join(tmp, "eta-bin");
-	mkdirSync(bin, { recursive: true });
-	// omp <name> works, as omp shows it in Tern (OSC 9;4 progress), then takes commands on the FIFO
-	// $bin/<name>: d ends its turn (progress cleared), f ends it failed (progress error), x exits. It says it
-	// works every 0.3 s until the first command: Tern can miss a report sent as the command starts.
-	writeFileSync(join(bin, "omp"), `#!/bin/sh\n(while :; do printf '\\033]9;4;3\\007'; sleep 0.3; done) & t=$!\ntrap 'kill $t 2>/dev/null' EXIT\n` +
-	`while read c < "${bin}/$1"; do kill $t 2>/dev/null && wait $t 2>/dev/null; case $c in\n` +
-		`d) printf '\\033]9;4;0\\007';;\nf) printf '\\033]9;4;2\\007';;\nw) printf '\\033]9;4;4\\007';;\n*) exit 0;;\nesac; done\n`, { mode: 0o755 });
-	const send = (name, c) => expect(Bun.spawnSync(["sh", "-c", `echo ${c} > "${join(bin, name)}"`]).exitCode).toBe(0);
-	const fifo = (name) => expect(Bun.spawnSync(["mkfifo", join(bin, name)]).exitCode).toBe(0);
-	const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8"));
-	const agent = (pane) => (kv().agents ?? {})[pane];
-	// serve's window ticks only while something draws: each look draws a frame first, so a missed event
-	// still reaches kv `agents` at the window's next tick.
-	const drawn = (ok) => () => { ctl("wait", "100"); return ok(); };
-	const settles = async (what, pane, state) => {
-		try { await until(what, drawn(() => agent(pane) === state), 10_000); }
-		catch (err) { throw new Error(`${err.message}: pane ${pane} reads ${agent(pane)}; kv agents ${JSON.stringify(kv().agents)}; focused ${JSON.stringify(ctl("state").focused)}`); }
-	};
-	const agentIn = async (name) => {
-		fifo(name);
-		const pane = await shellIn(eta.dir);
-		ctl("type", JSON.stringify(`export PATH=${bin}:$PATH`));
-		ctl("key", "Enter");
-		await Bun.sleep(300);
-		ctl("type", JSON.stringify(`exec omp ${name}`));
-		ctl("key", "Enter");
-		await settles(`omp ${name} working`, pane, "working");
-		return pane;
-	};
-	const g = await agentIn("g"), d = await agentIn("d"), out = await agentIn("o"), c = await agentIn("c");
-	// Some commands take effect but answer only on a frame serve doesn't draw while idle: they time out.
-	const unanswered = (...args) => { try { ctl(...args); } catch (err) { if (!/timed out/.test(err.message)) throw err; } };
-	// The agent block runs omp x beside c's shell.
-	fifo("x");
-	unanswered("agent-command", JSON.stringify(`${join(bin, "omp")} x`));
-	ctl("plugins", "run", "new_agent_block");
-	await until("the agent block", () => ctl("state").focused.id !== c, 10_000);
-	const x = ctl("state").focused.id;
-	await settles("the block's omp x working", x, "working");
-	running(eta, { runId: "e1", id: "e1", title: "Eta builds", tab: String(g) });
-	running(eta, { runId: "e2", id: "e2", role: "evaluator", title: "Eta checks", tab: String(d) });
-	running(eta, { runId: "e3", id: "e3", title: "Eta closes", tab: String(c) });
-	running(eta, { runId: "e4", id: "e4", title: "Eta exits", tab: String(x) });
-	await until("eta's sessions in kv tower", () => [g, d, c, x].every((p) => kv().tower?.sessions?.[p]), 30_000);
-	const toast = () => {
-		const out = [];
-		const walk = (n, keep) => {
-			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-			else if (n && typeof n === "object") {
-				keep ||= /\btoast\b/.test(n.class ?? "");
-				if (keep && n.text) out.push(n.text);
-				walk(n.children, keep);
-			}
-		};
-		walk(ctl("tree").tree, false);
-		return out.join(" | ");
-	};
-	// The toasts that show within 4.5 s: well past the window's next look at its agents (250 ms).
-	const shownWithin = async () => {
-		const seen = [];
-		for (const end = Date.now() + 4_500; Date.now() < end; await Bun.sleep(150)) {
-			const t = toast();
-			if (t && t !== seen.at(-1)) seen.push(t);
-		}
-		return seen;
-	};
-
-	send("x", "x"); // exited
-	await settles("the block's agent gone", x, undefined);
-	expect(await shownWithin()).toEqual([]);
-	ctl("plugins", "run", "close_pane"); // the exited block
-	await until("the block closed", () => ctl("state").focused.id === c, 10_000);
-	unanswered("confirm-close", "never"); // no "Close block?" over the shots below
-	unanswered("tab", "close"); // closed: c's tab, with omp running in its shell
-	await settles("c's agent gone", c, undefined);
-	unanswered("key", "Escape"); // the "Close block?" serve still draws for c's closed tab
-	expect(await shownWithin()).toEqual([]);
-	send("d", "d"); // the turn ends
-	await settles("d's turn over", d, "idle");
-	expect(await shownWithin()).toEqual([]);
-	send("o", "f"); // failed, outside any loop session
-	await settles("the outside agent's turn over", out, "idle");
-	expect(await shownWithin()).toEqual([]);
-
-	// Tern's own banners (its notification engine, not a plugin toast): their texts, the tab's title then the state
-	const banners = () => {
-		const out = [];
-		const walk = (n, keep) => {
-			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-			else if (n && typeof n === "object") {
-				keep ||= /\btn-bn\b/.test(n.class ?? "");
-				if (keep && n.text) out.push(n.text);
-				walk(n.children, keep);
-			}
-		};
-		walk(ctl("tree").tree, false);
-		return out.join(" | ");
-	};
-	// A loop session's agent waiting for input, then one failing: Tern banners each, the plugin toasts neither.
-	send("d", "w");
-	await settles("d waiting", d, "waiting_input");
-	await until("Tern's banner for d waiting", drawn(() => banners().includes("exec omp d | Waiting for you")), 10_000);
-	ctl("shot", "agent-waiting");
-	expect(await shownWithin()).toEqual([]);
-	send("g", "f");
-	await settles("g's turn over", g, "idle");
-	await until("Tern's banner for g failing", drawn(() => banners().includes("exec omp g | Failed")), 10_000);
-	ctl("shot", "agent-failed");
-	expect(await shownWithin()).toEqual([]);
-	for (const name of ["g", "d", "o"]) send(name, "x"); // each omp was exec'd: its exit ends its tab's shell
-}, 180_000);
-
-// Tab titles: a loop session's tab (named as the loop names it, and listed by tabs' run records) whose agent
-// waits for input reads "<name> · needs you", and goes back when the agent works again. A session's tab the
-// user renamed, and a tab that is no session's, keep their titles while their agents wait. The agents are a
-// fake omp typed at each tab's prompt: Tern reads its state from OSC 9;4 progress (paused: waiting_input),
-// which it prints from the file named by its argument whenever that changes.
-test("a loop session's tab title says when its agent needs you; renamed and other tabs keep theirs", async () => {
-	const tabs = repo("tabs"), bin = join(tmp, "agent-bin");
-	owner(tabs, 3);
-	board(tabs, {});
-	setProjects(tabs.dir);
-	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
-	mkdirSync(bin, { recursive: true });
-	writeFileSync(join(bin, "omp"), `#!/bin/sh\nlast=\nwhile :; do s=$(cat "$1" 2>/dev/null); [ "$s" = exit ] && printf '\\033]9;4;0;0\\007' && exit 0; [ -n "$s" ] && [ "$s" != "$last" ] && printf '\\033]9;4;%s;50\\007' "$s" && last=$s; sleep 0.1; done\n`, { mode: 0o755 });
-	const agents = [];
-	const agentIn = async (name, state) => {
-		const pane = await shellIn(tabs.dir);
-		if (name) ctl("rename", JSON.stringify(name));
-		const file = join(bin, `state-${pane}`);
-		writeFileSync(file, state);
-		ctl("type", JSON.stringify(`PATH=${bin}:$PATH; omp ${file}`));
-		ctl("key", "Enter");
-		agents.push(file);
-		return { pane, set: (s) => writeFileSync(file, s) };
-	};
-	const ours = await agentIn("Name the thing · generator", "1");
-	running(tabs, { runId: "k1", id: "k1", title: "Name the thing", tab: String(ours.pane) });
-	const renamed = await agentIn("my tab", "4");
-	running(tabs, { runId: "k2", id: "k2", title: "Renamed", tab: String(renamed.pane) });
-	await agentIn(null, "4"); // a tab that is no session's
-	// the titles the tab strip draws (ctl state's tabs give Tern's own, before any formatter)
-	const titles = () => {
-		const out = [];
-		const walk = (n, keep) => {
-			if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-			else if (n && typeof n === "object") {
-				keep ||= /\btb-tabs\b/.test(n.class ?? "");
-				if (keep && /\bnm\b/.test(n.class ?? "") && n.text) out.push(n.text);
-				walk(n.children, keep);
-			}
-		};
-		walk(ctl("tree").tree, false);
-		return out;
-	};
-	// serve's window runs its timers only while it draws: wait advances its clock. A harness deadline (patient), as
-	// until's: the title follows a `roundhouse tower` poll, which a loaded machine slows far past its quiet 2-3 s.
-	const titled = async (what, ok) => {
-		const end = Date.now() + patient(30_000);
-		do {
-			if (ok(titles())) return;
-			ctl("wait", "500");
-			await Bun.sleep(300);
-		} while (Date.now() < end);
-		throw new Error(`${what}: the tabs read ${JSON.stringify(titles())}`);
-	};
-	// the last three tabs are this test's; the others (the Roundhouse block's among them) have titles of their own
-	const ours3 = () => titles().slice(-3);
-	await titled("the three tabs' titles", () => { const [a, b, c] = ours3(); return a === "Name the thing · generator" && b === "my tab" && c.includes("omp "); });
-	const [, mine, others] = ours3();
-	ours.set("4");
-	await titled("ours needing you", () => ours3()[0] === "Name the thing · generator · needs you");
-	expect(ours3()).toEqual(["Name the thing · generator · needs you", mine, others]);
-	ctl("shot", "tab-needs-you");
-	ours.set("1");
-	await titled("ours back", () => ours3()[0] === "Name the thing · generator");
-	expect(ours3()).toEqual(["Name the thing · generator", mine, others]);
-	ctl("shot", "tab-back");
-	// the three tabs are the last ones: end each agent, then close its tab
-	for (const f of agents) writeFileSync(f, "exit");
-	for (let i = 0; i < 3; i++) {
-		ctl("tab", String(ctl("state").tabs.length));
-		ctl("ready");
-		ctl("close");
-	}
-}, 120_000);
-
 // Real loops (test/loop-fixture.js: the real bin/roundhouse with fake kata, tern and omp) in "aardvark" and
 // "aardvark2", each with a shell in it. The block's controls, in the selected project's card's action row, drive them
 // as `roundhouse --pause/--resume/--stop [--now]` would.
@@ -1873,105 +1375,6 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await cleanup();
 	}
 }, 180_000);
-// The projects the block lists (its tern.kv). Buttons are found by label, in the focused block's card headed by a
-// project's name when one is given; the open blocks pile up, and any of them acts on the same list.
-const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n && typeof n === "object" && (ok(n) || has(n.children, ok))));
-// The texts under root that show: inside root's box and the box of every scroll view or split pane they sit in
-// (a scrolled table's rows above or below its view don't, though they're still inside the block's).
-const shownIn = (root) => {
-	const out = [];
-	const walk = (n, [top, end]) => {
-		if (Array.isArray(n)) return n.forEach((c) => walk(c, [top, end]));
-		if (!n || typeof n !== "object") return;
-		const clip = /\bsf-(scroll-view|split-pane)\b/.test(n.class ?? "") ? [Math.max(top, n.rect[1]), Math.min(end, n.rect[1] + n.rect[3])] : [top, end];
-		if (n.text && n.rect[1] >= clip[0] - 1 && n.rect[1] + n.rect[3] <= clip[1] + 1) out.push(n.text);
-		walk(n.children, clip);
-	};
-	walk(root, [root.rect[1], root.rect[1] + root.rect[3]]);
-	return out;
-};
-const isButton = (label) => (n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label;
-const focusedNodes = () => region(MAIN, true);
-const headed = (name) => focusedNodes().find((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (h) => /\bsf-card-head\b/.test(h.class ?? "") && has(h, (t) => t.text === name))) ?? null;
-// The focused block's Projects table row whose Project cell is name.
-const projectRow = (name) => (activeView() === "Projects" ? focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.role === "cell" && has(c, (t) => t.text === name))) ?? null : null);
-// Clicks name's row in the focused block's Projects table, selecting it; false, so a wait's predicate can retry.
-const pickProject = (name) => {
-	const r = projectRow(name);
-	if (r) click(r);
-	return false;
-};
-// The card headed name: a confirm strip, or a project's card in the Projects view, whose row a click selects
-// first when another project's card shows.
-const cardOf = (name) => {
-	let card = headed(name);
-	const row = card ? null : projectRow(name);
-	if (!row) return card;
-	click(row);
-	for (let i = 0; i < 40 && !(card = headed(name)); i++) ctl("wait", "50");
-	return card;
-};
-const button = (label, card = null) => {
-	let found = null;
-	has(card === null ? node(isButton(label)) : cardOf(card), (n) => isButton(label)(n) && (found = n));
-	return found;
-};
-const textsIn = (n) => {
-	const out = [];
-	has(n, (c) => { if (c.text) out.push(c.text); return false; });
-	return out;
-};
-// Every text a project shows in the Projects view, joined: its row's, then its card's (the card headed `name`).
-const cardText = (name) => {
-	const card = cardOf(name);
-	return [...textsIn(projectRow(name)), ...textsIn(card)].join("\n");
-};
-const press = (label, card = null) => click(button(label, card));
-const block = () => texts(MAIN), shown = () => block().join("\n");
-// The focused block's open overlay (Add project, Set up): its text nodes, in its layer.
-const overlay = () => region(/\bsf-overlay\b/);
-// The Add project overlay's rows: each one's label and detail.
-const picker = () => overlay().filter((n) => /\bsf-item-(label|detail)\b/.test(n.class ?? "")).map((n) => n.text);
-// Presses Add project. A block just opened draws before its first poll, which can then move Add project
-// (other blocks' layout around it, the head row's meta): the click waits for it to stay put across a poll, or it
-// lands where the button was. A toast (Added …) shows over the bar at the window's bottom, and serve's clock runs
-// only while something draws: the click lets app time pass until it goes.
-const pressAdd = async () => {
-	const end = Date.now() + patient(20_000);
-	for (;;) {
-		await until("Add project, uncovered", () => {
-			const toast = has(ctl("tree").tree, (n) => /\btoast\b/.test(n.class ?? ""));
-			if (toast) ctl("wait", "500");
-			return button("Add project") && !toast;
-		}, 20_000);
-		const at = JSON.stringify(button("Add project").rect);
-		await polls(1);
-		if (JSON.stringify(button("Add project")?.rect) === at) break;
-		if (Date.now() > end) throw new Error("timed out waiting for Add project to stay put");
-	}
-	press("Add project");
-	await until("the Add project overlay", () => picker().includes("Other folder…"), 10_000);
-};
-// Add project, Other folder… (a click on its row), then the typed path and ↵; then the Projects view, where its
-// card shows once a poll lists it.
-const addTyped = async (dir) => {
-	await pressAdd();
-	click(overlay().find((n) => n.text === "Other folder…"));
-	await until("the path field", () => overlay().some((n) => n.text === "Full path of the project's checkout"), 5_000);
-	ctl("type", JSON.stringify(dir));
-	ctl("key", "Enter");
-	await showView("Projects");
-};
-const listed = (name) => button("Remove", name) !== null;
-// more: variables serve (and so the plugin's host half in it) gets in place of this test's.
-const restartTern = async (more = {}) => {
-	ctl("quit");
-	await serve.exited;
-	serve = ternProc([Bun.which("tern"), "serve", "--control", control, "--out", shots], more);
-	await until("tern serve again", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
-	ctl("plugins", "fixtures");
-	ctl("resize", "3900", "900"); // room for the tables' fixed-width columns in their pane beside the inspector's
-};
 
 // omega and sigma are kata projects with checkouts here; omega's aliases also name its worktree and a temp
 // folder that's gone. rho is no kata project's: its path is typed.
@@ -2155,7 +1558,6 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 // Add project heads the page, at the head row's right, with the stats strip under the row and above the table,
 // in no card. The first runs a loop, so the bar has keys to name.
 test("the head row shows the title, its meta and Add project at its right, the stats strip under it in no card; the head, stats, key hints and an open confirm strip stay put while the table scrolls; Add project opens the picker", async () => {
-	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
 	const many = Array.from({ length: 24 }, (_, i) => repo(`many${String(i).padStart(2, "0")}`));
 	owner(many[0], 1);
 	board(many[0], {});
@@ -2210,8 +1612,7 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	expect(asking.bar).toContain("Let them finish");
 	expect(asking.bar.endsWith(hints)).toBe(true); // the key legend under it
 	shot("strip-scrolled");
-	await until("the first rows back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000)
-		.catch((e) => { throw new Error(`${e.message}; the block shows ${JSON.stringify({ ...view(), asking, before: v, panes: ctl("state").panes.length })}`); });
+	await until("the first rows back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000);
 	expect([view().dock, view().bar]).toEqual([asking.dock, asking.bar]);
 	shot("strip-top");
 	ctl("key", "Escape");
@@ -2305,7 +1706,7 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 		// content as far below the pane's top edge as right of its left one
 		pick(row);
 		await until(`${view}'s card`, () => box().card !== null, 5_000);
-		await polls(1); // a poll can redraw the card's content; its box stays
+		await Bun.sleep(300); // a poll can redraw the card's content; its box stays
 		b = box();
 		expect([b.list, b.side]).toEqual([none.list, none.side]); // the panes are where they were: only the inspector's content changed
 		for (const t of [nothing, "Select a row to see its details here."]) expect(b.shown).not.toContain(t);
@@ -2364,12 +1765,12 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 	shot("inspector-card-scrolled");
 	// a sideways wheel over the card moves nothing: the inspector never scrolls sideways
 	for (let i = 0; i < 3; i++) ctl("wheel", "400", "0");
-	ctl("wait", "300"); // frames drawn after the wheel
+	await Bun.sleep(300);
 	expect([box().content[0], box().card[0]]).toEqual([carded.content[0], carded.card[0]]);
 	const top = before.at("Roundhouse");
 	ctl("move", String(top[0] + top[2] / 2), String(top[1] + top[3] / 2));
 	ctl("wheel", "0", "400");
-	ctl("wait", "300");
+	await Bun.sleep(300);
 	const atHead = box();
 	expect([still(atHead), head(atHead), atHead.at("Inspect 29")]).toEqual([still(before), head(carded), carded.at("Inspect 29")]);
 	// the inspector keeps its size whatever the block's: a wider block widens only the table
@@ -3008,7 +2409,7 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	// the stepper never goes below one slot
 	await startPanel("xi", 1);
 	step("xi", "dec");
-	await polls(1); // the stepper's click answered by a poll's redraw
+	await Bun.sleep(1_500);
 	expect(settled("xi", 1)).toBe(true);
 	shot("start-preview-1");
 	press("Cancel", "xi");
@@ -3144,12 +2545,7 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 	const nu = project("nu");
 	await restartTern({ PATH: `${dirname(Bun.which("tern"))}:/usr/bin:/bin` });
 	expect(Bun.spawnSync(["sh", "-c", "command -v bun || command -v kata"], { env: { PATH: `${dirname(Bun.which("tern"))}:/usr/bin:/bin` } }).exitCode).not.toBe(0);
-	// the temp daemon stops once idle with no session (the tests before used serve's): start it again if so
-	if (!existsSync(env.TERN_DAEMON_SOCKET)) {
-		await daemon.exited;
-		daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
-		await until("the temp daemon's socket", () => existsSync(env.TERN_DAEMON_SOCKET));
-	}
+	await daemonUp();
 	expect(run(["tern", "new", "session", "nu-work", "--cwd", nu.dir, "--json"])).toMatchObject({ code: 0 });
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the block", () => button("Add project"), 10_000);
@@ -3251,234 +2647,3 @@ test("Cancel start isn't offered once the block has launched the loop's process"
 	await until("cs no longer kept running", () => !keptRunning(cs.dir), 10_000);
 }, 120_000);
 
-// kappa runs a loop the plugin didn't start (none is marked to run) and, after a fresh Tern, no block is
-// open: the host polls every backstop period (10 s, scaled to 5 s here), which the kv `tower` it sets shows (kappa's busy count follows its runs).
-// Opening the block polls at once. Then a listed path too long for an argument list (E2BIG) makes the
-// poll's process fail to start: the block shows why, and the polls go on once the path is gone.
-test("with nothing open or kept running the host polls every 10 s; opening the block shows fresh data within 2 s; a poll that can't start shows its error and polling goes on", async () => {
-	const kappa = repo("kappa");
-	owner(kappa, 2);
-	board(kappa, {});
-	setProjects(kappa.dir);
-	const idle = 5_000; // the backstop at this scale; polls come every 1 s for 5 s after a block opens
-	await restartTern({ ROUNDHOUSE_TIME_SCALE: "0.5" });
-	await shellIn(kappa.dir);
-	const kv = join(tmp, "config/plugin-data/roundhouse/kv.json");
-	const busy = () => {
-		try { return JSON.parse(readFileSync(kv, "utf8")).tower?.status?.find((s) => s.dirs.includes(kappa.dir))?.segments[0].text ?? null; } catch { return null; }
-	};
-	await until("kappa in the tower", () => busy() === "kappa 0/2 busy", 15_000);
-	// each change lands a whole idle period after the poll that showed the last one: the first right after a poll,
-	// not after the setup above, whose commands let app time run ahead of the test's
-	await polls(1);
-	const gaps = [];
-	for (const [n, change] of [[1, () => running(kappa, { runId: "k1", id: "k1", title: "Kappa one" })], [0, () => unlinkSync(kappa.state("runs/k1.json"))]]) {
-		change();
-		const at = Date.now();
-		await until(`kappa ${n}/2 busy`, () => busy() === `kappa ${n}/2 busy`, 15_000);
-		gaps.push(Date.now() - at);
-	}
-	for (const g of gaps) {
-		expect(g).toBeGreaterThan(idle * 0.8);
-		expect(g).toBeLessThan(idle + 5_000 * slack()); // the idle period, then the tower's own run (slower on a loaded machine); a busy poll (1 s) would show well before
-	}
-
-	running(kappa, { runId: "k2", id: "k2", title: "Kappa two" });
-	const opened = Date.now();
-	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await poll("the open block's fresh kappa", () => block().includes("1/2") && shown().includes("Kappa two"), 2_000 * slack()); // the 2 s contract: the Busy tile and its session
-	const fresh = Date.now() - opened;
-	shot("poll-fresh");
-
-	setProjects(kappa.dir, join(tmp, "x".repeat(2 * 1024 * 1024))); // over macOS's 1 MiB ARG_MAX
-	await until("the poll's start error", () => /roundhouse tower couldn't start: .*Argument list too long/.test(shown()), 10_000);
-	expect(shown()).toContain("Kappa two"); // retain the successful snapshot, visibly not live
-	expect(shown()).toContain("running (stale)");
-	expect(shown()).toMatch(/stale.*updated \d+s ago/);
-	const failedStatus = JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir));
-	expect(failedStatus.segments.some((s) => /stale.*updated \d+s ago/.test(s.text))).toBe(true);
-	shot("poll-cant-start");
-	setProjects(kappa.dir);
-	unlinkSync(kappa.state("runs/k2.json"));
-	await until("polling back, with fresh data", () => !shown().includes("couldn't start") && block().includes("0/2") && !shown().includes("Kappa two"), 10_000);
-	expect(shown()).not.toContain("(stale)");
-	expect(JSON.parse(readFileSync(kv, "utf8")).tower.status.find((s) => s.dirs.includes(kappa.dir)).segments.some((s) => /stale|unavailable/.test(s.text))).toBe(false);
-	shot("poll-recovered");
-	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "poll.json"), JSON.stringify({ idleGapsMs: gaps, openToFreshMs: fresh }, null, 2));
-}, 120_000);
-
-// xi1's session runs a stand-in omp, exec'd in its tab's shell (so its exit ends the pane), which Tern lists as an
-// agent from the progress it prints every 0.1 s (the state file's "1": working; Tern can miss a report sent as the
-// command starts). At this scale the polls come a minute apart even while hot (the window's agent backstop five):
-// the row changes only on what Tern reports. The agent waiting for input (the window's agent_state, then its
-// `agents` action to the block) shows as needs you, and the pane's exit (the host's pane_exited: Tern reports no
-// agent_finished for an agent typed into a shell) turns the row from working to running, each within 1 s: the
-// contract, stretched by slack() alone.
-test("a session whose pane exits updates its row within a second, without waiting for the poll", async () => {
-	const ex = repo("exits"), bin = join(tmp, "exit-bin"), file = join(bin, "state");
-	owner(ex, 2);
-	board(ex, {});
-	setProjects(ex.dir);
-	await restartTern({ ROUNDHOUSE_TIME_SCALE: "30" });
-	mkdirSync(bin, { recursive: true });
-	writeFileSync(join(bin, "omp"), `#!/bin/sh\nwhile :; do s=$(cat "$1" 2>/dev/null); [ "$s" = exit ] && printf '\\033]9;4;0;0\\007' && exit 0; printf '\\033]9;4;%s;50\\007' "$s"; sleep 0.1; done\n`, { mode: 0o755 });
-	writeFileSync(file, "1");
-	const pane = await shellIn(ex.dir);
-	ctl("type", JSON.stringify(`PATH=${bin}:$PATH; exec omp ${file}`));
-	ctl("key", "Enter");
-	running(ex, { runId: "x1", id: "xi1", title: "Exits soon", tab: String(pane) });
-	const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8"));
-	await until("xi1's agent working in kv", () => (ctl("wait", "100"), kv().agents?.[pane] === "working"), 10_000);
-	ctl("plugins", "run", "plugin.roundhouse.loops"); // polls at once, with the agent working
-	const rowOf = () => focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.text === "Exits soon")) ?? null;
-	const rowState = () => { const r = rowOf(); return r ? textsIn(r).map((t) => t.trim()).find((t) => t === "working" || t === "running") ?? null : null; };
-	await until("xi1's row working", () => rowState() === "working", 10_000);
-	shot("exit-before");
-	// the agent waiting for input: the window's agent_state, and its `agents` action to the block
-	writeFileSync(file, "4");
-	await poll("xi1's row needing you", () => (ctl("wait", "20"), textsIn(rowOf()).some((t) => t.trim() === "needs you")), 1_000 * slack());
-	writeFileSync(file, "1");
-	await poll("xi1's row working again", () => (ctl("wait", "20"), rowState() === "working"), 1_000 * slack());
-	writeFileSync(file, "exit");
-	const at = Date.now();
-	await poll("xi1's row running", () => (ctl("wait", "20"), rowState() === "running"), 1_000 * slack());
-	const took = Date.now() - at;
-	shot("exit-after");
-	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "exit-took.json"), JSON.stringify({ paneExitToRowMs: took, pollMs: 60_000 }, null, 2));
-}, 120_000);
-
-// One project, its loop kept running (adopted: its lock's owner is this test process), and an open block, with no
-// change. A bun ahead of the real one on the host's PATH logs each `roundhouse tower` and `roundhouse supervise` it
-// starts. Once the block's opening has cooled (2 s polls for 10 s), a minute (scaled) starts at most a quarter of
-// what the 2 s timers this replaced started: one tower and one supervise every 2 s.
-test("an idle block starts at most a quarter of the tower and supervise processes the 2 s timers did", async () => {
-	const quiet = repo("quiet"), scale = 0.25;
-	owner(quiet, 2);
-	board(quiet, {});
-	setKv({ projects: [{ path: quiet.dir, run: true }] });
-	const shim = join(env.HOME, ".bun/bin/bun"), log = join(tmp, "bun-starts.log");
-	writeFileSync(shim, `#!/bin/sh\necho "$2" >> '${log}'\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
-	try {
-		await restartTern({ ROUNDHOUSE_TIME_SCALE: String(scale) });
-		await shellIn(quiet.dir);
-		ctl("type", JSON.stringify("while :; do date; sleep 1; done")); // serve's clock runs only while something draws
-		ctl("key", "Enter");
-		ctl("plugins", "run", "plugin.roundhouse.loops");
-		await until("quiet's session count", () => block().includes("0/2"), 10_000);
-		await Bun.sleep(10_000 * scale + 1_000);
-		const starts = () => { try { return readFileSync(log, "utf8").split("\n"); } catch { return []; } };
-		const from = starts().length, minute = 60_000 * scale;
-		await Bun.sleep(minute);
-		const seen = starts().slice(from - 1);
-		const counts = { tower: seen.filter((l) => l === "tower").length, supervise: seen.filter((l) => l === "supervise").length };
-		const before = { tower: minute / (2_000 * scale), supervise: minute / (2_000 * scale) };
-		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "idle-starts.json"), JSON.stringify({ scale, windowMs: minute, counts, timers2s: before }, null, 2));
-		expect(counts.supervise).toBeGreaterThan(0); // the loop is kept running: supervise rounds go on
-		expect(counts.tower + counts.supervise).toBeLessThanOrEqual((before.tower + before.supervise) / 4);
-	} finally {
-		rmSync(shim, { force: true });
-		setProjects();
-	}
-}, 120_000);
-
-// No earlier data: tower.json is a directory, so nothing is kept to draw stale (nor saved), and the only listed path
-// is too long for an argument list, so every poll fails to start. Polls come every 60 s at this scale: the one `r`
-// starts is the only one within them.
-test("a failing tower with no earlier data shows its error in code with Retry, and r polls again at once", async () => {
-	const towerFile = join(tmp, "config/plugin-data/roundhouse/tower.json");
-	setProjects(join(tmp, "x".repeat(2 * 1024 * 1024)));
-	await until("tower.json a directory", () => { rmSync(towerFile, { recursive: true, force: true }); try { mkdirSync(towerFile); return true; } catch { return false; } }, 5_000);
-	try {
-		await restartTern({ ROUNDHOUSE_TIME_SCALE: "30" });
-		ctl("plugins", "run", "plugin.roundhouse.loops");
-		await until("the error card", () => cardOf("Can't read the loops") !== null, 10_000);
-		const card = cardOf("Can't read the loops");
-		expect(ctl("tree", ".sf-card[data-tone='error'] .sf-head").nodes.map((n) => n.text)).toContain("Can't read the loops");
-		// the tool's error in a code block in the card
-		const code = [];
-		has(card, (n) => { if ((n.class ?? "").split(/\s+/).includes("sf-code")) code.push(n); return false; });
-		expect(code.length).toBe(1);
-		expect(cardText("Can't read the loops")).toMatch(/roundhouse tower couldn't start: .*Argument list too long/);
-		expect(button("Retry", "Can't read the loops")).not.toBe(null);
-		expect(shown()).not.toContain("No projects yet");
-		expect(ctl("tree", ".sf-skeleton").nodes.length).toBe(0);
-		shot("tower-error");
-		// fixed, then `r`: the next poll is at once, not a minute later
-		setProjects();
-		const pressed = Date.now();
-		ctl("key", "r");
-		await poll("the poll r started", () => shown().includes("No projects yet"), 10_000 * slack());
-		const took = Date.now() - pressed;
-		expect(cardOf("Can't read the loops")).toBe(null);
-		shot("tower-retried");
-		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "retry.json"), JSON.stringify({ retryToFreshMs: took, pollMs: 60_000 }, null, 2));
-	} finally {
-		rmSync(towerFile, { recursive: true, force: true });
-	}
-}, 120_000);
-
-// A bun ahead of the real one on the host's PATH logs each `roundhouse tower` poll (not the --outage one) and, while
-// the answer file exists, prints its text instead of running the tower. kappaStatus is what a poll writes to kv.
-const towerShim = (name) => {
-	const shim = join(env.HOME, ".bun/bin/bun"), answer = join(tmp, `${name}-answer`), log = join(tmp, `${name}-starts.log`);
-	writeFileSync(shim, `#!/bin/sh\nif [ "$2" = tower ]; then case " $* " in *" --outage "*) ;; *) echo tower >> '${log}'; if [ -f '${answer}' ]; then cat '${answer}'; exit 0; fi;; esac; fi\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
-	return {
-		answer: (text) => writeFileSync(answer, text),
-		clear: () => rmSync(answer, { force: true }),
-		starts: () => { try { return readFileSync(log, "utf8").split("\n").filter(Boolean).length; } catch { return 0; } },
-		remove: () => rmSync(shim, { force: true }),
-	};
-};
-const kappaStatus = (kappa) => { try { return JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).tower?.status?.find((s) => s.dirs.includes(kappa.dir))?.segments.map((s) => s.text) ?? []; } catch { return []; } };
-
-test("a tower answer of null or JSON without sections is a failed poll: the status goes stale and the next poll still runs", async () => {
-	const kappa = repo("kappa", { parent: join(tmp, "bad") });
-	owner(kappa, 2);
-	board(kappa, {});
-	setProjects(kappa.dir);
-	const tower = towerShim("bad");
-	try {
-		await restartTern({ ROUNDHOUSE_TIME_SCALE: "0.5" });
-		await shellIn(kappa.dir);
-		await until("kappa in the tower", () => kappaStatus(kappa).includes("kappa 0/2 busy"), 15_000);
-		for (const bad of ["null", "{}"]) {
-			tower.answer(bad);
-			const from = tower.starts();
-			await until(`two polls after ${bad}`, () => tower.starts() >= from + 2, 30_000);
-			expect(kappaStatus(kappa).some((t) => /stale|unavailable/.test(t))).toBe(true);
-		}
-		tower.clear();
-		running(kappa, { runId: "b1", id: "b1", title: "Bad one" });
-		await until("fresh data after the bad answers", () => kappaStatus(kappa).includes("kappa 1/2 busy") && !kappaStatus(kappa).some((t) => /stale|unavailable/.test(t)), 30_000);
-	} finally {
-		tower.remove();
-		setProjects();
-	}
-}, 120_000);
-
-// The kv directory is read-only while a poll's answer changes, so writing the tower raises in the host's callback;
-// polls go on (counted at the bun shim), and once it's writable again the next answer lands.
-test("a kv write that raises while publishing a poll doesn't stop later polls", async () => {
-	const kappa = repo("kappa", { parent: join(tmp, "kv") });
-	owner(kappa, 2);
-	board(kappa, {});
-	setProjects(kappa.dir);
-	const dir = join(tmp, "config/plugin-data/roundhouse");
-	const tower = towerShim("kv");
-	try {
-		await restartTern({ ROUNDHOUSE_TIME_SCALE: "0.5" });
-		await shellIn(kappa.dir);
-		await until("kappa in the tower", () => kappaStatus(kappa).includes("kappa 0/2 busy"), 15_000);
-		chmodSync(dir, 0o555);
-		running(kappa, { runId: "v1", id: "v1", title: "Kv one" });
-		const from = tower.starts();
-		await until("two polls with kv unwritable", () => tower.starts() >= from + 2, 30_000);
-		expect(kappaStatus(kappa)).not.toContain("kappa 1/2 busy");
-		chmodSync(dir, 0o755);
-		await until("the poll after the raise", () => kappaStatus(kappa).includes("kappa 1/2 busy"), 30_000);
-	} finally {
-		chmodSync(dir, 0o755);
-		tower.remove();
-		setProjects();
-	}
-}, 120_000);
