@@ -310,6 +310,9 @@ export async function fixture(config, opts) {
 	// Polls at their real periods: on the fake clock a minute costs one step per timer that fires in it, so the spawned
 	// loops' 0.05 time scale only multiplied the steps a test takes (20x), each slow under load (roundhouse#vjxh).
 	fx.env.ROUNDHOUSE_TIME_SCALE = "1";
+	// The tower's and project's read deadlines (toasts() runs `roundhouse tower`): a harness's, not a contract, so
+	// a loaded machine can't turn a slow `status --json` into a repo with no notices.
+	fx.env.ROUNDHOUSE_DEADLINE_SCALE = String(patient(1));
 	fx.clock = fakeClock();
 	fx.inflight = 0; // the loop's commands and processes still running: no time passes until they're done
 	fx.errors = [];
@@ -373,7 +376,8 @@ export async function fixture(config, opts) {
 
 // A loop as the plugin runs it, its tabs in session "pane", in this process. Like a spawned loop's: out (what it
 // fed to feed.jsonl from its start on, one entry's text per line, after what it printed), err, p.exited and
-// p.kill(signal) (a signal to the loop), stop() (drains, as --stop does); and handle, startLoop's.
+// p.kill(signal) (a signal to the loop), stop() (drains, as --stop does); and handle, startLoop's. asked: the test
+// stopped, signalled or awaited its exit; waitFor fails at once on a loop that exited unasked, rather than time out.
 export function startLoop(fx, args = ["--slots", "1"]) {
 	const file = join(fx.repo, ".git/roundhouse/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
 	const loop = { printed: "", err: "" };
@@ -382,7 +386,8 @@ export function startLoop(fx, args = ["--slots", "1"]) {
 		stdout: (text) => { loop.printed += `${text}\n`; }, stderr: (text) => { loop.err += `${text?.stack ?? text}\n`; },
 	});
 	const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");
-	Object.assign(loop, { handle, p: { exited: handle.exited, kill: (signal = "SIGTERM") => handle.signal(signal) }, stop: () => handle.signal("SIGTERM") });
+	const ask = (signal) => { loop.asked = true; handle.signal(signal); };
+	Object.assign(loop, { handle, p: { exited: handle.exited, kill: (signal = "SIGTERM") => ask(signal) }, stop: () => ask("SIGTERM") });
 	Object.defineProperty(loop, "out", { get: () => loop.printed + fed() });
 	fx.inproc.push(loop);
 	fx.loops.push(loop);
@@ -393,23 +398,27 @@ export async function waitFor(fx, what, pred, ms = 20_000) {
 	const end = Date.now() + patient(ms);
 	while (!(await pred())) {
 		if (fx.errors.length) throw fx.errors[0];
+		const dead = fx.inproc.find((l) => l.handle.code !== undefined && !l.asked);
+		if (dead) throw new Error(`${what}: the loop exited (${dead.handle.code}) though nothing stopped it${fx.dump()}`);
 		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${fx.dump()}`);
 		await fx.step();
 	}
 }
 export async function exited(fx, loop, what, ms = 25_000) {
 	let code;
+	loop.asked = true;
 	loop.p.exited.then((c) => { code = c; });
 	await waitFor(fx, what, () => code !== undefined, ms);
 	return code;
 }
 // `roundhouse reply` signals the lock's pid, this process, with SIGUSR2, once it asked for a clear in the repo's
-// replied/: the loops of a fixture with one waiting get it, as only that repo's spawned loop would. (A test that
-// wants a tick signals its own loop: loop.p.kill("SIGUSR2").)
+// replied/: the loops of a fixture with one waiting get it, as only that repo's spawned loop would, and only while
+// one holds the lock (as reply reads its owner.json): a loop still starting up has no SIGUSR2 handler yet, so another
+// test's reply would end it silently. (A test that wants a tick signals its own loop: loop.p.kill("SIGUSR2").)
 const live = new Set();
 process.on("SIGUSR2", () => {
 	for (const fx of live) {
 		const replied = join(fx.repo, ".git/roundhouse/replied");
-		if (existsSync(replied) && readdirSync(replied).length) for (const l of fx.inproc) l.handle.signal("SIGUSR2");
+		if (existsSync(replied) && readdirSync(replied).length && fx.loopPid() === process.pid) for (const l of fx.inproc) l.handle.signal("SIGUSR2");
 	}
 });
