@@ -140,12 +140,13 @@ export function pidAlive(pid) {
 }
 // .roundhouse.json `checks`: how many checks `roundhouse verify` runs at once, and over what. scope "repo" shares
 // the slots among this repo's checks; "machine" among every repo on this machine whose checks say machine.
-// timeout (seconds, optional, no default) ends a check that runs longer: verify TERMs then KILLs its process group.
-export const CHECKS = { concurrent: 1, scope: "repo" };
+// timeout (seconds, default 1200) ends a check that runs longer: verify TERMs then KILLs its process group. A project with a
+// longer check raises it (the longest full check recorded here ran 676 s). There is no way to switch it off.
+export const CHECKS = { concurrent: 1, scope: "repo", timeout: 1200 };
 export function checksProblem(v) {
 	if (v === undefined) return null;
 	if (!v || typeof v !== "object" || Array.isArray(v)) return "checks must be an object with concurrent, scope and timeout";
-	const extra = Object.keys(v).filter((k) => !(k in CHECKS) && k !== "timeout");
+	const extra = Object.keys(v).filter((k) => !(k in CHECKS));
 	return [
 		extra.length && `checks has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only concurrent, scope and timeout`,
 		"concurrent" in v && !(Number.isInteger(v.concurrent) && v.concurrent > 0) && `checks.concurrent ${JSON.stringify(v.concurrent)} must be a positive integer`,
@@ -215,7 +216,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // wins per top-level key, except limits, budget and model (both objects) merge one level and route merges tiers and
 // roles key by key. A project null switches a user setting back to the built-in default. Validation runs on the
 // merged result, each message naming the file(s) its key came from.
-// checks: { concurrent?, scope?, timeout? } merged over CHECKS, see verifyDir; roundhouse verify reads main's committed copy.
+// checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify reads main's committed copy.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"];
 const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, budget: null, notify: null, route: null });

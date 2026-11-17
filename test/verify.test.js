@@ -302,6 +302,31 @@ test("a check that outlives checks.timeout is terminated and exits 124; the slot
 	expect(r.result().exit).toBe(0);
 });
 
+test("with no checks.timeout in .roundhouse.json a check is terminated at the 1200 s default and verify exits 124", async () => {
+	const w = verifyWorld(), r = w.repo({ check: "the check" });
+	const a = await holding(w, r, "a"), started = w.clock.now();
+	expect(await w.ended(a)).toBe(124);
+	expect(w.clock.now() - started).toBe(1_200_000);
+	expect(a.signals).toEqual(["SIGTERM"]);
+	expect(a.err).toContain("outlived checks.timeout (1200s)");
+	expect(r.result().exit).toBe(124); // no pass stands for the commit
+});
+
+test("a configured checks.timeout replaces the 1200 s default, longer or shorter", async () => {
+	const w = verifyWorld();
+	const longer = w.repo({ check: "the check", checks: { timeout: 3600 } });
+	const l = await holding(w, longer, "l"), started = w.clock.now();
+	await w.pass(1_300_000); // past the default: still running
+	expect(l.signals).toEqual([]);
+	l.exit();
+	expect(await w.ended(l)).toBe(0);
+	const shorter = w.repo({ check: "the check", checks: { timeout: 30 } });
+	const s = await holding(w, shorter, "s"), t0 = w.clock.now();
+	expect(await w.ended(s)).toBe(124);
+	expect(w.clock.now() - t0).toBe(30_000);
+	expect(started).toBeLessThan(t0);
+});
+
 test("a check that ignores TERM is KILLed 10 s on, and a check inside checks.timeout is untouched", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { timeout: 60 } });
 	const fast = await holding(w, r, "fast");

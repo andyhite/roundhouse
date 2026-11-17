@@ -812,7 +812,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo" } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, budget: null, notify: null, route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
@@ -870,9 +870,10 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", notify: "say \"$1\"" })).notify).toBe("say \"$1\"");
 		for (const bad of ["", " ", 5, ["say"]]) expect(() => loadConfig(at({ check: "x", notify: bad }))).toThrow(/notify must be/);
 	});
-	test("checks merge a positive concurrent and a repo or machine scope over one per repo; every bad part is named", () => {
-		expect(loadConfig(at({ check: "x", checks: { concurrent: 3 } })).checks).toEqual({ concurrent: 3, scope: "repo" });
-		expect(loadConfig(at({ check: "x", checks: { scope: "machine" } })).checks).toEqual({ concurrent: 1, scope: "machine" });
+	test("checks merge a positive concurrent, a repo or machine scope and a timeout (1200 s unless set) over the defaults; every bad part is named", () => {
+		expect(loadConfig(at({ check: "x" })).checks).toEqual({ concurrent: 1, scope: "repo", timeout: 1200 });
+		expect(loadConfig(at({ check: "x", checks: { concurrent: 3 } })).checks).toEqual({ concurrent: 3, scope: "repo", timeout: 1200 });
+		expect(loadConfig(at({ check: "x", checks: { scope: "machine" } })).checks).toEqual({ concurrent: 1, scope: "machine", timeout: 1200 });
 		for (const [bad, why] of [[{ concurrent: 0 }, "checks.concurrent 0 must be a positive integer"], [{ concurrent: 1.5 }, "checks.concurrent 1.5 must be a positive integer"],
 			[{ concurrent: "2" }, 'checks.concurrent "2" must be a positive integer'], [{ scope: "host" }, 'checks.scope "host" must be repo or machine'],
 			[{ timeout: 0 }, "checks.timeout 0 must be a positive number of seconds"], [{ timeout: -5 }, "checks.timeout -5 must be a positive number of seconds"],
@@ -880,7 +881,7 @@ describe("loadConfig", () => {
 			[{ slots: 2, max: 1 }, "checks has unknown keys slots, max: only concurrent, scope and timeout"], [null, "checks must be an object"], [[2], "checks must be an object"]])
 			expect(() => loadConfig(at({ check: "x", checks: bad }))).toThrow(why);
 		expect(() => loadConfig(at({ check: "x", checks: { concurrent: -1, scope: "all", x: 1 } }))).toThrow("checks has unknown key x: only concurrent, scope and timeout; checks.concurrent -1 must be a positive integer; checks.scope \"all\" must be repo or machine");
-		expect(loadConfig(at({ check: "x", checks: { timeout: 90 } })).checks).toEqual({ concurrent: 1, scope: "repo", timeout: 90 });
+		for (const timeout of [90, 5000]) expect(loadConfig(at({ check: "x", checks: { timeout } })).checks).toEqual({ concurrent: 1, scope: "repo", timeout });
 	});
 	test("route names a judge, any omp selector, and all three tiers; other shapes are refused, naming what's wrong", () => {
 		const tiers = { light: "a/l:low", standard: "a/s", heavy: "a/h:high" };

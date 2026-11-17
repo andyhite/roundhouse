@@ -37,8 +37,8 @@
 // up runs nothing and exits 75 naming the holders. SIGINT, SIGTERM or SIGHUP cancel: a wait ends at once; a
 // running command is sent the signal and the slot is kept until it exits. Every exit removes this process's own
 // ticket and holder files. Exit: the check's status (128+n for a signal), 75 on timeout, 2 on a usage error or a command.
-// checks.timeout (seconds, optional) bounds the run itself: the command's process group is TERMed when it passes
-// (KILL 10 s later) and verify exits 124, recording that exit, so no pass stands for the commit.
+// checks.timeout (seconds, default 1200; .roundhouse.json replaces it) bounds the run itself: the command's process group
+// is TERMed when it passes (KILL 10 s later) and verify exits 124, recording that exit, so no pass stands for the commit.
 // Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees (in
 // <git common dir>/roundhouse/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
 // under a slot; lookup is repeated after waiting.
