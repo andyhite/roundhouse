@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -782,8 +782,10 @@ describe("finalize", () => {
 
 describe("loadConfig", () => {
 	const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config)); return dir; };
-	// No user config unless a test writes one: the developer's own ~/.config/roundhouse never leaks in.
-	process.env.XDG_CONFIG_HOME = tmp();
+	// No user config unless a test writes one: the developer's own ~/.config/roundhouse never leaks in. Restored after, so later files' tests keep theirs.
+	let savedXdg;
+	beforeAll(() => { savedXdg = process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME = tmp(); });
+	afterAll(() => { if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = savedXdg; });
 	const withUser = (user) => { const home = tmp(); mkdirSync(join(home, ".config/roundhouse"), { recursive: true }); writeFileSync(join(home, ".config/roundhouse/config.json"), JSON.stringify(user)); return { HOME: home }; };
 	test("a missing config points at init", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
@@ -1219,7 +1221,15 @@ describe("overlap fallback is deterministic", () => {
 		expect(clashReason({ ...base, theirFiles: ["App/Other.swift"] })).toMatch(/same area/);
 		expect(clashReason({ linked: false, mineFiles: ["README.md"], theirFiles: ["package.json"] })).toBeNull();
 		expect(() => readIntake({ duplicate: { choice: "constructor", probabilities: { constructor: 0.9 } } }, { duplicate: { criteria: { a: 1, none: 1 } } })).toThrow();
-		expect(clashReason({ ...base })).toBe(clashReason({ ...base }));
+	});
+	test("without a score the verdict reads neither the clock nor random numbers", () => {
+		const boom = () => { throw new Error("clashReason must not read the clock or random numbers"); };
+		const spies = [spyOn(Date, "now").mockImplementation(boom), spyOn(Math, "random").mockImplementation(boom)];
+		try {
+			expect(clashReason({ ...base })).toBeNull();
+			expect(clashReason({ ...base, theirFiles: ["App/Other.swift"] })).toMatch(/same area/);
+			expect(clashReason({ ...base, theirFiles: [] })).toMatch(/didn't answer/);
+		} finally { for (const s of spies) s.mockRestore(); }
 	});
 });
 
@@ -1291,9 +1301,10 @@ describe("omp usage", () => {
 		const handlers = {};
 		const saved = process.env.ROUNDHOUSE_MANAGED; // a managed session's guard needs omp's zod, which this fake lacks
 		delete process.env.ROUNDHOUSE_MANAGED;
+		const savedState = process.env.ROUNDHOUSE_STATE;
 		process.env.ROUNDHOUSE_STATE = rec.stateFile;
-		(await import("../omp/one-shot.js")).default({ on: (name, fn) => (handlers[name] ??= []).push(fn) });
-		delete process.env.ROUNDHOUSE_STATE;
+		try { (await import("../omp/one-shot.js")).default({ on: (name, fn) => (handlers[name] ??= []).push(fn) }); }
+		finally { if (savedState === undefined) delete process.env.ROUNDHOUSE_STATE; else process.env.ROUNDHOUSE_STATE = savedState; }
 		if (saved !== undefined) process.env.ROUNDHOUSE_MANAGED = saved;
 		const main = { agent: { kind: "main" } }, sub = { agent: { kind: "sub" } };
 		const say = (ctx, cost, role = "assistant") => { for (const h of handlers.message_end) h({ message: { role, usage: { cost: { total: cost } } } }, ctx); };

@@ -104,21 +104,29 @@ test("status --watch redraws until interrupted, picks up new state and writes no
 	const p = f.spawn("status", "--watch", "--interval", "0.1");
 	const reader = p.stdout.getReader(), decoder = new TextDecoder();
 	let out = "";
-	const until = async (pattern) => {
+	// a deadline, not a hang: a watch that never draws what's awaited fails with what it drew instead
+	const until = async (pattern, ms = 15_000) => {
+		const end = Date.now() + ms;
 		while (!pattern.test(out)) {
-			const { value, done } = await reader.read();
-			if (done) throw new Error(`watch exited early:\n${out}`);
-			out += decoder.decode(value);
+			let timer;
+			const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`watch never drew ${pattern} within ${ms} ms; drew:\n${out}`)), Math.max(0, end - Date.now())); });
+			try {
+				const { value, done } = await Promise.race([reader.read(), late]);
+				if (done) throw new Error(`watch exited early:\n${out}`);
+				out += decoder.decode(value);
+			} finally { clearTimeout(timer); }
 		}
 	};
-	await until(/Saved sessions: 0 active/);
-	expect(existsSync(f.state)).toBe(false);
-	f.put("runs/a.json", { runId: "a", id: "g1", role: "generator", state: "running", title: "Appeared", start: 1 });
-	await until(/Appeared/);
-	expect(out.split("\x1b[H\x1b[2J").length).toBeGreaterThan(2);
-	p.kill("SIGINT");
-	expect(await p.exited).not.toBe(0);
-	expect(readdirSync(f.state, { recursive: true })).toEqual(["runs", "runs/a.json"]);
+	try {
+		await until(/Saved sessions: 0 active/);
+		expect(existsSync(f.state)).toBe(false);
+		f.put("runs/a.json", { runId: "a", id: "g1", role: "generator", state: "running", title: "Appeared", start: 1 });
+		await until(/Appeared/);
+		expect(out.split("\x1b[H\x1b[2J").length).toBeGreaterThan(2);
+		p.kill("SIGINT");
+		expect(await p.exited).not.toBe(0);
+		expect(readdirSync(f.state, { recursive: true })).toEqual(["runs", "runs/a.json"]);
+	} finally { p.kill("SIGKILL"); } // an assertion or the deadline must not leave the watch running
 });
 
 test("status --watch refuses --json, and --interval needs --watch and a positive number", () => {
