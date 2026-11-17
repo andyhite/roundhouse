@@ -778,17 +778,17 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	expect(keys(v.keys.none)).toEqual(["↑↓ select", ...loop, tab]);
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
 	expect(keys(v.keys.rows["run r3"])).toEqual([...acts, ...loop, tab]); // blocked: no tab
-	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, ...loop, tab]); // the only running loop
+	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, tab]); // beta's finished session: beta has no loop, alpha's isn't its own
 	expect(texts(v.sections[0]).find((t) => t.startsWith("1 idle"))).toBe("1 idle free"); // one free slot, no reason given
 	expect(v.keys.rows[`idle ${a.dir}`]).toBeUndefined(); // a placeholder: nothing selects it
 	expect(keys(v.keys.field)).toEqual(["⌘↵ send", "Esc closes"]);
 
-	// two running loops: a row outside them and nothing selected name no loop; a draining loop has only ⇧S
+	// two running loops: nothing selected names no loop; a finished row names its own project's, a draining loop's only ⇧S
 	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	board(b, { draining: true });
 	v = tower(a.dir, b.dir);
 	expect(keys(v.keys.none)).toEqual(["↑↓ select", tab]);
-	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, tab]);
+	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, "⇧S stop now", tab]);
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
 	board(a, { paused: true });
 	expect(keys(tower(a.dir).keys.none)).toEqual(["↑↓ select", ...loop, tab]);
