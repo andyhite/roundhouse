@@ -1145,6 +1145,22 @@ describe("config", () => {
 		}, 60_000);
 	}
 
+	test("a glob shared path's match created after the loop started is linked into the next new worktree", async () => {
+		const fx = await fixture({ shared: ["spikes/*/.work"] });
+		const g1 = fx.issue();
+		setKata(fx, (s) => { delete s.issues.g1; }); // nothing to launch until the match exists
+		const loop = startLoop(fx);
+		await fx.rounds("admit", 2);
+		mkdirSync(join(fx.repo, "spikes/a/.work"), { recursive: true });
+		setKata(fx, (s) => { s.issues.g1 = g1; });
+		loop.p.kill("SIGUSR2");
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(readlinkSync(join(fx.repo, ".worktrees/g1/spikes/a/.work"))).toBe(join(fx.repo, "spikes/a/.work"));
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("an existing shared file starts the loop and is linked into a new worktree", async () => {
 		const fx = await fixture({ shared: [".env"] });
 		writeFileSync(join(fx.repo, ".env"), "KEY=1\n");
@@ -2476,6 +2492,26 @@ test("an issue whose admission throws is skipped within the pass and reported on
 	fx.release("g2");
 	expect(await exited(fx, loop, "the loop to exit")).toBe(1); // g1's blocked claim (the show failed after it) is left for a human, as for any blocked run
 	expect(loop.out).toContain("Left for you: g1");
+}, 60_000);
+
+test("a command's huge error is cut before the feed, the run record and the notify hook's argv; the hook still runs after it", async () => {
+	const fx = await fixture({ notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+	writeFileSync(fx.f("fail-show-g1"), `${"x".repeat(200_000)} show failed`); // read after the claim: g1 is blocked with it
+	const loop = startLoop(fx);
+	await waitFor(fx, "g1's blocked alert", () => fx.lines("hook.log").some((l) => l.startsWith("g1 (generator) is blocked")));
+	const lines = readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean);
+	for (const l of lines) expect(Buffer.byteLength(l)).toBeLessThan(64 * 1024);
+	const blocked = lines.map((l) => JSON.parse(l)).filter((e) => e.text.includes("x".repeat(100)));
+	expect(blocked.length).toBeGreaterThan(0);
+	expect(blocked.some((e) => e.text.includes("show failed"))).toBe(true); // a command's error keeps its end, where it says what went wrong
+	const [rec] = fx.records().map((n) => readRecord(fx, n));
+	expect(rec.reason).toContain("show failed");
+	expect(JSON.stringify(rec).length).toBeLessThan(10_000);
+	for (const l of fx.lines("hook.log")) expect(l.length).toBeLessThanOrEqual(2001);
+	loop.stop();
+	expect(await exited(fx, loop, "the loop to exit")).toBe(1); // g1's blocked claim is left for a human
+	await waitFor(fx, "the stop notification", () => fx.lines("hook.log").includes("The loop stopped."));
+	expect(loop.out).not.toContain("The notify command failed");
 }, 60_000);
 
 // ── finalization retries: one pending retry per run, nothing after it finished ──────────────

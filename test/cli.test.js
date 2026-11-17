@@ -556,6 +556,62 @@ describe("supervise", () => {
 		writeFileSync(fx.f("git-hang"), "");
 		expect(await ask(fx, { since: 1, retrying: first.now - 600_000 })).toMatchObject({ act: "retry", error: expect.stringContaining("timed out") }); // a timeout never ends a live loop's run
 	}, 60_000);
+
+	test("one malformed or unwritable project gets retry with its error while a healthy one is answered; an unreadable Tern makes a start retry", async () => {
+		const fx = await fixture({}, { name: "proj" });
+		const other = join(fx.dir, "other");
+		expect((await runCommand(["git", "init", "-q", other])).code).toBe(0);
+		mkdirSync(join(other, ".git/roundhouse"));
+		chmodSync(join(other, ".git/roundhouse"), 0o555); // its start-error.json can't be saved
+		const good = { dir: fx.repo, slots: 2, own: false, exit: null, since: null, backoff: 0 };
+		const crashed = { ...good, dir: other, since: 1, exit: { status: 127, ms: 40, stderr: "env: bun: No such file or directory\n", timedOut: false } };
+		const r = await cli(fx, ["supervise", "--projects", JSON.stringify([{ slots: 2 }, crashed, good])]);
+		chmodSync(join(other, ".git/roundhouse"), 0o755);
+		expect(r.code).toBe(0);
+		const [none, bad, ok] = JSON.parse(r.out).projects;
+		expect(none).toMatchObject({ dir: null, act: "retry", error: expect.stringContaining("without a dir") });
+		expect(bad).toMatchObject({ dir: other, act: "retry", error: expect.stringContaining("EACCES") });
+		expect(ok).toMatchObject({ dir: fx.repo, act: "start", args: ["run", "--session", "proj", "--slots", "2"] });
+
+		writeFileSync(join(fx.dir, "bin/tern"), `#!/bin/sh\necho "tern: daemon not answering" >&2\nexit 1\n`); // only supervise calls tern here
+		const t = await cli(fx, ["supervise", "--projects", JSON.stringify([good])]);
+		expect(JSON.parse(t.out).projects).toMatchObject([{ dir: fx.repo, act: "retry", error: expect.stringContaining("couldn't read Tern's sessions") }]);
+	}, 60_000);
+});
+
+// ── reply from a terminal: nothing posted twice, and a posted reply is never reported as lost ─
+describe("reply", () => {
+	const waiting = (fx) => setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; s.issues.g1.comments = [{ author: "generator", body: "which one?", created_at: "2026-01-02T00:00:00Z" }]; });
+
+	test("run outside a repo it posts nothing and says so", async () => {
+		const fx = await fixture();
+		waiting(fx);
+		const away = mkdtempSync(join(tmpdir(), "rh-away-"));
+		const r = await cli(fx, ["reply", "g1", "-m", "hi"], undefined, away);
+		rmSync(away, { recursive: true, force: true });
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("not a git repository");
+		expect(r.err).toContain("Nothing posted");
+		expect(fx.count("kata.log", /^comment g1\b/)).toBe(0);
+		expect(fx.issue().labels).toContain("needs-human");
+	}, 30_000);
+
+	test("with an unwritable replied/ it says the reply was posted, and the same command again posts nothing more", async () => {
+		const fx = await fixture();
+		waiting(fx);
+		const state = join(fx.repo, ".git/roundhouse");
+		mkdirSync(state, { recursive: true });
+		chmodSync(state, 0o555);
+		let r = await cli(fx, ["reply", "g1", "-m", "hi"]);
+		chmodSync(state, 0o755);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("Posted your reply on g1, but removing needs-human failed:");
+		expect(r.err).toContain("EACCES");
+		r = await cli(fx, ["reply", "g1", "-m", "hi"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("Your reply on g1 was already the newest comment, so nothing was posted again; removed needs-human.");
+		expect(fx.count("kata.log", /^comment g1 -m/)).toBe(1);
+	}, 30_000);
 });
 
 // ── restart ─────────────────────────────────────────────────────────────────────────────────

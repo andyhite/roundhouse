@@ -6,7 +6,8 @@
 //   needs-human off. When your comment with this same text is already the newest (an earlier reply went out but the label
 //   stayed) it posts nothing and only takes the label off; its output says which. Before the label
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
-//   running loop (SIGUSR2), which launches the issue again; with no loop running, the next one applies it.
+//   running loop (SIGUSR2), which launches the issue again; with no loop running, the next one applies it. Outside the
+//   project's repo it posts nothing; a failure after posting says the reply was posted.
 import { join } from "node:path";
 import { runCommand } from "./command.js";
 import { lockOwner, normalizeShow, pidAlive, questionOf, requestClear } from "./core.js";
@@ -46,6 +47,10 @@ try {
 		if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
 		const text = (message ?? (await Bun.stdin.text())).replace(/\s+$/, "");
 		if (!text.trim()) fail("Empty reply: nothing posted.", 2);
+		// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
+		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+			.catch((e) => fail(`${e.message}\nNothing posted: run roundhouse reply inside the project's repository.`));
+		const dir = join(common, "roundhouse");
 		// the retry case (reply went out, label removal failed): same author and same text. Author alone isn't
 		// enough: a question filed by the same actor must not swallow the answer.
 		const last = shown.comments.at(-1);
@@ -53,10 +58,8 @@ try {
 		if (posted) {
 			await must(["kata", "comment", short, "-m", text]);
 		}
-		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-		const dir = join(common, "roundhouse");
-		requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
 		try {
+			requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
 			await must(["kata", "label", "rm", short, "needs-human"]);
 		} catch (e) {
 			fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but removing needs-human failed: ${e.message}\nRun the same command again to retry the removal; the reply isn't posted twice.`);

@@ -128,6 +128,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const ansi = (n) => (s) => `\x1b[${n}m${s}\x1b[0m`;
 	const [dim, bold, red, green, yellow, blue, magenta, cyan] = [2, 1, 31, 32, 33, 34, 35, 36].map(ansi);
 	const clock = () => new Date(time.now()).toTimeString().slice(0, 5);
+	// Text over n characters keeps its first n (its last n with tail), marked where it was cut.
+	const clip = (s, n, tail) => (s.length <= n ? s : tail ? `…${s.slice(-n)}` : `${s.slice(0, n)}…`);
 	const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
 	let started = false;
 	// One say() is one feed entry. Its level is its first colour (red error, yellow warn, green ok, else info) unless
@@ -139,7 +141,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
 		const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
 		const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waiting].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
-		const entry = { time: new Date(time.now()).toISOString(), level: level ?? ({ 31: "error", 33: "warn", 32: "ok" }[colour] ?? "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: plain.trim() };
+		// Capped: a reader skips a feed line over 64 KiB, and a command's error can be any size.
+		const entry = { time: new Date(time.now()).toISOString(), level: level ?? ({ 31: "error", 33: "warn", 32: "ok" }[colour] ?? "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: clip(plain.trim(), 8000) };
 		try { appendFileSync(feedFile, `${JSON.stringify(entry)}\n`); } catch {} // ponytail: feed.jsonl only grows; rotate it if long runs make it large
 		if (started) saveBoard();
 	}
@@ -156,7 +159,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		};
 		// The message is $1, an argument of its own: it never becomes shell text.
 		try {
-			spawn(["sh", "-c", config.notify, "roundhouse-notify", text], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+			spawn(["sh", "-c", config.notify, "roundhouse-notify", clip(text, 2000)], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" }) // an argv too long throws E2BIG
 				.exited.then((code) => code && failed(`exit ${code}`), (e) => failed(e.message));
 		} catch (e) {
 			failed(e.message);
@@ -180,9 +183,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// Short controls have a deadline (runCommand's default); project checks and cache copies pass timeout: 0.
 	// Once the loop has exited a command never settles: what was waiting on it ends with the loop.
 	const run = (cmd, opts = {}) => (gone() ? new Promise(() => {}) : exec(cmd, { cwd: root, env, ...opts }));
+	// A failure's text is its last 2000 characters (where a command says what went wrong): it goes on into the feed,
+	// run records and the notify hook's argv.
 	async function must(cmd, opts) {
 		const r = await run(cmd, opts);
-		if (r.code) throw Object.assign(new Error(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`), { status: r.code, timedOut: r.timedOut });
+		if (r.code) throw Object.assign(new Error(`${cmd.slice(0, 3).join(" ")}: ${clip(r.err || r.out || `status ${r.code}`, 2000, true)}`), { status: r.code, timedOut: r.timedOut });
 		return r.out;
 	}
 	const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
@@ -358,7 +363,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// folder the session prompt writes to: it's created in the main checkout when missing, because a
 	// worktree can't create a folder through a dangling link (mkdir -p fails on it).
 	const glob = (p) => /[*?[]/.test(p);
-	const shared = config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
+	// Globs are expanded at each launch: a match created after the loop started is linked too.
+	const shared = () => config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
 	{
 		const inRepo = relative(root, wtDir);
 		excludeFromGit(common, [...config.shared, KATA_EXT, ...(inRepo.startsWith("..") ? [] : [inRepo])]);
@@ -405,7 +411,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			await must(["git", "worktree", "add", "-f", "--detach", wt, "main"]);
 		}
 		await seedCaches(wt, fresh);
-		for (const path of shared) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
+		for (const path of shared()) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
 			const link = join(wt, path);
 			if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
 			if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked

@@ -7,7 +7,9 @@
 // this answer), projects: [{ dir, act, delay?, error?, args? }] }, args being what follows bin/roundhouse for a
 // start: run --session <the Tern session holding a pane in the repo, else one named after it> --slots N.
 // act "retry": git couldn't say where the repo's state is (timed out, or failed other than "not a git
-// repository"), so nothing is known; the plugin changes nothing and asks again next round. A missing folder,
+// repository"), so nothing is known; the plugin changes nothing and asks again next round. Also retry, with its
+// error: an entry without a dir, a project whose state couldn't be read or written (the others are still answered),
+// and a start while Tern's sessions couldn't be read (a start then would pick the wrong session). A missing folder,
 // one git says isn't a checkout, or a git failure other than a timeout that has lasted RETRY_MS (dubious
 // ownership, no permission, a broken .git: none of them go away by asking again) is "failed".
 import { existsSync, mkdirSync } from "node:fs";
@@ -25,10 +27,17 @@ try {
 
 const now = Date.now();
 const safe = (f) => { try { return readJson(f); } catch { return null; } };
-let tern = null; // tern inspect's sessions, read once and only for a start
-const sessions = async () => (tern ??= runCommand(["tern", "inspect", "--json"], { timeout: 5_000 }).then((r) => { try { return JSON.parse(r.out).sessions ?? []; } catch { return []; } }));
+let tern = null; // tern inspect's sessions, read once and only for a start; null when Tern couldn't be read
+const sessions = async () => (tern ??= runCommand(["tern", "inspect", "--json"], { timeout: 5_000 }).then((r) => {
+	try { const s = JSON.parse(r.out).sessions; if (!r.code && Array.isArray(s)) return s; } catch {}
+	return null;
+}));
 const inside = (cwd, dir) => typeof cwd === "string" && (cwd === dir || cwd.startsWith(`${dir}/`) || cwd === `/private${dir}` || cwd.startsWith(`/private${dir}/`));
-const out = await Promise.all(projects.map(async (p) => {
+const out = await Promise.all(projects.map((p) => decide(p).catch((e) => ({ dir: p?.dir ?? null, act: "retry", error: e.message }))));
+console.log(JSON.stringify({ now, projects: out }));
+
+async function decide(p) {
+	if (typeof p?.dir !== "string") throw new Error(`a project entry without a dir: ${JSON.stringify(p)}`);
 	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: p.dir, env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
 	if (r.code) {
 		const why = r.err || `git exited ${r.code}`;
@@ -42,7 +51,8 @@ const out = await Promise.all(projects.map(async (p) => {
 	if (d.save) { mkdirSync(state, { recursive: true }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }
 	const { save, ...answer } = d;
 	if (d.act !== "start") return { dir: p.dir, ...answer };
-	const held = (await sessions()).find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir))));
+	const list = await sessions();
+	if (!list) return { dir: p.dir, act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
+	const held = list.find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir))));
 	return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? basename(p.dir), "--slots", String(p.slots ?? 8)] };
-}));
-console.log(JSON.stringify({ now, projects: out }));
+}
