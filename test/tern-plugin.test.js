@@ -2,7 +2,7 @@
 // in a Tern of its own (test/tern-harness.js), beside the other plugin test files. Its tests run in order: from Add
 // project's on they share one window, whose earlier tests' blocks stay open beside theirs.
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { patient, slack } from "./loop-fixture.js";
 import { basename, dirname, join } from "node:path";
 import {
@@ -10,7 +10,7 @@ import {
 	chooseProject, classed, click, closeBlocks, ctl, ends, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads,
 	has, heads, isButton, isTab, listed, node, nodes, onEnd, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd, primaries,
 	project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv, setProjects, shellIn, shot,
-	shots, shown, shownIn, showView, start, stop, tabOf, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp, until, within,
+	shots, shown, shownIn, showView, start, stop, tabOf, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp, until, watcherPids, within,
 } from "./tern-harness.js";
 
 beforeAll(start);
@@ -2174,3 +2174,59 @@ test("the Add project overlay's field moves its caret with ←/→ and edits mid
 	await until("the overlay closed", () => overlay().length === 0, 5_000);
 }, 60_000);
 
+// zbj9: the block follows one long-lived `roundhouse tower --watch`. At this scale the old poll's backstop (and the host's
+// inputs line, the watcher's backstop now) is a minute away and its 2 s polls 12 s apart, so only the watch can show a
+// change in time. A bun ahead of the real one on the host's PATH logs each `roundhouse tower` it starts (its first flag).
+// cdt9: with the block idle past where the old polls would have come, a line appended to the feed shows in Feed within
+// 1 s, and no tower started but the watcher. pvb2: the watcher killed, the block draws its last answer stale (--outage)
+// and, the restart's backoff (1 s, 6 s here) later, a new watcher answers and the block is live again, following the
+// feed as before.
+test("a feed line written while the block is idle shows within a second with no new tower process; a killed watcher's block goes stale and comes back live by itself", async () => {
+	const w = repo("watched");
+	owner(w, 2);
+	board(w, {});
+	w.put("feed.jsonl", "");
+	setProjects(w.dir);
+	const shim = join(env.HOME, ".bun/bin/bun"), log = join(tmp, "watch-starts.log");
+	writeFileSync(shim, `#!/bin/sh\n[ "$2" = tower ] && echo "$3" >> '${log}'\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+	const starts = () => { try { return readFileSync(log, "utf8").split("\n").filter(Boolean); } catch { return []; } };
+	const line = (text) => appendFileSync(w.state("feed.jsonl"), `${JSON.stringify({ time: new Date().toISOString(), level: "info", text })}\n`);
+	const stale = () => /\bstale\b/.test(shown());
+	try {
+		await restartTern({ ROUNDHOUSE_TIME_SCALE: "6" });
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		await until("the watcher's first answer", () => block().includes("0/2"), 15_000);
+		await showView("Feed");
+		const idle = 15_000; // past the old 12 s poll after the block opened
+		await Bun.sleep(idle);
+		const at = Date.now();
+		line("watched line one");
+		await poll("the appended feed line", () => shown().includes("watched line one"), 1_000 * slack());
+		const feedToShownMs = Date.now() - at;
+		shot("watch-feed-line");
+		expect(starts()).toEqual(["--watch"]);
+
+		const [first] = watcherPids();
+		expect(first).toBeGreaterThan(0);
+		const killed = Date.now();
+		process.kill(first, "SIGKILL");
+		await until("the block stale", stale, 5_000);
+		const staleMs = Date.now() - killed;
+		expect(shown()).toContain("watched line one"); // the last answer, kept
+		shot("watch-killed-stale");
+		await until("the block live again", () => !stale() && watcherPids().length === 1, 30_000);
+		const liveMs = Date.now() - killed;
+		expect(watcherPids()).not.toContain(first);
+		expect(starts()).toEqual(["--watch", "--outage", "--watch"]);
+		const again = Date.now();
+		line("watched line two");
+		await poll("a feed line after the restart", () => shown().includes("watched line two"), 1_000 * slack());
+		const restartedFeedMs = Date.now() - again;
+		shot("watch-restarted");
+		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "watch.json"), JSON.stringify({ scale: 6, idleMs: idle, feedToShownMs, towerStarts: starts(), killToStaleMs: staleMs, killToLiveMs: liveMs, restartedFeedMs }, null, 2));
+	} finally {
+		rmSync(shim, { force: true });
+		setProjects();
+		await restartTern(); // the file's own scale again
+	}
+}, 120_000);

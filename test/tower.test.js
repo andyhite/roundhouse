@@ -4,6 +4,7 @@ import { expect } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fitCell, mins, toolHash, towerView } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
 import { concurrent } from "./loop-fixture.js";
@@ -1336,6 +1337,41 @@ test("an outage before any successful read is unavailable, not fresh or stuck", 
 	expect(err(v.sections[0])).toBe("refresh failed");
 	expect(v.sections[0].rows).toEqual([]);
 	expect(v.notices).toEqual([]);
+});
+
+// --watch, in this process: stdin a stream, fs.watch a fake whose callbacks the test fires (a burst of them is one answer).
+test("--watch answers at once, again on a change in a read repo's state and on each stdin line with its at, watching what it read; stdin's end ends it", async () => {
+	const r = root();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
+	a.put("feed.jsonl", "");
+	const stdin = new PassThrough(), lines = [], watched = new Map();
+	let wake = () => {};
+	// resolves once n answers are out and what follows the nth (its watches) has run
+	const answers = (n) => new Promise((res) => { wake = () => lines.length >= n && setImmediate(res); wake(); });
+	const watch = (p, { recursive }, cb) => { watched.set(p, { recursive, cb }); return { close: () => watched.delete(p), on: () => {} }; };
+	const done = current.getStore().w.main(towerMain, ["tower", "--watch", "--project", a.dir], {
+		env: { ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW) }, alive, stdin, watch, stdout: (t) => { lines.push(JSON.parse(t)); wake(); },
+	});
+	await answers(1);
+	expect(lines[0].at).toBe(0);
+	expect(lines[0].sections.map((s) => s.name)).toEqual(["alpha"]);
+	expect([...watched].map(([p, w]) => [p, w.recursive])).toEqual([[join(a.dir, ".git/roundhouse"), true]]);
+	a.put("feed.jsonl", `${JSON.stringify({ time: new Date(NOW).toISOString(), level: "info", text: "a fresh line" })}\n`);
+	const changed = watched.get(join(a.dir, ".git/roundhouse")).cb;
+	changed();
+	changed();
+	await answers(2);
+	expect(JSON.stringify(lines[1].feed)).toContain("a fresh line");
+	// beta has no loop state yet: its git common dir is watched, not recursively, for the folder to appear
+	stdin.write(`${JSON.stringify({ at: 7, args: ["--project", b.dir] })}\n`);
+	await answers(3);
+	expect(lines[2].at).toBe(7);
+	expect(lines[2].sections.map((s) => s.name)).toEqual(["beta"]);
+	expect([...watched].map(([p, w]) => [p, w.recursive])).toEqual([[join(b.dir, ".git"), false]]);
+	stdin.end();
+	expect((await done).code).toBe(0);
+	expect(lines.length).toBe(3); // the burst of two changes was one answer
+	expect(watched.size).toBe(0);
 });
 
 // one repo's misshapen status, feed line or run record costs that repo (or that row), never the whole block

@@ -495,8 +495,9 @@ test("a loop that exits at startup shows its error on the stopped project and is
 
 // omega's loop is started by this load of the plugin; the plugin reloads (the loop runs on, its pid in omega's kv
 // entry); then the loop dies the way a crash does, with a known line on stderr. A bun wrapper stands in for mise's so
-// the test can make it: on SIGUSR1 it kills the loop (SIGKILL, so no stopped.json) and exits 3 with the line. Only
-// Tern's process_exit tells the new VM that status and stderr: without them supervise sees a loop that died with no
+// the test can make it: on SIGUSR1 it kills the loop (SIGKILL, so no stopped.json) and exits 3 with the line. Its bun
+// keeps the wrapper's stdin (fd 3: a background job's own is /dev/null), which the host's tower watcher reads.
+// Only Tern's process_exit tells the new VM that status and stderr: without them supervise sees a loop that died with no
 // exit and starts it again; with them it fails fast, shows the error and doesn't.
 test("a loop that exits after a plugin reload reaches supervise with its status and stderr: the block shows its error, not a plain stop", async () => {
 	loopTools();
@@ -513,7 +514,7 @@ test("a loop that exits after a plugin reload reaches supervise with its status 
 	try {
 		await startPanel("omega", 1);
 		unlinkSync(bun);
-		writeFileSync(bun, `#!/bin/sh\n"${process.execPath}" "$@" &\nc=$!\ntrap 'pkill -9 -P $c; kill -9 $c; echo "${line}" >&2; exit 3' USR1\nwait $c\nexit $?\n`, { mode: 0o755 });
+		writeFileSync(bun, `#!/bin/sh\nexec 3<&0\n"${process.execPath}" "$@" <&3 &\nc=$!\ntrap 'pkill -9 -P $c; kill -9 $c; echo "${line}" >&2; exit 3' USR1\nwait $c\nexit $?\n`, { mode: 0o755 });
 		press("Start loop", "omega");
 		await until("omega's loop running", () => statusOf(omega.dir).running === true, 15_000);
 		const owner = ownerOf(omega);

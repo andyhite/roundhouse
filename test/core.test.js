@@ -43,7 +43,7 @@ describe("help text and README", () => {
 	test("usage lists each form's flags, the model flags' scope, and indents every continuation line alike", () => {
 		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(line("next")).toContain(flag);
 		expect(line("status")).toContain("--watch [--interval SECONDS]");
-		expect(line("tower")).toContain("--outage WHY");
+		for (const flag of ["--watch", "--outage WHY"]) expect(line("tower")).toContain(flag);
 		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"]) expect(line("run")).toContain(flag);
 		expect(usage).toMatch(/--model, --generator-model, --evaluator-model, --judge-model <selector> .*any of the forms above/);
 		const indents = usage.split("\n").slice(1).map((l) => l.match(/^ */)[0].length);

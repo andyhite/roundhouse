@@ -1,9 +1,9 @@
 --!strict
 -- Host half (runs in the daemon). It hands the projects the block lists and the window's agent states (tern.kv
--- `agents`, written by window.luau) to `roundhouse tower` (src/tower.js, beside this plugin): at once when Tern
--- reports a change to a loop session (EVENTS below), the window says its agents changed, a block opens, or an
--- action or Start runs; then every 2 s for 10 s while the loop follows up; else every 10 s, the backstop for what
--- Tern can't see (a feed line, a claim, main's check). What that returns feeds:
+-- `agents`, written by window.luau) to one long-lived `roundhouse tower --watch` (src/tower.js, beside this plugin; see
+-- "the tower watcher" below), which answers at once when Tern reports a change to a loop session (EVENTS below), the
+-- window says its agents changed, a block opens, or an action or Start runs; whenever a listed loop's state files change
+-- (a feed line, a claim, main's check); and every 10 s, the backstop for what neither shows. What it answers feeds:
 -- - the `roundhouse.loops` blocks: a head row (the name, towerView's head meta and freshness, and Add project at its
 --   right), the stats strip under it (towerView's stats, none while no project is listed), then tabs (towerView's
 --   views with their counts; Tab/⇧Tab, [ and ] or a click switch) and only the active view: Sessions, every
@@ -24,9 +24,9 @@
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
 -- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
 -- What to show, in what order, what each row's actions act on and what deserves a toast are decided
--- there, where `bun test` covers it. A poll whose `roundhouse tower` fails runs it again with --outage: its
--- kept snapshot drawn stale (towerView's head, rows and status-line segments). If that fails too the old
--- answer stays with the error card (Retry or `r` polls at once). With nothing to draw the view's place is a
+-- there, where `bun test` covers it. A watcher that exits, or an answer that can't be drawn, runs `roundhouse tower
+-- --outage`: its kept snapshot drawn stale (towerView's head, rows and status-line segments) until the watcher,
+-- started again, answers. If that fails too the old answer stays with the error card (Retry or `r` starts it at once). With nothing to draw the view's place is a
 -- skeleton until the first answer, an empty state with Add project while no project is listed, or that error
 -- card; each view's table says what's missing with no rows (towerView's views' `empty`).
 --
@@ -95,13 +95,13 @@
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
 -- one being sent) and their cursors, the view, its selected row and the Project filter. Its first poll drops a selection or filter that's gone.
 
--- The polling periods here, scaled down by the tests (test/tern-plugin.test.js) as the loop's are.
--- What Tern reports, an action or Start polls at once (pollNow); polls then come every POLL_MS for HOT_MS, else
--- every BACKSTOP_MS.
+-- The tower watcher's periods here (see "the tower watcher" below), scaled down by the tests (test/tern-plugin.test.js) as
+-- the loop's are. Every BACKSTOP_MS the watcher gets its inputs again and answers; one that exits starts again
+-- RESTART_MS later, the delay doubling up to RESTART_MAX_MS while each exits before a usable answer.
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
-local POLL_MS = 2000 * SCALE
-local HOT_MS = 10000 * SCALE
 local BACKSTOP_MS = 10000 * SCALE
+local RESTART_MS = 1000 * SCALE
+local RESTART_MAX_MS = 30000 * SCALE
 -- tern.kv keys: each has one writer, since two VMs setting at once race (kv.json is rewritten whole and the
 -- later rename wins). Host (this file): projects, tower, toasted. Window (window.luau): agents, asked.
 local PROJECTS = "projects"
@@ -288,9 +288,9 @@ local ATTEMPT_COLS = {
 -- Keys of the notices already toasted, shared by every open block so each toasts once.
 local TOASTED = "toasted"
 
-local latest: any = {} -- { data, error } from the last poll; every block draws it
+local latest: any = {} -- { data, error } from the watcher's last answer; every block draws it
 local blocks: { [BlockCx]: any } = {} -- each open block and its state (selection, drafts, replies)
-local gen = 0 -- polls started; a sent reply hides its issue until a later one answers
+local gen = 0 -- inputs sent to the watcher (and its starts); a sent reply hides its issue until an answer to a later one
 -- tern.kv `tower` for the window, set only when kv holds something else (a stale answer carries towerView's
 -- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
@@ -538,35 +538,7 @@ local function restored(state: any)
 	state.filter = if kept then state.filter else "all"
 end
 
--- One poll at a time; the next starts POLL_MS after this one started while hot (HOT_MS after pollNow), else
--- BACKSTOP_MS after.
--- ponytail: Tern has no file watch or stat API, so this polls; watch the loops' state files if one comes.
-local polling = false -- a poll's process is running
-local hurry = false -- poll again as soon as the running one ends
-local pending: any = nil -- the timer of the next poll
-local poll: () -> ()
 local refreshLive: (any, BlockCx) -> () -- each running loop's preview (below)
-
-local hotUntil = 0 -- tern.now() until which polls come every POLL_MS
-local function arm(started: number)
-	local interval = if tern.now() < hotUntil then POLL_MS else BACKSTOP_MS
-	pending = tern.timer(if hurry then 0 else math.max(0, interval - (tern.now() - started)), poll)
-	hurry = false
-end
-
--- Polls now (a block opened, an event, an action, Start) and keeps polling every POLL_MS for HOT_MS: moves the
--- pending poll to the next tick (never inside the caller's handler), or has a running poll start another as it ends.
-function pollNow()
-	hotUntil = tern.now() + HOT_MS
-	if polling then
-		hurry = true
-	else
-		if pending then
-			pending:cancel()
-		end
-		pending = tern.timer(0, poll)
-	end
-end
 
 local function section(state: any, dir: string): any
 	for _, s in (if state.data then state.data.sections else {}) do
@@ -638,7 +610,7 @@ end
 
 -- Panes whose program exited (pane_exited): their agent is gone, whatever kv `agents` says until the window writes it.
 local exited: { [string]: boolean } = {}
--- kv key's { [pane]: value } without the exited panes; a kv read that fails would end the polling, so it reads as none.
+-- kv key's { [pane]: value } without the exited panes; a kv read that fails would end the watcher's inputs, so it reads as none.
 local function livePanes(key: string): any
 	local ok, map = pcall(tern.kv.get, key)
 	local out = {}
@@ -650,12 +622,24 @@ local function livePanes(key: string): any
 	return out
 end
 
-function poll()
-	gen += 1
-	local at = gen
-	local startedAt = tern.now()
-	polling = true
-	local args = { "tower", "--agents", tern.json.encode(livePanes("agents")), "--asked", tern.json.encode(livePanes("asked")) }
+-- ── the tower watcher ─────────────────────────────────────────────────────────────────────────
+-- One `roundhouse tower --watch` (src/tower.js) per host, a tern.process.spawn child. It answers at once for the inputs it
+-- started with, then on each line pollNow writes to its stdin (the inputs as they are now: what Tern reports, the window's
+-- agents, an action, Start, and every BACKSTOP_MS the backstop for what no file shows, such as kata's labels, a dead pid or
+-- kv projects another VM wrote) and whenever a listed repo's .git/roundhouse/ changes (a feed line, a claim, main's
+-- check). Each answer line is drawn as it comes (answer); no process starts for any of it. A watcher that exits, or
+-- can't start, has the kept snapshot drawn stale (failed: `tower --outage`) and starts again after a backoff; Retry (`r`
+-- on the error card) starts it at once. Unload stops it: a child outliving its VM would watch on for nobody.
+local watcher: any = nil -- the running child
+local spawnAt = 0 -- gen when it started: its answers with `at` 0 are for the inputs it started with
+local restartIn = RESTART_MS -- the delay before the next start after an exit
+local restartTimer: any = nil
+local fresh = 0 -- usable answers drawn: an outage drawing that finishes after one is dropped
+local startWatcher: () -> ()
+
+-- The watcher's inputs, as `tower` flags. The project list is what finds loops: no pane's working directory is passed.
+local function towerArgs(): { string }
+	local args = { "--agents", tern.json.encode(livePanes("agents")), "--asked", tern.json.encode(livePanes("asked")) }
 	for _, path in listed() do
 		table.insert(args, "--project")
 		table.insert(args, path)
@@ -668,84 +652,148 @@ function poll()
 		table.insert(args, "--keep")
 		table.insert(args, dir)
 	end
-	-- the project list is what finds loops: no pane's working directory is passed
-	local function finish() -- the poll ends (and the next is armed) only once its answer, or its projection, is in
-		polling = false
-		arm(startedAt)
-	end
-	local function failed(why: string)
-		-- the tower command failed: ask it for its kept snapshot drawn stale (--outage, with none of this
-		-- request's arguments: they may be what failed). If that fails too, the old answer stays with the error;
-		-- head.error is the error of a projection that worked.
-		local function keep(data: any)
-			-- a raise here (a kv write) must still end the poll, or no next one is armed
-			pcall(function()
-				if data then
-					latest = { data = data, error = data.head.error }
-					writeTower(data)
-				else
-					latest = { data = latest.data, error = why }
-				end
-			end)
-			finish()
-			publish(at)
-		end
-		local asked, _ = pcall(roundhouse, { "tower", "--outage", string.sub(why, 1, 2000) }, tern.plugin.dir, 10000, function(r)
-			local ok, data = pcall(tern.json.decode, r.stdout)
-			keep(if r.status == 0 and ok and type(data) == "table" then data else nil)
-		end)
-		if not asked then
-			keep(nil)
-		end
-	end
-	local started, err = pcall(roundhouse, args, tern.plugin.dir, 10000, function(r)
-		local ok, data = pcall(tern.json.decode, r.stdout)
-		-- an answer without sections (null, a number, {}) or a projection that raises (a kv write) is a failed
-		-- poll like a failed command: the next one is armed either way
-		local worked, why = false, nil
-		if r.status == 0 and ok and type(data) == "table" and type(data.sections) == "table" then
-			worked, why = pcall(function()
-				for _, s in data.sections do
-					local running = #s.controls > 0
-					if kept[s.dir] ~= nil and running == kept[s.dir] then
-						kept[s.dir] = if running then nil else true
-					end
-				end
-				-- a running loop's entry keeps the count it runs, however it changed (the card's Slots, roundhouse
-				-- --slots N): the supervisor restarts it with that, and Start offers it
-				local list, changed = entries(), false
-				for _, s in data.sections do
-					for _, p in (if s.live then list else {}) do
-						if type(p) == "table" and p.path == s.dir and p.slots ~= s.live.slots then
-							p.slots, changed = s.live.slots, true
-						end
-					end
-				end
-				if changed then
-					tern.kv.set(PROJECTS, list)
-				end
-				writeTower(data)
-				latest = { data = data }
-			end)
-		end
-		if worked then
-			finish()
-			publish(at)
-		else
-			failed(
-				if r.stderr ~= "" then r.stderr
-				elseif r.status ~= 0 then `roundhouse tower exited {r.status}`
-				else `roundhouse tower's answer was unusable: {string.sub(tostring(why or r.stdout), 1, 200)}`
-			)
-		end
-	end)
-	if not started then
-		-- raised at the call (the program couldn't start, an argument list too long): no callback comes
-		local why = string.gsub(string.match(tostring(err), "^[^\n]*") or "", "^runtime error: ", "") -- not its traceback
-		failed(`roundhouse tower couldn't start: {why}`)
+	return args
+end
+
+-- Fresh data now (a block opened, an event, an action, Start): the watcher gets the inputs as they are, and answers.
+-- With none running, one starts on the next tick (never inside the caller's handler), unless a restart is already due.
+function pollNow()
+	if watcher then
+		gen += 1
+		local line = tern.json.encode({ at = gen, args = towerArgs() }) .. "\n"
+		pcall(watcher.write, watcher, line) -- raises once the child ended: its exit starts the next one
+	elseif not restartTimer then
+		restartTimer = tern.timer(0, startWatcher)
 	end
 end
-pending = tern.timer(0, poll)
+
+-- Retry on the error card: a watcher that's down starts now, not when its backoff ends.
+local function retry()
+	if not watcher and restartTimer then
+		restartTimer:cancel()
+		restartTimer = nil
+	end
+	pollNow()
+end
+
+-- The watcher failed (exited, couldn't start, or an answer that can't be drawn): ask for the kept snapshot drawn stale
+-- (--outage, with none of the inputs: they may be what failed). If that fails too, the old answer stays with the error;
+-- head.error is the error of a projection that worked. A usable answer drawn meanwhile wins over it.
+local function failed(why: string)
+	local since = fresh
+	local function keep(data: any)
+		if fresh ~= since then
+			return
+		end
+		pcall(function() -- a raise here (a kv write) must not cost the publish
+			if data then
+				latest = { data = data, error = data.head.error }
+				writeTower(data)
+			else
+				latest = { data = latest.data, error = why }
+			end
+		end)
+		publish(gen)
+	end
+	local asked, _ = pcall(roundhouse, { "tower", "--outage", string.sub(why, 1, 2000) }, tern.plugin.dir, 10000, function(r)
+		local ok, data = pcall(tern.json.decode, r.stdout)
+		keep(if r.status == 0 and ok and type(data) == "table" then data else nil)
+	end)
+	if not asked then
+		keep(nil)
+	end
+end
+
+-- One line the watcher printed: towerView's answer, drawn in every block.
+local function answer(line: string)
+	local ok, data = pcall(tern.json.decode, line)
+	-- an answer without sections (null, a number, {}) or a projection that raises (a kv write) fails like an exit,
+	-- but the watcher runs on: its next answer is drawn as ever
+	local worked, why = false, nil
+	if ok and type(data) == "table" and type(data.sections) == "table" then
+		worked, why = pcall(function()
+			for _, s in data.sections do
+				local running = #s.controls > 0
+				if kept[s.dir] ~= nil and running == kept[s.dir] then
+					kept[s.dir] = if running then nil else true
+				end
+			end
+			-- a running loop's entry keeps the count it runs, however it changed (the card's Slots, roundhouse
+			-- --slots N): the supervisor restarts it with that, and Start offers it
+			local list, changed = entries(), false
+			for _, s in data.sections do
+				for _, p in (if s.live then list else {}) do
+					if type(p) == "table" and p.path == s.dir and p.slots ~= s.live.slots then
+						p.slots, changed = s.live.slots, true
+					end
+				end
+			end
+			if changed then
+				tern.kv.set(PROJECTS, list)
+			end
+			writeTower(data)
+			latest = { data = data }
+		end)
+	end
+	if worked then
+		fresh += 1
+		restartIn = RESTART_MS
+		publish(if type(data.at) == "number" and data.at > 0 then data.at else spawnAt)
+	else
+		failed(`roundhouse tower's answer was unusable: {string.sub(tostring(why or line), 1, 200)}`)
+	end
+end
+
+local function restartLater()
+	restartTimer = tern.timer(restartIn, startWatcher)
+	restartIn = math.min(restartIn * 2, RESTART_MAX_MS)
+end
+
+function startWatcher()
+	restartTimer = nil
+	gen += 1
+	spawnAt = gen
+	local argv = roundhouseArgv({ "tower", "--watch" })
+	for _, a in towerArgs() do
+		table.insert(argv, a)
+	end
+	local said = "" -- the tail of its stderr: why it exited
+	local ok, child = pcall(tern.process.spawn, argv, {
+		cwd = tern.plugin.dir,
+		env = { PATH = PATH },
+		stdout = answer,
+		stderr = function(line: string)
+			said = string.sub(said .. line .. "\n", -2000)
+		end,
+		exit = function(r: any)
+			watcher = nil
+			local why = trim(said)
+			failed(if why ~= "" then why else `roundhouse tower --watch exited {r.status}`)
+			restartLater()
+		end,
+	})
+	if ok then
+		watcher = child
+	else
+		-- raised at the call (the program couldn't start, an argument list too long): no exit comes
+		local why = string.gsub(string.match(tostring(child), "^[^\n]*") or "", "^runtime error: ", "") -- not its traceback
+		failed(`roundhouse tower couldn't start: {why}`)
+		restartLater()
+	end
+end
+restartTimer = tern.timer(0, startWatcher)
+
+local function backstop()
+	tern.timer(BACKSTOP_MS, backstop) -- first, so nothing below can end it
+	pollNow()
+end
+tern.timer(BACKSTOP_MS, backstop)
+
+tern.on("unload", function()
+	if watcher then
+		watcher:kill()
+	end
+end)
 
 -- Tern's events that change a loop session, each polling at once, and how one is told to be a session's: "pane",
 -- a pane kv tower names (its `sessions`); "line", the command line the loop types into a session's tab
@@ -2217,7 +2265,9 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "ask-cancel" then
 			state.dialog = nil
 			cx:render()
-		elseif ev.ev == "action" and (ev.act == "retry" or ev.act == "agents") then -- agents: window.luau's agents changed
+		elseif ev.ev == "action" and ev.act == "retry" then
+			retry()
+		elseif ev.ev == "action" and ev.act == "agents" then -- window.luau's agents changed
 			pollNow()
 		elseif ev.ev == "action" and ev.act == "add-project" then
 			addProject(state, cx)
@@ -2389,7 +2439,7 @@ tern.block.define("loops", {
 			state.sel = ids[at]
 			return true
 		elseif key.text == "r" and state.error then
-			pollNow() -- Retry on the error card
+			retry() -- Retry on the error card
 			return true
 		end
 		return rowKey(state, cx, if key.name == "enter" then "enter" else key.text or "")

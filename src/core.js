@@ -43,7 +43,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse status [--json | --watch [--interval SECONDS]]   read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, default 2; not with --json)
        roundhouse history [--limit N] [--json]   read-only: finished sessions from the log
        roundhouse doctor [--json]   read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)
-       roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error
+       roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends
        roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
        roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
        roundhouse waiting       JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff

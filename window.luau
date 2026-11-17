@@ -6,9 +6,9 @@
 --   prompt, or show its tab, cycling through the waiting ones;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
---   asked into kv `asked` as { [pane]: text }, for host.luau to hand to `roundhouse tower`; written on
+--   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written on
 --   every agent_state and agent_finished event and every 10 s (a backstop), when they changed, and then
---   the Roundhouse blocks in the window's session told (an `agents` action), so the host polls at once;
+--   the Roundhouse blocks in the window's session told (an `agents` action), so the watcher answers at once;
 -- - no toast when an agent starts waiting for input or fails: Tern's own banners and Needs you inbox report
 --   both (Tern 0.9.16's notification banners; notify_needs_attention also posts a system notification);
 -- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
@@ -24,7 +24,7 @@
 --   Add project and Set up ask inside the block (an overlay in its layer): no route here.
 
 local TICK_MS = 2000
--- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's polls are
+-- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's periods are
 local SYNC_MS = 10000 * (tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1)
 local wrote: string? = nil -- the agents and asked texts this window last wrote
 local asked: { [string]: string } = {} -- what sync last found waiting: { [pane]: what it asked }

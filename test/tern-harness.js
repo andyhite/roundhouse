@@ -49,7 +49,7 @@ const env = {
 	// machine-scope verification slots (checks.scope "machine") live under it: never the user's
 	XDG_STATE_HOME: join(tmp, "state"),
 	XDG_CONFIG_HOME: join(tmp, "xdg-config"),
-	// the host half's polls every 0.2 s, not 2 s (10 s idle: 1 s), its supervise rounds every 0.2 s (host.luau)
+	// the host half's watcher backstop every 1 s, not 10 s, its restarts after 0.1 s, its supervise rounds every 1 s (host.luau)
 	ROUNDHOUSE_TIME_SCALE: "0.1",
 };
 const control = join(tmp, "ctl.sock");
@@ -134,14 +134,17 @@ const holdTime = () => {
 	clearInterval(timeKeeper);
 	onEnd(() => { timeKeeper = setInterval(keepTime, 100); });
 };
-// What shows something didn't happen, without a fixed sleep: n of the host half's polls finished after now. Each
-// `roundhouse tower` rewrites tower.json in the plugin's data dir (a rename: a new inode or mtime each time).
+// What shows something didn't happen, without a fixed sleep: n of the host half's answers came after now. Each answer of
+// its `roundhouse tower --watch` rewrites tower.json in the plugin's data dir (a rename: a new inode or mtime each time);
+// one comes at least every backstop period (1 s here).
 const polls = async (n = 1) => {
 	const file = join(tmp, "config/plugin-data/roundhouse/tower.json");
 	const stamp = () => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}`; } catch { return null; } };
 	let last = stamp(), seen = 0;
 	await poll(`${n} poll(s) of the host half`, () => { const s = stamp(); if (s !== last) [last, seen] = [s, seen + 1]; return seen >= n; }, patient(5_000 * n));
 };
+// The pids of this Tern's `roundhouse tower --watch` (the host half's watcher; its argv names this test's package).
+const watcherPids = () => Bun.spawnSync(["pgrep", "-f", `bun [^ ]*${tmp.replace(/^\/private/, "")}/[^ ]*bin/roundhouse tower --watch`]).stdout.toString().split("\n").filter(Boolean).map(Number);
 const MAIN = /\bsf-(main|dock)\b/;
 // The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
 const nodes = (under = null) => {
@@ -492,6 +495,6 @@ export {
 	groupHeads, has, headed, heads, holdTime, isButton, isTab, listed, node, nodes, onEnd, overlay, owner, pickProject, picker, plugin, poll,
 	polls, press, pressAdd, primaries, project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv,
 	setProjects, shellIn, shot, shots, shown, shownIn, showView, start, stop, tabOf, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp,
-	until, within,
+	until, watcherPids, within,
 };
 
