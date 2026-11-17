@@ -3,7 +3,7 @@
 // every call is logged to kata.log. While hold-claim exists a claim blocks (and writes claim-started), so a test
 // can stop the loop mid-claim; while hold-show-<id> exists a show of <id> blocks, and while fail-show-<id> exists it
 // fails (exit 4, not found: no in-call retries; its stderr the file's text, if any). hold-comment-<id> blocks a comment on <id> the same way (writing
-// comment-started first); fail-comment-<id> and fail-meta-<id> fail a comment or meta write on <id> (exit 1). Calls run one at a time under
+// comment-started first); fail-comment-<id> and fail-meta-<id> fail a comment or meta write on <id> (exit 1); fail-projects fails `projects show`. Calls run one at a time under
 // kata.json.lock (taken after the holds): the loop and a test's own `kata` call write concurrently, and an
 // unlocked load → save would drop the other's change. kataCall(argv, env) → { code, out, err }.
 // withKata(dir, fn) is the same lock and save for a test's own synchronous edit (setKata): fn(state) mutates it.
@@ -99,7 +99,9 @@ export async function kataCall(argv, env) {
 				save(s);
 				break;
 			case "meta": i.metadata[a[3]] = a[4]; save(s); break;
-			case "projects": print({ project: { name: a[2], uid: `uid-${a[2]}`, metadata: {} } }); break;
+			case "projects":
+				if (existsSync(`${dir}/fail-projects`)) return { code: 1, out, err: "projects show failed\n" };
+				print({ project: { name: a[2], uid: `uid-${a[2]}`, metadata: {} } }); break;
 		}
 		return { code: 0, out, err };
 	} finally { rmSync(lock, { recursive: true, force: true }); }

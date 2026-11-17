@@ -27,7 +27,7 @@ const add = (area, status, text, next = null, data = null) => findings.push({ ar
 // One check's crash is its own unknown finding, never the end of the report.
 async function check(area, fn) { try { await fn(); } catch (e) { add(area, "unknown", `couldn't check: ${e.message}`); } }
 
-let here = null, root = null, common = null, config = null;
+let here = null, root = null, common = null, config = null, hasMain = false;
 
 await check("tools", () => findings.push(...toolFindings({ version: Bun.version, path: process.execPath })));
 
@@ -42,7 +42,7 @@ await check("repo", async () => {
 	add("repo", "ok", `${here === root ? "main checkout" : `worktree of ${root}`}, ${branch ? `on ${branch}` : "detached HEAD"}${dirty ? `, ${dirty} uncommitted change${dirty === 1 ? "" : "s"}` : ", clean"}`, null, data);
 	const main = await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main");
 	if (main.code) add("repo", "fail", "there's no main branch: the loop publishes to main.", "Create main (git branch main <commit>) with .roundhouse.json committed on it.");
-	else add("repo", "ok", `main at ${main.out.slice(0, 12)}`, null, { main: main.out });
+	else { hasMain = true; add("repo", "ok", `main at ${main.out.slice(0, 12)}`, null, { main: main.out }); }
 	// roundhouse merge refuses to publish while the checkout holding main has uncommitted changes (libexec/merge-to-main).
 	// That checkout is whichever worktree has main checked out, which needn't be the one doctor runs from.
 	if (!main.code) {
@@ -60,6 +60,7 @@ if (root) {
 			add("config", "fail", `${join(root, CONFIG)}: ${e.message}`, existsSync(join(root, CONFIG)) ? `Fix ${join(root, CONFIG)} (the README's .roundhouse.json table lists every key), then start the loop again.` : `Run roundhouse init --check '<command>' in ${root}.`);
 		}
 		if (config) add("config", "ok", `${join(root, CONFIG)} is valid (what the loop reads at startup)`, null, { file: join(root, CONFIG), check: config.check, push: config.push, worktrees: config.worktrees, lock: config.lock });
+		if (!hasMain) return; // the repo finding already says so; a second fail would double-report one cause
 		const shown = await git(root, "show", `refs/heads/main:${CONFIG}`);
 		let committed = null;
 		try { committed = JSON.parse(shown.out)?.check; } catch {}

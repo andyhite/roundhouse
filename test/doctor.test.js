@@ -230,6 +230,64 @@ concurrent("a Bun older than the README's minimum is a failing tools finding nam
 	for (const version of [MIN_BUN, "1.10.0"]) expect(toolFindings({ version, path: "/x/bun" }, () => "/bin/x")[0].status).toBe("ok");
 });
 
+// Each case breaks one prerequisite on a fresh healthy() project, committed (a dirty main is its own finding). Doctor then
+// reports exactly one fail finding, in `area` and matching `text`, with a next step; every other finding is what it was
+// (compared without the sha, which the commit changes), apart from the areas the break legitimately rewrites.
+const noSha = (f) => ({ area: f.area, status: f.status, text: f.text.replace(/\b[0-9a-f]{12,40}\b/g, "<sha>"), next: f.next });
+const broken = {
+	"a missing .kata.toml": { area: "kata", text: /\.kata\.toml is missing/, rewrites: ["kata"], next: /roundhouse init/, commit: true, break: (fx) => rmSync(join(fx.repo, ".kata.toml")) },
+	"a nameless .kata.toml": { area: "kata", text: /names no \[project\] name/, rewrites: ["kata"], next: /\[project\] name/, commit: true, break: (fx) => writeFileSync(join(fx.repo, ".kata.toml"), `[project]\n`) },
+	"a remote that isn't configured": { area: "publish", text: /origin, which isn't a configured remote/, rewrites: ["publish"], next: /git remote add origin/, break: (fx, git) => git("remote", "remove", "origin") },
+	"a lock script that isn't executable": { area: "lock", text: /lock .*lock\.sh isn't executable/, rewrites: ["lock"], next: /^chmod \+x /, commit: true, break: (fx) => chmodSync(join(fx.repo, "lock.sh"), 0o644) },
+	"no main branch": { area: "repo", text: /no main branch/, rewrites: ["repo", "config", "main check"], next: /git branch main/, break: (fx, git) => git("branch", "-m", "main", "other") },
+};
+for (const [name, c] of Object.entries(broken)) {
+	concurrent(`doctor reports exactly one fail finding with a next step for ${name}, and the rest as before`, async () => {
+		const { fx, state } = await healthy();
+		const git = (...a) => Bun.spawnSync(["git", ...a], { cwd: fx.repo, env: fx.env }).stdout.toString().trim();
+		const before = (await doctor(fx)).report.findings;
+		expect(before.filter((f) => f.status === "fail")).toEqual([]);
+		c.break(fx, git);
+		if (c.commit) {
+			git("add", "-A"); git("commit", "-q", "--amend", "-m", "lock and kata");
+			makeChecks(join(state, "checks.json")).record(git("rev-parse", "main"), "ok");
+		}
+		const { code, report, find } = await doctor(fx);
+		const fails = report.findings.filter((f) => f.status === "fail");
+		expect(code).toBe(1);
+		expect(fails).toHaveLength(1);
+		expect(fails[0].area).toBe(c.area);
+		expect(fails[0].text).toMatch(c.text);
+		expect(fails[0].next).toMatch(c.next);
+		const keep = (f) => !c.rewrites.includes(f.area);
+		expect(report.findings.filter(keep).map(noSha)).toEqual(before.filter(keep).map(noSha));
+		expect(find(c.area, c.text)).toHaveLength(1);
+	});
+}
+
+concurrent("doctor fails outside a git repository, and only there", async () => {
+	const { fx } = await healthy();
+	const bare = join(fx.dir, "not-a-repo");
+	mkdirSync(bare);
+	const { code, report } = await doctor(fx, bare);
+	const fails = report.findings.filter((f) => f.status === "fail");
+	expect(code).toBe(1);
+	expect(fails).toHaveLength(1);
+	expect(fails[0]).toMatchObject({ area: "repo", text: expect.stringMatching(/^not inside a git repository/) });
+	expect(fails[0].next).toContain("cd into the project's checkout");
+});
+
+concurrent("doctor fails when kata projects show fails, and only that", async () => {
+	const { fx } = await healthy();
+	writeFileSync(fx.f("fail-projects"), "");
+	const { code, report } = await doctor(fx);
+	const fails = report.findings.filter((f) => f.status === "fail");
+	expect(code).toBe(1);
+	expect(fails).toHaveLength(1);
+	expect(fails[0]).toMatchObject({ area: "kata", text: expect.stringMatching(/^kata projects show proj failed: projects show failed/), data: { project: "proj" } });
+	expect(fails[0].next).toContain("kata projects list");
+});
+
 concurrent("doctor reports an unparseable config once and still shows a worktree's own check; a plain prompt file in HOME isn't git rm'd", async () => {
 	const { fx, sha } = await healthy();
 	const wt = join(fx.dir, "wt");
