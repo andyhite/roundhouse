@@ -2500,7 +2500,6 @@ test("p, s and ⇧S act only on the selected row's own project's loop: a stopped
 	pb.put("log.jsonl", JSON.stringify({ runId: "pgb2d", id: "pgb2", title: "pgb2 finished", role: "generator", start: now - 40 * 60_000, end: new Date(now - 30 * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null }) + "\n");
 	running(pb, { runId: "pgb1", id: "pgb1", title: "pgb session", state: "blocked", reason: "claim intent left by a crashed loop" });
 	setProjects(pa.dir, pb.dir);
-	await shellIn(pa.dir);
 	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
 	ctl("resize", "5800", "800");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
