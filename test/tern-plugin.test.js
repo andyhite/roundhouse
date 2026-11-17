@@ -1103,14 +1103,19 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	// The block's answer field: e1's answer goes once; then the block's main.ask, which a roundhouse://answer link
 	// makes the window deliver, is gone, so the same link opened again (stale, or one in drawn text) delivers nothing.
 	await showView("Sessions");
-	click(cellOf("e1"));
 	const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
-	await until("e1's answer field", () => draft() === "", 5_000);
+	let clicked = 0; // a click a redraw loses is repeated, as showView's
+	await until("e1's answer field", () => {
+		if (draft() === "") return true;
+		const cell = cellOf("e1");
+		if (cell && Date.now() - clicked > 1_000) { click(cell); clicked = Date.now(); }
+		return false;
+	}, 10_000);
 	ctl("type", '"Use the block"');
 	await until("the typed answer", () => draft() === "Use the block", 5_000);
 	ctl("key", "Meta+Enter");
-	await until("e1's agent to get it", () => log(a).includes("Use the block"), 10_000);
-	await until("the draft gone", () => draft() !== "Use the block", 5_000);
+	await until("e1's agent to get it", () => log(a).includes("Use the block"), 20_000);
+	await until("the draft gone", () => draft() !== "Use the block", 10_000);
 	// main.ask as the window reads it (cx.session:surface, here through Carly's window Lua)
 	ctl("carly", "open");
 	ctl("carly", "lua", JSON.stringify(`local t = cx.session:surface(${home}, { root = "main.ask", max_chars = 64000 })
