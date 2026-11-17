@@ -1,0 +1,142 @@
+// A session's proposed change to the guarded files, after its handoff saved it (test/handoff.test.js covers that):
+// `roundhouse waiting` lists it with its diff, `roundhouse approve` applies it to main or drops it. In-process on the
+// loop harness (test/loop-harness.js): kata is the fake's, git is real in the fixture's temp repo, since whether a
+// patch applies is git's own behaviour.
+import { afterAll, describe, expect } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { cli, fixture } from "./loop-harness.js";
+import { cleanup, concurrent as test, gitIn, setKata } from "./loop-fixture.js";
+
+afterAll(() => cleanup());
+
+const AGENTS = "# repo\n\none\ntwo\nthree\n";
+// main has AGENTS.md; branch g1-work (one commit past main) is g1's; g1's proposal adds a line to AGENTS.md, as the
+// handoff tool saves it.
+async function proposed() {
+	const fx = await fixture();
+	const git = (...a) => gitIn(fx, ...a);
+	writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS);
+	await git("add", "AGENTS.md");
+	await git("commit", "-q", "-m", "agents");
+	await git("branch", "g1-work");
+	await git("worktree", "add", "-q", join(fx.dir, "wt"), "g1-work");
+	writeFileSync(join(fx.dir, "wt", "a.js"), "a\n");
+	await gitIn({ ...fx, repo: join(fx.dir, "wt") }, "add", "a.js");
+	await gitIn({ ...fx, repo: join(fx.dir, "wt") }, "commit", "-q", "-m", "g1 work");
+	const tip = await git("rev-parse", "g1-work");
+	writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS.replace("two\n", "two\n- roundhouse approve <id>\n"));
+	const patch = `${await git("diff", "--", "AGENTS.md")}\n`;
+	await git("checkout", "--", "AGENTS.md");
+	const file = join(fx.repo, ".git/roundhouse/proposals/g1.json");
+	mkdirSync(join(file, ".."), { recursive: true });
+	writeFileSync(file, JSON.stringify({ id: "g1", branch: "g1-work", commit: tip, by: "generator", at: "2026-01-02T00:00:00.000Z", files: ["AGENTS.md"], patch }));
+	const main = () => git("rev-parse", "main");
+	const records = () => (existsSync(join(fx.repo, ".git/roundhouse/approvals.jsonl")) ? readFileSync(join(fx.repo, ".git/roundhouse/approvals.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+	return { fx, git, file, patch, tip, main, records, before: await main() };
+}
+
+describe("roundhouse waiting with a proposal", () => {
+	test("an issue with a pending proposal is listed with its files and diff, beside the questions; without one the output is as before", async () => {
+		const { fx, file, patch } = await proposed();
+		setKata(fx, (s) => { s.issues.h1 = { short_id: "h1", title: "Question", status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-03T00:00:00Z", metadata: { "work.attention_msg": "pick a name" }, comments: [] }; });
+		const r = await cli(fx, ["waiting"]);
+		expect(r.code).toBe(0);
+		expect(JSON.parse(r.out)).toEqual([
+			{ id: "g1", title: "Issue one", why: "proposes a change to AGENTS.md: roundhouse approve g1 applies it to main, --reject -m <why> drops it", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "g1-work", by: "generator", at: "2026-01-02T00:00:00.000Z" } },
+			{ id: "h1", title: "Question", why: "pick a name", question: null },
+		]);
+		expect(JSON.parse(r.out)[0].proposal.diff).toContain("+- roundhouse approve <id>");
+		// an issue that also waits on a question keeps its entry, with the proposal on it
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; s.issues.g1.metadata["work.attention_msg"] = "which wording?"; });
+		const both = JSON.parse((await cli(fx, ["waiting"])).out);
+		expect(both.map((e) => [e.id, e.why, e.proposal?.files])).toEqual([["g1", "which wording?", ["AGENTS.md"]], ["h1", "pick a name", undefined]]);
+		// gone: as before
+		rmSync(file);
+		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toEqual([{ id: "g1", title: "Issue one", why: "which wording?", question: null }, { id: "h1", title: "Question", why: "pick a name", question: null }]);
+	});
+});
+
+describe("roundhouse approve", () => {
+	test("before the issue's branch is in main it refuses and changes nothing; with --now main gets one commit naming the issue, touching only the proposal's files, and the approval is recorded", async () => {
+		const { fx, git, file, tip, main, records, before } = await proposed();
+		let r = await cli(fx, ["approve", "g1"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("g1's branch g1-work isn't in main yet, so its proposal (AGENTS.md) waits: approve it once the branch has landed, or now with --now. Nothing changed.");
+		expect(await main()).toBe(before);
+		expect(existsSync(file)).toBe(true);
+		expect(records()).toEqual([]);
+
+		r = await cli(fx, ["approve", "g1", "--now"]);
+		expect(r.code).toBe(0);
+		const after = await main();
+		expect(r.out).toContain(`Applied g1's proposal to main as ${after.slice(0, 12)} (AGENTS.md)`);
+		expect(await git("rev-parse", `${after}^`)).toBe(before);
+		expect(await git("diff", "--name-only", before, after)).toBe("AGENTS.md");
+		expect(await git("log", "-1", "--format=%B", after)).toBe(`g1: apply the approved proposal to AGENTS.md\n\nProposed in g1's handoff on g1-work (${tip}); approved by human before the branch was in main (--now).`);
+		expect(readFileSync(join(fx.repo, "AGENTS.md"), "utf8")).toContain("- roundhouse approve <id>"); // main's checkout moved with it
+		expect(await git("status", "--porcelain")).toBe("");
+		expect(records()).toMatchObject([{ id: "g1", decision: "approved", by: "human", commit: after, files: ["AGENTS.md"], branch: "g1-work", now: true }]);
+		expect(existsSync(file)).toBe(false);
+		expect((await cli(fx, ["approve", "g1"])).err).toContain("No proposal pending for g1. Nothing changed.");
+	});
+
+	test("once the branch is in main it applies without --now; with the branch gone, a closed issue counts as landed and an open one does not", async () => {
+		const landed = await proposed();
+		await landed.git("merge", "-q", "--no-edit", "g1-work");
+		const r = await cli(landed.fx, ["approve", "g1"]);
+		expect(r.code).toBe(0);
+		expect(await landed.git("diff", "--name-only", "main~1", "main")).toBe("AGENTS.md");
+		expect(landed.records()).toMatchObject([{ id: "g1", decision: "approved", now: false }]);
+
+		const gone = await proposed();
+		await gone.git("worktree", "remove", "--force", join(gone.fx.dir, "wt"));
+		await gone.git("branch", "-D", "g1-work");
+		expect((await cli(gone.fx, ["approve", "g1"])).code).toBe(1);
+		expect(await gone.main()).toBe(gone.before);
+		setKata(gone.fx, (s) => { s.issues.g1.status = "closed"; });
+		expect((await cli(gone.fx, ["approve", "g1"])).code).toBe(0);
+		expect(await gone.main()).not.toBe(gone.before);
+	});
+
+	test("a proposal that no longer applies to main changes nothing and names the file and hunk", async () => {
+		const { fx, git, file, main, records } = await proposed();
+		writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS.replace("two\n", "2\n"));
+		await git("commit", "-q", "-am", "main moved");
+		const before = await main(), saved = readFileSync(file, "utf8");
+		const r = await cli(fx, ["approve", "g1", "--now"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain(`g1's proposal doesn't apply to main (${before.slice(0, 12)}): AGENTS.md, hunk @@ -2,4 +2,5 @@. Main and the proposal are untouched`);
+		expect(await main()).toBe(before);
+		expect(await git("status", "--porcelain")).toBe("");
+		expect(readFileSync(file, "utf8")).toBe(saved);
+		expect(records()).toEqual([]);
+	});
+
+	test("--reject -m drops the proposal, comments the reason on the issue and records it; main is untouched", async () => {
+		const { fx, file, main, records, before } = await proposed();
+		expect((await cli(fx, ["approve", "g1", "--reject", "-m", " "])).code).toBe(2);
+		const r = await cli(fx, ["approve", "g1", "--reject", "-m", "the README covers it"]);
+		expect(r.code).toBe(0);
+		expect(fx.issue().comments.at(-1)).toMatchObject({ author: "human", body: "Rejected the proposed change to AGENTS.md: the README covers it" });
+		expect(existsSync(file)).toBe(false);
+		expect(records()).toMatchObject([{ id: "g1", decision: "rejected", by: "human", reason: "the README covers it" }]);
+		expect(await main()).toBe(before);
+	});
+
+	test("it refuses in a managed session and changes nothing; a bad command line is a usage error", async () => {
+		const { fx, file, main, records, before } = await proposed();
+		fx.env.ROUNDHOUSE_MANAGED = "1";
+		for (const args of [["approve", "g1", "--now"], ["approve", "g1", "--reject", "-m", "no"]]) {
+			const r = await cli(fx, args);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain("roundhouse approve is the human's: it refuses in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
+		}
+		delete fx.env.ROUNDHOUSE_MANAGED;
+		expect(await main()).toBe(before);
+		expect(existsSync(file)).toBe(true);
+		expect(records()).toEqual([]);
+		expect(fx.issue().comments ?? []).toEqual([]);
+		for (const args of [["approve"], ["approve", "g1", "--later"], ["approve", "g1", "--reject"], ["approve", "--now"]]) expect((await cli(fx, args)).code).toBe(2);
+	});
+});

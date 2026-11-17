@@ -1049,7 +1049,7 @@ describe("handoffPlan refusals", () => {
 		const guarded = ["AGENTS.md", ".omp/extensions/x.js"];
 		const r = plan("generator", {}, { ...env, guarded });
 		expect(r.error).toContain("changes AGENTS.md, .omp/extensions/x.js");
-		expect(r.error).toMatch(/Restore them to main's.*comment on x1 for a human to merge/);
+		expect(r.error).toMatch(/Restore them to main's.*propose the change instead: .*`proposal`/);
 		expect(r.writes).toBeUndefined();
 		expect(plan("evaluator", {}, { ...env, guarded }).writes).toBeDefined();
 		expect(plan("generator", {}, { ...env, guarded: [] }).writes).toBeDefined();
@@ -1079,6 +1079,11 @@ describe("session guard", () => {
 		for (const c of ["if true; then roundhouse merge x; fi", "sudo roundhouse merge x", "! roundhouse merge x", "{ roundhouse merge x; }", "while true; do roundhouse merge x; done", "if a; then b; elif c; then roundhouse merge x; else d; fi", "if a; then b; else roundhouse merge x; fi", "until x; do roundhouse merge x; done"]) expect(bashRefusal(c, gen)).toContain("generator never runs `roundhouse merge`");
 		for (const c of ["if true; then roundhouse verify; fi", "sudo roundhouse verify", "! roundhouse verify", "{ roundhouse verify; }"]) expect(bashRefusal(c, ev)).toContain("evaluator never runs `roundhouse verify`");
 		expect(bashRefusal("if true; then echo roundhouse merge; fi", gen)).toBeNull();
+	});
+	test("roundhouse approve is refused for every role, in every form merge is, and quoted text naming it is not it", () => {
+		const forms = ["roundhouse approve h1", "cd /x && ./bin/roundhouse approve h1 --now", "FOO=1 env roundhouse approve h1 --reject -m no | tail", "if true; then roundhouse approve h1; fi", "sudo roundhouse approve h1", "! roundhouse approve h1", "{ roundhouse approve h1; }", "while true; do roundhouse approve h1; done", "until x; do roundhouse approve h1; done"];
+		for (const r of [gen, ev, { ...gen, role: undefined }]) for (const c of forms) expect(bashRefusal(c, r)).toContain("never runs `roundhouse approve`");
+		for (const c of ['git commit -m "roundhouse approve h1"', "echo roundhouse approve h1", "cat <<EOF\nroundhouse approve h1\nEOF"]) expect(bashRefusal(c, gen)).toBeNull();
 	});
 	test("quoted text naming a command is not that command", () => {
 		for (const c of ['git commit -m "roundhouse merge now refuses"', "kata comment c4 -m 'run roundhouse verify; then bun test/check.js'", "grep -n roundhouse\\ merge README.md", "echo hi # roundhouse merge"]) {
@@ -1605,11 +1610,11 @@ describe("session prompt", () => {
 		expect(step).toContain("Derive the failed criteria from the acceptance children's status and evidence");
 		expect(step).toMatch(/The last comment on the issue .* is secondary/);
 	});
-	test("the generator section names every guarded path and says wanted wording goes in the comment; the evaluator section doesn't", () => {
+	test("the generator section names every guarded path and says a wanted change goes in the handoff's proposal; the evaluator section doesn't", () => {
 		const generator = prompt.slice(prompt.indexOf("## Generator"), prompt.indexOf("## Evaluator"));
 		const rule = generator.split("\n").find((l) => l.startsWith("NEVER change"));
 		for (const p of GUARDED) expect(rule).toContain(p);
-		expect(rule).toContain("Put the wording you wanted in your comment on the issue for a human to merge");
+		expect(rule).toContain("pass that file as the `handoff` tool's `proposal`");
 		expect(prompt.slice(prompt.indexOf("## Evaluator"))).not.toContain("NEVER change `AGENTS.md`");
 	});
 });

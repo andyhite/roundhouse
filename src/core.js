@@ -46,8 +46,9 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
       roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]...   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON)
       roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
       roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
-       roundhouse waiting       JSON: the issues waiting on you, each with its question
+       roundhouse waiting       JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff
        roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
+       roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
        roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; 75 when waiting timed out
        roundhouse --help`;
@@ -766,6 +767,11 @@ export const KATA_EXT = ".omp/extensions/kata.js";
 // are not the generator's to write: a branch that changes one gets no evaluator (loop.js guardEvaluator), and the
 // generator's handoff is refused for it (handoffPlan). One list for both.
 export const GUARDED = [".omp", "AGENTS.md", CONFIG];
+export const guardedPath = (p) => GUARDED.some((g) => p === g || p.startsWith(`${g}/`));
+// A session's proposed change to the guarded files (the handoff tool's proposal), kept outside its branch until the
+// human approves or rejects it (src/approve.js): { id, branch, commit (the handoff's), by (role), at, files, patch
+// (what `git diff` printed, against the branch's copies) }.
+export const proposalsDir = (common) => join(common, "roundhouse", "proposals");
 // The guarded files a branch changes: diff is `git diff --name-only main...<branch> -- <GUARDED>`, status is
 // `git status --porcelain --ignored --untracked-files=all -- <GUARDED>` in the worktree (what is not committed yet,
 // untracked or ignored). The kata link the loop makes under .omp is expected and left out.
@@ -1056,6 +1062,7 @@ export function bashRefusal(command, { role, check, precheck, id }) {
 		if (bin !== "roundhouse" && !bin.endsWith("/roundhouse")) continue;
 		if (sub === "next" && rest.includes("--claim")) return `roundhouse: this session already holds its issue${id ? ` (${id})` : ""}; \`roundhouse next --claim\` would claim another one. It did not run. Work only on this session's issue.`;
 		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, record work.handoff, then label the issue needs-review for the evaluator.";
+		if (sub === "approve") return "roundhouse: a session never runs `roundhouse approve`: applying or rejecting a proposed change is the human's. It did not run. Propose the change with the handoff tool's `proposal` instead.";
 		if (sub === "verify" && role === "evaluator") return "roundhouse: an evaluator never runs `roundhouse verify` (the full check): `roundhouse merge <branch> --verified <full-sha>` runs it. It did not run. Verify the acceptance criteria by exercising them, running only the tests that cover them.";
 	}
 	const same = (a, b) => a.length === b.length && a.every((w, k) => w === b[k]);
@@ -1083,8 +1090,10 @@ export function handoffRefusal(id, start, shown) {
 // input is the tool's parameters; commit is input.commit resolved to a full sha (null: no such commit) and head is the
 // tip of work.branch (null: no such branch); exists says whether a path under the worktree does. Nothing is written
 // unless every check passes. guarded: the guarded files the branch changes (guardedFiles); a generator's handoff with any
-// is refused. writes are `kata` argument lists, run in order: the handoff first, the label flip last.
-export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [] }) {
+// is refused. proposal (input.proposal given): { files: what the patch changes, error: why git can't read or apply it,
+// or null }; a patch that changes anything but guarded files is refused. writes are `kata` argument lists, run in
+// order: the handoff first, the label flip last.
+export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], proposal = null }) {
 	const snap = snapshot(shown), bad = [];
 	const { acceptance, evidence, blocker = null, message, verdict } = input;
 	if (role === "evaluator" && verdict !== "pass" && verdict !== "fail") bad.push("an evaluator's verdict must be pass or fail");
@@ -1096,7 +1105,10 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	for (const e of evidence) if (/^\.evidence\/[^\n]+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
 	if (!evidence.some((e) => e.trim()) && (acceptance.length || (role === "evaluator" && verdict === "pass"))) bad.push("evidence is empty: a handoff that claims acceptance ids or a pass needs at least one evidence entry (what ran, or a path under .evidence/)");
 	if (!message?.trim()) bad.push("message is empty: say the handoff in one line");
-	if (role === "generator" && guarded.length) bad.push(`work.branch ${snap.branch} changes ${guarded.join(", ")}: what the evaluator loads or trusts is not the generator's to write, so no evaluator would be launched. Restore ${guarded.length === 1 ? "it" : "them"} to main's (\`git checkout main -- <path>\`, or delete a file main lacks), commit, and put the wording you wanted in your comment on ${id} for a human to merge`);
+	if (role === "generator" && guarded.length) bad.push(`work.branch ${snap.branch} changes ${guarded.join(", ")}: what the evaluator loads or trusts is not the generator's to write, so no evaluator would be launched. Restore ${guarded.length === 1 ? "it" : "them"} to main's (\`git checkout main -- <path>\`, or delete a file main lacks), commit, and propose the change instead: a patch (\`git diff\` output) passed as this tool's \`proposal\`, which the human approves onto main`);
+	if (proposal?.error) bad.push(`proposal ${input.proposal}: ${proposal.error}`);
+	else if (proposal && !proposal.files.length) bad.push(`proposal ${input.proposal} changes nothing`);
+	for (const f of proposal?.files.filter((f) => !guardedPath(f)) ?? []) bad.push(`proposal ${input.proposal} changes ${f}: a proposal may change only the guarded files (${GUARDED.join(", ")}, each with what is under it); commit other changes on the branch`);
 	if (role === "evaluator" && verdict === "pass") {
 		// the acceptance children, from the raw show (snapshot keeps only their status); none: the issue's own text is the contract
 		const required = (shown.children ?? []).filter((c) => (c.labels ?? []).some((l) => (l.label ?? l) === "acceptance")).map((c) => c.short_id ?? c.title);

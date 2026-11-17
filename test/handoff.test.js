@@ -73,7 +73,7 @@ jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show
 	const calls = () => { try { return readFileSync(join(dir, "kata.log"), "utf8").trim().split("\n"); } catch { return []; } };
 	const labelsNow = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8")).labels.map((l) => l.label);
 	const run = (input, ctx = {}) => tools[0].execute("call", { acceptance: ["c1"], evidence: ["bun test"], blocker: null, message: "done", ...input }, undefined, undefined, { cwd: repo, ...ctx });
-	return { run, calls, labelsNow, head, tip };
+	return { run, calls, labelsNow, head, tip, repo, git };
 }
 
 describe("the handoff tool", () => {
@@ -150,7 +150,7 @@ describe("the handoff tool", () => {
 		for (const opts of cases) {
 			const fx = fixture({ role: "generator", labels: ["needs-work"], ...opts });
 			const file = Object.keys({ ...opts.change, ...opts.loose, ...opts.ignored })[0];
-			await expect(fx.run({ commit: fx.tip })).rejects.toThrow(new RegExp(`changes ${file.replace(/\./g, "\\.")}: .*git checkout main.*your comment on h1`));
+			await expect(fx.run({ commit: fx.tip })).rejects.toThrow(new RegExp(`changes ${file.replace(/\./g, "\\.")}: .*git checkout main.*propose the change instead: .*\`proposal\``));
 			expect(fx.calls()).toEqual([]);
 			expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
 		}
@@ -168,5 +168,45 @@ describe("the handoff tool", () => {
 		const ev = fixture({ role: "evaluator", labels: ["needs-review"], change: { "AGENTS.md": "resolved\n" }, loose: { ".omp/x.js": "x" } });
 		await ev.run({ commit: ev.tip, verdict: "pass" });
 		expect(ev.calls()[0]).toContain("work.handoff");
+	});
+
+	// A patch as a session makes one: edit in place, `git diff` it, restore the files.
+	const propose = (fx, files, name = "p.patch") => {
+		for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(fx.repo, f)), { recursive: true }); writeFileSync(join(fx.repo, f), text); }
+		fx.git("add", "-N", "--", ...Object.keys(files));
+		const patch = fx.git("diff", "--", ...Object.keys(files));
+		fx.git("reset", "-q", "--", ...Object.keys(files));
+		fx.git("checkout", "--", ...Object.keys(files).filter((f) => f === "AGENTS.md" || f === ".roundhouse.json"));
+		for (const f of Object.keys(files)) if (f !== "AGENTS.md" && f !== ".roundhouse.json") rmSync(join(fx.repo, f));
+		const path = join(fx.repo, ".evidence/h1", name);
+		writeFileSync(path, `${patch}\n`);
+		return path;
+	};
+	const saved = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/proposals/h1.json"), "utf8")); } catch { return null; } };
+
+	test("a generator's handoff carries a proposed change to the guarded files, saved under .git/roundhouse for the issue; the branch changes none of them", async () => {
+		const fx = fixture({ role: "generator", labels: ["needs-work"], change: { "src/a.js": "a\n" } });
+		const path = propose(fx, { "AGENTS.md": "main\nnew line\n", ".omp/commands/c.md": "c\n" });
+		const r = await fx.run({ commit: fx.tip, proposal: path });
+		expect(r.content[0].text).toContain("Saved the proposal (.omp/commands/c.md, AGENTS.md) for the human: roundhouse approve h1.");
+		expect(fx.calls()[0]).toContain("work.handoff");
+		expect(saved(fx)).toMatchObject({ id: "h1", branch: "feat", commit: fx.tip, by: "generator", files: [".omp/commands/c.md", "AGENTS.md"] });
+		expect(saved(fx).patch).toContain("+new line");
+		expect(fx.git("diff", "--name-only", "main...feat")).toBe("src/a.js");
+		expect(fx.git("status", "--porcelain", "--", ...GUARDED)).toBe("");
+	});
+
+	test("a proposal touching any other path, one git can't read or one that doesn't apply is refused; nothing is written or saved", async () => {
+		const fx = fixture({ role: "generator", labels: ["needs-work"] });
+		const other = propose(fx, { "AGENTS.md": "main\nmore\n", "src/b.js": "b\n" }, "other.patch");
+		await expect(fx.run({ commit: fx.tip, proposal: other })).rejects.toThrow(/proposal .*other\.patch changes src\/b\.js: a proposal may change only the guarded files/);
+		writeFileSync(join(fx.repo, ".evidence/h1/junk.patch"), "not a patch\n");
+		await expect(fx.run({ commit: fx.tip, proposal: ".evidence/h1/junk.patch" })).rejects.toThrow(/proposal \.evidence\/h1\/junk\.patch: git apply can't apply it/);
+		writeFileSync(join(fx.repo, ".evidence/h1/stale.patch"), "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-something else\n+x\n");
+		await expect(fx.run({ commit: fx.tip, proposal: ".evidence/h1/stale.patch" })).rejects.toThrow(/git apply can't apply it to this branch's copies: .*AGENTS\.md/s);
+		await expect(fx.run({ commit: fx.tip, proposal: ".evidence/h1/none.patch" })).rejects.toThrow(/none\.patch: can't read it \(ENOENT\)/);
+		expect(fx.calls()).toEqual([]);
+		expect(saved(fx)).toBeNull();
+		expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
 	});
 });

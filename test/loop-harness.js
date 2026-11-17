@@ -17,6 +17,7 @@ import { main as dryMain } from "../src/dry-run.js";
 import { startLoop as start } from "../src/loop.js";
 import { main as nextMain } from "../src/next.js";
 import { main as replyMain } from "../src/reply.js";
+import { main as approveMain } from "../src/approve.js";
 import { main as statusMain } from "../src/status.js";
 import { main as towerMain } from "../src/tower.js";
 import { fakeGateway } from "./fake-gateway.js";
@@ -372,12 +373,12 @@ export async function exited(fx, loop, what, ms = 25_000) {
 // ── roundhouse's own commands, in-process ───────────────────────────────────────────────────
 // cli(fx, args, ms, cwd) and status(fx) as test/loop-fixture.js's, with the same result ({ code, out, err }: what the
 // command printed, a line each) but the commands that only read or control this repo's state run their mains in this
-// process, on the fixture's fake commands (fx.loopRun) and env: next, status, history, tower, waiting, reply, --dry-run, and
+// process, on the fixture's fake commands (fx.loopRun) and env: next, status, history, tower, waiting, reply, approve, --dry-run, and
 // the loop's controls (--slots N, --pause, --resume, --stop: startLoop, as a script's `roundhouse` would start it).
 // Each is a command in flight, so the fake clock stands still under it. Anything else (verify, merge, init,
 // doctor, project, supervise, run) is the real bin/roundhouse process. A control's SIGTERM from --stop would reach this
 // process (the lock names it): the loop tests drain their loops with loop.stop().
-const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain };
+const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, approve: approveMain };
 export async function cli(fx, args, ms = 15_000, cwd) {
 	const own = ["verify", "merge", "init", "doctor", "project", "supervise", "run"].includes(args[0]);
 	if (own) return processCli(fx, args, ms, cwd);

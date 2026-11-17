@@ -1,0 +1,126 @@
+// roundhouse approve <id> [--now]: applies the change a session proposed to the guarded files (AGENTS.md,
+//   .roundhouse.json, .omp; the handoff tool's proposal, saved in .git/roundhouse/proposals/<id>.json) to main, as one
+//   commit naming the issue, then records the approval and drops the proposal. Only once the issue's branch is in main,
+//   so main's AGENTS.md never describes code main lacks: its branch is an ancestor of main, or, the branch gone (the
+//   loop deletes it once it landed), the issue is closed. --now applies it before that (a config line the code needs to
+//   land with). The commit is built on main's tree in a temporary index, so no checkout changes but main's own: where
+//   main is checked out it is fast-forwarded there (git refuses if that would overwrite local changes), elsewhere the
+//   ref moves by compare-and-swap. A patch that doesn't apply to main changes nothing and names the file and hunk.
+//   Not pushed: the next roundhouse merge pushes main.
+// roundhouse approve <id> --reject -m <why>: comments the reason on the issue, records the rejection and drops the proposal.
+// Both are the human's: under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses before reading anything (the bash
+// guard, core bashRefusal, refuses it typed). Not a sandbox: it catches honest mistakes.
+// Each decision is appended to .git/roundhouse/approvals.jsonl: { at, id, decision: approved | rejected, by (kata
+// whoami), files, branch, commit (approved: main's new commit), now (approved), reason (rejected) }.
+// main(deps) as src/reply.js's: argv as after `roundhouse`, commands through run, returns the exit code (0 done, 1
+// refused or failed, 2 usage).
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runCommand } from "./command.js";
+import { normalizeShow, proposalsDir, readJson } from "./core.js";
+
+const usage = "usage: roundhouse approve <id> [--now] | roundhouse approve <id> --reject -m <why>";
+const FAILED = Symbol("failed");
+
+// The hunk of patch that git reported failing ("patch failed: <file>:<line>", line being the hunk's old start), as its
+// @@ header, or null.
+export function failedHunk(patch, file, line) {
+	let cur = null, header = false;
+	for (const l of patch.split("\n")) {
+		if (l.startsWith("diff --git ")) { cur = null; header = true; continue; }
+		if (header && l.startsWith("--- ") && !l.endsWith("/dev/null")) cur = l.slice(4);
+		else if (header && l.startsWith("+++ ") && !l.endsWith("/dev/null")) cur = l.slice(4);
+		else if (l.startsWith("@@ ")) {
+			header = false;
+			const at = /^@@ -(\d+)/.exec(l)?.[1];
+			if (cur && (cur === file || cur.endsWith(`/${file}`)) && Number(at) === line) return l;
+		}
+	}
+	return null;
+}
+
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+	const env = { ...processEnv };
+	delete env.KATA_TEAMMATE;
+	delete env.KATA_AUTHOR;
+	let code = 0;
+	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
+	const must = async (cmd, opts = {}) => {
+		const r = await run(cmd, { cwd, env, ...opts });
+		if (r.code) fail(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
+		return r.out;
+	};
+	const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
+	let tmp = null;
+	try {
+		const [, id, ...rest] = argv;
+		const reject = rest[0] === "--reject";
+		if (!id || id.startsWith("-") || !(reject ? rest.length === 3 && rest[1] === "-m" : rest.length === 0 || (rest.length === 1 && rest[0] === "--now"))) fail(usage, 2);
+		if (reject && !rest[2].trim()) fail("--reject needs a reason: -m <why>. Nothing changed.", 2);
+		if (processEnv.ROUNDHOUSE_MANAGED === "1") fail("roundhouse approve is the human's: it refuses in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
+		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+		const file = join(proposalsDir(common), `${id}.json`);
+		let p;
+		try { p = readJson(file); } catch { fail(`${file} is not readable JSON. Nothing changed.`); }
+		if (!p?.patch) fail(`No proposal pending for ${id}. Nothing changed.`);
+		const { actor: by } = await kata("whoami");
+		const record = (r) => appendFileSync(join(common, "roundhouse", "approvals.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), id, by, files: p.files, branch: p.branch, ...r })}\n`);
+
+		if (reject) {
+			const why = rest[2].trim();
+			await must(["kata", "comment", id, "-m", `Rejected the proposed change to ${p.files.join(", ")}: ${why}`]);
+			record({ decision: "rejected", reason: why });
+			rmSync(file, { force: true });
+			stdout(`Rejected ${id}'s proposal (${p.files.join(", ")}): commented the reason on ${id} and dropped it.`);
+			return 0;
+		}
+
+		const git = (...args) => run(["git", ...args], { cwd, env });
+		if (rest[0] !== "--now") {
+			const branch = p.branch;
+			const has = branch && !(await git("rev-parse", "--verify", "-q", `refs/heads/${branch}`)).code;
+			const landed = has
+				? !(await git("merge-base", "--is-ancestor", `refs/heads/${branch}`, "refs/heads/main")).code
+				: normalizeShow(await kata("show", id)).issue.status === "closed";
+			if (!landed) fail(`${id}'s branch ${branch ?? "(none recorded)"} isn't in main yet, so its proposal (${p.files.join(", ")}) waits: approve it once the branch has landed, or now with --now. Nothing changed.`);
+		}
+
+		// The commit, built on main's tree without touching any checkout.
+		tmp = mkdtempSync(join(tmpdir(), "roundhouse-approve-"));
+		const patchFile = join(tmp, "proposal.patch"), index = { cwd, env: { ...env, GIT_INDEX_FILE: join(tmp, "index") } };
+		writeFileSync(patchFile, p.patch);
+		const base = await must(["git", "rev-parse", "--verify", "-q", "refs/heads/main"]);
+		await must(["git", "read-tree", base], index);
+		const applied = await run(["git", "apply", "--cached", patchFile], index);
+		if (applied.code) {
+			const [, f, line] = /patch failed: (.+):(\d+)/.exec(applied.err) ?? /error: (.+?): /.exec(applied.err) ?? [];
+			const hunk = f && line ? failedHunk(p.patch, f, Number(line)) : null;
+			fail(`${id}'s proposal doesn't apply to main (${base.slice(0, 12)}): ${f ? `${f}${hunk ? `, hunk ${hunk}` : line ? `, the hunk at line ${line}` : ""}` : "see git's output"}. Main and the proposal are untouched: reject it (--reject -m <why>) and ask for a new one.\n${applied.err}`);
+		}
+		const tree = await must(["git", "write-tree"], index);
+		const message = `${id}: apply the approved proposal to ${p.files.join(", ")}\n\nProposed in ${id}'s handoff${p.branch ? ` on ${p.branch}` : ""}${p.commit ? ` (${p.commit})` : ""}; approved by ${by}${rest[0] === "--now" ? " before the branch was in main (--now)" : ""}.`;
+		const commit = await must(["git", "commit-tree", tree, "-p", base, "-m", message]);
+
+		// Move main: fast-forward the checkout that has it, as roundhouse merge does, or the ref alone.
+		const list = await must(["git", "worktree", "list", "--porcelain"]);
+		let path = "", mainWt = "";
+		for (const l of list.split("\n")) {
+			if (l.startsWith("worktree ")) path = l.slice("worktree ".length);
+			else if (l === "branch refs/heads/main") mainWt = path;
+		}
+		const moved = mainWt
+			? await run(["git", "-C", mainWt, "merge", "--ff-only", "-q", commit], { cwd, env })
+			: await run(["git", "update-ref", "-m", `roundhouse approve ${id}`, "refs/heads/main", commit, base], { cwd, env });
+		if (moved.code) fail(`couldn't move main to the approved commit (${moved.err || moved.out}). Main and the proposal are untouched; run it again.`);
+		record({ decision: "approved", commit, now: rest[0] === "--now" });
+		rmSync(file, { force: true });
+		stdout(`Applied ${id}'s proposal to main as ${commit.slice(0, 12)} (${p.files.join(", ")}); recorded in ${join(common, "roundhouse", "approvals.jsonl")}. Not pushed: the next roundhouse merge pushes main.`);
+		return 0;
+	} catch (e) {
+		if (e !== FAILED) { stderr(e.message); return 1; }
+		return code;
+	} finally {
+		if (tmp) rmSync(tmp, { recursive: true, force: true });
+	}
+}

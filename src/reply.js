@@ -1,16 +1,18 @@
 // What's waiting on you, and replying, from any terminal (the Roundhouse block calls them).
-// roundhouse waiting: open needs-human issues, oldest first, as JSON:
-//   [{ id, title, why, question: { author, at, body } | null }], why being work.attention_msg and
-//   question the newest comment that isn't yours (core questionOf).
+// roundhouse waiting: open needs-human issues, and issues with a proposed change to approve (core proposalsDir), oldest
+//   first, as JSON: [{ id, title, why, question: { author, at, body } | null, proposal? }], why being work.attention_msg
+//   (for an issue waiting only on its proposal, what to run) and question the newest comment that isn't yours (core
+//   questionOf); proposal, only when one is pending: { files, diff, branch, by, at }.
 // roundhouse reply <id> [-m <text>]: posts the reply (stdin without -m) as your comment, then takes
 //   needs-human off. When your comment with this same text is already the newest (an earlier reply went out but the label
 //   stayed) it posts nothing and only takes the label off; its output says which. Before the label
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
 //   running loop (SIGUSR2), which launches the issue again; with no loop running, the next one applies it. Outside the
 //   project's repo it posts nothing; a failure after posting says the reply was posted.
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { lockOwner, normalizeShow, pidAlive, questionOf, requestClear } from "./core.js";
+import { lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear } from "./core.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
 
@@ -38,13 +40,32 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		if (command === "reply") [id, , message = null] = rest;
 		// waiting's kata calls run side by side: the block gives it 5 s (src/tower.js), and one after another
 		// they took longer under load, one process per waiting issue (roundhouse#7as2)
-		const [{ actor: human }, list] = await Promise.all([kata("whoami"), command === "waiting" ? kata("list", "--label", "needs-human", "--status", "open") : null]);
+		const [{ actor: human }, list, common] = await Promise.all([
+			kata("whoami"),
+			command === "waiting" ? kata("list", "--label", "needs-human", "--status", "open") : null,
+			command === "waiting" ? run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env }).then((r) => (r.code ? null : r.out)) : null,
+		]);
 		if (command === "waiting") {
-			const issues = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
-			const out = await Promise.all(issues.map(async (i) => {
+			const issues = list.issues ?? list;
+			const proposals = new Map();
+			let names = [];
+			try { names = common ? readdirSync(proposalsDir(common)) : []; } catch {} // none proposed yet
+			for (const n of names.filter((n) => n.endsWith(".json"))) {
+				const p = readJsonSafe(join(proposalsDir(common), n), null);
+				if (p?.id && typeof p.patch === "string") proposals.set(p.id, { files: p.files ?? [], diff: p.patch, branch: p.branch ?? null, by: p.by ?? null, at: p.at ?? null });
+			}
+			const withProposal = (e) => (proposals.has(e.id) ? { ...e, proposal: proposals.get(e.id) } : e);
+			const asked = issues.map(async (i) => {
 				const q = questionOf(normalizeShow(await kata("show", i.short_id)).comments, human);
-				return { id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null, question: q && { author: q.author, at: q.created_at, body: q.body } };
-			}));
+				return [i.created_at, withProposal({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null, question: q && { author: q.author, at: q.created_at, body: q.body } })];
+			});
+			// An issue waiting only on its proposal (its session handed off; it may be closed, landed): no question to answer.
+			const proposed = [...proposals.keys()].filter((id) => !issues.some((i) => i.short_id === id)).map(async (id) => {
+				let issue = {};
+				try { issue = normalizeShow(await kata("show", id)).issue; } catch {} // gone from kata: still listed, to approve or reject
+				return [issue.created_at ?? "", withProposal({ id, title: issue.title ?? null, why: `proposes a change to ${proposals.get(id).files.join(", ")}: roundhouse approve ${id} applies it to main, --reject -m <why> drops it`, question: null })];
+			});
+			const out = (await Promise.all([...asked, ...proposed])).sort(([a], [b]) => a.localeCompare(b)).map(([, e]) => e);
 			stdout(JSON.stringify(out, null, 2));
 		} else {
 			const shown = normalizeShow(await kata("show", id));
