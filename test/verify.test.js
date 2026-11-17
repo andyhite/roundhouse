@@ -101,6 +101,48 @@ test("merges keep arrival order among themselves, both ahead of waiting session 
 	expect(r.order).toEqual(bothWays(["h", "merge-one", "merge-two", "s1"]));
 });
 
+// The loop's main check (--for "main check"): after every waiting merge and session check, unless it has waited
+// MAIN_CHECK_PATIENCE (core.test.js) or main is recorded failing (checks.json has a repair).
+const mainCheck = (w, r) => w.verify(r, "mc", { args: ["--for", "main check"] });
+
+test("a main check that asked first runs after session checks that asked later; each is told the place the order gives", async () => {
+	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
+	const mc = mainCheck(w, r);
+	await w.until("the main check to queue", () => r.waiting().length === 1);
+	await w.pass(30);
+	const ws = await w.queue(r, ["s1", "s2"]);
+	expect((await w.status(r)).verify.waiting.map((x) => [x.for, x.position])).toEqual([["s1", 1], ["s2", 2], ["main check", 3]]);
+	const text = await w.status(r, []);
+	expect(text).toContain(`main check (pid ${mc.pid}) waits for the check, 3rd in line`);
+	expect(text).toContain("s1 (pid ");
+	await w.until("the main check to be told its place", () => r.feed().some((e) => e.text.startsWith("main check: waiting for verification: 3rd in line")));
+	expect(mc.err).toContain("waiting for verification: 1st in line"); // as it asked, before anyone else did
+	expect(mc.err).toContain("waiting for verification: 3rd in line");
+	await drain(w, r, [h, ws.s1, ws.s2, mc]);
+	expect(r.order).toEqual(bothWays(["h", "s1", "s2", "mc"]));
+});
+
+test("while main is recorded failing, a main check runs before session checks that asked earlier, beside the merges", async () => {
+	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
+	mkdirSync(join(r.common, "roundhouse"), { recursive: true });
+	writeFileSync(join(r.common, "roundhouse/checks.json"), JSON.stringify({ results: {}, broken: { sha: r.head, at: 1 }, repair: { sha: r.head, issue: "fix0" } }));
+	const ws = await w.queue(r, ["s1"]);
+	const m = mergeCheck(w, r, "feat");
+	await w.until("the merge to queue", () => r.waiting().length === 2);
+	await w.pass(30);
+	const mc = mainCheck(w, r);
+	await w.until("the main check to queue", () => r.waiting().length === 3);
+	expect((await w.status(r)).verify.waiting.map((x) => [x.for, x.position])).toEqual([["merge feat", 1], ["main check", 2], ["s1", 3]]);
+	await drain(w, r, [h, m, mc, ws.s1]);
+	expect(r.order).toEqual(bothWays(["h", "merge-feat", "mc", "s1"]));
+	// main ok (the repair gone): the same arrival order puts it last
+	rmSync(join(r.common, "roundhouse/checks.json"));
+	const h2 = await holding(w, r, "h2"), s2 = await w.queue(r, ["s2"]), mc2 = w.verify(r, "mc2", { args: ["--for", "main check"] });
+	await w.until("the second main check to queue", () => r.waiting().length === 2);
+	expect((await w.status(r)).verify.waiting.map((x) => [x.for, x.position])).toEqual([["s2", 1], ["main check", 2]]);
+	await drain(w, r, [h2, s2.s2, mc2]);
+});
+
 test("work outside the boundary goes on: another repo's verification doesn't wait", async () => {
 	const w = verifyWorld(), r = w.repo(), other = w.repo(), a = await holding(w, r, "a");
 	await drain(w, other, [w.verify(other, "o")]);

@@ -275,6 +275,20 @@ describe("files and lock", () => {
 		writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: -1, protocol: 2, token: "t" }));
 		expect(acquireLock(lock, { pid: 7 }).ok).toBe(true);
 	});
+	test("the queue: merges and a repair-time main check first, then session checks with an aged main check by arrival, a young main check last", () => {
+		const dir = tmp(), now = 10_000_000, min = 60_000;
+		const wait = (n, since, rec) => writeFileSync(join(dir, `wait-${since}-${n}.json`), JSON.stringify({ pid: n, since, ...rec }));
+		const line = (at = now) => verifyState(dir, { alive: () => true }, at).waiting.map((w) => w.for);
+		wait(1, now - 14 * min, { for: "main check" });
+		wait(2, now - 10 * min, { for: "s1" });
+		wait(3, now - 5 * min, { for: "merge feat", merge: true });
+		wait(4, now - 4 * min, { for: "s2" });
+		expect(line()).toEqual(["merge feat", "s1", "s2", "main check"]); // waited 14 min: still last
+		expect(line(now + min)).toEqual(["merge feat", "main check", "s1", "s2"]); // 15 min: it takes its arrival place, ahead of the session checks that asked later
+		expect(line(now + 60 * min)).toEqual(["merge feat", "main check", "s1", "s2"]); // and stays there
+		wait(5, now - 3 * min, { for: "main check", repair: true });
+		expect(line()).toEqual(["merge feat", "main check", "s1", "s2", "main check"]); // main recorded failing: with the merges, by arrival
+	});
 });
 
 describe("degraded Tern and omp", () => {

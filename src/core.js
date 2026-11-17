@@ -101,7 +101,7 @@ export function atomicWrite(path, text) {
 export function readJson(path, fallback = null) {
 	try { return JSON.parse(readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw e; }
 }
-const readJsonSafe = (path, fallback) => { try { return readJson(path, fallback); } catch { return fallback; } };
+export const readJsonSafe = (path, fallback) => { try { return readJson(path, fallback); } catch { return fallback; } };
 // The newest n entries of a headless loop's feed.jsonl ({time, level, issue, text}), newest first; [] when
 // there's none. Only the file's last 64 KiB are read; a torn or partial line is skipped.
 export function readFeed(file, n = 20) {
@@ -160,13 +160,19 @@ export const verifyDir = (common, checks, env = process.env) => checks.scope ===
 	: join(common, "roundhouse/verify");
 // A repo's name in the slots' records: its main checkout's folder.
 export const repoName = (common) => basename(dirname(common));
+// The queue's ranks, lowest first: a merge's check (landing is what finishes work) and a main check while main is
+// recorded failing (the ticket says so: repair; admission is narrowed to the repair issue until it passes, so every
+// minute it waits is idle slots); then session checks, with a main check that has waited MAIN_CHECK_PATIENCE, which takes
+// its arrival place among them (bounded under verify's own 1800 s wait, after which the loop would start a new wait);
+// last, a main check that hasn't, since it only confirms what already landed and only the newest tip matters.
+export const MAIN_CHECK_PATIENCE = 15 * 60_000;
+const queueRank = (w, now) => w.merge === true || (w.for === MAIN_CHECK && w.repair === true) ? 0 : w.for === MAIN_CHECK && now - w.since < MAIN_CHECK_PATIENCE ? 2 : 1;
 // The verification slots as `roundhouse verify` (src/verify.js) leaves them in dir (verifyDir):
 // { scope, concurrent, repo, holders: who runs a check now, one per held slot, waiting: the queue }, each
 // { pid, for, session, issue, repo, since, cwd, elapsedMs } (holders also slot), and only live processes: a killed
 // one's files stay behind, but the kernel already released its lock. repo is the reader's, which tells its own
 // records from another repo's in machine scope. A hold is holder.<slot>.json. A wait is a ticket,
-// wait-<arrival ms>-<pid>.json: the queue is the live tickets, waiting merges (merge: true, roundhouse merge's check)
-// first, since landing is what finishes work, then the rest; arrival order within each (pid breaks a tie), each with
+// wait-<arrival ms>-<pid>.json: the queue is the live tickets in queueRank order, arrival order (pid breaks a tie) within each rank, each with
 // its 1-based position. A holder is never in the queue, so a running check is never overtaken. A holder also
 // names its guard, which keeps the lock while the command of a killed verify still runs: it counts as live while either does.
 // ponytail: liveness is kill(pid, 0), so a reused pid shows a stale record (and holds a dead waiter's place) until
@@ -179,7 +185,7 @@ export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null, 
 	const waiting = names.map((n) => /^wait-(\d+)-(\d+)\.json$/.exec(n)).filter(Boolean)
 		.sort((a, b) => a[1] - b[1] || a[2] - b[2])
 		.map((m) => live(readJsonSafe(join(dir, m[0]), null))).filter(Boolean)
-		.sort((a, b) => (b.merge === true) - (a.merge === true)) // stable: arrival order stays within each group
+		.sort((a, b) => queueRank(a, now) - queueRank(b, now)) // stable: arrival order stays within each rank
 		.map((w, i) => ({ ...w, position: i + 1 }));
 	const holders = names.map((n) => /^holder\.(\d+)\.json$/.exec(n)).filter(Boolean)
 		.map((m) => { const h = live(readJsonSafe(join(dir, m[0]), null)); return h && { ...h, slot: Number(m[1]) }; }).filter(Boolean)

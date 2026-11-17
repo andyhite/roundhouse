@@ -6,7 +6,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
-import { tell, towerView } from "../src/core.js";
+import { tell, towerView, verifyState } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
 import { cli, exited, fakeClock, fixture, startLoop, status, waitFor } from "./loop-harness.js";
@@ -1475,6 +1475,20 @@ describe("main check", () => {
 		expect(state.results[sha].status).toBe("ok");
 		expect(state.broken).toBeNull();
 		expect(state.repair).toBeNull();
+	}, 60_000);
+
+	// 7tz6: a main check after a landing goes last, but while main is recorded failing its wait is idle slots, so it asks for the front.
+	test("with main recorded failing, the loop's main check waits ahead of a session check that arrived before it", async () => {
+		const { fx } = await closedRepair('if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else exit 0; fi');
+		const go = fx.f("go"), vdir = join(fx.repo, ".git/roundhouse/verify");
+		fx.spawn(["verify", "--fresh", "--for", "holder"], "ignore", { VERIFY_BODY: `until [ -e ${go} ]; do sleep 0.05; done` });
+		await waitFor(fx, "the holder", () => existsSync(join(vdir, "holder.0.json")));
+		fx.spawn(["verify", "--fresh", "--for", "session check"], "ignore", { VERIFY_BODY: "true" });
+		await waitFor(fx, "the session check to queue", () => verifyState(vdir).waiting.length === 1);
+		startLoop(fx);
+		await waitFor(fx, "the main check to queue", () => verifyState(vdir).waiting.some((w) => w.for === "main check"));
+		expect(verifyState(vdir).waiting.map((w) => [w.for, w.position])).toEqual([["main check", 1], ["session check", 2]]);
+		writeFileSync(go, "");
 	}, 60_000);
 
 	test("a closed repair issue on an unchanged main that still fails is reopened and admission narrows to it", async () => {

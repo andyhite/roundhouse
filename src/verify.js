@@ -24,8 +24,13 @@
 // Every check queues: it takes a ticket, wait-<arrival ms>-<pid>.json beside the slots, and asks for a slot only
 // while fewer live tickets are ahead of it than its slots have no live holder, so checks get them in the order
 // they asked (flock alone would let a newcomer, such as a holder's own next call, take one first; a dead waiter's
-// ticket is skipped), except that a waiting merge's check (--main, or --for "merge <branch>": roundhouse merge's)
-// goes ahead of waiting session checks, merges among themselves in arrival order. So a waiter only polls (each
+// ticket is skipped), except as follows (queueRank in src/core.js). A waiting merge's check (--main, or --for
+// "merge <branch>": roundhouse merge's) goes ahead of waiting session checks, merges among themselves in arrival order.
+// The loop's main check (--for "main check") goes after every waiting merge and session check, however each arrived, so with
+// the line busy it runs once, on main's tip, when the line empties; it can't be starved: once it has waited 15 min it takes
+// its arrival place among the session checks (under the 1800 s wait, so the loop's retry never restarts it). While main is
+// recorded failing (checks.json has a repair issue when it takes its ticket) it goes ahead with the merges instead: admission
+// is narrowed to the repair issue until it passes, so each minute it waits is idle slots. So a waiter only polls (each
 // free slot with lockf -t 0, every 200 ms) and, having got one, lets it go again if a merge got ahead meanwhile
 // and no other slot is left for it. A free slot with nobody ahead is taken silently. A wait says its place in line
 // and who holds its slots (another repo's named by its repo) on stderr (again when its place changes) and in
@@ -65,7 +70,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { atomicWrite, CHECKS, checksProblem, inLine, pidAlive, readJson, repoName, sessionIssue, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, readJson, readJsonSafe, repoName, sessionIssue, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -224,7 +229,9 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	const lockFile = (k) => join(slotDir, `lock.${k}`), waitFile = join(slotDir, `wait-${since}-${pid}.json`);
 	let hold = null, slot = null, holderFile = null; // the slot this verify holds, once it does
 	const merge = fromMain || /^merge /.test(label);
-	const me = (since, extra) => JSON.stringify({ pid, for: label, session, issue, repo, since, cwd, ...(merge ? { merge } : {}), ...extra });
+	// While main is recorded failing (checks.json has a repair issue) the loop's main check is what reopens admission: its ticket says so, read once.
+	const repair = label === MAIN_CHECK && !!readJsonSafe(join(common, "roundhouse/checks.json"), null)?.repair?.issue;
+	const me = (since, extra) => JSON.stringify({ pid, for: label, session, issue, repo, since, cwd, ...(merge ? { merge } : {}), ...(repair ? { repair } : {}), ...extra });
 	const feed = (level, text) => { try { appendFileSync(join(common, "roundhouse/feed.jsonl"), `${JSON.stringify({ time: new Date(clock.now()).toISOString(), level, issue, text })}\n`); } catch {} };
 	const dropHolder = () => { try { if (holderFile && readJson(holderFile)?.pid === pid) rmSync(holderFile, { force: true }); } catch {} };
 	// What the process's exit releases: its ticket, its holder file, and (the kernel's part) a slot it still holds.

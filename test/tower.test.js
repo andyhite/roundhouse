@@ -136,12 +136,12 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 		a.put(`verify/wait-${now - 4}-${live[1].pid}.json`, rec(live[1], { for: "main check" }));
 		const held = "held by a2 (4 min)";
 		let [alpha] = (await tower(a.dir)).sections;
-		expect(facts(alpha)).toContain("Main: main waits for the check, 2nd in line · 2 min");
+		expect(facts(alpha)).toContain("Main: main waits for the check, 3rd in line · 2 min"); // a main check goes after the merge and every session check
 		expect(facts(alpha)).toContain("Check: a2 4 min · 3 waiting, longest 2 min");
 		expect(alpha.rows.map((r) => r.cells[0].text)).toEqual(["waiting for verification", "checking", "waiting for verification"]);
 		expect(cell(alpha.rows[0].cells[4])).toContain(`waits for the check, 1st in line · 2 min · ${held}`);
 		expect(cell(alpha.rows[1].cells[4])).toContain("runs the check · 4 min");
-		expect(cell(alpha.rows[2].cells[4])).toContain(`by hand · waits for the check, 3rd in line · 2 min · ${held}`);
+		expect(cell(alpha.rows[2].cells[4])).toContain(`by hand · waits for the check, 2nd in line · 2 min · ${held}`);
 		for (const p of live) { p.kill(); await p.exited; } // the waits ended (started, failed or cancelled): their files may stay behind
 		[alpha] = (await tower(a.dir)).sections;
 		expect(facts(alpha)).not.toContain("waiting");
