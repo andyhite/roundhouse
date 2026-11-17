@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -870,6 +870,38 @@ describe("handoff", () => {
 		expect(h.blocker).toBe("need a login");
 		expect(h.commit).toBe(sha);
 		expect(h.headBefore).toBe("old");
+	});
+});
+
+describe("handoffPlan refusals", () => {
+	const shown = { issue: { metadata: { "work.branch": "feat" } }, labels: [], children: ["a1", "b2", "n3"].map((short_id, i) => ({ short_id, status: "open", labels: [{ label: i < 2 ? "acceptance" : "other" }] })) };
+	const env = { shown, commit: sha, head: sha, exists: () => true };
+	const input = { commit: sha, acceptance: ["a1", "b2"], evidence: ["bun test"], blocker: null, message: "done", verdict: "pass" };
+	const plan = (role, over, e = env) => handoffPlan(role, "x1", { ...input, ...over }, e);
+	test("acceptance ids or an evaluator pass with no evidence are refused; a blocker handoff needs none", () => {
+		for (const r of [plan("generator", { evidence: [] }), plan("evaluator", { evidence: [] }), plan("evaluator", { evidence: ["  "] })]) {
+			expect(r.error).toMatch(/evidence is empty/);
+			expect(r.writes).toBeUndefined();
+		}
+		expect(plan("generator", { acceptance: [], evidence: [], blocker: "stuck" }).writes).toBeDefined();
+		expect(plan("generator", { evidence: ["bun test"] }).writes).toBeDefined();
+	});
+	test("an evaluator pass must list every acceptance child and names the missing ones", () => {
+		const r = plan("evaluator", { acceptance: ["a1"] });
+		expect(r.error).toMatch(/missing: b2/);
+		expect(r.error).not.toMatch(/n3/);
+		expect(r.writes).toBeUndefined();
+		expect(plan("evaluator", { acceptance: ["a1", "b2"] }).writes).toBeDefined();
+		expect(plan("evaluator", { acceptance: ["a1"], verdict: "fail" }).writes).toBeDefined();
+		expect(plan("evaluator", { acceptance: [], evidence: ["read the issue"] }, { ...env, shown: { ...shown, children: [] } }).writes).toBeDefined();
+	});
+	test("a blank message is refused", () => {
+		for (const message of ["", "   "]) {
+			const r = plan("generator", { message });
+			expect(r.error).toMatch(/message is empty/);
+			expect(r.writes).toBeUndefined();
+		}
+		expect(plan("generator", {}).writes).toBeDefined();
 	});
 });
 

@@ -1013,6 +1013,14 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists }) {
 	const bare = (s) => s.replace(/^.*#/, "");
 	for (const a of acceptance) if (!Object.keys(snap.children).some((c) => bare(c) === bare(a))) bad.push(`acceptance ${a} is not a child of ${id}`);
 	for (const e of evidence) if (/^\.evidence\/\S+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
+	if (!evidence.some((e) => e.trim()) && (acceptance.length || (role === "evaluator" && verdict === "pass"))) bad.push("evidence is empty: a handoff that claims acceptance ids or a pass needs at least one evidence entry (what ran, or a path under .evidence/)");
+	if (!message?.trim()) bad.push("message is empty: say the handoff in one line");
+	if (role === "evaluator" && verdict === "pass") {
+		// the acceptance children, from the raw show (snapshot keeps only their status); none: the issue's own text is the contract
+		const required = (shown.children ?? []).filter((c) => (c.labels ?? []).some((l) => (l.label ?? l) === "acceptance")).map((c) => c.short_id ?? c.title);
+		const missing = required.filter((c) => !acceptance.some((a) => bare(a) === bare(c)));
+		if (missing.length) bad.push(`a passing evaluator must list every acceptance child; missing: ${missing.join(", ")}`);
+	}
 	if (bad.length) return { error: `handoff refused, nothing was written:\n- ${bad.join("\n- ")}` };
 	const attention = input.attention ?? (blocker ? "stuck" : "ok");
 	const writes = [

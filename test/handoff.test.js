@@ -68,6 +68,13 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 	});
 
+	test("it refuses claimed acceptance without evidence and a blank message, and writes nothing", async () => {
+		const fx = fixture({ role: "generator" });
+		await expect(fx.run({ commit: fx.tip, evidence: [] })).rejects.toThrow(/evidence is empty/);
+		await expect(fx.run({ commit: fx.tip, message: " " })).rejects.toThrow(/message is empty/);
+		expect(fx.calls()).toEqual([]);
+	});
+
 	test("a failing evaluator flips the labels back; a blocker marks the issue stuck", async () => {
 		const fx = fixture({ role: "evaluator", labels: ["needs-review"] });
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/verdict must be pass or fail/);

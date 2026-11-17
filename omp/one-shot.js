@@ -48,7 +48,7 @@ function guard(pi) {
 	pi.registerTool({
 		name: "handoff",
 		label: "Handoff",
-		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse). Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, or an acceptance id is not a child of the issue.`,
+		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse). Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, or an evaluator pass does not list every child labelled acceptance.`,
 		parameters: z.object({
 			commit: z.string().describe("The commit handed off (a sha); it must be the head of work.branch"),
 			acceptance: z.array(z.string()).describe("Ids of the acceptance children this session covered"),
