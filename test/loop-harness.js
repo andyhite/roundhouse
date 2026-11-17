@@ -1,18 +1,23 @@
 // The loop in-process: src/loop.js's startLoop with fake commands and a fake clock, for the tests of what the
-// loop decides (test/loop.test.js). A fixture is test/loop-fixture.js's (its temp repo, fake dir and the fake
-// commands on PATH), plus: fx.clock, the loop's fake clock; fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
+// loop decides (test/loop.test.js). It starts no process. A fixture is test/loop-fixture.js's (its temp repo and fake
+// dir), its repo made in a git model (test/git-model.js) instead of by git, plus: fx.clock, the loop's fake clock;
+// fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
 // test/fake-loop-kata.js on the fixture's files (so does roundhouse next, src/next.js, which the loop runs in-process);
 // tern, omp, pgrep, ioreg and caffeinate are answered here as the fixture's fake commands answer them, a tab's command running its fake agent in-process
 // on the fake clock; `tern events` is a stream fx.event(e) writes to (the fake tern's new and close write theirs, and
 // a pane_closed written there closes that tab) and fx.breakEvents() ends; each `tern wait` is a child that answers
-// once the tab's agent has exited or the tab is closed; anything else (git, roundhouse verify, a project's lock or
-// notify hook) is the real command. No real time passes for the loop: waitFor and exited move the clock to its next
-// timer whenever the loop isn't waiting on a command, until what they wait for is true.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+// once the tab's agent has exited or the tab is closed. git is answered from the model (fx.model; fx.r is the repo,
+// gitIn(fx, ...args) runs git there as a test would). `roundhouse verify` (the loop's main check, and fx.verify or
+// cli(fx, ["verify", ...]) as a test's own) runs in-process in fx.vw, a verifyWorld on the loop's clock and the model,
+// so a wait for a slot is time on that clock: its check runs fx.checks' effect for its command (`exit N` and `true`
+// need none; see fx.runCheck). A project's lock and other programs are fx.programs' (path -> fn(args) -> result), a
+// notify hook fx.hooks' (command -> fn(text) -> exit code; NOTIFY_LOG's appends to hook.log), `cp` copies in-process
+// unless fx.programs has one; anything else fails the test. No real time passes for the loop: waitFor and exited move
+// the clock to its next timer whenever the loop isn't waiting on a command, until what they wait for is true.
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
-import { runCommand } from "../src/command.js";
-import { LANDING_PROMPT, paneless, parseArgs } from "../src/core.js";
+import { LANDING_PROMPT, paneless, parseArgs, pidAlive } from "../src/core.js";
 import { main as dryMain } from "../src/dry-run.js";
 import { startLoop as start } from "../src/loop.js";
 import { main as nextMain } from "../src/next.js";
@@ -22,7 +27,12 @@ import { main as statusMain } from "../src/status.js";
 import { main as towerMain } from "../src/tower.js";
 import { fakeGateway } from "./fake-gateway.js";
 import { kataCall } from "./fake-loop-kata.js";
+import { answer, gitModel } from "./git-model.js";
 import { cli as processCli, fixture as base, patient, within } from "./loop-fixture.js";
+import { verifyWorld } from "./verify-harness.js";
+
+// A notify hook fx.hooks answers (as sh would run it): its message, $1, goes on a line of hook.log.
+export const NOTIFY_LOG = `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"`;
 
 // ── the fake clock ──────────────────────────────────────────────────────────────────────────
 // Timers run only when next() runs the earliest one (setTimeout and setInterval in order of when they're due).
@@ -270,7 +280,8 @@ function gateway(fx, env, track) {
 
 // ── the fixture ─────────────────────────────────────────────────────────────────────────────
 export async function fixture(config, opts) {
-	const fx = await base(config, opts);
+	const model = gitModel();
+	const fx = await base(config, { ...opts, model });
 	// Polls at their real periods: on the fake clock a minute costs one step per timer that fires in it, so the spawned
 	// loops' 0.05 time scale only multiplied the steps a test takes (20x), each slow under load (roundhouse#vjxh).
 	fx.env.ROUNDHOUSE_TIME_SCALE = "1";
@@ -281,11 +292,49 @@ export async function fixture(config, opts) {
 	fx.inflight = 0; // the loop's commands and processes still running: no time passes until they're done
 	fx.errors = [];
 	fx.inproc = [];
-	const track = async (p) => { fx.inflight++; try { return await p; } finally { fx.inflight--; } };
+	fx.model = model;
+	fx.r = Object.assign(model.find(fx.repo).r, { order: [], effect: null });
+	// roundhouse verify, in-process on the loop's clock: its pids are fake, so what reads the line is told which live.
+	fx.vw = verifyWorld({ clock: fx.clock, model });
+	fx.alive = (pid) => fx.vw.alive(pid) || pidAlive(pid);
+	fx.checks = new Map(); // a check's command -> its effect, ({ cwd, env }) => exit code (or { code, out }; undefined: it keeps running)
+	fx.runCheck = ({ command, cwd, env }) => {
+		const exit = /^exit (\d+)$/.exec(command);
+		if (exit) return Number(exit[1]);
+		if (command === "true") return 0;
+		if (fx.checks.has(command)) return fx.checks.get(command)({ cwd, env });
+		fx.errors.push(new Error(`the harness has no in-process check for: ${command} (fx.checks)`));
+		return 127;
+	};
+	fx.vw.effect = fx.runCheck;
+	// roundhouse verify <args> as a test's own process would run it, in cwd: its v (verifyWorld's), at once.
+	fx.verify = (args, { cwd = fx.repo, env = fx.env, effect = null } = {}) =>
+		fx.vw.verify(fx.r, args.includes("--for") ? args[args.indexOf("--for") + 1] : basename(cwd), { args, cwd, env, effect });
+	fx.programs = new Map(); // a program's path -> fn(args, opts) -> result
+	fx.hooks = new Map([[NOTIFY_LOG, (text) => { appendFileSync(fx.f("hook.log"), `${text}\n`); return 0; }]]);
+	const unknown = (what) => { const e = new Error(`the loop harness runs no ${what}`); fx.errors.push(e); return e; };
+	fx.activity = 0; // commands started and ended: fx.step settles until it stands still
+	const track = async (p) => { fx.inflight++; fx.activity++; try { return await p; } finally { fx.inflight--; fx.activity++; } };
 	fx.track = track;
-	fx.loopRun = (cmd, opts = {}) => track((async () => {
+	// The loop's main check: a verify that waits on the clock, so it is no command in flight; a drain's abort signals it.
+	const verify = (args, opts) => new Promise((resolve) => {
+		fx.activity++;
+		const v = fx.verify(args, { cwd: opts.cwd, env: opts.env ?? fx.env });
+		let aborted = false;
+		const abort = () => { aborted = true; v.signal("SIGTERM"); };
+		if (opts.signal?.aborted) abort(); else opts.signal?.addEventListener("abort", abort, { once: true });
+		v.handle.exited.then((code) => { fx.activity++; resolve({ code, out: v.out.trim(), err: v.err.trim(), signal: aborted ? "SIGTERM" : null, timedOut: false }); });
+	});
+	fx.loopRun = (cmd, opts = {}) => (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify" ? verify(cmd.slice(3), opts) : track((async () => {
 		const env = opts.env ?? fx.env;
+		if (fx.programs.has(cmd[0])) return fx.programs.get(cmd[0])(cmd.slice(1), opts);
 		switch (basename(cmd[0])) {
+			case "git": { // answered a turn later, as a spawned git's answer comes on an event of its own
+				await new Promise((r) => setImmediate(r));
+				let r;
+				try { r = model.git(cmd.slice(1), opts.cwd); } catch (e) { fx.errors.push(e); throw e; }
+				return opts.trim === false ? r : { ...r, out: r.out.trim() };
+			}
 			case "kata": return kataCall(cmd.slice(1), env).then((r) => result(r.code, r.out, r.err));
 			case "tern": return tern(fx, cmd.slice(1));
 			case "omp":
@@ -293,12 +342,14 @@ export async function fixture(config, opts) {
 				while (cmd.at(-1) === "Reply with OK." && existsSync(fx.f("probe-hold"))) await Bun.sleep(5);
 				return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), fx.f("."));
 			case "pgrep": return result(1);
+			case "ps": return result(1); // no verify of the harness has a real pid
+			case "cp": cpSync(cmd.at(-2), cmd.at(-1), { recursive: true, verbatimSymlinks: true }); return result(); // cp -c -R from to
 			case "ioreg": // each watch reads it once (ioreg.log counts them); screen-locked: the screen is locked
 				appendFileSync(fx.f("ioreg.log"), "ioreg\n");
 				return result(0, existsSync(fx.f("screen-locked")) ? '"CGSSessionScreenIsLocked"=Yes' : "");
-			default: return runCommand(cmd, opts);
+			default: return answer(127, "", unknown(cmd.join(" ")).message);
 		}
-	})());
+	})()));
 	// The gateway (`omp auth-gateway stdio`) is test/fake-gateway.js in-process (gateway()): a spawned bun can take
 	// longer than the loop's 30 s request timeout to start while other test processes start theirs (yk7r).
 	fx.gateways = []; // every gateway child started, the last one live: kill() ends it as a signal would
@@ -315,9 +366,8 @@ export async function fixture(config, opts) {
 		if (cmd.join(" ") === "omp auth-gateway stdio") return gateway(fx, opts.env ?? fx.env, track);
 		if (cmd[0] === "tern" && cmd[1] === "events") return ternEvents(fx, cmd);
 		if (cmd[0] === "tern" && cmd[1] === "wait") return ternWait(fx, cmd);
-		const p = Bun.spawn(cmd, { env: fx.env, ...opts });
-		void track(p.exited);
-		return p;
+		if (cmd[0] === "sh" && cmd[1] === "-c" && cmd[3] === "roundhouse-notify" && fx.hooks.has(cmd[2])) return { exited: Promise.resolve(fx.hooks.get(cmd[2])(cmd[4])) };
+		throw unknown(cmd.join(" "));
 	};
 	// A loop's lock names this process: nothing of it is killed, the in-process loops just end (cleanup() calls this
 	// before it removes the fixture, so none outlives it).
@@ -328,12 +378,21 @@ export async function fixture(config, opts) {
 		for (const l of fx.lines("rounds.log").slice(from)) if (l === name) started++; else if (l === `${name} done` && done < started) done++;
 		return done >= n;
 	});
-	// One move: what's already due settles, each `tern wait` looks at its tab; then, unless a command is still running,
-	// the clock goes to its next timer.
+	// One move: what's already due settles (a turn of the event loop), each `tern wait` looks at its tab; then, if no
+	// command started or ended meanwhile (fx.activity) and none is running, the clock goes to its next timer. Otherwise
+	// the caller looks again first, so a test sees each state the loop passes through, as it saw a spawned git's.
 	fx.step = async () => {
 		for (const look of [...fx.waits]) look();
+		const before = fx.activity;
 		await new Promise((r) => setImmediate(r));
+		if (fx.activity !== before) return;
 		if (fx.inflight || !fx.clock.next()) await Bun.sleep(1);
+	};
+	// pred, waited for over turns of the event loop with the clock standing still: for what a test sets up before its
+	// loop starts (a verify taking its slot), when the next timer due could be anything's, a check's 20-minute timeout too.
+	fx.settled = async (what, pred) => {
+		for (let i = 0; i < 1000; i++) { if (await pred()) return; await new Promise((r) => setImmediate(r)); }
+		throw new Error(`${what}: not with the clock standing still${fx.dump()}`);
 	};
 	return fx;
 }
@@ -378,20 +437,25 @@ export async function exited(fx, loop, what, ms = 25_000) {
 
 // ── roundhouse's own commands, in-process ───────────────────────────────────────────────────
 // cli(fx, args, ms, cwd) and status(fx) as test/loop-fixture.js's, with the same result ({ code, out, err }: what the
-// command printed, a line each) but the commands that only read or control this repo's state run their mains in this
-// process, on the fixture's fake commands (fx.loopRun) and env: next, status, history, tower, waiting, reply, approve, --dry-run, and
-// the loop's controls (--slots N, --pause, --resume, --stop: startLoop, as a script's `roundhouse` would start it).
-// Each is a command in flight, so the fake clock stands still under it. Anything else (verify, merge, init,
-// doctor, project, supervise, run) is the real bin/roundhouse process. A control's SIGTERM from --stop would reach this
-// process (the lock names it): the loop tests drain their loops with loop.stop().
+// command printed, a line each) but run in this process, on the fixture's fake commands (fx.loopRun), env and fx.alive:
+// next, status, history, tower, waiting, reply, approve and --dry-run as their mains, verify through fx.verify (its wait
+// moves the clock, as waitFor does), and the loop's controls (--slots N, --pause, --resume, --stop: startLoop, as a
+// script's `roundhouse` would start it). Each other is a command in flight, so the fake clock stands still under it.
+// merge, init, doctor, project, supervise and run are the real bin/roundhouse process. A control's SIGTERM from --stop
+// would reach this process (the lock names it): the loop tests drain their loops with loop.stop().
 const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, approve: approveMain };
 export async function cli(fx, args, ms = 15_000, cwd) {
-	const own = ["verify", "merge", "init", "doctor", "project", "supervise", "run"].includes(args[0]);
+	if (args[0] === "verify") {
+		const v = fx.verify(args.slice(1), { cwd: cwd ?? fx.repo });
+		await waitFor(fx, `roundhouse ${args.join(" ")}`, () => v.code !== undefined, ms);
+		return { code: v.code, out: v.out, err: v.err };
+	}
+	const own = ["merge", "init", "doctor", "project", "supervise", "run"].includes(args[0]);
 	if (own) return processCli(fx, args, ms, cwd);
 	const dryRun = args.includes("--dry-run");
 	const main = mains[args[0]] ?? (dryRun ? dryMain : null);
 	const out = [], err = [];
-	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
+	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, alive: fx.alive, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
 	let code;
 	if (main) code = await fx.track(within(main(deps), ms, args.join(" ")));
 	else {
@@ -403,6 +467,12 @@ export async function cli(fx, args, ms = 15_000, cwd) {
 	return { code, out: out.join(""), err: err.join("") };
 }
 export const status = async (fx) => { const r = await cli(fx, ["status", "--json"]); if (r.code) throw new Error(`status --json exit ${r.code}: ${r.err}`); return JSON.parse(r.out); };
+// git <args> in the fixture's repo (or -C elsewhere), as a test's own git would run there: its output, trimmed.
+export const gitIn = async (fx, ...args) => {
+	const r = fx.model.git(args, fx.repo);
+	if (r.code) throw new Error(`git ${args.join(" ")}: ${r.err}`);
+	return r.out.trim();
+};
 // `roundhouse reply` signals the lock's pid, this process, with SIGUSR2, once it asked for a clear in the repo's
 // replied/: the loops of a fixture with one waiting get it, as only that repo's spawned loop would, and only while
 // one holds the lock (as reply reads its owner.json): a loop still starting up has no SIGUSR2 handler yet, so another

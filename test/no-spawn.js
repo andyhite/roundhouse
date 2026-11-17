@@ -3,7 +3,8 @@
 import childProcess from "node:child_process";
 
 const refuse = (what) => function (cmd, args) {
-	throw new Error(`no-spawn: ${what} ${[cmd, ...(Array.isArray(args) ? args : [])].flat().join(" ")}`);
+	const argv = cmd?.cmd ?? [cmd, ...(Array.isArray(args) ? args : [])]; // Bun.spawn({ cmd }) or (file, args)
+	throw new Error(`no-spawn: ${what} ${argv.flat().join(" ")}`);
 };
 for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) childProcess[name] = refuse(`child_process.${name}`);
 Bun.spawn = refuse("Bun.spawn");

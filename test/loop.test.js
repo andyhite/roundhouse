@@ -1,18 +1,20 @@
 // What the loop decides, run in-process: src/loop.js's startLoop with the fake commands and fake clock of
-// test/loop-harness.js. These are the tests that moved here from test/cli.test.js (each keeps every assertion
-// it had there); what only a process shows (signals, drains, --stop --now, a change to the tool's own files under a
-// running loop, supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts) stays there.
+// test/loop-harness.js, which starts no process: git is its model's, the main check's roundhouse verify runs in-process
+// (a check is the effect fx.checks gives its command). `bun test --preload ./test/no-spawn.js test/loop.test.js` shows it.
+// These are the tests that moved here from test/cli.test.js (each keeps every assertion it had there); what only a
+// process shows (signals, drains, --stop --now, a change to the tool's own files under a running loop, supervise, a loop
+// killed mid-claim, lock takeover, relaunched tabs across restarts) stays there.
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
 import { GUARDED, tell, towerView, verifyState } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
-import { runCommand } from "../src/command.js";
-import { cli, exited, fakeClock, fixture, startLoop, status, waitFor } from "./loop-harness.js";
-import { checksFile, claimRecord, cleanup, concurrent as test, gitIn, onCleanup, owned, patient, readRecord, runsDir, scratchDir, setKata } from "./loop-fixture.js";
+import { cli, exited, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status, waitFor } from "./loop-harness.js";
+import { checksFile, claimRecord, cleanup, concurrent as test, onCleanup, owned, patient, readRecord, runsDir, scratchDir, setKata } from "./loop-fixture.js";
 
 afterAll(() => cleanup());
+const harnessFixture = fixture; // the main check tests' fixture adds their checks' effects to it
 // The Tern block's toasts for this loop's repo: `roundhouse tower`'s notices, each of which host.luau toasts once.
 const toasts = async (fx) => JSON.parse((await cli(fx, ["tower", "--project", fx.repo])).out).notices.map((n) => `${n.level} ${n.text}`);
 
@@ -284,7 +286,7 @@ describe("user config", () => {
 
 	test("a project without model or notify runs with the user's, and status --json says where each key came from", async () => {
 		const fx = await fixture();
-		userConfig(fx, { model: "user/model", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		userConfig(fx, { model: "user/model", notify: NOTIFY_LOG });
 		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("user/model");
 		await waitFor(fx, "the user's notify hook", () => fx.lines("hook.log").includes("The loop stopped."));
 		const { config } = await status(fx);
@@ -1049,11 +1051,12 @@ describe("status --json", () => {
 	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "held", "waits", "queue", "checking", "waitingOnYou", "lock", "infra", "done"];
 
 	test("reports slots, session, waits, a main check, issues waiting on you, the lock holder and draining while running; null once stopped", async () => {
-		const check = `while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done`;
+		const check = "a check that runs while hold-check exists";
 		const fx = await fixture({ check });
-		writeFileSync(fx.f("lock"), `#!/bin/sh\n[ "$1" = holder ] && cat "$FAKE_DIR/holder" 2>/dev/null\nexit 0\n`);
-		chmodSync(fx.f("lock"), 0o755);
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check, lock: fx.f("lock") }));
+		fx.checks.set(check, async () => { while (existsSync(fx.f("hold-check"))) await fx.clock.sleep(100); return 0; });
+		const lock = fx.f("lock");
+		fx.programs.set(lock, ([verb]) => ({ code: 0, out: verb === "holder" && existsSync(fx.f("holder")) ? readFileSync(fx.f("holder"), "utf8") : "", err: "", signal: null, timedOut: false }));
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check, lock }));
 		await gitIn(fx, "commit", "-qam", "lock");
 		writeFileSync(fx.f("holder"), "g1-run");
 		writeFileSync(fx.f("hold-check"), "");
@@ -1249,9 +1252,8 @@ describe("config", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const wt = readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[0];
-		const r = await runCommand(["sh", "-c", "mkdir -p .evidence/x && touch .evidence/x/f"], { cwd: wt });
-		expect(r.err).toBe("");
-		expect(r.code).toBe(0);
+		mkdirSync(join(wt, ".evidence/x"), { recursive: true }); // mkdir -p through the shared link
+		writeFileSync(join(wt, ".evidence/x/f"), "");
 		expect(existsSync(join(fx.repo, ".evidence/x/f"))).toBe(true);
 		loop.stop();
 		fx.release();
@@ -1262,9 +1264,12 @@ describe("config", () => {
 		const fx = await fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
 		mkdirSync(join(fx.repo, ".build"));
 		writeFileSync(join(fx.repo, ".build/object"), "");
-		const cp = join(fx.dir, "bin/cp"); // copies part of the cache, then fails
-		writeFileSync(cp, `#!/bin/sh\necho "$*" >> "$FAKE_DIR/cp.log"\nfor last; do :; done\nmkdir -p "$last" && : > "$last/partial"\nexit 1\n`);
-		chmodSync(cp, 0o755);
+		fx.programs.set("cp", (args) => { // copies part of the cache, then fails
+			appendFileSync(fx.f("cp.log"), `${args.join(" ")}\n`);
+			mkdirSync(args.at(-1), { recursive: true });
+			writeFileSync(join(args.at(-1), "partial"), "");
+			return { code: 1, out: "", err: "cp: failed", signal: null, timedOut: false };
+		});
 		const wt = join(fx.repo, ".worktrees/g1");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
@@ -1309,6 +1314,15 @@ describe("config", () => {
 });
 
 describe("main check", () => {
+	// The checks these tests commit, as the in-process verify runs them (fx.checks): each does what its command says.
+	const effects = {
+		"touch litter": ({ cwd }) => { writeFileSync(join(cwd, "litter"), ""); return 0; },
+		"test ! -e bad": ({ cwd }) => (existsSync(join(cwd, "bad")) ? 1 : 0),
+		"test -e node_modules": ({ cwd }) => (existsSync(join(cwd, "node_modules")) ? 0 : 1),
+		"print 500 lines with a secret, then exit 1": () => ({ code: 1, out: Array.from({ length: 500 }, (_, i) => `line ${i + 1} DB_URL=secret\n`).join("") }),
+		"echo the-failing-check-said-this; exit 1": () => ({ code: 1, out: "the-failing-check-said-this\n" }),
+	};
+	const fixture = async (config, opts) => { const fx = await harnessFixture(config, opts); for (const [k, f] of Object.entries(effects)) fx.checks.set(k, f); return fx; };
 	const commit = async (fx, message) => { await gitIn(fx, "add", "-A"); await gitIn(fx, "commit", "-q", "-m", message); return await gitIn(fx, "rev-parse", "main"); };
 	const verdict = async (fx, sha) => { await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]); return checksFile(fx); };
 
@@ -1355,22 +1369,24 @@ describe("main check", () => {
 
 	test("the main check waits its turn at the verification lock, says so in status and the feed, and runs once it's free", async () => {
 		const fx = await fixture();
-		const log = fx.f("order.log");
-		// the committed check runs $VERIFY_BODY when set: the holder's own command, through the only check verify runs
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else echo main-check >> ${log}; fi` }));
+		const line = (l) => appendFileSync(fx.f("order.log"), `${l}\n`);
+		const check = "a check that logs main-check";
+		fx.checks.set(check, () => { line("main-check"); return 0; });
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "check that logs");
-		const go = fx.f("go");
+		let go;
+		const gate = new Promise((r) => { go = r; });
 		// it fails, so the main check can't reuse it as a pass at this SHA: it runs its own
-		const holder = fx.spawn(["verify", "--fresh", "--for", "merge feat"], "ignore", { VERIFY_BODY: `echo enter-holder >> ${log}; until [ -e ${go} ]; do sleep 0.05; done; echo exit-holder >> ${log}; exit 1` });
-		await waitFor(fx, "the holder to run", () => fx.lines("order.log").includes("enter-holder"));
+		const holder = fx.verify(["--fresh", "--for", "merge feat"], { effect: async () => { line("enter-holder"); await gate; line("exit-holder"); return 1; } });
+		await fx.settled("the holder to run", () => fx.lines("order.log").includes("enter-holder"));
 		const loop = startLoop(fx);
-		await waitFor(fx, "the main check to wait", async () => { try { return (await status(fx)).verify.waiting.some((w) => w.for === "main check"); } catch { return false; } });
+		await waitFor(fx, "the main check to wait", async () => (await status(fx)).verify.waiting.some((w) => w.for === "main check"));
 		const s = await status(fx);
 		expect(s.checking).toBe(sha);
-		expect(s.verify.holders[0]).toMatchObject({ for: "merge feat", pid: holder.p.pid });
+		expect(s.verify.holders[0]).toMatchObject({ for: "merge feat", pid: holder.pid });
 		expect(fx.lines("order.log")).toEqual(["enter-holder"]); // the main check hasn't entered
-		await waitFor(fx, "the wait in the feed", () => loop.out.includes(`main check: waiting for verification: 1st in line, held by merge feat (pid ${holder.p.pid})`));
-		writeFileSync(go, "");
+		await waitFor(fx, "the wait in the feed", () => loop.out.includes(`main check: waiting for verification: 1st in line, held by merge feat (pid ${holder.pid})`));
+		go();
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("ok");
 		expect(fx.lines("order.log")).toEqual(["enter-holder", "exit-holder", "main-check"]);
@@ -1379,19 +1395,20 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a main check that gives up waiting for the verification lock records nothing failed and files no repair", async () => {
-		const fx = await fixture({ check: 'if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else exit 1; fi' });
+		const fx = await fixture({ check: "exit 1" });
 		fx.env.ROUNDHOUSE_VERIFY_TIMEOUT = "1";
 		const sha = await gitIn(fx, "rev-parse", "main");
-		const go = fx.f("go");
-		fx.spawn(["verify", "--fresh", "--for", "someone"], "ignore", { VERIFY_BODY: `until [ -e ${go} ]; do sleep 0.05; done` });
-		await waitFor(fx, "the holder", () => existsSync(join(fx.repo, ".git/roundhouse/verify/holder.0.json")));
+		let go;
+		const gate = new Promise((r) => { go = r; });
+		fx.verify(["--fresh", "--for", "someone"], { effect: async () => { await gate; return 0; } });
+		await fx.settled("the holder", () => existsSync(join(fx.repo, ".git/roundhouse/verify/holder.0.json")));
 		const loop = startLoop(fx);
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("unknown");
 		expect(state.broken).toBeNull();
 		expect(loop.out).toContain("didn't run: main check: gave up after 1s waiting for verification, held by someone");
 		expect(fx.count("kata.log", /^create /)).toBe(0);
-		writeFileSync(go, "");
+		go();
 	}, 60_000);
 
 	test("a .main-check deleted while still registered is added again and the check recorded, not unknown", async () => {
@@ -1448,7 +1465,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a failing main check's output goes to a file under .git/roundhouse; the repair issue holds its path and a short tail", async () => {
-		const fx = await fixture({ check: 'i=1; while [ $i -le 500 ]; do echo "line $i DB_URL=secret"; i=$((i+1)); done; exit 1' });
+		const fx = await fixture({ check: "print 500 lines with a secret, then exit 1" });
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
@@ -1508,16 +1525,18 @@ describe("main check", () => {
 
 	// 7tz6: a main check after a landing goes last, but while main is recorded failing its wait is idle slots, so it asks for the front.
 	test("with main recorded failing, the loop's main check waits ahead of a session check that arrived before it", async () => {
-		const { fx } = await closedRepair('if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else exit 0; fi');
-		const go = fx.f("go"), vdir = join(fx.repo, ".git/roundhouse/verify");
-		fx.spawn(["verify", "--fresh", "--for", "holder"], "ignore", { VERIFY_BODY: `until [ -e ${go} ]; do sleep 0.05; done` });
-		await waitFor(fx, "the holder", () => existsSync(join(vdir, "holder.0.json")));
-		fx.spawn(["verify", "--fresh", "--for", "session check"], "ignore", { VERIFY_BODY: "true" });
-		await waitFor(fx, "the session check to queue", () => verifyState(vdir).waiting.length === 1);
+		const { fx } = await closedRepair("exit 0");
+		const vdir = join(fx.repo, ".git/roundhouse/verify"), line = () => verifyState(vdir, { alive: fx.alive }).waiting;
+		let go;
+		const gate = new Promise((r) => { go = r; });
+		fx.verify(["--fresh", "--for", "holder"], { effect: async () => { await gate; return 0; } });
+		await fx.settled("the holder", () => existsSync(join(vdir, "holder.0.json")));
+		fx.verify(["--fresh", "--for", "session check"], { effect: () => 0 });
+		await fx.settled("the session check to queue", () => line().length === 1);
 		startLoop(fx);
-		await waitFor(fx, "the main check to queue", () => verifyState(vdir).waiting.some((w) => w.for === "main check"));
-		expect(verifyState(vdir).waiting.map((w) => [w.for, w.position])).toEqual([["main check", 1], ["session check", 2]]);
-		writeFileSync(go, "");
+		await waitFor(fx, "the main check to queue", () => line().some((w) => w.for === "main check"));
+		expect(line().map((w) => [w.for, w.position])).toEqual([["main check", 1], ["session check", 2]]);
+		go();
 	}, 60_000);
 
 	test("a closed repair issue on an unchanged main that still fails is reopened and admission narrows to it", async () => {
@@ -1548,20 +1567,22 @@ describe("main check", () => {
 	// Main moves on while its check runs at X: X's check is killed and nothing is recorded for it.
 	const supersededCheck = async () => {
 		const fx = await fixture();
-		const log = fx.f("checks.log"), pid = fx.f("x.pid");
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `echo x >> ${log}; echo $$ > ${pid}; while :; do sleep 0.05; done` }));
+		const log = (l) => appendFileSync(fx.f("checks.log"), `${l}\n`);
+		const xCheck = "log x, then run until stopped";
+		fx.checks.set(xCheck, () => { log("x"); }); // never ends on its own
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: xCheck }));
 		const x = await commit(fx, "a check that never ends");
 		const loop = startLoop(fx);
-		await waitFor(fx, "the check at X", () => existsSync(pid) && readFileSync(pid, "utf8").trim());
-		const xpid = Number(readFileSync(pid, "utf8"));
-		const yCheck = `echo y >> ${log}`;
+		await waitFor(fx, "the check at X", () => fx.lines("checks.log").includes("x"));
+		const yCheck = "log y";
+		fx.checks.set(yCheck, () => { log("y"); return 0; });
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: yCheck }));
 		const y = await commit(fx, "move main");
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick
 		const state = await verdict(fx, y);
 		expect(state.results[y].status).toBe("ok");
 		expect(state.results[x]).toBeUndefined();
-		await waitFor(fx, "X's check process to be gone", () => { try { process.kill(xpid, 0); return false; } catch { return true; } });
+		await waitFor(fx, "X's check to be stopped", () => fx.r.order.includes("term-main check"));
 		expect(loop.out).toContain(`checking main at ${x.slice(0, 8)} stopped because main is now ${y.slice(0, 8)}`);
 		return { fx, loop, x, y };
 	};
@@ -1576,7 +1597,8 @@ describe("main check", () => {
 	test("a pass roundhouse merge recorded doesn't stand in for the check: it runs again, in the pristine .main-check, and the output doesn't say merge ran it", async () => {
 		const fx = await fixture();
 		const log = fx.f("where.log");
-		const check = `basename "$PWD" >> ${log}`;
+		const check = "log the folder it runs in";
+		fx.checks.set(check, ({ cwd }) => { appendFileSync(log, `${basename(cwd)}\n`); return 0; });
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "a check that logs where it ran");
 		expect((await cli(fx, ["verify", "--main", "--for", "merge feat"])).code).toBe(0);
@@ -1595,7 +1617,7 @@ describe("main check", () => {
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "a check that needs ignored state");
 		writeFileSync(join(fx.repo, "node_modules"), ""); // the session worktree's ignored file: git status is clean, a fresh checkout lacks it
-		expect((await runCommand(["sh", "-c", check], { cwd: fx.repo })).code).toBe(0);
+		expect(fx.runCheck({ command: check, cwd: fx.repo })).toBe(0);
 		expect(await gitIn(fx, "status", "--porcelain", "--untracked-files=all")).toBe("");
 		expect((await cli(fx, ["verify", "--main", "--for", "merge feat"])).code).toBe(0); // the pass merge records
 		startLoop(fx);
@@ -1608,7 +1630,9 @@ describe("main check", () => {
 	test("a check that fails at a commit main has since left files nothing and doesn't narrow admission", async () => {
 		const fx = await fixture();
 		const ySha = fx.f("y.sha");
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `git update-ref refs/heads/main "$(cat ${ySha})"; exit 1` }));
+		const check = "move main to y.sha, then exit 1";
+		fx.checks.set(check, ({ cwd }) => { fx.model.git(["update-ref", "refs/heads/main", readFileSync(ySha, "utf8")], cwd); return 1; });
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
 		const x = await commit(fx, "a check that moves main, then fails");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
 		const y = await commit(fx, "the next commit");
@@ -2031,7 +2055,7 @@ describe("budget", () => {
 	}, 60_000);
 
 	test("when the run's logged cost reaches budget.run the loop drains and raises one alert; earlier runs don't count", async () => {
-		const fx = await fixture({ budget: { run: 1 }, notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		const fx = await fixture({ budget: { run: 1 }, notify: NOTIFY_LOG });
 		logged(fx, [{ runId: "old", id: "g0", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 50 } }]);
 		writeFileSync(fx.f("cost-g1"), "1.25");
 		const loop = startLoop(fx);
@@ -2254,7 +2278,7 @@ describe("limits", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
 		rmSync(fx.f("exit-g1")); // the next session waits for release
-		expect((await runCommand(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env })).code).toBe(0);
+		expect((await kataCall(["label", "rm", "g1", "needs-human"], fx.env)).code).toBe(0);
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick, which would find it the same way
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
@@ -2272,7 +2296,7 @@ describe("limits", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		rmSync(fx.f("exit-g1"));
-		expect((await runCommand(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env })).code).toBe(0);
+		expect((await kataCall(["label", "rm", "g1", "needs-human"], fx.env)).code).toBe(0);
 		loop = startLoop(fx);
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
@@ -2317,7 +2341,7 @@ describe("notify hook", () => {
 	const waitingOnYou = (fx) => setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = { short_id: "h1", title, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 
 	test("runs for every notification with the message as one argument, never as shell text", async () => {
-		const fx = await fixture({ notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		const fx = await fixture({ notify: NOTIFY_LOG });
 		waitingOnYou(fx);
 		const loop = startLoop(fx);
 		await waitFor(fx, "the waiting notification", () => fx.lines("hook.log").length >= 2);
@@ -2332,7 +2356,9 @@ describe("notify hook", () => {
 	}, 30_000);
 
 	test("a failing hook is reported once and the loop carries on", async () => {
-		const fx = await fixture({ notify: `echo x >> "$FAKE_DIR/hook.log"; exit 3` });
+		const hook = `echo x >> "$FAKE_DIR/hook.log"; exit 3`;
+		const fx = await fixture({ notify: hook });
+		fx.hooks.set(hook, () => { appendFileSync(fx.f("hook.log"), "x\n"); return 3; });
 		waitingOnYou(fx);
 		const loop = startLoop(fx);
 		await waitFor(fx, "two hook runs", () => fx.lines("hook.log").length >= 2);
@@ -2641,7 +2667,7 @@ test("an issue whose admission throws is skipped within the pass and reported on
 }, 60_000);
 
 test("a command's huge error is cut before the feed, the run record and the notify hook's argv; the hook still runs after it", async () => {
-	const fx = await fixture({ notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+	const fx = await fixture({ notify: NOTIFY_LOG });
 	writeFileSync(fx.f("fail-show-g1"), `${"x".repeat(200_000)} show failed`); // read after the claim: g1 is blocked with it
 	const loop = startLoop(fx);
 	await waitFor(fx, "g1's blocked alert", () => fx.lines("hook.log").some((l) => l.startsWith("g1 (generator) is blocked")));
@@ -2780,7 +2806,7 @@ describe("watch", () => {
 	}, 60_000);
 
 	test("a running tool gets 45 min before the stuck alert, which names the tool, never its command, and how long it has run", async () => {
-		const fx = await fixture({ notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		const fx = await fixture({ notify: NOTIFY_LOG });
 		const { loop, file } = await launched(fx);
 		const tool = { name: "bash", command: "curl -H 'Authorization: Bearer abc123' https://example.test" };
 		report(fx, file, { min: 20, tool });

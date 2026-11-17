@@ -183,7 +183,19 @@ export function gitModel() {
 			const was = r.files(mergeBase(x, y)), now = r.files(to);
 			const changed = [...new Set([...was.keys(), ...now.keys()])].filter((p) => was.get(p) !== now.get(p) && (!paths || paths.some((q) => under(p, q)))).sort();
 			if (flags.has("--name-only")) return answer(0, changed.join("\n"));
-			return answer(0, changed.length ? [...changed.map((p) => ` ${p} | changed`), ` ${changed.length} file${changed.length === 1 ? "" : "s"} changed`].join("\n") : "");
+			if (!changed.length) return answer();
+			// lines added and removed, as a multiset of lines on each side
+			const counts = changed.map((p) => {
+				const lines = (t) => (t === undefined ? [] : t.replace(/\n$/, "").split("\n"));
+				const left = lines(was.get(p)), right = lines(now.get(p)), pool = [...left];
+				let ins = 0;
+				for (const l of right) { const at = pool.indexOf(l); if (at >= 0) pool.splice(at, 1); else ins++; }
+				return { p, ins, del: pool.length };
+			});
+			const w = Math.max(...changed.map((p) => p.length)), nw = Math.max(...counts.map((c) => String(c.ins + c.del).length));
+			const ins = counts.reduce((s, c) => s + c.ins, 0), del = counts.reduce((s, c) => s + c.del, 0), plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+			return answer(0, [...counts.map((c) => ` ${c.p.padEnd(w)} | ${String(c.ins + c.del).padStart(nw)} ${"+".repeat(c.ins)}${"-".repeat(c.del)}`),
+				` ${[plural(changed.length, "file") + " changed", ins && `${plural(ins, "insertion")}(+)`, del && `${plural(del, "deletion")}(-)`].filter(Boolean).join(", ")}`].join("\n"));
 		}
 		case "worktree": {
 			if (s === "worktree list --porcelain")
@@ -292,6 +304,7 @@ export function gitModel() {
 			const walk = (dir, rel) => { for (const e of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1)) : []) { if (e.isDirectory()) walk(join(dir, e.name), `${rel}/${e.name}`); else all.push([`${rel}/${e.name}`, readFileSync(join(dir, e.name), "utf8").trim()]); } };
 			walk(join(r.common, "refs/remotes"), "refs/remotes");
 			return answer(0, all.filter(([ref]) => a.slice(1).some((p) => ref === p || ref.startsWith(`${p}/`))).map(([ref, sha]) => `${sha} ${ref}`).join("\n"));
+		}
 		}
 		throw new Error(`the fake git has no answer for: git ${argv.join(" ")} (in ${cwd})`);
 

@@ -228,7 +228,8 @@ export function isolatedEnv(extra = {}) {
 }
 // ownTool: run a private copy of the tool, so a test can change its source under a running loop.
 // name: the repo's folder name (the Tern block shows sections by it).
-export async function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
+// model: a git model (test/git-model.js) the repo is made in, for an in-process loop that runs no git (test/loop-harness.js).
+export async function fixture(config = {}, { ownTool = false, name = "repo", model = null } = {}) {
 	const dir = realpathSync(mkdtempSync(join(base, "fx-")));
 	const repo = join(dir, name), bin = join(dir, "bin"), fake = join(dir, "fake");
 	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home")]) mkdirSync(d, { recursive: true });
@@ -253,13 +254,16 @@ export async function fixture(config = {}, { ownTool = false, name = "repo" } = 
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 	};
 	const git = async (...args) => { const r = await runCommand(["git", ...args], { cwd: repo, env }); if (r.code) throw new Error(`fixture: git ${args[0]} failed: ${r.err}`); return r.out; };
+	const exclude = () => { mkdirSync(join(repo, ".git/info"), { recursive: true }); writeFileSync(join(repo, ".git/info/exclude"), ".check/\n"); };
 	try {
-		await git("init", "-q", "-b", "main");
-		mkdirSync(join(repo, ".git/info"), { recursive: true });
-		writeFileSync(join(repo, ".git/info/exclude"), ".check/\n");
-		await git("add", "-A");
-		await git("commit", "-q", "-m", "init");
-		if (!(await git("rev-parse", "HEAD"))) throw new Error("fixture: initial commit left the repo without a HEAD (git rev-parse HEAD printed nothing)");
+		if (model) { exclude(); model.repo(repo); }
+		else {
+			await git("init", "-q", "-b", "main");
+			exclude();
+			await git("add", "-A");
+			await git("commit", "-q", "-m", "init");
+			if (!(await git("rev-parse", "HEAD"))) throw new Error("fixture: initial commit left the repo without a HEAD (git rev-parse HEAD printed nothing)");
+		}
 	} catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
 
 	const fx = {
@@ -362,16 +366,18 @@ async function killTrees(roots) {
 	}
 	for (const q = [...roots]; q.length; ) { const pid = q.shift(); try { process.kill(pid, "SIGKILL"); } catch {} q.push(...(kids.get(pid) ?? [])); }
 }
+// An in-process fixture (made in a git model) that spawned nothing has no process to sweep: nothing is run to look.
 export async function cleanup(list = fixtures) {
 	for (const fx of list.splice(0)) {
 		if (typeof fx === "function") { await fx(); continue; }
 		if (fixtures.includes(fx)) fixtures.splice(fixtures.indexOf(fx), 1);
-		await killTrees(fx.procs.filter((p) => p.exitCode === null && p.signalCode === null).map((p) => p.pid));
+		const spawned = !fx.model || fx.procs.length > 0;
+		if (spawned) await killTrees(fx.procs.filter((p) => p.exitCode === null && p.signalCode === null).map((p) => p.pid));
 		fx.kill9({ p: { kill() {} } }); // a loop the tree missed: its wrapper is gone, or it was never a spawn's
 		for (const p of fx.procs) { try { process.kill(-p.pid, "SIGKILL"); } catch {} } // what left the tree but kept the spawn's group
 		if (existsSync(fx.f(".")))
 			for (const n of readdirSync(fx.f(".")).filter((n) => /^(omp-.*\.started|check\.pid)$/.test(n))) { try { process.kill(Number(readFileSync(fx.f(n), "utf8").split(" ")[0]), "SIGKILL"); } catch {} }
-		await runCommand(["pkill", "-9", "-f", `${fx.dir}/`], { timeout: 10_000 }); // detached ones that name the fixture: a session's sh, a test's sh -c
+		if (spawned) await runCommand(["pkill", "-9", "-f", `${fx.dir}/`], { timeout: 10_000 }); // detached ones that name the fixture: a session's sh, a test's sh -c
 		rmSync(fx.dir, { recursive: true, force: true });
 	}
 }
