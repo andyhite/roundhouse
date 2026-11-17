@@ -105,7 +105,20 @@ const poll = async (what, ok, ms) => {
 	throw new Error(`timed out waiting for ${what}`);
 };
 const until = (what, ok, ms = 30_000) => poll(what, ok, patient(ms));
-const test = (name, fn, ms = 30_000) => bunTest(name, fn, backstop(ms));
+// A test closes its block and empties the project list at its end. One that fails first would leave them to the next,
+// whose block then opens beside it at half the width, and whose clicks can land in the leftover block: so a failure
+// closes the focused block (the failing test's, while it ran) if it is a Roundhouse one, and empties the list.
+const test = (name, fn, ms = 30_000) => bunTest(name, async () => {
+	try {
+		return await fn();
+	} catch (e) {
+		try {
+			if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close");
+			setProjects();
+		} catch {} // the failure is what's reported
+		throw e;
+	}
+}, backstop(ms));
 // What shows something didn't happen, without a fixed sleep: n of the host half's polls finished after now. Each
 // `roundhouse tower` rewrites tower.json in the plugin's data dir (a rename: a new inode or mtime each time).
 const polls = async (n = 1) => {

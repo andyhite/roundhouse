@@ -286,7 +286,7 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	// the stepper never goes below one slot
 	await startPanel("xi", 1);
 	step("xi", "dec");
-	await Bun.sleep(1_500);
+	await polls(1); // the stepper's click answered by a poll's redraw
 	expect(settled("xi", 1)).toBe(true);
 	shot("start-preview-1");
 	press("Cancel", "xi");
