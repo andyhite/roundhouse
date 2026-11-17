@@ -246,7 +246,7 @@ describe("roundhouse run (no terminal)", () => {
 	}, 30_000);
 
 	test("setKata keeps kata.json whole and loses no write of a concurrent kata call", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const script = `const { kataCall } = await import(${JSON.stringify(join(import.meta.dir, "fake-loop-kata.js"))}); for (let i = 0; i < 200; i++) await kataCall(["label", "add", "g1", "l" + i], process.env);`;
 		const child = Bun.spawn([process.execPath, "-e", script], { env: fx.env, stdout: "pipe", stderr: "pipe" });
 		for (let i = 0; i < 200; i++) setKata(fx, (s) => { s.issues.g1.metadata[`m${i}`] = i; });
