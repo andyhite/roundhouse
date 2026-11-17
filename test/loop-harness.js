@@ -1,7 +1,6 @@
 // The loop in-process: src/loop.js's startLoop with fake commands and a fake clock, for the tests of what the
 // loop decides (test/loop.test.js). A fixture is test/loop-fixture.js's (its temp repo, fake dir and the fake
-// commands on PATH, which `roundhouse status`, `reply` and the main check's `roundhouse verify` still run as
-// processes), plus: fx.clock, the loop's fake clock; fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
+// commands on PATH), plus: fx.clock, the loop's fake clock; fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
 // test/fake-loop-kata.js on the fixture's files; tern, omp, next-issue, pgrep, ioreg and caffeinate
 // are answered here as the fixture's fake commands answer them, a tab's command running its fake agent in-process
 // on the fake clock; `tern events` is a stream fx.event(e) writes to (the fake tern's new and close write theirs, and
@@ -13,10 +12,15 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { runCommand } from "../src/command.js";
+import { paneless, parseArgs } from "../src/core.js";
+import { main as dryMain } from "../src/dry-run.js";
 import { startLoop as start } from "../src/loop.js";
+import { main as replyMain } from "../src/reply.js";
+import { main as statusMain } from "../src/status.js";
+import { main as towerMain } from "../src/tower.js";
 import { fakeGateway } from "./fake-gateway.js";
 import { kataCall } from "./fake-loop-kata.js";
-import { fixture as base, patient } from "./loop-fixture.js";
+import { cli as processCli, fixture as base, patient, within } from "./loop-fixture.js";
 
 // ── the fake clock ──────────────────────────────────────────────────────────────────────────
 // Timers run only when next() runs the earliest one (setTimeout and setInterval in order of when they're due).
@@ -51,11 +55,13 @@ const result = (code = 0, out = "", err = "") => ({ code, out: out.trim(), err: 
 
 // next-issue (libexec/next-issue) on the fake kata: the same calls, in the same order, so kata.log reads the same.
 // --queue lists the picks as its JSON does (test/next-issue.test.js checks the real one: its order is the picks').
+// --released <id> picks as if that claim were given back (no owner, no lane label), as --dry-run asks for a dead loop's.
 async function nextIssue(argv, env) {
-	const exclude = [];
+	const exclude = [], released = [];
 	let only = "", claim = false, role = "", token = "", queue = false;
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--exclude") exclude.push(argv[++i]);
+		else if (argv[i] === "--released") released.push(argv[++i]);
 		else if (argv[i] === "--only") only = argv[++i];
 		else if (argv[i] === "--role") role = argv[++i];
 		else if (argv[i] === "--run") token = argv[++i];
@@ -66,7 +72,8 @@ async function nextIssue(argv, env) {
 	if (ready.code) return result(1, "", ready.err);
 	const json = JSON.parse(ready.out), lab = (i, l) => (i.labels ?? []).includes(l);
 	const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || (lab(a, "needs-review") ? 0 : 1) - (lab(b, "needs-review") ? 0 : 1) || a.created_at.localeCompare(b.created_at);
-	const readyIssues = Array.isArray(json) ? json : json.issues;
+	const readyIssues = (Array.isArray(json) ? json : json.issues)
+		.map((i) => (released.includes(i.short_id) ? { ...i, owner: null, labels: (i.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : i));
 	const ordered = readyIssues
 		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only) && i.owner == null && !(lab(i, "generating") || lab(i, "evaluating")) && i.metadata?.["intake.done"] != null)
 		.sort(rank)
@@ -318,6 +325,7 @@ export async function fixture(config, opts) {
 	fx.errors = [];
 	fx.inproc = [];
 	const track = async (p) => { fx.inflight++; try { return await p; } finally { fx.inflight--; } };
+	fx.track = track;
 	fx.loopRun = (cmd, opts = {}) => track((async () => {
 		const env = opts.env ?? fx.env;
 		switch (basename(cmd[0])) {
@@ -411,6 +419,34 @@ export async function exited(fx, loop, what, ms = 25_000) {
 	await waitFor(fx, what, () => code !== undefined, ms);
 	return code;
 }
+
+// ── roundhouse's own commands, in-process ───────────────────────────────────────────────────
+// cli(fx, args, ms, cwd) and status(fx) as test/loop-fixture.js's, with the same result ({ code, out, err }: what the
+// command printed, a line each) but the commands that only read or control this repo's state run their mains in this
+// process, on the fixture's fake commands (fx.loopRun) and env: status, history, tower, waiting, reply, --dry-run, and
+// the loop's controls (--slots N, --pause, --resume, --stop: startLoop, as a script's `roundhouse` would start it).
+// Each is a command in flight, so the fake clock stands still under it. Anything else (verify, merge, next, init,
+// doctor, project, supervise, run) is the real bin/roundhouse process. A control's SIGTERM from --stop would reach this
+// process (the lock names it): the loop tests drain their loops with loop.stop().
+const mains = { status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain };
+export async function cli(fx, args, ms = 15_000, cwd) {
+	const own = ["verify", "merge", "next", "init", "doctor", "project", "supervise", "run"].includes(args[0]);
+	if (own) return processCli(fx, args, ms, cwd);
+	const dryRun = args.includes("--dry-run");
+	const main = mains[args[0]] ?? (dryRun ? dryMain : null);
+	const out = [], err = [];
+	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
+	let code;
+	if (main) code = await fx.track(within(main(deps), ms, args.join(" ")));
+	else {
+		// bin/roundhouse refuses a bare `roundhouse` itself; src/loop.js takes everything else
+		const a = parseArgs(args);
+		if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven) { err.push(`${paneless}\n`); code = 2; }
+		else code = await fx.track(within(start({ ...deps, spawn: fx.loopSpawn, clock: fx.clock, exit: () => {} }).exited, ms, args.join(" ")));
+	}
+	return { code, out: out.join(""), err: err.join("") };
+}
+export const status = async (fx) => JSON.parse((await cli(fx, ["status", "--json"])).out);
 // `roundhouse reply` signals the lock's pid, this process, with SIGUSR2, once it asked for a clear in the repo's
 // replied/: the loops of a fixture with one waiting get it, as only that repo's spawned loop would, and only while
 // one holds the lock (as reply reads its owner.json): a loop still starting up has no SIGUSR2 handler yet, so another

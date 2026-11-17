@@ -1,31 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, modelShown, ownerAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, modelShown, ownerAlive, pidAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
-const command = process.argv[2];
-const usage = command === "history" ? "usage: roundhouse history [--limit N] [--json]" : "usage: roundhouse status [--json | --watch [--interval SECONDS]]";
-let json = false, limit = 10, watch = false, interval = null;
-try {
-	for (let i = 3; i < process.argv.length; i++) {
-		const arg = process.argv[i];
-		if (arg === "--help" || arg === "-h") { console.log(usage); process.exit(0); }
-		if (arg === "--json") json = true;
-		else if (arg === "--watch" && command === "status") watch = true;
-		else if (arg === "--interval" && command === "status") {
-			const value = Number(process.argv[++i]);
-			if (!(value > 0) || !Number.isFinite(value)) throw new Error(usage);
-			interval = value;
-		} else if (arg === "--limit" && command === "history") {
-			const value = process.argv[++i];
-			if (!/^\d+$/.test(value ?? "") || !Number.isSafeInteger(Number(value)) || Number(value) < 1) throw new Error(usage);
-			limit = Number(value);
-		} else throw new Error(usage);
-	}
-	// A redrawing screen isn't a JSON stream; poll `status --json` instead.
-	if (watch && json) throw new Error("status --watch can't be combined with --json; poll `roundhouse status --json` instead.");
-	if (interval !== null && !watch) throw new Error(usage);
-} catch (e) { console.error(e.message); process.exit(2); }
 
 // The last count records of the log, newest first; with ids, also issues: { [id]: that issue's records, oldest
 // first, slimmed to what the block's issue history reads }. A torn line is unreadable only within the last count.
@@ -77,7 +54,7 @@ const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.interrupted 
 // A failed or pending push counts as pushed once that remote's tracking ref contains the SHA: a
 // `git push` by hand (the printed retry) updates it, and a ref without the SHA never clears it.
 // git runs only for a remote that has the ref, all at once: the block polls status on a short deadline.
-async function publications(dir, unreadable) {
+async function publications(dir, unreadable, exec) {
 	const pubDir = join(dir, "published"), common = dirname(dir);
 	let names = [];
 	try { names = readdirSync(pubDir).filter((n) => n.endsWith(".json")); } catch (e) { if (e.code !== "ENOENT") unreadable.push(pubDir); }
@@ -89,7 +66,7 @@ async function publications(dir, unreadable) {
 		if (!p?.sha) return void unreadable.push(join(pubDir, n));
 		const tracking = `refs/remotes/${p.remote}/main`;
 		if ((p.push === "failed" || p.push === "pending") && p.remote && hasRef(tracking)
-			&& (await runCommand(["git", "merge-base", "--is-ancestor", p.sha, tracking])).code === 0) return { ...p, push: "pushed", resolvedBy: tracking };
+			&& (await exec(["git", "merge-base", "--is-ancestor", p.sha, tracking])).code === 0) return { ...p, push: "pushed", resolvedBy: tracking };
 		return p;
 	}));
 	return new Map(pubs.filter(Boolean).map((p) => [p.sha, p]));
@@ -98,11 +75,11 @@ async function publications(dir, unreadable) {
 const withPublish = (records, pubs) => records.map((r) => ({ ...r, publish: landedOf(r) ? pubs.get(r.handoff?.commit) ?? { sha: r.handoff?.commit ?? null, push: "unknown" } : null }));
 const unpushedOf = (pubs) => [...pubs.values()].filter((p) => p.push === "failed" || p.push === "pending").sort((a, b) => String(a.at).localeCompare(String(b.at)));
 // The configured limits; a missing or broken config (no loop can run on it) reads as none configured.
-const configBudget = (root) => { try { return loadConfig(root).budget; } catch { return null; } };
+const configBudget = (root, env) => { try { return loadConfig(root, env).budget; } catch { return null; } };
 
 // Reads saved state only; returns the text report (or JSON) and whether every state file was readable.
-async function status() {
-	const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+async function status(exec, json, env, alive) {
+	const common = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
 	const dir = join(common.out, "roundhouse");
 	const { records, unreadable } = loadRecords(join(dir, "runs"));
@@ -112,7 +89,7 @@ async function status() {
 	const ownerFile = join(dir, "loop.lock/owner.json"), owner = stateJson(ownerFile);
 	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner);
 	const sessions = records.sort((a, b) => a.start - b.start).map((r) => ({ ...r, omp: runUsage(r), reported: readReported(r.stateFile) }));
-	const ref = await runCommand(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
+	const ref = await exec(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
 	if (ref.code && ref.code !== 1) throw new Error(ref.err || "Cannot read main.");
 	const checks = stateJson(join(dir, "checks.json"), {}) ?? {};
 	const result = checks.results?.[ref.out];
@@ -120,7 +97,7 @@ async function status() {
 	// the block's Recent view keeps up to 100 finished sessions (towerView's DOCK); the text report lists 5
 	const recent = history(dir, 100, records.map((r) => r.id));
 	unreadable.push(...recent.unreadable);
-	const pubs = await publications(dir, unreadable);
+	const pubs = await publications(dir, unreadable, exec);
 	// What the running loop saved (owner.json, board.json); null unless it's running, never a stopped loop's leftovers.
 	const board = running ? stateJson(join(dir, "loop.lock/board.json")) : null;
 	const live = (v) => (running ? v ?? null : null);
@@ -135,7 +112,7 @@ async function status() {
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope
 		// the main checkout's .roundhouse.json gives (another repo's too, in machine scope)
-		verify: verifyState(verifyDir(common.out, checkConfig), { ...checkConfig, repo: repoName(common.out) }),
+		verify: verifyState(verifyDir(common.out, checkConfig, env), { ...checkConfig, repo: repoName(common.out), alive }),
 		// why the last start failed ({at, error}), saved by the loop until one gets through startup; null while one runs
 		startError: running === false ? stateJson(join(dir, "start-error.json")) : null,
 		main,
@@ -149,9 +126,9 @@ async function status() {
 		// publications on main whose push failed or never finished, oldest first, until a push carries them
 		unpushed: unpushedOf(pubs),
 		// completed (logged) vs active (saved records) spend, limits and headroom; run while a loop runs. Limits as the config says now.
-		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(dirname(common.out)), { run: running ? owner?.run ?? null : null, records: sessions, ids: [...sessions, ...recent.records].map((r) => r.id) }),
+		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(dirname(common.out), env), { run: running ? owner?.run ?? null : null, records: sessions, ids: [...sessions, ...recent.records].map((r) => r.id) }),
 		// the effective config (the user config under .roundhouse.json) and each top-level key's source, or why it can't be read
-		config: (() => { try { const { config, sources } = readConfig(dirname(common.out)); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })(),
+		config: (() => { try { const { config, sources } = readConfig(dirname(common.out), env); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })(),
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
 	const now = Date.now(), v = state.verify, here = v.repo;
@@ -175,30 +152,59 @@ async function status() {
 	return { text: lines.join("\n"), ok: !unreadable.length };
 }
 
-try {
-	if (command === "history") {
-		const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-		if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
-		const dir = join(common.out, "roundhouse");
-		const { records, unreadable } = history(dir, limit);
-		const recent = withPublish(records, await publications(dir, unreadable));
-		console.log(json ? JSON.stringify(recent, null, 2) : recent.length ? recent.map(recentLine).join("\n") : "No finished sessions recorded.");
-		for (const file of unreadable) console.error(`Unreadable history: ${file}`);
-		if (unreadable.length) process.exitCode = 1;
-	} else if (watch) {
-		// Redraws until Ctrl-C (default SIGINT exit). A failed read is shown in place and retried next tick.
-		for (;;) {
-			let text;
-			try { text = (await status()).text; } catch (e) { text = e.message; }
-			process.stdout.write(`\x1b[H\x1b[2J${text}\n\nEvery ${interval ?? 2}s, ${new Date().toLocaleTimeString()}. Ctrl-C to stop.\n`);
-			await Bun.sleep((interval ?? 2) * 1000);
+// roundhouse status | history (argv as after `roundhouse`): returns the exit code; prints through stdout/stderr and runs
+// its commands in cwd with env through run, so tests run it in-process (test/loop-harness.js). alive(pid) is the
+// liveness verifyState counts holders and waiters by (test/verify-harness.js's verifies have no process of their own).
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }) {
+	const exec = (cmd) => run(cmd, { cwd, env });
+	const command = argv[0];
+	const usage = command === "history" ? "usage: roundhouse history [--limit N] [--json]" : "usage: roundhouse status [--json | --watch [--interval SECONDS]]";
+	let json = false, limit = 10, watch = false, interval = null;
+	try {
+		for (let i = 1; i < argv.length; i++) {
+			const arg = argv[i];
+			if (arg === "--help" || arg === "-h") { stdout(usage); return 0; }
+			if (arg === "--json") json = true;
+			else if (arg === "--watch" && command === "status") watch = true;
+			else if (arg === "--interval" && command === "status") {
+				const value = Number(argv[++i]);
+				if (!(value > 0) || !Number.isFinite(value)) throw new Error(usage);
+				interval = value;
+			} else if (arg === "--limit" && command === "history") {
+				const value = argv[++i];
+				if (!/^\d+$/.test(value ?? "") || !Number.isSafeInteger(Number(value)) || Number(value) < 1) throw new Error(usage);
+				limit = Number(value);
+			} else throw new Error(usage);
 		}
-	} else {
-		const { text, ok } = await status();
-		console.log(text);
-		if (!ok) process.exitCode = 1;
+		// A redrawing screen isn't a JSON stream; poll `status --json` instead.
+		if (watch && json) throw new Error("status --watch can't be combined with --json; poll `roundhouse status --json` instead.");
+		if (interval !== null && !watch) throw new Error(usage);
+	} catch (e) { stderr(e.message); return 2; }
+	try {
+		if (command === "history") {
+			const common = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+			if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
+			const dir = join(common.out, "roundhouse");
+			const { records, unreadable } = history(dir, limit);
+			const recent = withPublish(records, await publications(dir, unreadable, exec));
+			stdout(json ? JSON.stringify(recent, null, 2) : recent.length ? recent.map(recentLine).join("\n") : "No finished sessions recorded.");
+			for (const file of unreadable) stderr(`Unreadable history: ${file}`);
+			return unreadable.length ? 1 : 0;
+		} else if (watch) {
+			// Redraws until Ctrl-C (default SIGINT exit). A failed read is shown in place and retried next tick.
+			for (;;) {
+				let text;
+				try { text = (await status(exec, json, env, alive)).text; } catch (e) { text = e.message; }
+				stdout(`\x1b[H\x1b[2J${text}\n\nEvery ${interval ?? 2}s, ${new Date().toLocaleTimeString()}. Ctrl-C to stop.`);
+				await Bun.sleep((interval ?? 2) * 1000);
+			}
+		} else {
+			const { text, ok } = await status(exec, json, env, alive);
+			stdout(text);
+			return ok ? 0 : 1;
+		}
+	} catch (e) {
+		if (json) stdout(JSON.stringify({ error: e.message })); else stderr(e.message);
+		return 1;
 	}
-} catch (e) {
-	if (json) console.log(JSON.stringify({ error: e.message })); else console.error(e.message);
-	process.exitCode = 1;
 }

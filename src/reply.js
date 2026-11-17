@@ -12,63 +12,71 @@ import { join } from "node:path";
 import { runCommand } from "./command.js";
 import { lockOwner, normalizeShow, pidAlive, questionOf, requestClear } from "./core.js";
 
-const [command, ...rest] = process.argv.slice(2);
-const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [-m <text>]";
-// Your own reads and writes, whatever this terminal's KATA_* says.
-const env = { ...process.env };
-delete env.KATA_TEAMMATE;
-delete env.KATA_AUTHOR;
-async function must(cmd) {
-	const r = await runCommand(cmd, { env });
-	if (r.code) throw new Error(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
-	return r.out;
-}
-const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
-const fail = (text, code = 1) => { console.error(text); process.exit(code); };
+const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
 
-let id = null, message = null;
-if (command === "waiting" ? rest.length : rest.length !== 1 && !(rest.length === 3 && rest[1] === "-m")) fail(usage, 2);
-if (command === "reply") [id, , message = null] = rest;
-
-try {
-	// waiting's kata calls run side by side: the block gives it 5 s (src/tower.js), and one after another
-	// they took longer under load, one process per waiting issue (roundhouse#7as2)
-	const [{ actor: human }, list] = await Promise.all([kata("whoami"), command === "waiting" ? kata("list", "--label", "needs-human", "--status", "open") : null]);
-	if (command === "waiting") {
-		const issues = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
-		const out = await Promise.all(issues.map(async (i) => {
-			const q = questionOf(normalizeShow(await kata("show", i.short_id)).comments, human);
-			return { id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null, question: q && { author: q.author, at: q.created_at, body: q.body } };
-		}));
-		console.log(JSON.stringify(out, null, 2));
-	} else {
-		const shown = normalizeShow(await kata("show", id));
-		const short = shown.issue.short_id ?? id;
-		if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
-		const text = (message ?? (await Bun.stdin.text())).replace(/\s+$/, "");
-		if (!text.trim()) fail("Empty reply: nothing posted.", 2);
-		// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
-		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
-			.catch((e) => fail(`${e.message}\nNothing posted: run roundhouse reply inside the project's repository.`));
-		const dir = join(common, "roundhouse");
-		// the retry case (reply went out, label removal failed): same author and same text. Author alone isn't
-		// enough: a question filed by the same actor must not swallow the answer.
-		const last = shown.comments.at(-1);
-		const posted = !(last?.author === human && last.body.replace(/\s+$/, "") === text);
-		if (posted) {
-			await must(["kata", "comment", short, "-m", text]);
-		}
-		try {
-			requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
-			await must(["kata", "label", "rm", short, "needs-human"]);
-		} catch (e) {
-			fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but removing needs-human failed: ${e.message}\nRun the same command again to retry the removal; the reply isn't posted twice.`);
-		}
-		const owner = lockOwner(join(dir, "loop.lock"));
-		let woke = false;
-		if (owner?.protocol === 2 && pidAlive(owner.pid)) try { process.kill(owner.pid, "SIGUSR2"); woke = true; } catch {} // gone since: the next loop applies it
-		console.log(`${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human. It's back in the queue${woke ? ": the running loop picks it up now" : ": the next loop picks it up"}.`);
+// argv as after `roundhouse` (waiting | reply <id> [-m <text>]); returns the exit code. Commands run in cwd through
+// run, so tests run it in-process (test/loop-harness.js); stdin (reply without -m) is the process's.
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+	const [command, ...rest] = argv;
+	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [-m <text>]";
+	// Your own reads and writes, whatever this terminal's KATA_* says.
+	const env = { ...processEnv };
+	delete env.KATA_TEAMMATE;
+	delete env.KATA_AUTHOR;
+	async function must(cmd) {
+		const r = await run(cmd, { cwd, env });
+		if (r.code) throw new Error(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
+		return r.out;
 	}
-} catch (e) {
-	fail(e.message);
+	const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
+	let code = 0;
+	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
+
+	let id = null, message = null;
+	try {
+		if (command === "waiting" ? rest.length : rest.length !== 1 && !(rest.length === 3 && rest[1] === "-m")) fail(usage, 2);
+		if (command === "reply") [id, , message = null] = rest;
+		// waiting's kata calls run side by side: the block gives it 5 s (src/tower.js), and one after another
+		// they took longer under load, one process per waiting issue (roundhouse#7as2)
+		const [{ actor: human }, list] = await Promise.all([kata("whoami"), command === "waiting" ? kata("list", "--label", "needs-human", "--status", "open") : null]);
+		if (command === "waiting") {
+			const issues = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
+			const out = await Promise.all(issues.map(async (i) => {
+				const q = questionOf(normalizeShow(await kata("show", i.short_id)).comments, human);
+				return { id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null, question: q && { author: q.author, at: q.created_at, body: q.body } };
+			}));
+			stdout(JSON.stringify(out, null, 2));
+		} else {
+			const shown = normalizeShow(await kata("show", id));
+			const short = shown.issue.short_id ?? id;
+			if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
+			const text = (message ?? (await Bun.stdin.text())).replace(/\s+$/, "");
+			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
+			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
+			const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+				.catch((e) => fail(`${e.message}\nNothing posted: run roundhouse reply inside the project's repository.`));
+			const dir = join(common, "roundhouse");
+			// the retry case (reply went out, label removal failed): same author and same text. Author alone isn't
+			// enough: a question filed by the same actor must not swallow the answer.
+			const last = shown.comments.at(-1);
+			const posted = !(last?.author === human && last.body.replace(/\s+$/, "") === text);
+			if (posted) {
+				await must(["kata", "comment", short, "-m", text]);
+			}
+			try {
+				requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
+				await must(["kata", "label", "rm", short, "needs-human"]);
+			} catch (e) {
+				fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but removing needs-human failed: ${e.message}\nRun the same command again to retry the removal; the reply isn't posted twice.`);
+			}
+			const owner = lockOwner(join(dir, "loop.lock"));
+			let woke = false;
+			if (owner?.protocol === 2 && pidAlive(owner.pid)) try { process.kill(owner.pid, "SIGUSR2"); woke = true; } catch {} // gone since: the next loop applies it
+			stdout(`${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human. It's back in the queue${woke ? ": the running loop picks it up now" : ": the next loop picks it up"}.`);
+		}
+		return 0;
+	} catch (e) {
+		if (e !== FAILED) { stderr(e.message); return 1; }
+		return code;
+	}
 }

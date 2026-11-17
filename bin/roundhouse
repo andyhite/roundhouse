@@ -14,9 +14,17 @@ if (script) {
 	for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => p.kill(s));
 	process.exit(await p.exited);
 }
-if (cmd === "init" || cmd === "status" || cmd === "history" || cmd === "tower" || cmd === "project" || cmd === "supervise" || cmd === "verify" || cmd === "doctor") await import(join(tool, { init: "src/init.js", tower: "src/tower.js", project: "src/project.js", supervise: "src/supervise.js", verify: "src/verify.js", doctor: "src/doctor.js" }[cmd] ?? "src/status.js"));
-else if (cmd === "waiting" || cmd === "reply") await import(join(tool, "src/reply.js"));
-else if (process.argv.includes("--dry-run")) await import(join(tool, "src/dry-run.js")); // read-only: no Tern or lock
+// status, history, tower, waiting, reply and --dry-run export main({ argv }) (they run in-process in the tests): their code is the exit code.
+const inProcess = { status: "src/status.js", history: "src/status.js", tower: "src/tower.js", waiting: "src/reply.js", reply: "src/reply.js" }[cmd];
+const own = ["init", "project", "supervise", "doctor"].includes(cmd);
+if (inProcess || (!own && cmd !== "verify" && process.argv.includes("--dry-run"))) process.exit(await (await import(join(tool, inProcess ?? "src/dry-run.js"))).main({ argv: process.argv.slice(2) }));
+else if (cmd === "verify") {
+	// startVerify ends this process itself, with the check's status, once it is done (src/verify.js).
+	const v = (await import(join(tool, "src/verify.js"))).startVerify({ argv: process.argv.slice(2) });
+	for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => v.signal(s));
+	process.on("exit", v.cleanup); // however the process ends, its ticket and holder file go with it
+	await v.exited;
+} else if (own) await import(join(tool, { init: "src/init.js", project: "src/project.js", supervise: "src/supervise.js", doctor: "src/doctor.js" }[cmd]));
 else {
 	const { paneless, parseArgs } = await import(join(tool, "src/core.js"));
 	const a = parseArgs(process.argv.slice(2)); // a usage error or --help is src/loop.js's to print

@@ -19,100 +19,116 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "./command.js";
 import { readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { main as reply } from "./reply.js";
+import { main as status } from "./status.js";
 
-const bin = join(import.meta.dir, "../bin/roundhouse");
-const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
-const file = process.env.TERN_PLUGIN_DATA ? join(process.env.TERN_PLUGIN_DATA, "tower.json") : null;
 // An entry is kept only if fromSnapshot can draw it: a null, torn or old-format one is dropped, not thrown on.
 const usable = (e) => e && typeof e === "object" && typeof e.dir === "string" && typeof e.name === "string" && typeof e.common === "string" && Array.isArray(e.cwds) && e.status && typeof e.status === "object";
-const kept = (() => { try { return Object.fromEntries(Object.entries(JSON.parse(readFileSync(file, "utf8")).repos).filter(([, e]) => usable(e))); } catch { return {}; } })(); // { [dir]: entry }; no file, bad JSON or no repos object: none
-const save = (repos) => { if (!file) return; try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify({ repos })); renameSync(`${file}.tmp`, file); } catch {} };
-const listed = new Set(), keep = new Set(), wanted = new Set();
-let agents = {}, asked = {}, outage = null;
-for (let a = process.argv.slice(3), i = 0; i < a.length; i++) {
-	if (a[i] === "--project") listed.add(a[++i]);
-	else if (a[i] === "--keep") keep.add(a[++i]);
-	else if (a[i] === "--wanted") wanted.add(a[++i]);
-	else if (a[i] === "--outage") outage = a[++i] || "roundhouse tower failed";
-	else if (a[i] === "--agents") { try { agents = JSON.parse(a[++i]) ?? {}; } catch {} } // a torn kv value only costs the live states
-	else if (a[i] === "--asked") { try { asked = JSON.parse(a[++i]) ?? {}; } catch {} }
-	else { console.error("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]"); process.exit(2); }
-}
-const evidenceOf = (dir) => (id) => existsSync(join(dir, ".evidence", id));
-// The block's refresh deadlines; tests stretch them (ROUNDHOUSE_DEADLINE_SCALE) so a loaded machine can't turn a
-// slow but healthy git or `status --json` read into a missing section. ROUNDHOUSE_NOW (ms) pins the clock the view's
-// ages are drawn against, so a test's expected ages don't depend on how long it ran.
-const deadline = (ms) => ms * (Number(process.env.ROUNDHOUSE_DEADLINE_SCALE) || 1);
-const print = (rs) => console.log(JSON.stringify(towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(process.env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage)));
-// a kept entry as a repo whose read failed: its last clean status, stale, with the error
-const fromSnapshot = (e, error) => ({
-	dir: e.dir, name: e.name, evidence: evidenceOf(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
-	feed: readFeed(join(e.common, "roundhouse/feed.jsonl"), 200), status: null, last: { at: e.at, status: e.status }, dirs: e.dirs,
-	error, waiting: e.waiting, waitingError: e.waitingError,
-});
-const next = {}; // the snapshot to keep: this read's clean repos, the old entry of one that failed
 
-if (outage !== null) {
-	// every kept repo (with --project: only the listed ones among the listed); a listed project never read has only the error
-	const shown = Object.values(kept).filter((e) => !listed.size || !e.listed || listed.has(e.dir)).map((e) => fromSnapshot(e, outage));
-	for (const dir of listed) if (!shown.some((r) => r.dir === dir)) shown.push({ dir, name: basename(dir), listed: true, status: null, error: outage, waiting: [] });
-	print(shown);
-	process.exit(0);
-}
+// argv as after `roundhouse` (tower …); returns the exit code, printing through stdout/stderr. Every command runs through
+// run with env, and `status --json` and `waiting` run in this process (their mains) on the same run, so tests run it
+// in-process (test/loop-harness.js). Time is Date.now() and ROUNDHOUSE_NOW, as ever.
+export async function main({ argv, cwd: _cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+	const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
+	const file = env.TERN_PLUGIN_DATA ? join(env.TERN_PLUGIN_DATA, "tower.json") : null;
+	const kept = (() => { try { return Object.fromEntries(Object.entries(JSON.parse(readFileSync(file, "utf8")).repos).filter(([, e]) => usable(e))); } catch { return {}; } })(); // { [dir]: entry }; no file, bad JSON or no repos object: none
+	const save = (repos) => { if (!file) return; try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify({ repos })); renameSync(`${file}.tmp`, file); } catch {} };
+	const listed = new Set(), keep = new Set(), wanted = new Set();
+	let agents = {}, asked = {}, outage = null;
+	for (let a = argv.slice(1), i = 0; i < a.length; i++) {
+		if (a[i] === "--project") listed.add(a[++i]);
+		else if (a[i] === "--keep") keep.add(a[++i]);
+		else if (a[i] === "--wanted") wanted.add(a[++i]);
+		else if (a[i] === "--outage") outage = a[++i] || "roundhouse tower failed";
+		else if (a[i] === "--agents") { try { agents = JSON.parse(a[++i]) ?? {}; } catch {} } // a torn kv value only costs the live states
+		else if (a[i] === "--asked") { try { asked = JSON.parse(a[++i]) ?? {}; } catch {} }
+		else { stderr("usage: roundhouse tower [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]"); return 2; }
+	}
+	const evidenceOf = (dir) => (id) => existsSync(join(dir, ".evidence", id));
+	// The block's refresh deadlines; tests stretch them (ROUNDHOUSE_DEADLINE_SCALE) so a loaded machine can't turn a
+	// slow but healthy git or `status --json` read into a missing section. ROUNDHOUSE_NOW (ms) pins the clock the view's
+	// ages are drawn against, so a test's expected ages don't depend on how long it ran.
+	const deadline = (ms) => ms * (Number(env.ROUNDHOUSE_DEADLINE_SCALE) || 1);
+	const print = (rs) => stdout(JSON.stringify(towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage)));
+	// a kept entry as a repo whose read failed: its last clean status, stale, with the error
+	const fromSnapshot = (e, error) => ({
+		dir: e.dir, name: e.name, evidence: evidenceOf(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
+		feed: readFeed(join(e.common, "roundhouse/feed.jsonl"), 200), status: null, last: { at: e.at, status: e.status }, dirs: e.dirs,
+		error, waiting: e.waiting, waitingError: e.waitingError,
+	});
+	const next = {}; // the snapshot to keep: this read's clean repos, the old entry of one that failed
 
-const repos = new Map(); // git common dir -> { cwds: the dirs inside it, a listed one first; listed }
-const lost = []; // listed dirs that aren't in a repo
-await Promise.all([...new Set([...listed, ...keep])].map(async (cwd) => {
-	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, timeout: deadline(2_000) });
-	if (r.code) {
-		if (!listed.has(cwd)) return;
-		const old = kept[cwd]; // a git failure keeps the last clean read and its snapshot entry
-		const error = `${cwd} isn't a git checkout: ${r.err || `git exited ${r.code}`}`;
-		if (old) next[cwd] = old;
-		lost.push(old ? fromSnapshot(old, error) : { dir: cwd, name: basename(cwd), listed: true, status: null, error, waiting: [] });
-		return;
+	if (outage !== null) {
+		// every kept repo (with --project: only the listed ones among the listed); a listed project never read has only the error
+		const shown = Object.values(kept).filter((e) => !listed.size || !e.listed || listed.has(e.dir)).map((e) => fromSnapshot(e, outage));
+		for (const dir of listed) if (!shown.some((r) => r.dir === dir)) shown.push({ dir, name: basename(dir), listed: true, status: null, error: outage, waiting: [] });
+		print(shown);
+		return 0;
 	}
-	const known = repos.get(r.out);
-	if (listed.has(cwd)) repos.set(r.out, { cwds: [cwd, ...(known?.cwds ?? [])], listed: true });
-	else if (known) known.cwds.push(cwd);
-	else if (keep.has(cwd) && existsSync(join(r.out, "roundhouse"))) repos.set(r.out, { cwds: [cwd], listed: false });
-}));
-// git names paths resolved, but a pane reports the path it was given (an agent: /var for /private/var)
-const unresolved = (p) => { try { return p.startsWith("/private/") && realpathSync(p.slice(8)) === p ? [p.slice(8)] : []; } catch { return []; } };
-const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]) => {
-	const dir = dirname(common), name = basename(dir), cwd = cwds[0];
-	const setup = !listed || existsSync(join(dir, ".roundhouse.json")) ? null : { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "" };
-	const base = { dir, name, evidence: evidenceOf(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)), feed: readFeed(join(common, "roundhouse/feed.jsonl"), 200) };
-	if (!existsSync(join(common, "roundhouse"))) return { ...base, status: null, error: null, waiting: [] }; // listed, never run
-	// Both reads are independent; don't add the waiting-list latency to every status refresh.
-	const [r, w] = await Promise.all([
-		runCommand([process.execPath, bin, "status", "--json"], { cwd, timeout: deadline(3_000) }),
-		waiting(cwd),
-	]);
-	let s = null;
-	try { s = JSON.parse(r.out); } catch {}
-	const old = kept[dir];
-	// no status, a status naming an error, a status of the wrong shape, or a partial one (exit 1: its unreadable files): not a clean read.
-	// With one kept, that is drawn, stale, with this read's error; without, a partial status is drawn muted.
-	const partial = s && !s.error && (r.code || s.unreadable?.length);
-	const shape = s && !s.error ? statusShapeError(s) : null;
-	if (!s || s.error || shape || partial) {
-		const error = s?.unreadable?.length ? s.unreadable.map((f) => `Unreadable state: ${f}`).join("\n") : s?.error || shape || r.err || `roundhouse status --json exited ${r.code}`;
-		if (old) { next[dir] = old; return { ...fromSnapshot(old, error), ...base, ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }; }
-		if (!partial) return { ...base, status: null, error, ...w };
-	}
-	// a running loop's status line shows in its repo and every worktree of it wherever those are, in the spellings panes report
-	const wt = s.running ? await runCommand(["git", "worktree", "list", "--porcelain"], { cwd, timeout: deadline(2_000) }) : { out: "" };
-	const resolved = [dir, ...wt.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))];
-	const dirs = s.running ? [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])] : [];
-	if (!partial) next[dir] = { at: Date.now(), common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
-	const update = Boolean(s.running && s.hash && installed && s.hash !== installed);
-	return { ...base, dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
-}));
-async function waiting(cwd) {
-	const r = await runCommand([process.execPath, bin, "waiting"], { cwd, timeout: deadline(5_000) });
-	try { if (!r.code) return { waiting: JSON.parse(r.out), waitingError: null }; } catch {}
-	return { waiting: null, waitingError: r.err || `roundhouse waiting exited ${r.code}` };
+
+	// A sibling script's main in this process, as a command with runCommand's result: it gives up after ms (code 124).
+	const script = async (m, args, cwd, ms) => {
+		const out = [], err = [];
+		let timer;
+		const code = await Promise.race([m({ argv: args, cwd, env, run, stdout: (t) => out.push(t), stderr: (t) => err.push(t) }).catch((e) => { err.push(e.message); return 1; }), new Promise((r) => { timer = setTimeout(() => r(124), ms); })]);
+		clearTimeout(timer);
+		return { code, out: out.join("\n").trim(), err: code === 124 ? `roundhouse ${args[0]} timed out after ${ms}ms` : err.join("\n").trim() };
+	};
+	const repos = new Map(); // git common dir -> { cwds: the dirs inside it, a listed one first; listed }
+	const lost = []; // listed dirs that aren't in a repo
+	await Promise.all([...new Set([...listed, ...keep])].map(async (cwd) => {
+		const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env, timeout: deadline(2_000) });
+		if (r.code) {
+			if (!listed.has(cwd)) return;
+			const old = kept[cwd]; // a git failure keeps the last clean read and its snapshot entry
+			const error = `${cwd} isn't a git checkout: ${r.err || `git exited ${r.code}`}`;
+			if (old) next[cwd] = old;
+			lost.push(old ? fromSnapshot(old, error) : { dir: cwd, name: basename(cwd), listed: true, status: null, error, waiting: [] });
+			return;
+		}
+		const known = repos.get(r.out);
+		if (listed.has(cwd)) repos.set(r.out, { cwds: [cwd, ...(known?.cwds ?? [])], listed: true });
+		else if (known) known.cwds.push(cwd);
+		else if (keep.has(cwd) && existsSync(join(r.out, "roundhouse"))) repos.set(r.out, { cwds: [cwd], listed: false });
+	}));
+	// git names paths resolved, but a pane reports the path it was given (an agent: /var for /private/var)
+	const unresolved = (p) => { try { return p.startsWith("/private/") && realpathSync(p.slice(8)) === p ? [p.slice(8)] : []; } catch { return []; } };
+	const waiting = async (cwd) => {
+		const r = await script(reply, ["waiting"], cwd, deadline(5_000));
+		try { if (!r.code) return { waiting: JSON.parse(r.out), waitingError: null }; } catch {}
+		return { waiting: null, waitingError: r.err || `roundhouse waiting exited ${r.code}` };
+	};
+	const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]) => {
+		const dir = dirname(common), name = basename(dir), cwd = cwds[0];
+		const setup = !listed || existsSync(join(dir, ".roundhouse.json")) ? null : { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "" };
+		const base = { dir, name, evidence: evidenceOf(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)), feed: readFeed(join(common, "roundhouse/feed.jsonl"), 200) };
+		if (!existsSync(join(common, "roundhouse"))) return { ...base, status: null, error: null, waiting: [] }; // listed, never run
+		// Both reads are independent; don't add the waiting-list latency to every status refresh.
+		const [r, w] = await Promise.all([
+			script(status, ["status", "--json"], cwd, deadline(3_000)),
+			waiting(cwd),
+		]);
+		let s = null;
+		try { s = JSON.parse(r.out); } catch {}
+		const old = kept[dir];
+		// no status, a status naming an error, a status of the wrong shape, or a partial one (exit 1: its unreadable files): not a clean read.
+		// With one kept, that is drawn, stale, with this read's error; without, a partial status is drawn muted.
+		const partial = s && !s.error && (r.code || s.unreadable?.length);
+		const shape = s && !s.error ? statusShapeError(s) : null;
+		if (!s || s.error || shape || partial) {
+			const error = s?.unreadable?.length ? s.unreadable.map((f) => `Unreadable state: ${f}`).join("\n") : s?.error || shape || r.err || `roundhouse status --json exited ${r.code}`;
+			if (old) { next[dir] = old; return { ...fromSnapshot(old, error), ...base, ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }; }
+			if (!partial) return { ...base, status: null, error, ...w };
+		}
+		// a running loop's status line shows in its repo and every worktree of it wherever those are, in the spellings panes report
+		const wt = s.running ? await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) }) : { out: "" };
+		const resolved = [dir, ...wt.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))];
+		const dirs = s.running ? [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])] : [];
+		if (!partial) next[dir] = { at: Date.now(), common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
+		const update = Boolean(s.running && s.hash && installed && s.hash !== installed);
+		return { ...base, dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
+	}));
+	save(next);
+	print([...shown, ...lost]);
+	return 0;
 }
-save(next);
-print([...shown, ...lost]);

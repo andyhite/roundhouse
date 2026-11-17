@@ -2,8 +2,9 @@
 
 Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install.
 
-- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower) and `libexec/` (next, merge).
+- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower, verify) and `libexec/` (next, merge).
 - `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly.
+- `src/verify.js`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status.js`, `src/tower.js`, `src/reply.js` and `src/dry-run.js` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot, the generator's `verify` tool).
 - `host.luau`, `window.luau`, `styles.css`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
   toasts for the loops' notices, tab title when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
@@ -35,9 +36,21 @@ same way by `test/next-issue.test.js` and `test/merge.test.js`.
 What the loop decides (admission, budget, limits, waiting and replies, main checks, config, models, notify,
 dry run) is tested in-process in `test/loop.test.js`: `test/loop-harness.js` runs `startLoop` on a
 `test/loop-fixture.js` fixture with its fake commands answered in-process and a fake clock, which `waitFor` and
-`exited` move only while the loop waits on no command. A new decision test goes there; `test/cli.test.js` keeps
+`exited` move only while the loop waits on no command. Its `cli` runs `status`, `history`, `tower`, `waiting`, `reply`,
+`--dry-run` and the loop's controls in the same process. A new decision test goes there; `test/cli.test.js` keeps
 what only a process shows (signals, drains, `--stop --now`, a change to the tool's own files under a running loop,
 supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts).
+
+What `roundhouse verify` decides (who is next in line, what a waiter is told, when a wait gives up, what a signal
+and `checks.timeout` do, what a queued check reuses) is tested the same way in `test/verify.test.js`:
+`verifyWorld()` in `test/verify-harness.js` runs `startVerify` with a fake git, lock, check and clock, so those
+tests start no process and wait on no real time. A new decision test goes there. What it signs and reuses runs
+in-process on the real git, `lockf` and `sh` (`verifyHere`); real `roundhouse verify` processes are kept for what
+only a process shows (the kernel dropping a dead holder's lock, the guard, signals reaching the check's process
+group, the sessions' verify tool).
+
+A test of a decision MUST NOT start a process or wait on real time when a fake can stand in: mock the command and
+the clock. Real git in a temp repo is fine where git's own behaviour is the point.
 
 ### The Tern plugin
 

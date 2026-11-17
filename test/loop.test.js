@@ -9,8 +9,8 @@ import { startLoop as start } from "../src/loop.js";
 import { tell, towerView } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
-import { exited, fakeClock, fixture, startLoop, waitFor } from "./loop-harness.js";
-import { checksFile, claimRecord, cleanup, cli, concurrent as test, gitIn, owned, patient, readRecord, runsDir, scratchDir, setKata, status } from "./loop-fixture.js";
+import { cli, exited, fakeClock, fixture, startLoop, status, waitFor } from "./loop-harness.js";
+import { checksFile, claimRecord, cleanup, concurrent as test, gitIn, owned, patient, readRecord, runsDir, scratchDir, setKata } from "./loop-fixture.js";
 
 afterAll(() => cleanup());
 // The Tern block's toasts for this loop's repo: `roundhouse tower`'s notices, each of which host.luau toasts once.
@@ -1306,9 +1306,8 @@ describe("main check", () => {
 		const holder = fx.spawn(["verify", "--fresh", "--for", "merge feat"], "ignore", { VERIFY_BODY: `echo enter-holder >> ${log}; until [ -e ${go} ]; do sleep 0.05; done; echo exit-holder >> ${log}; exit 1` });
 		await waitFor(fx, "the holder to run", () => fx.lines("order.log").includes("enter-holder"));
 		const loop = startLoop(fx);
-		const status = async () => JSON.parse((await runCommand([join(fx.tool, "bin/roundhouse"), "status", "--json"], { cwd: fx.repo, env: fx.env })).out);
-		await waitFor(fx, "the main check to wait", async () => { try { return (await status()).verify.waiting.some((w) => w.for === "main check"); } catch { return false; } });
-		const s = await status();
+		await waitFor(fx, "the main check to wait", async () => { try { return (await status(fx)).verify.waiting.some((w) => w.for === "main check"); } catch { return false; } });
+		const s = await status(fx);
 		expect(s.checking).toBe(sha);
 		expect(s.verify.holders[0]).toMatchObject({ for: "merge feat", pid: holder.p.pid });
 		expect(fx.lines("order.log")).toEqual(["enter-holder"]); // the main check hasn't entered
@@ -1318,7 +1317,7 @@ describe("main check", () => {
 		expect(state.results[sha].status).toBe("ok");
 		expect(fx.lines("order.log")).toEqual(["enter-holder", "exit-holder", "main-check"]);
 		expect(loop.out).toContain("main check: verification starts after waiting");
-		expect((await status()).verify).toMatchObject({ holders: [], waiting: [] });
+		expect((await status(fx)).verify).toMatchObject({ holders: [], waiting: [] });
 	}, 60_000);
 
 	test("a main check that gives up waiting for the verification lock records nothing failed and files no repair", async () => {

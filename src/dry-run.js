@@ -15,23 +15,32 @@ import { join, resolve } from "node:path";
 import { claimState, homeText, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, readJson, skipReason, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 
-const args = parseArgs(process.argv.slice(2));
-if (args.error || args.stop) { console.error(usage); process.exit(2); }
-const tool = resolve(import.meta.dir, "..");
+// argv as after `roundhouse` (--dry-run [--slots N] [--json]); returns the exit code. Its commands run in cwd with env
+// through run, and it prints through stdout/stderr, so tests run it in-process (test/loop-harness.js).
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+	const args = parseArgs(argv);
+	if (args.error || args.stop) { stderr(usage); return 2; }
+	try { await report({ args, cwd, env, run, stdout }); return 0; } catch (e) {
+		if (args.json) stdout(JSON.stringify({ error: homeText(e.message, env.HOME) }));
+		else stderr(e.message);
+		return 1;
+	}
+}
 
-try {
-	const common = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+async function report({ args, cwd, env, run, stdout }) {
+	const tool = resolve(import.meta.dir, "..");
+	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
 	if (common.code) throw new Error("Run roundhouse inside the project's git repository.");
 	const root = resolve(common.out, ".."), dir = join(common.out, "roundhouse");
 	const must = async (cmd) => {
-		const r = await runCommand(cmd, { cwd: root });
+		const r = await run(cmd, { cwd: root, env });
 		if (r.code) throw new Error(`${cmd.slice(0, 2).join(" ")} failed (${r.code}): ${r.err}`);
 		return r.out;
 	};
 	const kata = async (...a) => JSON.parse(await must(["kata", ...a, "--json"]));
 	const list = (v) => (Array.isArray(v) ? v : v?.issues ?? []);
 
-	const config = loadConfig(root);
+	const config = loadConfig(root, env);
 	// Corrupt state throws here and is reported; a missing file reads as empty and is not created.
 	const counters = makeCounters(join(dir, "counters.json"), config.limits), checks = makeChecks(join(dir, "checks.json"));
 	for (const id of pendingClears(dir)) counters.forget(id); // what the loop applies before it admits; nothing written
@@ -85,22 +94,18 @@ try {
 	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)"
 		+ (config.route ? "; each launch's model tier (routing asks the route's judge at launch)" : "");
 	if (args.json) {
-		console.log(JSON.stringify({
+		stdout(JSON.stringify({
 			slots, inUse: active.map((r) => ({ role: r.role, id: r.id })), main: { broken: checks.state.broken?.sha ?? null }, paused,
 			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "" })), skipped, notChecked,
 		}));
 	} else {
 		const main = checks.state.broken ? `main fails the check at ${checks.state.broken.sha.slice(0, 8)}` : "main not failing";
-		console.log(`Dry run: ${slots} slot${slots === 1 ? "" : "s"}, ${active.length} in use${active.length ? ` (${active.map((r) => `${r.role} ${r.id}`).join(", ")})` : ""}; ${main}. Nothing was claimed or changed.`);
-		if (paused) console.log("The running loop is paused (roundhouse --resume resumes it): it launches nothing.");
-		console.log(launches.length ? "Would launch:" : "Would launch nothing.");
-		for (const l of launches) console.log(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);
-		if (skipped.length) console.log("Skipped:");
-		for (const s of skipped) console.log(`  ${s.id}  ${s.why}`);
-		console.log(`Not checked: ${notChecked}.`);
+		stdout(`Dry run: ${slots} slot${slots === 1 ? "" : "s"}, ${active.length} in use${active.length ? ` (${active.map((r) => `${r.role} ${r.id}`).join(", ")})` : ""}; ${main}. Nothing was claimed or changed.`);
+		if (paused) stdout("The running loop is paused (roundhouse --resume resumes it): it launches nothing.");
+		stdout(launches.length ? "Would launch:" : "Would launch nothing.");
+		for (const l of launches) stdout(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);
+		if (skipped.length) stdout("Skipped:");
+		for (const s of skipped) stdout(`  ${s.id}  ${s.why}`);
+		stdout(`Not checked: ${notChecked}.`);
 	}
-} catch (e) {
-	if (args.json) console.log(JSON.stringify({ error: homeText(e.message) }));
-	else console.error(e.message);
-	process.exitCode = 1;
 }

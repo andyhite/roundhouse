@@ -170,8 +170,9 @@ export const repoName = (common) => basename(dirname(common));
 // names its guard, which keeps the lock while the command of a killed verify still runs: it counts as live while either does.
 // ponytail: liveness is kill(pid, 0), so a reused pid shows a stale record (and holds a dead waiter's place) until
 // the next verify prunes it or the waits behind time out; record process start times if that ever misleads.
-export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null } = {}, now = Date.now()) {
-	const live = (r) => (r && Number.isInteger(r.pid) && (pidAlive(r.pid) || (Number.isInteger(r.guard) && pidAlive(r.guard))) ? { ...r, elapsedMs: Math.max(0, now - r.since) } : null);
+// alive(pid) is that liveness test: pidAlive, or the stand-in of a test whose verifies run in its own process.
+export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null, alive = pidAlive } = {}, now = Date.now()) {
+	const live = (r) => (r && Number.isInteger(r.pid) && (alive(r.pid) || (Number.isInteger(r.guard) && alive(r.guard))) ? { ...r, elapsedMs: Math.max(0, now - r.since) } : null);
 	let names = [];
 	try { names = readdirSync(dir); } catch {}
 	const waiting = names.map((n) => /^wait-(\d+)-(\d+)\.json$/.exec(n)).filter(Boolean)
