@@ -1017,7 +1017,7 @@ describe("intake", () => {
 
 // ── status --json: the running loop's board, saved for readers ─────────────────────────────
 describe("status --json", () => {
-	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "waits", "queue", "checking", "waitingOnYou", "lock", "infra", "done"];
+	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "held", "waits", "queue", "checking", "waitingOnYou", "lock", "infra", "done"];
 
 	test("reports slots, session, waits, a main check, issues waiting on you, the lock holder and draining while running; null once stopped", async () => {
 		const check = `while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done`;
@@ -1090,6 +1090,35 @@ describe("status --json", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 30_000);
+
+	test("holdWhenLocked: a locked screen launches nothing and says so; unlocking lets the next admission launch", async () => {
+		const fx = await fixture({ holdWhenLocked: true });
+		writeFileSync(fx.f("screen-locked"), "");
+		const loop = startLoop(fx);
+		const s = await until(fx, "the hold on the board", (s) => s.held === "screen locked");
+		expect(s.idle).toMatchObject({ slots: 1, reason: "screen locked" });
+		await fx.rounds("admit", 2);
+		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		expect(fx.count("kata.log", /^claim\b/)).toBe(0); // held before the claim, so the issue is untouched
+		expect((await status(fx)).running).toBe(true);
+		rmSync(fx.f("screen-locked"));
+		await waitFor(fx, "g1 to launch once unlocked", () => existsSync(fx.f("omp-g1.started")));
+		expect((await status(fx)).held).toBeNull();
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("without holdWhenLocked a locked screen doesn't stop launches", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("screen-locked"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		expect((await status(fx)).held).toBeNull();
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
 });
 
 // ── config ──────────────────────────────────────────────────────────────────────────────────

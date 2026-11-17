@@ -206,6 +206,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
+// holdWhenLocked: whether a locked screen (macOS) holds back new sessions, for repos whose sessions drive an app on screen.
 // budget: { issue?, run? } in USD, see loggedSpend; absent or null means no limit.
 // limits: { noProgress?, rounds?, infra? }, positive integers merged over LIMITS.
 // notify: a command run with sh -c for every loop notification, the message as $1; null means none.
@@ -219,7 +220,7 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify reads main's committed copy.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"];
-const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, budget: null, notify: null, route: null });
+const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, holdWhenLocked: false, budget: null, notify: null, route: null });
 const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "model", "limits", "intake", "ask", "checks"];
 export const userConfigFile = (env = process.env) =>
 	join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(env.HOME || homedir(), ".config"), "roundhouse/config.json");
@@ -263,6 +264,7 @@ export function readConfig(root, env = process.env) {
 		["lock", c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null"],
 		["model", !validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors"],
 		["push", typeof c.push !== "boolean" && "push must be true or false"],
+		["holdWhenLocked", typeof c.holdWhenLocked !== "boolean" && "holdWhenLocked must be true or false"],
 		["budget", !validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD"],
 		["limits", !validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer"],
 		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],

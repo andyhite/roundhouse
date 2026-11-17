@@ -329,7 +329,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const finalizing = new Set();
 	const retries = new Set(); // runIds with the one pending finalization retry: other callers leave it to that timer
 	const finished = [];
-	let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false;
+	let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false, lockHeld = false;
 	let admitting = 0; // no exit until startup is done and no claim is in flight
 	// Drain handlers replace the startup ones; recovery below doesn't await before they matter, so a signal never meets the default action.
 	for (const signal of ["SIGTERM", "SIGHUP"]) handle.handlers[signal] = () => drain(signal);
@@ -349,6 +349,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 				checkSlots();
 				clashes.clear(); // this fill says again what still waits
 				releaseHolds();
+				await checkLock();
 				await fill();
 				if (!draining) await refreshQueue(seen && `${seen} ${ids().join(" ")}`);
 			} finally { admitting--; saveBoard(); detachIfAsked(); finishIfDone(); } // the board follows what this admission settled, not its last say()
@@ -799,6 +800,15 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
 	// checkWindow sees a window (the view's window clients), then it ticks.
 	let windowWait = false;
+	// config.holdWhenLocked: a locked screen admits nothing (fill's draining) until a fill sees it unlocked; running sessions are left alone.
+	const screenIsLocked = async () => /"CGSSessionScreenIsLocked"=Yes/.test((await run(["ioreg", "-n", "Root", "-d1"])).out);
+	async function checkLock() {
+		if (!config.holdWhenLocked) return;
+		const locked = await screenIsLocked();
+		if (locked === lockHeld) return;
+		lockHeld = locked;
+		say(locked ? yellow(`${clock()}  ⏸ Held: screen locked. No new sessions until it's unlocked (holdWhenLocked).`) : green(`${clock()}  ▶ Screen unlocked: launching again`));
+	}
 	function waitForWindow(why) {
 		if (!windowWait) say(yellow(`${clock()}  Waiting for a Tern window: Tern couldn't open a tab while none is open (${why}). Nothing launches until one opens.`));
 		windowWait = true;
@@ -1140,7 +1150,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		slots: () => slots,
 		occupied,
 		busy: () => [...ids(), ...[...holds.values()].flatMap((h) => [...h.ids])],
-		draining: () => draining || checkPause() || windowWait, // paused, or waiting for a Tern window, admits nothing either
+		draining: () => draining || checkPause() || windowWait || lockHeld, // paused, waiting for a Tern window or a locked screen (holdWhenLocked) admits nothing either
 		gate: () => checks.gate(),
 		nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
 		reserve,
@@ -1302,8 +1312,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const text = JSON.stringify({
 			draining,
 			paused,
-			idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait ? "waiting for a Tern window" : idle && !clashes.size ? "nothing is ready" : null } : null, // a hold is why slots are empty: the block says which, so never "nothing is ready"
+			idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait ? "waiting for a Tern window" : lockHeld ? "screen locked" : idle && !clashes.size ? "nothing is ready" : null } : null, // a hold is why slots are empty: the block says which, so never "nothing is ready"
 			waitingForWindow: windowWait,
+			held: lockHeld ? "screen locked" : null,
 			waits: [...clashes].map(([id, c]) => ({ id, title: c.title, with: c.with, withTitle: c.withTitle, why: c.why })),
 			// held: what clash detection holds the issue back for in the latest fill, else null
 			queue: queue && { ready: queue.ready.map((i) => ({ ...i, held: clashes.has(i.id) ? { with: clashes.get(i.id).with, why: clashes.get(i.id).why } : null })), notReady: queue.notReady },
@@ -1344,7 +1355,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 			if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
 			await admit();
-			if (!running.size && !idle && !draining && !paused && !windowWait) {
+			if (!running.size && !idle && !draining && !paused && !windowWait && !lockHeld) {
 				idle = true;
 				say(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}` : ""}`);
 				notify("Nothing is ready: waiting on you.");
@@ -1375,7 +1386,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			// Idle, nothing uses the screen: forget the last lock reading so the first watch after
 			// sessions start alerts for a lock that began (or came back) while idle.
 			if (!active.length) { screenLocked = false; return; }
-			const locked = /"CGSSessionScreenIsLocked"=Yes/.test((await run(["ioreg", "-n", "Root", "-d1"])).out);
+			const locked = await screenIsLocked();
 			if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
 			screenLocked = locked;
 			for (const t of active) {
