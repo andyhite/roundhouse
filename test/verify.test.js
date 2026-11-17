@@ -499,7 +499,7 @@ test("hand-written, malformed, and tampered pid/run/check records cannot claim a
 		expect(runs(r)).toHaveLength(++count);
 	}
 	expect((await invoke(r)).code).toBe(0);
-	expect(runs(r)).toHaveLength(count); });
+	expect(runs(r)).toHaveLength(count); }, 60_000); // eight verify runs in a row, like the queue tests' several
 
 test("a queued duplicate rechecks the signed result after taking the lock", async () => {
 	const r = await committedRepo(`${markerCheck}; until [ -e .evidence/go ]; do sleep 0.02; done`)
@@ -591,7 +591,7 @@ test("a second call queues behind the requests already waiting, even when the lo
 	expect(await b.done).toBe(0);
 	expect(await again.done).toBe(0);
 	expect(r.order()).toEqual(["enter-a", "exit-a", "enter-b", "exit-b", "enter-again", "exit-again"]);
-});
+}, 60_000); // three verify runs end to end, as the queue tests above
 
 // ── checks: { concurrent, scope } ────────────────────────────────────────────────────────────
 test("checks.concurrent 2 runs two checks at once and queues the third until one finishes, naming both holders", async () => {

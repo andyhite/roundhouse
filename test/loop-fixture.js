@@ -33,9 +33,11 @@ export const slack = () => Math.max(1, loadavg()[0] / availableParallelism());
 // average of 15 on 18 cores (roundhouse#v4da), which slack() can't see. Each gets 3x what it names, times
 // slack() when it starts.
 export const patient = (ms) => ms * 3 * slack();
-// A test's own timeout only catches a hang, after its patient waits: 4x what it names, so a concurrent test
-// gets 2 min by default. Tests naming none get the check's --timeout (60 s), not bun's 5 s.
-export const backstop = (ms) => ms * 4;
+// A test's own timeout only catches a hang, after its patient waits: 4x what it names, times slack() as the file
+// loads, so a concurrent test gets 2 min by default on an idle machine. Unscaled, a loaded machine's patient waits
+// outlast it: a test still making progress hit the backstop before any wait could fail (roundhouse#0gtr).
+// Tests naming none get the check's --timeout (60 s), not bun's 5 s.
+export const backstop = (ms) => ms * 4 * slack();
 export const concurrent = (name, fn, timeout = 30_000) =>
 	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { await cleanup(mine.getStore()); } }), backstop(timeout));
 // Register any fixture's synchronous or asynchronous teardown with the active concurrent test.
