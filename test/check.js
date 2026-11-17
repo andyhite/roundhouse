@@ -38,22 +38,31 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
 const started = Date.now();
 const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 // Each runner's stderr (where bun test reports) passes through by whole lines, so runners' lines don't break into each
-// other's; its "(fail) <name>" lines are kept so the closing lines name them: a group that finishes early prints its
-// failure summary far above the output's tail.
+// other's. Each "(fail) <name>" line is kept with the error bun printed above it (its message, and the expected and
+// received values of a failed expect) so the closing lines name both: a group that finishes early prints its failure
+// summary far above the output's tail.
 for (const group of groups) {
 	const runner = Bun.spawn([process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group.args], { env, stdio: ["inherit", "inherit", "pipe"] });
 	runners.push(runner);
 	group.done = (async () => {
-		const failed = new Set(), decoder = new TextDecoder();
-		let rest = "";
+		const failed = new Map(), decoder = new TextDecoder();
+		let rest = "", error = null;
 		for await (const chunk of runner.stderr) {
 			const text = rest + decoder.decode(chunk, { stream: true }), end = text.lastIndexOf("\n") + 1;
 			process.stderr.write(text.slice(0, end));
 			rest = text.slice(end);
-			for (const line of text.slice(0, end).split("\n")) if (line.startsWith("(fail) ")) failed.add(line.slice(7).replace(/ \[[\d.]+m?s\]$/, ""));
+			for (const line of text.slice(0, end).split("\n")) {
+				if (line.startsWith("(fail) ")) {
+					const name = line.slice(7).replace(/ \[[\d.]+m?s\]$/, "");
+					if (!failed.get(name)) failed.set(name, error?.join(" ") ?? "");
+					error = null;
+				} else if (line.startsWith("error: ")) error = [line.slice(7)];
+				else if (error && /^\s+at /.test(line)) error.done = true;
+				else if (error && !error.done && line.trim() && error.length < 4) error.push(line.trim());
+			}
 		}
 		process.stderr.write(rest);
-		return { code: await runner.exited, took: Date.now() - started, failed: [...failed] };
+		return { code: await runner.exited, took: Date.now() - started, failed: [...failed].map(([name, why]) => (why ? `${name}: ${why}` : name)) };
 	})();
 }
 const results = await Promise.all(groups.map((group) => group.done));

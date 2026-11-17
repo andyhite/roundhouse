@@ -68,6 +68,7 @@ for (const fail of ["plugin", "other"]) test(`${fail} failure fails the check af
 	const result = await fx.run(2);
 	expect(result.code).not.toBe(0);
 	expect(result.err).toContain("intentional failure");
-	expect(result.err).toMatch(new RegExp(`check: \\d+\\.\\d s, ${fail === "plugin" ? "tern-plugin\\.test\\.js" : "the other files on 2 workers"} \\(failed: ${fail}\\)`));
+	const why = 'expect\\(received\\)\\.toBe\\(expected\\) Expected: "pass" Received: "intentional failure"';
+	expect(result.err).toMatch(new RegExp(`check: \\d+\\.\\d s, ${fail === "plugin" ? "tern-plugin\\.test\\.js" : "the other files on 2 workers"} \\(failed: ${fail}: ${why}\\)`));
 	expect(fx.events().sort()).toEqual(["other end", "other start", "plugin end", "plugin start", "plugin2 end", "plugin2 start"]);
 });
