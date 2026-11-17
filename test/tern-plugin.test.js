@@ -2491,6 +2491,54 @@ test("the Project filter: one select in Sessions, Needs you, Queue, Recent and F
 	ctl("resize", "3600", "900");
 }, 90_000);
 
+// roundhouse#epm6: pfa runs a loop, pfb has none (a finished session and a blocked run). With a row of pfb selected,
+// p, s and ⇧S leave pfa's loop alone; with one of pfa's, they act on pfa's.
+test("p, s and ⇧S act only on the selected row's own project's loop: a stopped project's Recent or Needs you row never reaches another project's running loop", async () => {
+	const pa = repo("pga"), pb = repo("pgb"), now = Date.now();
+	pa.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 1, run: now - 60_000 }); // a run id, which --pause needs
+	running(pa, { runId: "pga1", id: "pga1", title: "pga session" });
+	pb.put("log.jsonl", JSON.stringify({ runId: "pgb2d", id: "pgb2", title: "pgb2 finished", role: "generator", start: now - 40 * 60_000, end: new Date(now - 30 * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null }) + "\n");
+	running(pb, { runId: "pgb1", id: "pgb1", title: "pgb session", state: "blocked", reason: "claim intent left by a crashed loop" });
+	setProjects(pa.dir, pb.dir);
+	await shellIn(pa.dir);
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
+	ctl("resize", "5800", "800");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	const block = () => texts(MAIN), shown = () => block().join("\n");
+	const at = (text) => { const n = nodes(MAIN).find((n) => n.text === text); if (!n) throw new Error(`no "${text}" in the block`); return n; };
+	const asks = (name) => bar().includes(`Stop ${name}'s loop?`);
+	await until("both projects' rows", () => activeView() === "Sessions" && shown().includes("pga session"), 10_000);
+
+	// positive control: a pga row's s opens pga's Stop strip
+	click(at("pga session"));
+	ctl("type", '"s"');
+	await until("pga's Stop strip", () => asks("pga"), 5_000);
+	ctl("key", "Escape");
+	await until("the strip gone", () => !asks("pga"), 5_000);
+
+	// pgb's Recent row, then its Needs you row: no pause, no strip for pga's loop
+	for (const [view, row] of [["Recent", "pgb2 finished"], ["Needs you", "claim intent left by a crashed loop"]]) {
+		await showView(view);
+		await until(`${view}'s pgb row`, () => shown().includes(row), 5_000);
+		click(at(row));
+		await polls(1);
+		for (const k of ["p", "s", "S"]) {
+			ctl("type", JSON.stringify(k));
+			await polls(1);
+			expect([view, k, asks("pga"), existsSync(pa.state("paused"))]).toEqual([view, k, false, false]);
+		}
+	}
+
+	// pga's own row: p pauses its loop
+	await showView("Sessions");
+	click(at("pga session"));
+	ctl("type", '"p"');
+	await until("pga paused", () => existsSync(pa.state("paused")), 5_000);
+	ctl("close");
+	setProjects();
+	ctl("resize", "3600", "900");
+}, 90_000);
+
 // roundhouse#yp2p: gra and grb each run two sessions (the first alerting) and finished two, grb's ending between gra's;
 // grc runs nothing. Sessions, Needs you and Recent draw each project's rows as a table of its own under a rule naming
 // it, with no Project column; the rules select nothing, ↑/↓ moves across the tables, and the Project filter leaves

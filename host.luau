@@ -1328,23 +1328,38 @@ local function confirmStrip(state: any): any?
 	return nil
 end
 
--- The loop p, s and ⇧S act on: a selected project row's own, else the selected row's section's, else the only running one.
+-- The loop p, s and ⇧S act on: the selected row's own project's, and nothing when that project has no running loop.
+-- Only with no selection (or one no list shows) is it the only running loop.
 local function selectedLoop(state: any): string?
-	local only, count = nil, 0
-	for _, s in (if state.data then state.data.sections else {}) do
-		if s.row.id == state.sel then
-			return if #s.controls > 0 then s.dir else nil
-		end
+	local data = state.data
+	if not data then
+		return nil
 	end
-	for _, s in (if state.data then state.data.sections else {}) do
-		if #s.controls > 0 then
-			only, count = s.dir, count + 1
-			for _, r in s.rows do
-				if r.id == state.sel then
-					return s.dir
-				end
+	local dir, only, count = nil, nil, 0
+	for _, s in data.sections do
+		if s.row.id == state.sel then
+			dir = s.dir
+		end
+		for _, r in s.rows do
+			if r.id == state.sel then
+				dir = s.dir
 			end
 		end
+		if #s.controls > 0 then
+			only, count = s.dir, count + 1
+		end
+	end
+	-- Needs you and Recent rows aren't in a section's rows; each names its project
+	for _, list in { data.needs, data.dock } do
+		for _, r in list do
+			if r.id == state.sel then
+				dir = r.dir
+			end
+		end
+	end
+	if dir then
+		local s = section(state, dir)
+		return if s and #s.controls > 0 then dir else nil
 	end
 	return if count == 1 then only else nil
 end

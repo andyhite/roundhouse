@@ -120,7 +120,7 @@ A bar pinned to the block's bottom holds hints for the keys that act on what's s
 | ↵, double-click, Show tab | Show a running session's Tern tab |
 | `e`, Evidence | Open the issue's `.evidence/<id>/` |
 | `i`, Open issue | Open the issue in kata's web UI (`kata ui <id>` in its project) |
-| `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish. `p`, `s` and ⇧S act on the selected project's loop in Projects, else the selected row's loop, else the only running one |
+| `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish. `p`, `s` and ⇧S act on the selected row's own project's loop (a project with no running loop: nothing), and on the only running one when nothing is selected |
 | Start, Set up, Cancel start, Add | In the selected project's action row, under its head: open the Start panel, set the project up, stop a starting loop from starting, or list a loop the block doesn't |
 | Stop | Ask in a confirm strip at the block's bottom: Let them finish, Stop now or Cancel (Esc). While the loop drains it offers only Stop now |
 | `s` | Open Stop's strip with Let them finish on ↵: running sessions finish, then the loop exits |

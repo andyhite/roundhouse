@@ -1534,8 +1534,8 @@ export const tabName = (title, role) => `${title} · ${role}`;
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
 //   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e, o and i (a row with
-//   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the row's section's
-//   running loop, else the only running loop; a project's row: its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
+//   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the selected row's own
+//   project's running loop, none when that project has none; a project's row: its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error; its sub the issue's title
@@ -1838,9 +1838,9 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 	// (show-tab reads Show tab): no keys, disabled rows or danger tone, so an action its key can't run on that row is
 	// left out. menuKeys maps each name to the key the block runs on the row (`reply` selects it, showing its reply or
 	// answer field), so a choice does exactly what its key does. The loop actions act on the loop p and s act on: the
-	// row's section's running loop, else the only running one.
+	// row's section's running loop, none when that project has no running loop.
 	const running = sections.filter((s) => s.controls.length);
-	const loopFor = (id) => running.find((s) => s.rows.some((r) => r.id === id)) ?? (running.length === 1 ? running[0] : null);
+	const loopFor = (id) => running.find((s) => s.rows.some((r) => r.id === id)) ?? null;
 	const showTab = (t) => (t?.pane != null ? ["show-tab"] : []);
 	const targetActs = (t) => [...(t?.hasEvidence ? ["open-evidence"] : []), ...(t ? ["open-issue"] : [])];
 	const loopActs = (s) => {
@@ -1911,10 +1911,10 @@ function hintKeys(sections, dock, targets, tabs) {
 	};
 	const views = tabs ? [{ key: "⇥", what: "views" }] : [];
 	const rows = {};
-	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(r.id, s.controls.length ? loopKeys(s) : only);
+	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(r.id, loopKeys(s));
 	// a project's row: only its own loop's keys
 	for (const s of sections) rows[s.row.id] = [...loopKeys(s), ...views];
-	for (const r of dock) rows[r.id] = rowKeys(r.id, only);
+	for (const r of dock) rows[r.id] = rowKeys(r.id, loopKeys(sections.find((s) => s.dir === r.dir)));
 	const any = Object.keys(targets).length > 0 || sections.length > 0;
 	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" } };
 }
