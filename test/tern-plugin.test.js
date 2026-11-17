@@ -3116,3 +3116,69 @@ test("a failing tower with no earlier data shows its error in code with Retry, a
 		rmSync(towerFile, { recursive: true, force: true });
 	}
 }, 120_000);
+
+// A bun ahead of the real one on the host's PATH logs each `roundhouse tower` poll (not the --outage one) and, while
+// the answer file exists, prints its text instead of running the tower. kappaStatus is what a poll writes to kv.
+const towerShim = (name) => {
+	const shim = join(env.HOME, ".bun/bin/bun"), answer = join(tmp, `${name}-answer`), log = join(tmp, `${name}-starts.log`);
+	writeFileSync(shim, `#!/bin/sh\nif [ "$2" = tower ]; then case " $* " in *" --outage "*) ;; *) echo tower >> '${log}'; if [ -f '${answer}' ]; then cat '${answer}'; exit 0; fi;; esac; fi\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+	return {
+		answer: (text) => writeFileSync(answer, text),
+		clear: () => rmSync(answer, { force: true }),
+		starts: () => { try { return readFileSync(log, "utf8").split("\n").filter(Boolean).length; } catch { return 0; } },
+		remove: () => rmSync(shim, { force: true }),
+	};
+};
+const kappaStatus = (kappa) => { try { return JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).tower?.status?.find((s) => s.dirs.includes(kappa.dir))?.segments.map((s) => s.text) ?? []; } catch { return []; } };
+
+test("a tower answer of null or JSON without sections is a failed poll: the status goes stale and the next poll still runs", async () => {
+	const kappa = repo("kappa", { parent: join(tmp, "bad") });
+	owner(kappa, 2);
+	board(kappa, {});
+	setProjects(kappa.dir);
+	const tower = towerShim("bad");
+	try {
+		await restartTern({ ROUNDHOUSE_TIME_SCALE: "0.5" });
+		await shellIn(kappa.dir);
+		await until("kappa in the tower", () => kappaStatus(kappa).includes("kappa 0/2 busy"), 15_000);
+		for (const bad of ["null", "{}"]) {
+			tower.answer(bad);
+			const from = tower.starts();
+			await until(`two polls after ${bad}`, () => tower.starts() >= from + 2, 30_000);
+			expect(kappaStatus(kappa).some((t) => /stale|unavailable/.test(t))).toBe(true);
+		}
+		tower.clear();
+		running(kappa, { runId: "b1", id: "b1", title: "Bad one" });
+		await until("fresh data after the bad answers", () => kappaStatus(kappa).includes("kappa 1/2 busy") && !kappaStatus(kappa).some((t) => /stale|unavailable/.test(t)), 30_000);
+	} finally {
+		tower.remove();
+		setProjects();
+	}
+}, 120_000);
+
+// The kv directory is read-only while a poll's answer changes, so writing the tower raises in the host's callback;
+// polls go on (counted at the bun shim), and once it's writable again the next answer lands.
+test("a kv write that raises while publishing a poll doesn't stop later polls", async () => {
+	const kappa = repo("kappa", { parent: join(tmp, "kv") });
+	owner(kappa, 2);
+	board(kappa, {});
+	setProjects(kappa.dir);
+	const dir = join(tmp, "config/plugin-data/roundhouse");
+	const tower = towerShim("kv");
+	try {
+		await restartTern({ ROUNDHOUSE_TIME_SCALE: "0.5" });
+		await shellIn(kappa.dir);
+		await until("kappa in the tower", () => kappaStatus(kappa).includes("kappa 0/2 busy"), 15_000);
+		chmodSync(dir, 0o555);
+		running(kappa, { runId: "v1", id: "v1", title: "Kv one" });
+		const from = tower.starts();
+		await until("two polls with kv unwritable", () => tower.starts() >= from + 2, 30_000);
+		expect(kappaStatus(kappa)).not.toContain("kappa 1/2 busy");
+		chmodSync(dir, 0o755);
+		await until("the poll after the raise", () => kappaStatus(kappa).includes("kappa 1/2 busy"), 30_000);
+	} finally {
+		chmodSync(dir, 0o755);
+		tower.remove();
+		setProjects();
+	}
+}, 120_000);

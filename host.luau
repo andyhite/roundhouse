@@ -590,12 +590,15 @@ function poll()
 		-- request's arguments: they may be what failed). If that fails too, the old answer stays with the error;
 		-- head.error is the error of a projection that worked.
 		local function keep(data: any)
-			if data then
-				latest = { data = data, error = data.head.error }
-				writeTower(data)
-			else
-				latest = { data = latest.data, error = why }
-			end
+			-- a raise here (a kv write) must still end the poll, or no next one is armed
+			pcall(function()
+				if data then
+					latest = { data = data, error = data.head.error }
+					writeTower(data)
+				else
+					latest = { data = latest.data, error = why }
+				end
+			end)
 			finish()
 			publish(at)
 		end
@@ -609,32 +612,43 @@ function poll()
 	end
 	local started, err = pcall(roundhouse, args, tern.plugin.dir, 10000, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
-		if r.status == 0 and ok then
-			latest = { data = data }
-			for _, s in data.sections do
-				local running = #s.controls > 0
-				if kept[s.dir] ~= nil and running == kept[s.dir] then
-					kept[s.dir] = if running then nil else true
-				end
-			end
-			-- a running loop's entry keeps the count it runs, however it changed (the card's Slots, roundhouse
-			-- --slots N): the supervisor restarts it with that, and Start offers it
-			local list, changed = entries(), false
-			for _, s in data.sections do
-				for _, p in (if s.live then list else {}) do
-					if type(p) == "table" and p.path == s.dir and p.slots ~= s.live.slots then
-						p.slots, changed = s.live.slots, true
+		-- an answer without sections (null, a number, {}) or a projection that raises (a kv write) is a failed
+		-- poll like a failed command: the next one is armed either way
+		local worked, why = false, nil
+		if r.status == 0 and ok and type(data) == "table" and type(data.sections) == "table" then
+			worked, why = pcall(function()
+				for _, s in data.sections do
+					local running = #s.controls > 0
+					if kept[s.dir] ~= nil and running == kept[s.dir] then
+						kept[s.dir] = if running then nil else true
 					end
 				end
-			end
-			if changed then
-				tern.kv.set(PROJECTS, list)
-			end
-			writeTower(data)
+				-- a running loop's entry keeps the count it runs, however it changed (the card's Slots, roundhouse
+				-- --slots N): the supervisor restarts it with that, and Start offers it
+				local list, changed = entries(), false
+				for _, s in data.sections do
+					for _, p in (if s.live then list else {}) do
+						if type(p) == "table" and p.path == s.dir and p.slots ~= s.live.slots then
+							p.slots, changed = s.live.slots, true
+						end
+					end
+				end
+				if changed then
+					tern.kv.set(PROJECTS, list)
+				end
+				writeTower(data)
+				latest = { data = data }
+			end)
+		end
+		if worked then
 			finish()
 			publish(at)
 		else
-			failed(if r.stderr ~= "" then r.stderr else `roundhouse tower exited {r.status}`)
+			failed(
+				if r.stderr ~= "" then r.stderr
+				elseif r.status ~= 0 then `roundhouse tower exited {r.status}`
+				else `roundhouse tower's answer was unusable: {string.sub(tostring(why or r.stdout), 1, 200)}`
+			)
 		end
 	end)
 	if not started then
