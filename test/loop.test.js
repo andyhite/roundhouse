@@ -1059,7 +1059,7 @@ describe("status --json", () => {
 		const after = await status(fx);
 		expect(after.running).toBe(false);
 		for (const k of board) expect(after[k]).toBeNull();
-	}, 60_000);
+	}, 150_000); // the backstop (x4) must outlast the sum of its patient waits (x3 each: 20 + 20 + 20 + 25 s, 255 s quiet), which the default 60 s x4 didn't
 
 	test("the queue is read again only once kata shows a change: an added issue moves it, unchanged rounds cost no kata calls", async () => {
 		const fx = await fixture();
