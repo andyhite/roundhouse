@@ -3,8 +3,8 @@
 //    checks.timeout do, what a queued check reuses): startVerify in this process with every effect a fake, on a fake
 //    clock (verifyWorld in test/verify-harness.js). No process starts and no real time passes, so machine load can't
 //    fail them.
-// 2. What it signs and reuses: startVerify in this process with the real git, lockf and sh, one call after another in
-//    a real temp repo (verifyHere). Cache tests use ignored markers.
+// 2. What it signs and reuses: the same, one call after another, each check an effect the test gives it on the real
+//    files and the git model (test/git-model.js), so a check can dirty its checkout or move HEAD as a real one can.
 // 3. What only a process shows: real `roundhouse verify` processes in temp repos, for the kernel dropping a dead
 //    holder's lock, the guard, signals reaching the check's process group, and the sessions' verify tool. Ordering
 //    comes from instrumented commands, never elapsed time; their waits are the only real-time deadlines here.
@@ -12,13 +12,12 @@
 // shared but `base` (repo scope keeps its state in each repo; a world brings its own XDG_STATE_HOME).
 // The two verify-tool tests patch process.env, so they take turns (alone).
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive, verifyState } from "../src/core.js";
 import { runCommand } from "../src/command.js";
-import { main as statusMain } from "../src/status.js";
 import { concurrent as test, isolatedEnv, onCleanup, patient, scratchDir } from "./loop-fixture.js";
-import { verifyHere, verifyWorld } from "./verify-harness.js";
+import { verifyWorld } from "./verify-harness.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
 const base = isolatedEnv();
@@ -218,7 +217,7 @@ test("a queued default check refreshes HEAD and policy instead of reusing its pr
 	const w = verifyWorld(), r = w.repo(undefined, { clean: true }), holder = await holding(w, r, "holder");
 	const q = w.verify(r, "queued", { args: ["--for", "queued default"] });
 	await w.until("the default check to wait", () => r.waiting().length === 1);
-	const sha = r.commit({ check: "the new check" });
+	const sha = r.commitConfig({ check: "the new check" });
 	await drain(w, r, [holder, q]);
 	expect(holder.command).toBe("the check");
 	expect(q.command).toBe("the new check");
@@ -312,7 +311,7 @@ test("machine scope shares the slots across repos, and a wait names the other re
 	expect(await w.ended(b)).toBe(0);
 	expect(b.err).toContain(`waiting for verification: 1st in line, held by ${r1.name} ab12 (pid ${a.pid})`);
 	expect(r2.feed().map((e) => e.text)).toContain(`b: waiting for verification: 1st in line, held by ${r1.name} ab12 (pid ${a.pid})`);
-	expect(readdirSync(w.slots)).toEqual([]); // the tickets and holder files were the machine's, and are gone
+	expect(readdirSync(w.slots)).toEqual(["lock.0"]); // the tickets and holder files were the machine's, and are gone; lockf's file stays
 	expect(readdirSync(r1.vdir).sort()).toEqual(["key", "results"]); // signed results stay per repo
 	// repo scope (the default), same state dir: each repo has its own slot, so both run at once
 	const r3 = w.repo(), r4 = w.repo();
@@ -407,247 +406,237 @@ test("a check that ignores TERM is KILLed 10 s on, and a check inside checks.tim
 	expect(r.order).toEqual([...bothWays(["fast"]), "enter-s", "kill-s"]);
 });
 
-// ── 2. what verify signs and reuses: in-process, with the real git, lockf and sh ─────────────
-async function git(r, ...args) {
-	const p = await runCommand(["git", ...args], { cwd: r.dir });
-	if (p.code) throw new Error(`git ${args.join(" ")}: ${p.err}`);
-	if (args[0] === "rev-parse" && !p.out) throw new Error(`git ${args.join(" ")}: empty output`);
-	return p.out;
-}
-const commit = (r, message) => git(r, "-c", "user.name=Verify Test", "-c", "user.email=verify@example.invalid", "commit", "-qm", message);
-// The committed check runs $VERIFY_BODY: verify takes no command, so a test's command reaches it through the env.
-const bodyCheck = 'eval "$VERIFY_BODY"';
-const markerCheck = "mkdir -p .evidence; printf 'run\\n' >> .evidence/runs.log";
-// A repo with config committed (unless unborn); verify reads its check from HEAD.
-async function repo(config = { check: bodyCheck }, { unborn = false } = {}) {
-	const dir = scratchDir("roundhouse-verify-");
-	const procs = [];
-	onCleanup(() => { for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} } }); // before the dir goes
-	await git({ dir }, "init", "-q", "-b", "main");
-	writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config));
-	if (!unborn) {
-		await git({ dir }, "add", ".roundhouse.json");
-		await commit({ dir }, "check");
-	}
-	const order = () => (existsSync(join(dir, "order.log")) ? readFileSync(join(dir, "order.log"), "utf8").split("\n").filter(Boolean) : []);
-	const status = async () => JSON.parse((await runCommand([bin, "status", "--json"], { cwd: dir, env: base })).out);
-	const vdir = join(dir, ".git/roundhouse/verify");
-	// The queue as status reports it (status --json's verify.waiting), read in-process: a wait polls it every 25 ms, and a
-	// status process per poll would starve the very verify processes it waits on under the check's load.
-	const waiting = () => verifyState(vdir).waiting;
-	const feed = () => (existsSync(join(dir, ".git/roundhouse/feed.jsonl")) ? readFileSync(join(dir, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-	return { dir, procs, order, status, waiting, vdir, feed, go: (name) => writeFileSync(join(dir, `go-${name}`), "") };
-}
-async function committedRepo(check = `${markerCheck}; ${bodyCheck}`, extra = {}) {
-	const r = await repo({ check, ...extra }, { unborn: true });
+// ── 2. what verify signs and reuses: in-process, on the git model ──────────────────────────
+// Each check is an effect on the real files and the git model: log() writes its line (run, pre, ...) to
+// .evidence/runs.log in the checkout it ran in, which .gitignore leaves out of git status.
+const log = (cwd, line = "run") => { mkdirSync(join(cwd, ".evidence"), { recursive: true }); appendFileSync(join(cwd, ".evidence/runs.log"), `${line}\n`); };
+// A clean repo whose committed .roundhouse.json has check (plus extra), with a tracked file and that .gitignore; its
+// check runs effect (by default: logs a run and passes).
+function committedRepo(w, effect = ({ cwd }) => { log(cwd); return 0; }, extra = {}, check = "the logging check") {
+	const r = w.repo({ check, ...extra }, { clean: true, unborn: true });
 	writeFileSync(join(r.dir, ".gitignore"), ".evidence/\n");
 	writeFileSync(join(r.dir, "tracked.txt"), "committed\n");
-	await git(r, "add", ".");
-	await commit(r, "fixture");
-	return { ...r, check };
+	r.commit();
+	return Object.assign(r, { effect, check });
 }
-const invoke = (r, args = [], { cwd = r.dir, env = {} } = {}) => verifyHere(cwd, args, { env: { ...base, ...env } });
-const runs = (r) => existsSync(join(r.dir, ".evidence/runs.log")) ? readFileSync(join(r.dir, ".evidence/runs.log"), "utf8").trim().split("\n") : [];
-const resultFile = async (r, sha) => join(r.vdir, "results", `${sha ?? await git(r, "rev-parse", "HEAD")}.json`);
-const result = async (r, sha) => JSON.parse(readFileSync(await resultFile(r, sha), "utf8"));
-const preMarker = "mkdir -p .evidence; printf 'pre\\n' >> .evidence/runs.log";
+const git = (w, r, ...args) => {
+	const p = w.model.git(args, r.dir);
+	if (p.code) throw new Error(`git ${args.join(" ")}: ${p.err}`);
+	return p.out;
+};
+const runs = (r, dir = r.dir) => existsSync(join(dir, ".evidence/runs.log")) ? readFileSync(join(dir, ".evidence/runs.log"), "utf8").trim().split("\n") : [];
+const resultFile = (r, sha = r.head) => join(r.vdir, "results", `${sha}.json`);
+const result = (r, sha) => JSON.parse(readFileSync(resultFile(r, sha), "utf8"));
 
 test("a precheck pass is never recorded: the next verify runs the full check, and a full pass recorded first is still reused after a precheck", async () => {
-	const r = await committedRepo(markerCheck, { precheck: preMarker });
-	const p = await invoke(r, ["--pre"]);
+	const w = verifyWorld(), r = committedRepo(w, ({ cwd, command }) => { log(cwd, command === "the precheck" ? "pre" : "run"); return 0; }, { precheck: "the precheck" });
+	const p = await w.invoke(r, ["--pre"]);
 	expect(p.code).toBe(0);
-	expect(p.err).toContain("roundhouse verify: precheck `" + preMarker + "`, not the check");
+	expect(p.err).toContain("roundhouse verify: precheck `the precheck`, not the check");
 	expect(runs(r)).toEqual(["pre"]);
-	expect(existsSync(await resultFile(r))).toBe(false);
-	const full = await invoke(r);
+	expect(existsSync(resultFile(r))).toBe(false);
+	const full = await w.invoke(r);
 	expect(full.code).toBe(0);
 	expect(full.out).not.toContain("not rerun");
 	expect(runs(r)).toEqual(["pre", "run"]);
-	const observed = await result(r);
-	expect((await invoke(r, ["--pre"])).code).toBe(0);
+	const observed = result(r);
+	expect((await w.invoke(r, ["--pre"])).code).toBe(0);
 	expect(runs(r)).toEqual(["pre", "run", "pre"]); // a recorded full pass doesn't stand in for the precheck either
-	expect(await result(r)).toEqual(observed);
-	const reused = await invoke(r);
+	expect(result(r)).toEqual(observed);
+	const reused = await w.invoke(r);
 	expect(reused.out).toContain(`check passed at ${observed.sha} (run ${observed.at}, by `);
 	expect(runs(r)).toEqual(["pre", "run", "pre"]);
-	expect((await invoke(r, ["--pre", "--main"])).code).toBe(2); // HEAD's precheck or main's check: not both
+	expect((await w.invoke(r, ["--pre", "--main"])).code).toBe(2); // HEAD's precheck or main's check: not both
 	// without a precheck, --pre is a plain verify: it runs the check, records it and reuses that pass
-	const plain = await committedRepo(markerCheck);
-	expect((await invoke(plain, ["--pre"])).code).toBe(0);
-	expect((await invoke(plain, ["--pre"])).out).toContain("not rerun");
+	const plain = committedRepo(w);
+	expect((await w.invoke(plain, ["--pre"])).code).toBe(0);
+	expect((await w.invoke(plain, ["--pre"])).out).toContain("not rerun");
 	expect(runs(plain)).toEqual(["run"]);
 });
 
 test("the check's status comes through; it runs HEAD's check at the checkout root", async () => {
-	const r = await committedRepo("pwd > .evidence/where.log; exit 3");
+	const w = verifyWorld(), r = committedRepo(w, ({ cwd }) => { log(cwd, cwd); return 3; });
 	const sub = join(r.dir, ".evidence/sub");
 	mkdirSync(sub, { recursive: true });
-	const p = await invoke(r, [], { cwd: sub });
+	const p = await w.invoke(r, [], { cwd: sub });
 	expect(p.code).toBe(3);
-	expect(readFileSync(join(r.dir, ".evidence/where.log"), "utf8").trim()).toBe(r.dir);
-	expect((await invoke(r, ["--bogus"])).code).toBe(2);
-	expect((await invoke(r, ["--timeout", "x"])).code).toBe(2);
-	expect(await invoke(r, ["--help"])).toMatchObject({ code: 0, out: expect.stringContaining("usage: roundhouse verify") });
-	const none = await repo({});
-	const q = await invoke(none);
+	expect(runs(r)).toEqual([r.dir]);
+	expect((await w.invoke(r, ["--bogus"])).code).toBe(2);
+	expect((await w.invoke(r, ["--timeout", "x"])).code).toBe(2);
+	expect(await w.invoke(r, ["--help"])).toMatchObject({ code: 0, out: expect.stringContaining("usage: roundhouse verify") });
+	const none = w.repo({}, { clean: true });
+	const q = await w.invoke(none);
 	expect(q.code).toBe(1);
 	expect(q.err).toMatch(/\.roundhouse\.json at [0-9a-f]{8} has no check; nothing ran\.$/m);
 });
 
 test("a signed clean pass reuses across worktrees without touching the second checkout's marker; --fresh runs again", async () => {
-	const r = await committedRepo(), sha = await git(r, "rev-parse", "HEAD");
-	expect((await invoke(r, ["--for", "session check"], { env: { ROUNDHOUSE_SESSION: session("cache") } })).code).toBe(0);
-	const observed = await result(r)
+	const w = verifyWorld(), r = committedRepo(w), sha = r.head;
+	const first = await w.invoke(r, ["--for", "session check"], { env: { ROUNDHOUSE_SESSION: session("cache") } });
+	expect(first.code).toBe(0);
+	const observed = result(r);
 	expect(observed).toMatchObject({ sha, clean: true, check: r.check, command: ["sh", "-c", r.check], cwd: r.dir, configured: true,
-		exit: 0, by: "session check", session: session("cache") });
-	expect(observed.pid).toBeGreaterThan(0);
+		exit: 0, by: "session check", pid: first.v.pid, session: session("cache") });
 	expect(observed.run).toMatch(/^[0-9a-f-]{36}$/);
 	expect(new Date(observed.at).toISOString()).toBe(observed.at);
 	expect(observed.signature).toMatch(/^[0-9a-f]{64}$/);
 	expect(statSync(join(r.vdir, "key")).mode & 0o777).toBe(0o600);
 	const key = readFileSync(join(r.vdir, "key"));
-	expect((await invoke(r)).code).toBe(0);
+	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toEqual(["run"]);
 	const dir = scratchDir("roundhouse-verify-worktree-");
-	await git(r, "worktree", "add", "--detach", "-q", dir, sha);
-	const other = { ...r, dir };
-	mkdirSync(join(dir, ".evidence"));
-	writeFileSync(join(dir, ".evidence/runs.log"), "untouched\n");
-	const cached = await invoke(other)
+	git(w, r, "worktree", "add", "--detach", "-q", dir, sha);
+	log(dir, "untouched");
+	const cached = await w.invoke(r, [], { cwd: dir });
 	expect(cached.code).toBe(0);
 	expect(cached.out).toContain(`check passed at ${sha} (run ${observed.at}, by session check); not rerun`);
-	expect(runs(other)).toEqual(["untouched"]);
-	expect(await result(r)).toEqual(observed);
-	expect((await invoke(other, ["--fresh"])).code).toBe(0);
-	expect(runs(other)).toEqual(["untouched", "run"]);
-	expect((await result(r)).run).not.toBe(observed.run);
+	expect(runs(r, dir)).toEqual(["untouched"]);
+	expect(result(r)).toEqual(observed);
+	expect((await w.invoke(r, ["--fresh"], { cwd: dir })).code).toBe(0);
+	expect(runs(r, dir)).toEqual(["untouched", "run"]);
+	expect(result(r).run).not.toBe(observed.run);
 	expect(readFileSync(join(r.vdir, "key"))).toEqual(key);
 	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock.0", "results"]); // no ticket or holder file outlives its verify
 });
 
-test("a failed fresh run replaces a prior pass and is rerun until an observed success", async () => { const r = await committedRepo(`${markerCheck}; if [ -e .evidence/fail ]; then exit 7; fi`)
-	expect((await invoke(r)).code).toBe(0);
+test("a failed fresh run replaces a prior pass and is rerun until an observed success", async () => {
+	const w = verifyWorld(), r = committedRepo(w, ({ cwd }) => { log(cwd); return existsSync(join(cwd, ".evidence/fail")) ? 7 : 0; });
+	expect((await w.invoke(r)).code).toBe(0);
 	writeFileSync(join(r.dir, ".evidence/fail"), "");
-	expect((await invoke(r, ["--fresh"])).code).toBe(7);
-	expect(await result(r)).toMatchObject({ exit: 7, clean: true });
-	expect((await invoke(r)).code).toBe(7);
+	expect((await w.invoke(r, ["--fresh"])).code).toBe(7);
+	expect(result(r)).toMatchObject({ exit: 7, clean: true });
+	expect((await w.invoke(r)).code).toBe(7);
 	expect(runs(r)).toHaveLength(3);
 	rmSync(join(r.dir, ".evidence/fail"));
-	expect((await invoke(r)).code).toBe(0);
-	expect((await invoke(r)).code).toBe(0);
-	expect(runs(r)).toHaveLength(4); });
+	expect((await w.invoke(r)).code).toBe(0);
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(runs(r)).toHaveLength(4);
+});
 
-for (const dirty of ["tracked", "untracked"]) test(`${dirty} dirty runs never reuse or preserve an earlier reusable pass`, async () => { const r = await committedRepo()
-	expect((await invoke(r)).code).toBe(0);
+for (const dirty of ["tracked", "untracked"]) test(`${dirty} dirty runs never reuse or preserve an earlier reusable pass`, async () => {
+	const w = verifyWorld(), r = committedRepo(w);
+	expect((await w.invoke(r)).code).toBe(0);
 	const file = join(r.dir, dirty === "tracked" ? "tracked.txt" : "untracked.txt");
 	writeFileSync(file, "dirty\n");
-	expect((await invoke(r)).code).toBe(0);
-	expect(await result(r)).toMatchObject({ clean: false, exit: 0 });
-	expect((await invoke(r)).code).toBe(0);
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(result(r)).toMatchObject({ clean: false, exit: 0 });
+	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toHaveLength(3);
 	if (dirty === "tracked") writeFileSync(file, "committed\n");
 	else rmSync(file);
-	expect((await invoke(r)).code).toBe(0);
-	expect((await result(r)).clean).toBe(true);
-	expect((await invoke(r)).code).toBe(0);
-	expect(runs(r)).toHaveLength(4); });
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(result(r).clean).toBe(true);
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(runs(r)).toHaveLength(4);
+});
 
-test("a check that dirties its checkout after starting clean is never reusable", async () => { const r = await committedRepo(`${markerCheck}; printf dirty > produced.txt`)
-	expect((await invoke(r)).code).toBe(0);
-	expect(await result(r)).toMatchObject({ clean: false, exit: 0 });
+test("a check that dirties its checkout after starting clean is never reusable", async () => {
+	const w = verifyWorld(), r = committedRepo(w, ({ cwd }) => { log(cwd); writeFileSync(join(cwd, "produced.txt"), "dirty"); return 0; });
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(result(r)).toMatchObject({ clean: false, exit: 0 });
 	rmSync(join(r.dir, "produced.txt"));
-	expect((await invoke(r)).code).toBe(0);
+	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toHaveLength(2);
-	expect((await result(r)).clean).toBe(false); });
+	expect(result(r).clean).toBe(false);
+});
 
-test("a check that changes only HEAD cannot sign a clean pass for its original SHA", async () => { const r = await committedRepo(`${markerCheck}; if [ -e .evidence/move-head ]; then git update-ref HEAD "$(cat .evidence/move-head)"; fi`)
-	const old = await git(r, "rev-parse", "HEAD")
-	await git(r, "-c", "user.name=Verify Test", "-c", "user.email=verify@example.invalid", "commit", "--allow-empty", "-qm", "same tree, new SHA");
-	const sha = await git(r, "rev-parse", "HEAD")
+test("a check that changes only HEAD cannot sign a clean pass for its original SHA", async () => {
+	const w = verifyWorld(), move = (cwd) => join(cwd, ".evidence/move-head");
+	const r = committedRepo(w, ({ cwd }) => { log(cwd); if (existsSync(move(cwd))) w.model.git(["update-ref", "HEAD", readFileSync(move(cwd), "utf8")], cwd); return 0; });
+	const old = r.head;
+	git(w, r, "commit", "--allow-empty", "-qm", "same tree, new SHA");
+	const sha = r.head;
 	mkdirSync(join(r.dir, ".evidence"));
-	writeFileSync(join(r.dir, ".evidence/move-head"), old);
-	expect((await invoke(r)).code).toBe(0);
-	expect(await git(r, "rev-parse", "HEAD")).toBe(old);
-	expect(await result(r, sha)).toMatchObject({ sha, clean: false, exit: 0 });
-	rmSync(join(r.dir, ".evidence/move-head"));
-	await git(r, "update-ref", "HEAD", sha);
-	expect((await invoke(r)).code).toBe(0);
+	writeFileSync(move(r.dir), old);
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(r.head).toBe(old);
+	expect(result(r, sha)).toMatchObject({ sha, clean: false, exit: 0 });
+	rmSync(move(r.dir));
+	git(w, r, "update-ref", "HEAD", sha);
+	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toHaveLength(2);
-	expect((await result(r)).clean).toBe(true); });
+	expect(result(r).clean).toBe(true);
+});
 
-test("default verification reads the committed check, not an edited working-copy policy", async () => { const r = await committedRepo()
+test("default verification reads the committed check, not an edited working-copy policy", async () => {
+	const w = verifyWorld(), r = committedRepo(w);
 	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 29" }));
-	expect((await invoke(r)).code).toBe(0);
+	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toEqual(["run"]);
-	expect(await result(r)).toMatchObject({ check: r.check, configured: true, clean: false });
+	expect(result(r)).toMatchObject({ check: r.check, configured: true, clean: false });
 	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: r.check }));
-	expect((await invoke(r)).code).toBe(0);
-	expect((await invoke(r)).code).toBe(0);
-	expect(runs(r)).toHaveLength(2); });
-
-test("another SHA and a changed committed check both require their own observed run", async () => { const r = await committedRepo()
-	expect((await invoke(r)).code).toBe(0);
-	const old = await result(r)
-	await git(r, "-c", "user.name=Verify Test", "-c", "user.email=verify@example.invalid", "commit", "--allow-empty", "-qm", "different SHA");
-	writeFileSync(await resultFile(r), JSON.stringify(old)); // an intact signature is not evidence for a different SHA
-	expect((await invoke(r)).code).toBe(0);
+	expect((await w.invoke(r)).code).toBe(0);
+	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toHaveLength(2);
-	const check = `${markerCheck}; printf 'changed\\n' >> .evidence/runs.log`;
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check }));
-	await git(r, "add", ".roundhouse.json");
-	await commit(r, "different check");
-	expect((await invoke(r)).code).toBe(0);
-	expect((await result(r)).check).toBe(check);
-	expect(runs(r)).toEqual(["run", "run", "run", "changed"]); });
+});
 
-test("a command is refused: verify exits 2 naming the configured check and runs nothing, even with the lock free", async () => { const r = await committedRepo()
+test("another SHA and a changed committed check both require their own observed run", async () => {
+	const changed = "the changed check";
+	const w = verifyWorld(), r = committedRepo(w, ({ cwd, command }) => { log(cwd); if (command === changed) log(cwd, "changed"); return 0; });
+	expect((await w.invoke(r)).code).toBe(0);
+	const old = result(r);
+	git(w, r, "commit", "--allow-empty", "-qm", "different SHA");
+	writeFileSync(resultFile(r), JSON.stringify(old)); // an intact signature is not evidence for a different SHA
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(runs(r)).toHaveLength(2);
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: changed }));
+	git(w, r, "commit", "-qam", "different check");
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(result(r).check).toBe(changed);
+	expect(runs(r)).toEqual(["run", "run", "run", "changed"]);
+});
+
+test("a command is refused: verify exits 2 naming the configured check and runs nothing, even with the lock free", async () => {
+	const w = verifyWorld(), r = committedRepo(w);
 	for (const args of [["--", "sh", "-c", "touch .evidence/ran"], ["--for", "bench", "--fresh", "--", "bun", "bench.mjs"], ["--"]]) {
-		const p = await invoke(r, args)
+		const p = await w.invoke(r, args);
 		expect(p.code).toBe(2);
 		expect(p.err).toContain(`roundhouse verify runs only the configured check, \`${r.check}\` in .roundhouse.json, and takes no command; nothing ran.`);
 	}
-	const main = await invoke(r, ["--main", "--", "true"])
+	const main = await w.invoke(r, ["--main", "--", "true"]);
 	expect(main.code).toBe(2);
 	expect(main.err).toContain(`\`${r.check}\` in .roundhouse.json on main`);
 	expect(existsSync(join(r.dir, ".evidence"))).toBe(false);
 	expect(existsSync(r.vdir)).toBe(false); // no lock taken, no wait, no record
 });
 
-test("--main runs the check committed on main, reusable only when it equals HEAD's", async () => { const r = await committedRepo()
-	await git(r, "switch", "-qc", "feat");
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 9" }));
-	await git(r, "add", ".roundhouse.json");
-	await commit(r, "weaker check");
-	expect((await invoke(r)).code).toBe(9);
-	expect((await invoke(r, ["--main"])).code).toBe(0);
-	expect(await result(r)).toMatchObject({ check: r.check, configured: false, clean: true });
-	expect((await invoke(r, ["--main"])).code).toBe(0);
+test("--main runs the check committed on main, reusable only when it equals HEAD's", async () => {
+	const w = verifyWorld(), r = committedRepo(w, ({ cwd, command }) => { if (command === "the weaker check") return 9; log(cwd); return 0; });
+	git(w, r, "switch", "-qc", "feat");
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "the weaker check" }));
+	git(w, r, "commit", "-qam", "weaker check");
+	expect((await w.invoke(r)).code).toBe(9);
+	expect((await w.invoke(r, ["--main"])).code).toBe(0);
+	expect(result(r)).toMatchObject({ check: r.check, configured: false, clean: true });
+	expect((await w.invoke(r, ["--main"])).code).toBe(0);
 	expect(runs(r)).toEqual(["run", "run"]); // not reused: main's check isn't this commit's
 });
 
-test("missing or malformed committed checks fail usefully and run nothing", async () => { const r = await committedRepo()
-	await git(r, "rm", "-q", ".roundhouse.json");
-	await commit(r, "no check");
-	expect((await invoke(r)).err).toContain("can't read .roundhouse.json at");
+test("missing or malformed committed checks fail usefully and run nothing", async () => {
+	const w = verifyWorld(), r = committedRepo(w);
+	git(w, r, "rm", "-q", ".roundhouse.json");
+	git(w, r, "commit", "-qm", "no check");
+	expect((await w.invoke(r)).err).toContain("can't read .roundhouse.json at");
 	writeFileSync(join(r.dir, ".roundhouse.json"), "{broken");
-	await git(r, "add", ".roundhouse.json");
-	await commit(r, "invalid policy");
-	const invalid = await invoke(r)
+	git(w, r, "commit", "-qam", "invalid policy");
+	const invalid = await w.invoke(r);
 	expect(invalid.code).toBe(1);
 	expect(invalid.err).toContain("isn't valid JSON");
 	expect(runs(r)).toEqual([]);
-	const unborn = await repo({ check: "exit 99" }, { unborn: true })
-	const u = await invoke(unborn)
+	const unborn = w.repo({ check: "exit 99" }, { clean: true, unborn: true });
+	const u = await w.invoke(unborn);
 	expect(u.code).toBe(1);
 	expect(u.err).toContain("HEAD has no committed .roundhouse.json check; nothing ran.");
-	expect(existsSync(unborn.vdir)).toBe(false); });
+	expect(existsSync(unborn.vdir)).toBe(false);
+});
 
-test("hand-written, malformed, and tampered pid/run/check records cannot claim an observed pass", async () => { const r = await committedRepo()
+test("hand-written, malformed, and tampered pid/run/check records cannot claim an observed pass", async () => {
+	const w = verifyWorld(), r = committedRepo(w);
 	mkdirSync(join(r.vdir, "results"), { recursive: true });
-	writeFileSync(await resultFile(r), JSON.stringify({ sha: await git(r, "rev-parse", "HEAD"), clean: true, check: r.check, command: ["sh", "-c", r.check],
+	writeFileSync(resultFile(r), JSON.stringify({ sha: r.head, clean: true, check: r.check, command: ["sh", "-c", r.check],
 		cwd: r.dir, configured: true, exit: 0, at: new Date().toISOString(), by: "hand-written", pid: process.pid,
 		run: "00000000-0000-4000-8000-000000000000", session: null, signature: "0".repeat(64) }));
-	expect((await invoke(r)).code).toBe(0);
+	expect((await w.invoke(r)).code).toBe(0);
 	let count = 1;
 	for (const tamper of [
 		(rec) => { const { signature: _, ...unsigned } = rec; return JSON.stringify(unsigned); },
@@ -657,34 +646,55 @@ test("hand-written, malformed, and tampered pid/run/check records cannot claim a
 		(rec) => JSON.stringify({ ...rec, check: `${rec.check}; : forged` }),
 		(rec) => JSON.stringify({ ...rec, signature: "0".repeat(64) }),
 	]) {
-		writeFileSync(await resultFile(r), tamper(await result(r)));
-		const run = await invoke(r)
-		expect(run.code).toBe(0);
+		writeFileSync(resultFile(r), tamper(result(r)));
+		expect((await w.invoke(r)).code).toBe(0);
 		expect(runs(r)).toHaveLength(++count);
 	}
-	expect((await invoke(r)).code).toBe(0);
-	expect(runs(r)).toHaveLength(count); });
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(runs(r)).toHaveLength(count);
+});
 
 test("status reports distinct hold and wait durations in text and JSON", async () => {
-	const r = await repo(), now = Date.now();
+	const w = verifyWorld(), r = w.repo(), now = Date.now(), pid = w.pid();
 	mkdirSync(r.vdir, { recursive: true });
-	const put = (name, minutes) => writeFileSync(join(r.vdir, name), JSON.stringify({ pid: process.pid, for: name === "holder.0.json" ? "a2" : name, since: now - minutes * 60_000 }));
+	const put = (name, minutes) => writeFileSync(join(r.vdir, name), JSON.stringify({ pid, for: name === "holder.0.json" ? "a2" : name, since: now - minutes * 60_000 }));
 	put("holder.0.json", 4);
-	put(`wait-${now}-${process.pid}.json`, 12);
-	const status = async (...args) => {
-		let out = "";
-		expect(await statusMain({ argv: ["status", ...args], cwd: r.dir, env: base, stdout: (text) => { out += `${text}\n`; } })).toBe(0);
-		return out;
-	};
-	const state = JSON.parse(await status("--json")).verify;
+	put(`wait-${now}-${pid}.json`, 12);
+	const state = (await w.status(r)).verify;
 	expect(Math.floor(state.holders[0].elapsedMs / 60_000)).toBe(4);
 	expect(Math.floor(state.waiting[0].elapsedMs / 60_000)).toBe(12);
-	const text = await status();
+	const text = await w.status(r, []);
 	expect(text).toContain("runs the check · 4 min");
-	expect(text).toContain(`waits for the check, 1st in line · 12 min · held by a2 (pid ${process.pid}) (4 min)`);
+	expect(text).toContain(`waits for the check, 1st in line · 12 min · held by a2 (pid ${pid}) (4 min)`);
 });
 
 // ── 3. what only a process shows: real `roundhouse verify` processes ─────────────────────────
+async function realGit(r, ...args) {
+	const p = await runCommand(["git", ...args], { cwd: r.dir });
+	if (p.code) throw new Error(`git ${args.join(" ")}: ${p.err}`);
+	return p.out;
+}
+// The committed check runs $VERIFY_BODY: verify takes no command, so a test's command reaches it through the env.
+const bodyCheck = 'eval "$VERIFY_BODY"';
+// A real git repo with config committed; verify reads its check from HEAD.
+async function repo(config = { check: bodyCheck }) {
+	const dir = scratchDir("roundhouse-verify-");
+	const procs = [];
+	onCleanup(() => { for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} } }); // before the dir goes
+	await realGit({ dir }, "init", "-q", "-b", "main");
+	writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config));
+	await realGit({ dir }, "add", ".roundhouse.json");
+	await realGit({ dir }, "-c", "user.name=Verify Test", "-c", "user.email=verify@example.invalid", "commit", "-qm", "check");
+	const order = () => (existsSync(join(dir, "order.log")) ? readFileSync(join(dir, "order.log"), "utf8").split("\n").filter(Boolean) : []);
+	const status = async () => JSON.parse((await runCommand([bin, "status", "--json"], { cwd: dir, env: base })).out);
+	const vdir = join(dir, ".git/roundhouse/verify");
+	// The queue as status reports it (status --json's verify.waiting), read in-process: a wait polls it every 25 ms, and a
+	// status process per poll would starve the very verify processes it waits on under the check's load.
+	const waiting = () => verifyState(vdir).waiting;
+	const feed = () => (existsSync(join(dir, ".git/roundhouse/feed.jsonl")) ? readFileSync(join(dir, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+	return { dir, procs, order, status, waiting, vdir, feed, go: (name) => writeFileSync(join(dir, `go-${name}`), "") };
+}
+
 // ok may be async and may throw (a status read that came back empty under load): both just retry until the deadline.
 const until = async (what, ok, ms = 10_000) => {
 	let last;
