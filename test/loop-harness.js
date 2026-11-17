@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { runCommand } from "../src/command.js";
-import { paneless, parseArgs } from "../src/core.js";
+import { LANDING_PROMPT, paneless, parseArgs } from "../src/core.js";
 import { main as dryMain } from "../src/dry-run.js";
 import { startLoop as start } from "../src/loop.js";
 import { main as nextMain } from "../src/next.js";
@@ -62,14 +62,20 @@ function ompConfig(argv, dir) {
 	return result(0, `{"key":"modelRoles","value":${readFileSync(file, "utf8")},"type":"record"}`);
 }
 // omp -p: a model probe logs its --model in
-// probe.log and fails bad/* selectors the way omp does; a judge call records its --model in judge.models and prints
-// judge.answer if it exists, else fails with a stderr line.
-function ompPrint(argv, dir) {
+// probe.log and fails bad/* selectors the way omp does; a landing check (LANDING_PROMPT) appends its prompt to
+// landing.prompts (one JSON string a line) and prints landing.answer if it exists, else fails with a stderr line; a judge
+// call records its --model in judge.models and prints judge.answer if it exists, else fails with a stderr line.
+async function ompPrint(argv, dir) {
 	const model = argv[argv.indexOf("--model") + 1], prompt = argv.at(-1);
 	if (prompt === "Reply with OK.") {
 		appendFileSync(join(dir, "probe.log"), `${model}\n`);
 		if (model.startsWith("bad/")) return result(1, "", `Model "${model}" not found\n\nRun \`omp models find <pattern>\` to search.`);
 		return result(0, "OK");
+	}
+	if (prompt.startsWith(LANDING_PROMPT)) {
+		appendFileSync(join(dir, "landing.prompts"), `${JSON.stringify(prompt)}\n`);
+		while (existsSync(join(dir, "landing-hold"))) await Bun.sleep(5); // in real time, the clock stopped: a slow model
+		return existsSync(join(dir, "landing.answer")) ? result(0, readFileSync(join(dir, "landing.answer"), "utf8")) : result(1, "", "fake model is down");
 	}
 	appendFileSync(join(dir, "judge.models"), `${model}\n`);
 	return existsSync(join(dir, "judge.answer")) ? result(0, readFileSync(join(dir, "judge.answer"), "utf8")) : result(1, "", "fake judge is down");

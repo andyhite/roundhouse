@@ -66,9 +66,11 @@ export async function kataCall(argv, env) {
 				print({ results: Object.values(s.issues).filter((x) => x.status === "open" && !x.labels.includes(no)).slice(0, limit).map((issue) => ({ issue, score: 1 })) });
 				break;
 			}
-			// edit: --priority and --related (symmetric), the only edits the loop makes
+			// edit: --priority, --related (symmetric), and --title and --body (a landing's check of the issues tied to it)
 			case "edit":
 				if (a.includes("--priority")) i.priority = Number(a[a.indexOf("--priority") + 1]);
+				if (a.includes("--title")) i.title = a[a.indexOf("--title") + 1];
+				if (a.includes("--body")) i.body = a[a.indexOf("--body") + 1];
 				if (a.includes("--related")) {
 					const o = a[a.indexOf("--related") + 1];
 					i.related = [...new Set([...(i.related ?? []), o])];
@@ -77,9 +79,18 @@ export async function kataCall(argv, env) {
 				save(s);
 				break;
 			case "whoami": print({ actor: "human" }); break;
-			case "show":
+			// show: children are the issue's own list if it has one, else the issues whose parent it is; links as real kata
+			// gives them (parent: child → parent, blocks: blocker → blocked, related: either way) from parent, blocks and related.
+			case "show": {
 				if (!i) return { code: 4, out, err: `${JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })}\n` };
-				print({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: i.children ?? [], links: [], comments: i.comments ?? [] }); break;
+				const all = Object.values(s.issues), link = (type, from, to) => ({ type, from: { short_id: from }, to: { short_id: to } });
+				const links = [
+					...(i.parent ? [link("parent", sub, i.parent)] : []), ...all.filter((o) => o.parent === sub).map((o) => link("parent", o.short_id, sub)),
+					...(i.blocks ?? []).map((b) => link("blocks", sub, b.short_id)), ...all.filter((o) => o.blocks?.some((b) => b.short_id === sub)).map((o) => link("blocks", o.short_id, sub)),
+					...(i.related ?? []).map((r) => link("related", sub, r)),
+				];
+				print({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: i.children ?? all.filter((o) => o.parent === sub), links, comments: i.comments ?? [] }); break;
+			}
 			case "comment": i.comments = [...(i.comments ?? []), { author: env.KATA_AUTHOR ?? "human", body: a[a.indexOf("-m") + 1], created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 			case "create": print({ issue: { short_id: "fix1" } }); break;
 			case "reopen": i.status = "open"; save(s); break;

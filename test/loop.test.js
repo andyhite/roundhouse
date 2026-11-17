@@ -936,7 +936,7 @@ describe("intake", () => {
 		try {
 			const before = issues(fx);
 			const loop = startLoop(fx, ["--slots", "3"]);
-			await waitFor(fx, "every session", () => ["n1", "n2", "n3"].every((id) => launched(fx, id)));
+			await waitFor(fx, "n1's and n3's sessions", () => ["n1", "n3"].every((id) => launched(fx, id))); // n2, now related to n1, waits for it (a link is a clash)
 			const forN1 = seen.find((b) => b.state.title === "Issue n1").questions.duplicate;
 			expect(Object.keys(forN1.criteria).sort()).toEqual(["n2", "n3", "none"]); // open, not acceptance, not itself
 			expect(fx.lines("kata.log").filter((l) => /^edit .*--related/.test(l))).toEqual(["edit n1 --related n2"]);
@@ -3056,6 +3056,178 @@ describe("the send-back path", () => {
 		expect(fx.issue()).toMatchObject({ status: "open", labels: expect.arrayContaining(["needs-review"]) });
 		loop.stop();
 		fx.release("g1");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+});
+
+// ── after a landing: the open issues tied to the landed issue are checked once against what it delivered ──
+// g1 is up for review on roundhouse/g1, a branch main already has but no publish record names, so its evaluator runs
+// (evaluate-g1: it closes g1) and finalize finds the branch in main: g1 lands at main's commit. The fake omp answers the
+// landing's model request with landing.answer (see ompPrint in test/loop-harness.js).
+describe("after a landing", () => {
+	const dep = (id, over) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 3, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done" }, body: `The plan for ${id}.`, ...over });
+	const landing = async (fx, issues, change = () => {}) => {
+		const sha = await gitIn(fx, "rev-parse", "main");
+		await gitIn(fx, "branch", "roundhouse/g1", sha);
+		setKata(fx, (s) => {
+			Object.assign(s.issues.g1, { labels: ["needs-review"], body: "Rename the check to bun test/check.js.", metadata: { ...s.issues.g1.metadata, "work.branch": "roundhouse/g1" } });
+			for (const i of issues) s.issues[i.short_id] = i;
+			change(s);
+		});
+		writeFileSync(fx.f("evaluate-g1"), "close");
+		return sha;
+	};
+	const answer = (fx, dependents) => writeFileSync(fx.f("landing.answer"), JSON.stringify({ dependents }));
+	// What each landing request gave the model: its <data> part.
+	const asked = (fx) => fx.lines("landing.prompts").map((l) => { const p = JSON.parse(l); return JSON.parse(p.slice(p.indexOf("<data>\n") + 7, p.indexOf("</data>"))); });
+	const kataIssue = (fx, id) => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues[id];
+	const fed = (loop, sha) => loop.out.split("\n").filter((l) => l.includes(`g1 landed at ${sha.slice(0, 8)}`));
+	// g1's evaluator is let finish once it runs, the loop paused first so nothing else is admitted meanwhile.
+	const land = async (fx, loop) => {
+		await waitFor(fx, "g1's evaluator", () => fx.lines("omp-g1.argv").at(-1)?.endsWith("/roundhouse-next evaluator g1"));
+		loop.handle.pause();
+		fx.release("g1");
+	};
+
+	test("only the open issues tied to it are checked, once: not again on a later tick or by a restarted loop", async () => {
+		const fx = await fixture();
+		const mine = (id, over) => dep(id, { owner: "human", ...over }); // owned: no loop launches them
+		const sha = await landing(fx, [
+			mine("b1"), mine("r1", { related: ["g1"] }), mine("p0"), mine("s1", { parent: "p0" }), mine("n1", { body: "Use the command roundhouse#g1 sets." }),
+			mine("e1"), mine("a9", { parent: "e1", labels: ["acceptance"], body: "As g1 left it." }), // an entry naming g1 ties its issue
+			mine("ga", { parent: "g1", labels: ["acceptance"], body: "g1 does it." }), // g1's own entry
+			mine("u1", { body: "Unrelated, though g12 is named." }), mine("c1", { status: "closed" }),
+		], (s) => Object.assign(s.issues.g1, { blocks: [{ short_id: "b1" }, { short_id: "c1" }], related: ["r1"], parent: "p0" }));
+		const tied = ["b1", "e1", "n1", "r1", "s1"];
+		answer(fx, tied.map((id) => ({ id, verdict: "holds" })));
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(fx.issue().status).toBe("closed");
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked ${tied.join(", ")} · updated none`);
+		expect(asked(fx)).toHaveLength(1);
+		expect(asked(fx)[0].landed).toMatchObject({ id: "g1", commit: sha, body: "Rename the check to bun test/check.js." });
+		expect(asked(fx)[0].dependents.map((d) => d.id)).toEqual(tied);
+		expect(asked(fx)[0].dependents.find((d) => d.id === "e1").acceptance).toEqual([{ id: "a9", title: "Issue a9", body: "As g1 left it." }]);
+		expect(fx.count("kata.log", /^(edit|comment) /)).toBe(0); // every plan holds: no edit, no comment
+		loop.handle.tick();
+		await fx.rounds("landings");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const again = startLoop(fx);
+		await fx.rounds("landings");
+		again.stop();
+		expect(await exited(fx, again, "the restarted loop to exit")).toBe(0);
+		expect(asked(fx)).toHaveLength(1);
+		expect(fed(again, sha)).toEqual([]);
+		expect(Object.values(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/landings.json"), "utf8")).landings)).toEqual([expect.objectContaining({ id: "g1", sha, state: "checked", tied })]);
+	}, 60_000);
+
+	test("a tied issue whose plan changed has its body and acceptance entries edited and one comment saying what and why; one whose plan holds is left alone", async () => {
+		const fx = await fixture();
+		const sha = await landing(fx, [
+			dep("d1", { body: "Run bun test before handing off." }), dep("da", { parent: "d1", labels: ["acceptance"], title: "bun test passes", body: "Run bun test." }),
+			dep("d2"), dep("d3"),
+		], (s) => Object.assign(s.issues.g1, { blocks: [{ short_id: "d1" }], related: ["d2", "d3"] }));
+		answer(fx, [
+			{ id: "d1", verdict: "update", why: "g1 made the check bun test/check.js.", body: "Run bun test/check.js before handing off.", acceptance: [{ id: "da", title: "bun test/check.js passes", body: "Run bun test/check.js." }] },
+			{ id: "d2", verdict: "holds" },
+			{ id: "d3", verdict: "update", why: "g1 changed the check.", body: "Also edit AGENTS.md to say so." }, // never applied: it names a guarded file d3 didn't
+		]);
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked d1, d2, d3 · updated d1 · not applied: d3 refused (names AGENTS.md)`);
+		expect(kataIssue(fx, "d1").body).toBe("Run bun test/check.js before handing off.");
+		expect(kataIssue(fx, "da")).toMatchObject({ title: "bun test/check.js passes", body: "Run bun test/check.js." });
+		expect(kataIssue(fx, "d1").comments).toEqual([expect.objectContaining({ author: "roundhouse",
+			body: `roundhouse: g1 (Issue one) landed at ${sha.slice(0, 12)}. What it delivered changes this issue's plan: g1 made the check bun test/check.js. Its body and acceptance entry da were updated to match.` })]);
+		for (const id of ["d2", "d3"]) expect(kataIssue(fx, id)).toMatchObject({ body: `The plan for ${id}.` });
+		expect(fx.count("kata.log", /^(edit|comment) (d2|d3)\b/)).toBe(0);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a tied issue a session is generating keeps its text: its session is told through its inbox and the issue gets the note", async () => {
+		const fx = await fixture();
+		const sha = await landing(fx, [dep("d1", { priority: 2 })], (s) => Object.assign(s.issues.g1, { related: ["d1"] }));
+		writeFileSync(fx.f("linger-d1"), "");
+		answer(fx, [{ id: "d1", verdict: "update", why: "g1 made the check bun test/check.js.", body: "Run bun test/check.js." }]);
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "d1's generator", () => existsSync(fx.f("omp-d1.started")));
+		const { inboxFile } = fx.records().map((r) => readRecord(fx, r)).find((r) => r.id === "d1");
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked d1 · updated none · told the sessions on d1`);
+		const note = `roundhouse: g1 (Issue one) landed at ${sha.slice(0, 12)}, and what it delivered changes this issue's plan: g1 made the check bun test/check.js.\n\nIts body would become:\n\nRun bun test/check.js.`;
+		expect(readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text)).toEqual([note]);
+		expect(kataIssue(fx, "d1")).toMatchObject({ body: "The plan for d1.", labels: expect.arrayContaining(["generating"]) });
+		expect(kataIssue(fx, "d1").comments).toEqual([expect.objectContaining({ author: "roundhouse", body: `${note}\n\nA session is working on this issue now, so its text isn't edited under it: this note went to that session's inbox.` })]);
+		expect(fx.count("kata.log", /^edit d1\b/)).toBe(0);
+		loop.stop();
+		fx.release("d1");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a tied issue the landing already finished stays open and asks you, shows in roundhouse waiting, and a reply puts it back in the queue", async () => {
+		const fx = await fixture();
+		const sha = await landing(fx, [dep("d1")], (s) => Object.assign(s.issues.g1, { related: ["d1"] }));
+		answer(fx, [{ id: "d1", verdict: "done", why: "g1 also renamed the check everywhere d1 asks for." }]);
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked d1 · updated none · asks you whether d1 is done`);
+		expect(kataIssue(fx, "d1")).toMatchObject({ status: "open", body: "The plan for d1.", labels: ["needs-human"] });
+		expect(kataIssue(fx, "d1").comments.at(-1)).toMatchObject({ author: "roundhouse",
+			body: `roundhouse: g1 (Issue one) landed at ${sha.slice(0, 12)}, and it looks to have delivered this issue's work already: g1 also renamed the check everywhere d1 asks for.\n\nIs this issue done? It stays open: close it if so, or reply with what is left to build.` });
+		expect((await cli(fx, ["waiting"])).out).toContain("d1");
+		expect((await cli(fx, ["reply", "d1", "-m", "Not done: the docs still say bun test."])).code).toBe(0);
+		expect(kataIssue(fx, "d1").labels).not.toContain("needs-human");
+		loop.handle.resume();
+		await waitFor(fx, "d1's generator, back in the queue", () => existsSync(fx.f("omp-d1.started")));
+		loop.stop();
+		fx.release("d1");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("with the model down, the landed issue closes, admission goes on beside the check, and the feed names the landing and the error, once", async () => {
+		const fx = await fixture();
+		const sha = await landing(fx, [dep("d1", { owner: "human" }), dep("g2", { priority: 2 })], (s) => Object.assign(s.issues.g1, { related: ["d1"] }));
+		writeFileSync(fx.f("landing-hold"), ""); // the model takes its time: no landing.answer, so it then fails
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1's evaluator", () => fx.lines("omp-g1.argv").at(-1)?.endsWith("/roundhouse-next evaluator g1"));
+		fx.release("g1");
+		await waitFor(fx, "g2 launched while the landing's model request is unanswered", () => existsSync(fx.f("omp-g2.started")));
+		expect(fx.lines("landing.prompts")).toHaveLength(1);
+		expect(fx.issue().status).toBe("closed");
+		rmSync(fx.f("landing-hold"));
+		const error = `g1 landed at ${sha.slice(0, 8)}, but checking the issues tied to it failed: the model omp's default failed: fake model is down. It isn't tried again: read d1 against what landed yourself.`;
+		await waitFor(fx, "the failure in the feed", () => fed(loop, sha).length === 1);
+		expect(fed(loop, sha)[0]).toEndWith(error);
+		loop.handle.tick();
+		await fx.rounds("landings");
+		expect(fx.lines("landing.prompts")).toHaveLength(1);
+		expect(fed(loop, sha)).toHaveLength(1);
+		loop.stop();
+		fx.release("g2");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("with kata failing partway, the feed names the landing and the error, and it isn't tried again", async () => {
+		const fx = await fixture();
+		const sha = await landing(fx, [dep("d1")], (s) => Object.assign(s.issues.g1, { blocks: [{ short_id: "d1" }] }));
+		answer(fx, [{ id: "d1", verdict: "update", why: "g1 changed the check.", body: "Run bun test/check.js." }]);
+		writeFileSync(fx.f("fail-comment-d1"), "");
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the failure in the feed", () => fed(loop, sha).length === 1);
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}, but checking the issues tied to it failed: kata comment d1: comment failed. It isn't tried again: read d1 against what landed yourself.`);
+		expect(fx.issue().status).toBe("closed");
+		loop.handle.tick();
+		await fx.rounds("landings");
+		expect(asked(fx)).toHaveLength(1);
+		expect(fx.count("kata.log", /^comment d1\b/)).toBe(1);
+		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 });

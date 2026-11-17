@@ -227,6 +227,7 @@ The loop's state lives in `.git/roundhouse/`. After a crash, `roundhouse status`
 | `replied/` | One empty file per issue you replied to, that the loop applies to clear that issue's retry counters, then removes. | Safe to delete; a reply not yet applied then leaves the counters as they were. |
 | `counters.json` | Retry counters: infrastructure failures, no-progress sessions and failed rounds per issue, and the issues escalated to `needs-human`. | Safe to delete; every limit starts over, so an issue at its limit gets its sessions again. |
 | `checks.json` | Main-check results by SHA, and the broken-main repair state. | Safe to delete; main is checked again. |
+| `landings.json` | Each landed issue's check of the open issues tied to it (see [After a landing](docs/loop.md)): the tied issues, the model's answer and what was done to each, by issue and commit. | Safe to delete; a landing still pending then goes unchecked, and none checked already is checked again. |
 | `stopped.json` | Written when the loop drains or detaches, so a supervisor can tell a stop you asked for from a crash. | Safe to delete. |
 | `start-error.json` | Why the last start failed; the next loop that runs removes it. | Safe to delete once you've read it. |
 | `paused`, `slots` | `--pause` and `--slots N`, each naming the run it applies to; a later run ignores them. | Safe to delete. |
