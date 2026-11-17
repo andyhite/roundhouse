@@ -9,6 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
 import { tell, towerView } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
+import { runCommand } from "../src/command.js";
 import { exited, fakeClock, fixture, startLoop, waitFor } from "./loop-harness.js";
 import { checksFile, claimRecord, cleanup, cli, concurrent as test, gitIn, owned, patient, readRecord, runsDir, setKata, status } from "./loop-fixture.js";
 
@@ -1175,9 +1176,9 @@ describe("config", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const wt = readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[0];
-		const r = Bun.spawnSync(["sh", "-c", "mkdir -p .evidence/x && touch .evidence/x/f"], { cwd: wt, stderr: "pipe" });
-		expect(r.stderr.toString()).toBe("");
-		expect(r.exitCode).toBe(0);
+		const r = await runCommand(["sh", "-c", "mkdir -p .evidence/x && touch .evidence/x/f"], { cwd: wt });
+		expect(r.err).toBe("");
+		expect(r.code).toBe(0);
 		expect(existsSync(join(fx.repo, ".evidence/x/f"))).toBe(true);
 		loop.stop();
 		fx.release();
@@ -1267,9 +1268,9 @@ describe("main check", () => {
 		const holder = fx.spawn(["verify", "--fresh", "--for", "merge feat"], "ignore", { VERIFY_BODY: `echo enter-holder >> ${log}; until [ -e ${go} ]; do sleep 0.05; done; echo exit-holder >> ${log}; exit 1` });
 		await waitFor(fx, "the holder to run", () => fx.lines("order.log").includes("enter-holder"));
 		const loop = startLoop(fx);
-		const status = () => JSON.parse(Bun.spawnSync([join(fx.tool, "bin/roundhouse"), "status", "--json"], { cwd: fx.repo, env: fx.env }).stdout.toString());
-		await waitFor(fx, "the main check to wait", () => status().verify.waiting.some((w) => w.for === "main check"));
-		const s = status();
+		const status = async () => JSON.parse((await runCommand([join(fx.tool, "bin/roundhouse"), "status", "--json"], { cwd: fx.repo, env: fx.env })).out);
+		await waitFor(fx, "the main check to wait", async () => { try { return (await status()).verify.waiting.some((w) => w.for === "main check"); } catch { return false; } });
+		const s = await status();
 		expect(s.checking).toBe(sha);
 		expect(s.verify.holders[0]).toMatchObject({ for: "merge feat", pid: holder.p.pid });
 		expect(fx.lines("order.log")).toEqual(["enter-holder"]); // the main check hasn't entered
@@ -1279,7 +1280,7 @@ describe("main check", () => {
 		expect(state.results[sha].status).toBe("ok");
 		expect(fx.lines("order.log")).toEqual(["enter-holder", "exit-holder", "main-check"]);
 		expect(loop.out).toContain("main check: verification starts after waiting");
-		expect(status().verify).toMatchObject({ holders: [], waiting: [] });
+		expect((await status()).verify).toMatchObject({ holders: [], waiting: [] });
 	}, 60_000);
 
 	test("a main check that gives up waiting for the verification lock records nothing failed and files no repair", async () => {
@@ -1449,7 +1450,7 @@ describe("main check", () => {
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "a check that needs ignored state");
 		writeFileSync(join(fx.repo, "node_modules"), ""); // the session worktree's ignored file: git status is clean, a fresh checkout lacks it
-		expect(Bun.spawnSync(["sh", "-c", check], { cwd: fx.repo }).exitCode).toBe(0);
+		expect((await runCommand(["sh", "-c", check], { cwd: fx.repo })).code).toBe(0);
 		expect(await gitIn(fx, "status", "--porcelain", "--untracked-files=all")).toBe("");
 		expect((await cli(fx, ["verify", "--main", "--for", "merge feat"])).code).toBe(0); // the pass merge records
 		startLoop(fx);
@@ -1975,7 +1976,7 @@ describe("limits", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
 		rmSync(fx.f("exit-g1")); // the next session waits for release
-		expect(Bun.spawnSync(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env }).exitCode).toBe(0);
+		expect((await runCommand(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env })).code).toBe(0);
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick, which would find it the same way
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
@@ -1993,7 +1994,7 @@ describe("limits", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		rmSync(fx.f("exit-g1"));
-		expect(Bun.spawnSync(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env }).exitCode).toBe(0);
+		expect((await runCommand(["kata", "label", "rm", "g1", "needs-human"], { env: fx.env })).code).toBe(0);
 		loop = startLoop(fx);
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);

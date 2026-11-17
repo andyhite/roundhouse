@@ -216,7 +216,7 @@ export function isolatedEnv(extra = {}) {
 }
 // ownTool: run a private copy of the tool, so a test can change its source under a running loop.
 // name: the repo's folder name (the Tern block shows sections by it).
-export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
+export async function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 	const dir = realpathSync(mkdtempSync(join(base, "fx-")));
 	const repo = join(dir, name), bin = join(dir, "bin"), fake = join(dir, "fake");
 	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home")]) mkdirSync(d, { recursive: true });
@@ -240,12 +240,15 @@ export function fixture(config = {}, { ownTool = false, name = "repo" } = {}) {
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 	};
-	const git = (...args) => { const r = Bun.spawnSync(["git", ...args], { cwd: repo, env }); if (r.exitCode) throw new Error(`git ${args}: ${r.stderr}`); };
-	git("init", "-q", "-b", "main");
-	mkdirSync(join(repo, ".git/info"), { recursive: true });
-	writeFileSync(join(repo, ".git/info/exclude"), ".check/\n");
-	git("add", "-A");
-	git("commit", "-q", "-m", "init");
+	const git = async (...args) => { const r = await runCommand(["git", ...args], { cwd: repo, env }); if (r.code) throw new Error(`fixture: git ${args[0]} failed: ${r.err}`); return r.out; };
+	try {
+		await git("init", "-q", "-b", "main");
+		mkdirSync(join(repo, ".git/info"), { recursive: true });
+		writeFileSync(join(repo, ".git/info/exclude"), ".check/\n");
+		await git("add", "-A");
+		await git("commit", "-q", "-m", "init");
+		if (!(await git("rev-parse", "HEAD"))) throw new Error("fixture: initial commit left the repo without a HEAD (git rev-parse HEAD printed nothing)");
+	} catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
 
 	const fx = {
 		dir, repo, env, tool, procs: [], loops: [],
@@ -314,7 +317,7 @@ export async function cli(fx, args, ms = 15_000, cwd) {
 }
 export async function waitFor(fx, what, pred, ms = 20_000) {
 	const end = Date.now() + patient(ms);
-	while (!pred()) {
+	while (!(await pred())) {
 		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${fx.dump()}`);
 		await Bun.sleep(50);
 	}

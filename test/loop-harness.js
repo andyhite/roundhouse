@@ -305,8 +305,8 @@ function gateway(fx, env, track) {
 }
 
 // ── the fixture ─────────────────────────────────────────────────────────────────────────────
-export function fixture(config, opts) {
-	const fx = base(config, opts);
+export async function fixture(config, opts) {
+	const fx = await base(config, opts);
 	// Polls at their real periods: on the fake clock a minute costs one step per timer that fires in it, so the spawned
 	// loops' 0.05 time scale only multiplied the steps a test takes (20x), each slow under load (roundhouse#vjxh).
 	fx.env.ROUNDHOUSE_TIME_SCALE = "1";
@@ -391,7 +391,7 @@ export function startLoop(fx, args = ["--slots", "1"]) {
 
 export async function waitFor(fx, what, pred, ms = 20_000) {
 	const end = Date.now() + patient(ms);
-	while (!pred()) {
+	while (!(await pred())) {
 		if (fx.errors.length) throw fx.errors[0];
 		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${fx.dump()}`);
 		await fx.step();

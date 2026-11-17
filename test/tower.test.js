@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toolHash, towerView } from "../src/core.js";
 import { isolatedEnv } from "./loop-fixture.js";
+import { runCommand } from "../src/command.js";
 
 const tool = join(import.meta.dir, "../bin/roundhouse");
 const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-bin-")));
@@ -15,20 +16,21 @@ const roots = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 afterAll(() => rmSync(fakeBin, { recursive: true, force: true }));
 const root = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-tower-"))); roots.push(d); return d; };
-function repo(parent, name) {
+async function repo(parent, name) {
 	const dir = join(parent, name);
 	mkdirSync(dir);
-	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env }).exitCode).toBe(0);
-	const sha = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim();
+	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect((await runCommand(["git", ...args], { cwd: dir, env })).code).toBe(0);
+	const sha = (await runCommand(["git", "rev-parse", "HEAD"], { cwd: dir, env })).out;
+	if (!sha) throw new Error(`repo ${name}: rev-parse HEAD returned nothing`);
 	const put = (file, data) => { mkdirSync(join(dir, ".git/roundhouse", file, ".."), { recursive: true }); writeFileSync(join(dir, ".git/roundhouse", file), typeof data === "string" ? data : JSON.stringify(data)); };
 	return { dir, sha, put };
 }
 // Bare dirs are listed projects; flags (--keep DIR, --wanted DIR, ...) pass through with their value.
 const towerArgs = (args) => args.flatMap((a, i) => (a.startsWith("--") || args[i - 1]?.startsWith("--") ? [a] : ["--project", a]));
-const tower = (...args) => {
-	const p = Bun.spawnSync([process.execPath, tool, "tower", ...towerArgs(args)], { env });
-	expect(p.exitCode).toBe(0);
-	return JSON.parse(p.stdout.toString());
+const tower = async (...args) => {
+	const p = await runCommand([process.execPath, tool, "tower", ...towerArgs(args)], { env });
+	if (p.code !== 0 || !p.out) throw new Error(`tower ${args.join(" ")}: exit ${p.code}, empty or failed output; stderr: ${p.err}`);
+	return JSON.parse(p.out);
 };
 // a cell's text as it reads: its whole text where its column cuts it (its hover title), without the padding that
 // keeps the column's width (fitCell)
@@ -53,9 +55,8 @@ const projectRow = (section) => section.row.cells.map(cell).filter(Boolean).join
 const facts = (section) => section.facts.map(([k, spans]) => `${k}: ${spans.map((s) => s.t).join("")}`).join(" · ");
 const err = (section) => section.errors.map((l) => l.map((s) => (typeof s === "string" ? s : s.t)).join("")).join("\n");
 
-test("one section per repo with a loop or saved sessions; sessions needing you lead; the title sums running loops", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta"), quiet = repo(r, "quiet"), bare = repo(r, "bare");
+test("one section per repo with a loop or saved sessions; sessions needing you lead; the title sums running loops", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta"), quiet = await repo(r, "quiet"), bare = await repo(r, "bare");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	a.put("loop.lock/board.json", { draining: false, idle: { slots: 2, reason: null }, waits: [{ id: "a4", title: "Fourth", with: "a1", withTitle: "First", why: "same files" }], checking: null, waitingOnYou: [], alerts: { r2: "stuck" } });
 	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
@@ -70,7 +71,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	mkdirSync(join(a.dir, "sub"));
 	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
 
-	const v = tower(a.dir, join(a.dir, "sub"), b.dir);
+	const v = await tower(a.dir, join(a.dir, "sub"), b.dir);
 	expect(v.title).toBe("Roundhouse · 2/4 busy · 1 needs you");
 	expect(v.sections.map((s) => s.name)).toEqual(["alpha", "beta"]);
 	const [alpha, beta] = v.sections;
@@ -115,13 +116,12 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(grouped(v, v.needs)).toEqual([
 		"alpha: alert Second  a2 looks stuck: no activity from its agent for a while 2m",
 		"alpha: blocked Third  a3 tab vanished 0m",
-	]);
-});
+	]); });
 
 // verify/ as roundhouse verify leaves it (holder.<slot>.json, wait-<arrival ms>-<pid>.json), with live stand-in processes as their pids.
 test("checks waiting for the verification lock say so and name the holder: a session's in its row, the main check on main, others as rows; dead ones vanish", async () => {
 	const r = root(), now = Date.now();
-	const a = repo(r, "alpha");
+	const a = await repo(r, "alpha");
 	const live = [0, 1, 2].map(() => Bun.spawn(["sleep", "30"]));
 	try {
 		a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
@@ -135,7 +135,7 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 		a.put(`verify/wait-${now - 6}-999999.json`, rec({ pid: 999999 }, { for: "dead" })); // first, but dead: skipped
 		a.put(`verify/wait-${now - 4}-${live[1].pid}.json`, rec(live[1], { for: "main check" }));
 		const held = "held by a2 (4 min)";
-		let [alpha] = tower(a.dir).sections;
+		let [alpha] = (await tower(a.dir)).sections;
 		expect(facts(alpha)).toContain("Main: main waits for the check, 2nd in line · 2 min");
 		expect(facts(alpha)).toContain("Check: a2 4 min · 3 waiting, longest 2 min");
 		expect(alpha.rows.map((r) => r.cells[0].text)).toEqual(["waiting for verification", "checking", "waiting for verification"]);
@@ -143,7 +143,7 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 		expect(cell(alpha.rows[1].cells[4])).toContain("runs the check · 4 min");
 		expect(cell(alpha.rows[2].cells[4])).toContain(`by hand · waits for the check, 3rd in line · 2 min · ${held}`);
 		for (const p of live) { p.kill(); await p.exited; } // the waits ended (started, failed or cancelled): their files may stay behind
-		[alpha] = tower(a.dir).sections;
+		[alpha] = (await tower(a.dir)).sections;
 		expect(facts(alpha)).not.toContain("waiting");
 		expect(facts(alpha)).toContain("Check: a2 4 min");
 		expect(alpha.rows.map((r) => r.cells[0].text)).toEqual(["running", "checking"]);
@@ -152,7 +152,7 @@ test("checks waiting for the verification lock say so and name the holder: a ses
 
 test("the block lists a waiting merge 1st in line, ahead of session checks that asked before it", async () => {
 	const r = root(), now = Date.now();
-	const a = repo(r, "alpha");
+	const a = await repo(r, "alpha");
 	const live = [0, 1].map(() => Bun.spawn(["sleep", "30"]));
 	try {
 		a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
@@ -163,15 +163,14 @@ test("the block lists a waiting merge 1st in line, ahead of session checks that 
 		const rec = (p, over) => ({ pid: p.pid, issue: null, cwd: a.dir, ...over });
 		a.put(`verify/wait-${now - 9}-${live[0].pid}.json`, rec(live[0], { for: "a2", session: "a2-r2", issue: "a2", since: now - 9 }));
 		a.put(`verify/wait-${now - 5}-${live[1].pid}.json`, rec(live[1], { for: "merge feat", session: "a1-r1", issue: "a1", since: now - 5, merge: true }));
-		const [alpha] = tower(a.dir).sections;
+		const [alpha] = (await tower(a.dir)).sections;
 		const row = (id) => cell(alpha.rows.find((x) => x.cells.some((c) => cell(c).includes(id))).cells[4]);
 		expect(row("a1")).toContain("waits for the check, 1st in line");
 		expect(row("a2")).toContain("waits for the check, 2nd in line");
 	} finally { for (const p of live) p.kill(); }
 });
 
-test("check holders, waits and heading show their own ages, warn only over 15 minutes, and clear when absent", () => {
-	const now = 2_000_000, minute = 60_000;
+test("check holders, waits and heading show their own ages, warn only over 15 minutes, and clear when absent", async () => { const now = 2_000_000, minute = 60_000;
 	const holder = { pid: 1, for: "a2", issue: "a2", session: "a2-run", slot: 0, since: now - 4 * minute };
 	const waiter = { pid: 2, for: "a1", session: "a1-run", since: now - 12 * minute, position: 1 };
 	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], active: [
@@ -207,11 +206,9 @@ test("check holders, waits and heading show their own ages, warn only over 15 mi
 	status.verify = { concurrent: 1, holders: [], waiting: [] };
 	section = view();
 	expect(heading(section)).toBeUndefined();
-	expect(section.rows.map((r) => r.cells[0].text)).not.toContain("checking");
-});
+	expect(section.rows.map((r) => r.cells[0].text)).not.toContain("checking"); });
 
-test("several held slots and another repo's checks in machine scope: each is named, another repo's by its repo", () => {
-	const now = 2_000_000, minute = 60_000;
+test("several held slots and another repo's checks in machine scope: each is named, another repo's by its repo", async () => { const now = 2_000_000, minute = 60_000;
 	const status = { running: true, slots: 1, main: { status: "ok" }, pending: [], active: [{ runId: "r1", id: "a1", title: "First", session: "a1-run", start: 0 }],
 		verify: { scope: "machine", concurrent: 2, repo: "alpha", holders: [
 			{ pid: 1, for: "ab12", issue: "ab12", repo: "widgets", slot: 0, since: now - 4 * minute },
@@ -224,11 +221,9 @@ test("several held slots and another repo's checks in machine scope: each is nam
 	expect(section.rows.slice(1).map((r) => [r.cells[0].text, cell(r.cells[4])])).toEqual([
 		["checking", "widgets ab12 · runs the check · 4 min"],
 		["checking", "acme main check · runs the check · 2 min"],
-	]);
-});
+	]); });
 
-test("held-back issues have no rows: free slots they leave empty say so in the idle row, and with every slot busy they show nowhere", () => {
-	const wait = (id, title, over = {}) => ({ id, title, with: "a1", withTitle: "First", why: "same files", ...over });
+test("held-back issues have no rows: free slots they leave empty say so in the idle row, and with every slot busy they show nowhere", async () => { const wait = (id, title, over = {}) => ({ id, title, with: "a1", withTitle: "First", why: "same files", ...over });
 	const idleOf = (idle, waits) => {
 		const status = { running: true, slots: 3, main: { status: "ok" }, pending: [], verify: { concurrent: 1, holders: [], waiting: [] }, active: [{ runId: "r1", id: "a1", title: "First", start: 0 }], idle, waits };
 		const [section] = towerView([{ dir: "/alpha", name: "alpha", status }], 1_000).sections;
@@ -246,17 +241,15 @@ test("held-back issues have no rows: free slots they leave empty say so in the i
 	expect(idleOf({ slots: 1, reason: "paused" }, [wait("a2", "Second")]).cells[4].text).toBe("paused");
 	expect(idleOf({ slots: 1, reason: "nothing is ready" }, []).cells[4].text).toBe("nothing is ready");
 	// every slot busy: the loop reports no idle slots, and the held issue appears in no row
-	expect(idleOf(null, [wait("a2", "Second")])).toBeNull();
-});
+	expect(idleOf(null, [wait("a2", "Second")])).toBeNull(); });
 
-test("a repo whose state can't be read names the file or the error; the others still show", () => {
-	const r = root();
-	const ok = repo(r, "ok"), torn = repo(r, "torn"), broken = repo(r, "broken");
+test("a repo whose state can't be read names the file or the error; the others still show", async () => { const r = root();
+	const ok = await repo(r, "ok"), torn = await repo(r, "torn"), broken = await repo(r, "broken");
 	ok.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	ok.put("loop.lock/board.json", { draining: true, idle: null, waits: [], checking: ok.sha, waitingOnYou: [], alerts: {} });
 	torn.put("runs/bad.json", "{");
 	broken.put("runs", "not a directory");
-	const v = tower(ok.dir, torn.dir, broken.dir);
+	const v = await tower(ok.dir, torn.dir, broken.dir);
 	expect(v.title).toBe("Roundhouse · 0/2 busy");
 	expect(v.sections.map((s) => s.name)).toEqual(["broken", "ok", "torn"]);
 	const [b, o, t] = v.sections;
@@ -264,24 +257,20 @@ test("a repo whose state can't be read names the file or the error; the others s
 	expect(b.errors).toEqual([[{ t: "not a directory", s: "error" }, " ", { t: ".git/roundhouse/runs", s: "mono muted" }]]);
 	expect(projectRow(o)).toBe("ok draining 0/2 checking");
 	expect(facts(o)).toContain(`Main: checking ${ok.sha.slice(0, 8)}`);
-	expect(t.errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]);
-});
+	expect(t.errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]); });
 
 // A stale read (a clean one kept, then the state tears) names the torn file the same way.
-test("a kept repo whose state tears shows the file relative and muted, not its absolute path", () => {
-	const r = root(), a = repo(r, "alpha");
-	const kept = (...args) => { const p = Bun.spawnSync([process.execPath, tool, "tower", ...towerArgs(args)], { env: { ...env, TERN_PLUGIN_DATA: join(r, "plugin-data") } }); expect(p.exitCode).toBe(0); return JSON.parse(p.stdout.toString()); };
+test("a kept repo whose state tears shows the file relative and muted, not its absolute path", async () => { const r = root(), a = await repo(r, "alpha");
+	const kept = async (...args) => { const p = await runCommand([process.execPath, tool, "tower", ...towerArgs(args)], { env: { ...env, TERN_PLUGIN_DATA: join(r, "plugin-data") } }); if (p.code !== 0 || !p.out) throw new Error(`tower: exit ${p.code}; stderr: ${p.err}`); return JSON.parse(p.out); };
 	a.put("runs/ok.json", { runId: "ok", id: "a1", role: "generator", state: "recovery", start: Date.now() });
-	expect(kept(a.dir).sections[0].errors).toEqual([]);
+	expect((await kept(a.dir)).sections[0].errors).toEqual([]);
 	a.put("runs/bad.json", "{");
-	const v = kept(a.dir);
+	const v = await kept(a.dir);
 	expect(v.head.stale).toBe(true);
-	expect(v.sections[0].errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]);
-});
+	expect(v.sections[0].errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]); });
 
-test("agents' live states show on their sessions' rows; one waiting for input needs you; the status line covers a running loop's repo and its worktrees", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta");
+test("agents' live states show on their sessions' rows; one waiting for input needs you; the status line covers a running loop's repo and its worktrees", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r4: "approval" } });
 	const run = (id, tab, start) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now - start * 60_000, tab });
@@ -289,14 +278,14 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
 	b.put("runs/r9.json", { runId: "r9", id: "b1", role: "evaluator", title: "Left over", state: "running", start: now, tab: "21" });
 	// a worktree outside the repo's folder, and no pane in it: the status line still covers it
-	expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "w1", join(r, "alpha-w1")], { cwd: a.dir, env }).exitCode).toBe(0);
-	const view = (agents, asked = {}) => {
-		const p = Bun.spawnSync([process.execPath, tool, "tower", "--agents", JSON.stringify(agents), "--asked", JSON.stringify(asked), ...towerArgs([a.dir, b.dir])], { env: { ...env, ROUNDHOUSE_NOW: String(now) } });
-		expect(p.exitCode).toBe(0);
-		return JSON.parse(p.stdout.toString());
+	expect((await runCommand(["git", "worktree", "add", "-q", "-b", "w1", join(r, "alpha-w1")], { cwd: a.dir, env })).code).toBe(0);
+	const view = async (agents, asked = {}) => {
+		const p = await runCommand([process.execPath, tool, "tower", "--agents", JSON.stringify(agents), "--asked", JSON.stringify(asked), ...towerArgs([a.dir, b.dir])], { env: { ...env, ROUNDHOUSE_NOW: String(now) } });
+		if (p.code !== 0 || !p.out) throw new Error(`tower: exit ${p.code}; stderr: ${p.err}`);
+		return JSON.parse(p.out);
 	};
 	// r4's approval alert outranks its agent's state and counts once; r1 has no agent listed
-	let v = view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
+	let v = await view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
 	expect(v.title).toBe("Roundhouse · 4/4 busy · 2 need you");
 	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -2).join(" "))).toEqual([
 		"needs you generator ar3 Tr3 no recorded activity", "wants approval generator ar4 Tr4 no recorded activity", "running generator ar1 Tr1 no recorded activity", "working generator ar2 Tr2 no recorded activity",
@@ -321,17 +310,15 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	const unresolved = (p) => (p.startsWith("/private/") ? [p.slice(8)] : []);
 	expect(v.status[0].dirs.toSorted()).toEqual([a.dir, join(r, "alpha-w1"), ...unresolved(a.dir), ...unresolved(join(r, "alpha-w1"))].toSorted());
 	// the agent working again stops counting; exited or unknown falls back to the record's state
-	v = view({ 13: "working", 14: "exited" }, { 13: "Pick one" });
+	v = await view({ 13: "working", 14: "exited" }, { 13: "Pick one" });
 	expect(v.targets["run r3"].asked).toBe(null);
 	expect(v.title).toBe("Roundhouse · 4/4 busy · 1 needs you");
 	expect(v.status[0].segments[2]).toEqual({ text: "1 needs you", tone: "warning" });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
-	expect(view({ 13: "garbage" }).status[0].segments[2]).toEqual({ text: "none need you", tone: "muted" });
-});
+	expect((await view({ 13: "garbage" })).status[0].segments[2]).toEqual({ text: "none need you", tone: "muted" }); });
 
-test("issues waiting on you are Needs you rows with their question, across projects; the title counts them; an unreadable list is an unknown row", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta"), broken = repo(r, "broken");
+test("issues waiting on you are Needs you rows with their question, across projects; the title counts them; an unreadable list is an unknown row", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta"), broken = await repo(r, "broken");
 	for (const x of [a, b, broken]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	const at = (ms) => new Date(now - ms).toISOString();
 	const issue = (id, created, comments, why = null) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], created_at: created, metadata: why ? { "work.attention_msg": why } : {}, comments });
@@ -342,7 +329,7 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	} }));
 	writeFileSync(join(broken.dir, "fake-kata.json"), "{");
 
-	const v = tower(a.dir, b.dir, broken.dir);
+	const v = await tower(a.dir, b.dir, broken.dir);
 	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 waiting on you");
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
@@ -357,12 +344,10 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	expect(err(beta)).toBe("");
 	// a restored block keeps a selection only while its row is in ids: the questions are; the unknown row isn't selectable
 	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual([`${a.dir}#h1`, `${a.dir}#h2`]);
-	expect(err(br)).toStartWith("Can't list what's waiting on you: ");
-});
+	expect(err(br)).toStartWith("Can't list what's waiting on you: "); });
 
-test("Needs you lists a question, a blocked run and an alert from three projects; each leaves once resolved, and one condition shows once", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta"), c = repo(r, "gamma"), clone = repo(r, "alpha-clone");
+test("Needs you lists a question, a blocked run and an alert from three projects; each leaves once resolved, and one condition shows once", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta"), c = await repo(r, "gamma"), clone = await repo(r, "alpha-clone");
 	for (const x of [a, b, c, clone]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	const board = (alerts) => ({ draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts });
 	// ages round to the minute: 25 s short of it, each stays its minute for 55 s of this test's tower calls (they take over 30 s on a loaded machine)
@@ -376,7 +361,7 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	const rowText = (v) => grouped(v, v.needs);
 
 	// grouped by project in the order they're listed, not by kind
-	let v = tower(a.dir, b.dir, c.dir, clone.dir);
+	let v = await tower(a.dir, b.dir, c.dir, clone.dir);
 	expect(rowText(v)).toEqual([
 		"alpha: question Name it  q1 Which name? 4m",
 		"beta: blocked Claimed  b1 claim intent left by a crashed loop 9m",
@@ -389,46 +374,40 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	expect(v.targets["run r2"]).toMatchObject({ alert: "wants approval for a tool in its tab", pane: 5 });
 	// the agent asking instead of alerting is an agent asks row with what it asked
 	c.put("loop.lock/board.json", board({}));
-	v = tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "waiting_input" }), "--asked", JSON.stringify({ 5: "Merge now?" }));
+	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "waiting_input" }), "--asked", JSON.stringify({ 5: "Merge now?" }));
 	expect(rowText(v)[2]).toBe("gamma: agent asks Checking  c1 Merge now? 20m");
 	expect(v.needs[2].cells[0]).toEqual({ dot: "pending", text: "agent asks" });
 
 	// resolved: the question answered (needs-human off), the blocked run cleared, the agent back at work
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { ...asked, labels: [] } } }));
 	rmSync(join(b.dir, ".git/roundhouse/runs/r1.json"));
-	v = tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
+	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
 	expect(v.needs).toEqual([]);
-	expect(v.views.find((x) => x.id === "needs").count).toBe(0);
-});
+	expect(v.views.find((x) => x.id === "needs").count).toBe(0); });
 
-test("a project whose data can't be read is one unknown row in Needs you, never an empty all-clear", () => {
-	const r = root();
-	const a = repo(r, "alpha"), gone = join(r, "gone");
+test("a project whose data can't be read is one unknown row in Needs you, never an empty all-clear", async () => { const r = root();
+	const a = await repo(r, "alpha"), gone = join(r, "gone");
 	mkdirSync(gone); // listed, but not a repo any more
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
-	let v = tower(a.dir, gone);
+	let v = await tower(a.dir, gone);
 	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""] }]);
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
-	v = tower(a.dir, gone, "--outage", "tower timed out");
-	expect(v.needs.map((row) => [v.filters.find((f) => f.id === row.dir).label, cell(row.cells[2])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
-});
+	v = await tower(a.dir, gone, "--outage", "tower timed out");
+	expect(v.needs.map((row) => [v.filters.find((f) => f.id === row.dir).label, cell(row.cells[2])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]); });
 
-test("a stale project shows only its unknown row in Needs you, not what it last held", () => {
-	const now = Date.now();
+test("a stale project shows only its unknown row in Needs you, not what it last held", async () => { const now = Date.now();
 	const s = { running: true, slots: 1, active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now, alert: "stuck" }], pending: [{ runId: "r2", id: "a2", role: "generator", state: "blocked", reason: "why", start: now }], main: { status: "ok" } };
 	const waiting = [{ id: "q1", title: "T", question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } }];
 	const repo = { dir: "/x/alpha", name: "alpha", listed: true, status: null, last: { at: now - 60_000, status: s }, error: "status timed out", waiting };
 	expect(towerView([repo], now).needs.map((row) => [cell(row.cells[0]), cell(row.cells[2])])).toEqual([["unknown", "status timed out"]]);
 	// read fresh: the stuck session, the blocked run, the question; the question twice is one row
 	const v = towerView([{ ...repo, status: s, last: null, error: null, waiting: [...waiting, ...waiting] }], now);
-	expect(v.needs.map((row) => cell(row.cells[0]))).toEqual(["question", "alert", "blocked"]);
-});
+	expect(v.needs.map((row) => cell(row.cells[0]))).toEqual(["question", "alert", "blocked"]); });
 
 // Tern sizes a column by its cells' text (characters; a status dot 3 more, a badge 2 more) and hides columns until
 // those fit, so a cell's text length must never move a column (roundhouse#a9s9).
-test("every table's cells keep their column's width whatever their text, the grow column's past Tern's cap; a cut cell ends in … and carries its whole text", () => {
-	const now = Date.now(), at = (min) => new Date(now - min * 60_000).toISOString();
+test("every table's cells keep their column's width whatever their text, the grow column's past Tern's cap; a cut cell ends in … and carries its whole text", async () => { const now = Date.now(), at = (min) => new Date(now - min * 60_000).toISOString();
 	const view = (text, model, name) => towerView([{ dir: "/x/p", name, listed: true, last: null, error: null, waiting: [{ id: "q1", title: text, question: { author: "generator", at: at(2), body: text } }],
 		feed: [{ time: at(1), level: "warn", issue: "a1", text }, { time: at(1), level: "info", issue: null, text }],
 		status: { running: true, slots: 4, main: { status: "ok" }, idle: { slots: 1, reason: text }, waits: [{ id: "a3", with: "a1", why: text }],
@@ -457,11 +436,9 @@ test("every table's cells keep their column's width whatever their text, the gro
 	expect(long.feed.pages.all[0][0].cells[1].badge).toMatchObject({ text: "a-long-proj…", title: "a-long-project-name" });
 	expect(stuck.cells[5].title).toBe(`1m ago · ${"x ".repeat(120)}`);
 	expect([stuck.cells[5].text[0], stuck.cells[5].text.map((s) => (typeof s === "string" ? s : s.t)).join("")]).toEqual([{ t: "1m ago · ", s: "muted" }, expect.stringMatching(/^1m ago · x x .*x… *$/)]);
-	expect(stuck.cells[4]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) });
-});
+	expect(stuck.cells[4]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) }); });
 
-test("a session omp is retrying shows retrying with its provider's error, then provider failing once the watch alerts; a fallback shows in its model", () => {
-	const now = Date.now(), at = (min) => new Date(now - min * 60_000).toISOString();
+test("a session omp is retrying shows retrying with its provider's error, then provider failing once the watch alerts; a fallback shows in its model", async () => { const now = Date.now(), at = (min) => new Date(now - min * 60_000).toISOString();
 	const reported = { state: "retrying", since: at(3), activity: at(0), tool: null, retry: { attempt: 2, maxAttempts: 10, error: "429 Rate limit exceeded", model: "anthropic/claude-x" } };
 	const s = { running: true, slots: 2, main: { status: "ok" }, pending: [], active: [
 		{ runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 60_000, model: "anthropic/claude-x", reported, alert: null },
@@ -474,12 +451,10 @@ test("a session omp is retrying shows retrying with its provider's error, then p
 		"retrying generator claude-x a1 First retrying anthropic/claude-x (429 Rate limit exceeded) · 3 min 1m ?",
 	]);
 	expect(alpha.rows.map((r) => r.cells[0].dot)).toEqual(["error", "warning"]); // failing: an alert; retrying: omp handles it, no alert yet
-	expect(grouped(v, v.needs)).toEqual(["alpha: alert Second  a2 its model provider keeps failing: omp has retried it for a while 0m"]);
-});
+	expect(grouped(v, v.needs)).toEqual(["alpha: alert Second  a2 its model provider keeps failing: omp has retried it for a while 0m"]); });
 
-test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta");
+test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7" });
 	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Stuck claim", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
@@ -489,7 +464,7 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 		h1: { short_id: "h1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "generator", body: "Which name?", created_at: new Date(now).toISOString() }] },
 	} }));
 
-	const v = tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "waiting_input" }));
+	const v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "waiting_input" }));
 	expect(v.head).toEqual({ meta: "2 projects · 2 loops running", updated: "updated just now", stale: false, error: null });
 	expect(v.stats).toEqual([
 		{ label: "Busy", value: "1/4", sub: "2 loops running" },
@@ -501,20 +476,18 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
 	rmSync(join(a.dir, ".git/roundhouse/runs/r2.json"));
-	expect(tower(a.dir, b.dir).stats).toEqual([
+	expect((await tower(a.dir, b.dir)).stats).toEqual([
 		{ label: "Busy", value: "1/4", sub: "2 loops running" },
 		{ label: "Needs you", value: "0", sub: "0 issues · 0 sessions" },
 		{ label: "Blocked", value: "0", sub: "0 blocked runs" },
 		{ label: "Main", value: "all ok", tone: "success" },
 	]);
 	// no project listed: a head, no strip
-	const none = tower();
-	expect([none.head, none.stats]).toEqual([{ meta: "0 projects · 0 loops running", updated: "updated just now", stale: false, error: null }, null]);
-});
+	const none = await tower();
+	expect([none.head, none.stats]).toEqual([{ meta: "0 projects · 0 loops running", updated: "updated just now", stale: false, error: null }, null]); });
 
-test("carly: the context names running loops and what needs you in at most 400 characters; loops lists each listed project's state, busy/slots and its waiting items", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta"), k = repo(r, "kept");
+test("carly: the context names running loops and what needs you in at most 400 characters; loops lists each listed project's state, busy/slots and its waiting items", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta"), k = await repo(r, "kept");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r3: "approval" } });
 	const run = (id, tab) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now, tab });
@@ -525,7 +498,7 @@ test("carly: the context names running loops and what needs you in at most 400 c
 	const issue = (id, body) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: body ? [{ author: "evaluator", body, created_at: new Date(now).toISOString() }] : [] });
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { h1: issue("h1", "Which name?") } }));
 
-	const v = tower(a.dir, b.dir, "--keep", k.dir, "--agents", JSON.stringify({ 7: "waiting_input", 8: "working" }), "--asked", JSON.stringify({ 7: "Pick one" }));
+	const v = await tower(a.dir, b.dir, "--keep", k.dir, "--agents", JSON.stringify({ 7: "waiting_input", 8: "working" }), "--asked", JSON.stringify({ 7: "Pick one" }));
 	expect(v.carly.context).toBe("1 loop running; 3 need you: alpha ar1, alpha ar3, beta h1");
 	expect(v.carly.loops).toEqual([
 		{ project: "alpha", dir: a.dir, state: "running", busy: 3, slots: 3, needsYou: [
@@ -540,21 +513,19 @@ test("carly: the context names running loops and what needs you in at most 400 c
 	// more than 400 characters of waiting items: cut at an item, an ellipsis saying more follow
 	const ids = Array.from({ length: 5 }, (_, i) => `waiting-on-a-rather-long-issue-name-${i}`.padEnd(90, "x"));
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(ids.map((id) => [id, issue(id)])) }));
-	const c = tower(a.dir, b.dir).carly;
+	const c = (await tower(a.dir, b.dir)).carly;
 	expect(c.loops[1].needsYou).toHaveLength(5);
 	expect(c.context.length).toBeLessThanOrEqual(400);
 	expect(c.context).toStartWith("1 loop running; 6 need you: alpha ar3, beta waiting-on-a-rather-long-issue-name-");
 	expect(c.context).toEndWith(", …");
 	// nothing listed: no loops, none need you
-	expect(tower().carly).toEqual({ context: "0 loops running; 0 need you", loops: [] });
-});
+	expect((await tower()).carly).toEqual({ context: "0 loops running; 0 need you", loops: [] }); });
 
 // log.jsonl records as finalize writes them; end is minutes ago.
 const logged = (runId, id, ago, over = {}) => ({ runId, id, role: "generator", title: `Title ${id}`, start: new Date(Date.now() - (ago + 10) * 60_000).toISOString(), end: new Date(Date.now() - ago * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, notes: [], omp: null, ...over });
 
-test("the dock lists finished sessions across loops, newest first, with outcome, criteria, landed commit and cost; rows carry their actions' targets", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta");
+test("the dock lists finished sessions across loops, newest first, with outcome, criteria, landed commit and cost; rows carry their actions' targets", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Pick a name", why: "which name?" }] });
 	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now - 3 * 60_000, tab: "42", wt: join(a.dir, ".worktrees/a1"), ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json"), model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 });
@@ -576,7 +547,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const a2 = "abcdef0123456789".repeat(2) + "abcdef01";
 	a.put(`published/${a2}.json`, { sha: a2, branch: "roundhouse/a2", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" });
 
-	const v = tower(a.dir, b.dir);
+	const v = await tower(a.dir, b.dir);
 	const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t ?? s).join("") : c.badge ? c.badge.text : cell(c.text)).trim();
 	const project = (row) => v.filters.find((f) => f.id === row.dir).label;
 	expect(v.dock.map((row) => `${project(row)}: ${row.cells.map(cell).join(" ")}`)).toEqual([
@@ -621,17 +592,15 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		[`push ${a.dir} ${a2}`, a.dir, "alpha: abcdef01 is on main but its push to origin failed", "Retry: git push origin main"],
 		[`human ${a.dir} a9`, a.dir, "alpha: Pick a name needs you", "a9 · which name?"],
 		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main, push unknown", ""],
-	]);
-});
+	]); });
 // The selected row's issue history (detail.history), as "label: text" lines per kv part and "cell | cell" lines per
 // table part (Attempts).
 const spansText = (c) => (typeof c === "string" ? c : c.map((s) => s.t).join(""));
 const history = (t) => Object.fromEntries(t.detail.history.map((h) => [h.title, h.rows ? h.rows.map((row) => row.map(spansText).join(" | ")) : h.facts.map(([k, v]) => `${k}: ${spansText(v)}`)]));
 const log = (x, records) => x.put("log.jsonl", records.map((rec) => JSON.stringify(rec)).join("\n") + "\n");
 
-test("a selected row's detail lists its issue's attempts oldest first with outcomes; the total sums known costs and names unknown ones", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha");
+test("a selected row's detail lists its issue's attempts oldest first with outcomes; the total sums known costs and names unknown ones", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	// a session of a3 running now, after one logged attempt
 	a.put("runs/r9.json", { runId: "r9", id: "a3", role: "evaluator", title: "Live", state: "running", start: now - 5 * 60_000 });
@@ -642,7 +611,7 @@ test("a selected row's detail lists its issue's attempts oldest first with outco
 		logged("g2", "a1", 60, { labels: ["needs-review"], omp: null }), // the repair, its cost unknown
 		logged("g3", "a3", 30, { labels: ["needs-review"], omp: { cost: 0.75 } }),
 	]);
-	const v = tower(a.dir);
+	const v = await tower(a.dir);
 	const h = history(v.targets["done g2"]);
 	expect(h.Attempts).toEqual([
 		"1 | generator | 2h10m ago | 10m | to review | $2.00",
@@ -657,12 +626,10 @@ test("a selected row's detail lists its issue's attempts oldest first with outco
 		"1 | generator | 40m ago | 10m | to review | $0.75",
 		"2 | evaluator | 5m ago | — | running | unknown",
 		" | Total |  |  |  | $0.75 + 1 unknown",
-	]);
-});
+	]); });
 
-test("the detail shows each criterion's result, the latest handoff and its evidence; what the log doesn't hold reads unknown", () => {
-	const r = root();
-	const a = repo(r, "alpha");
+test("the detail shows each criterion's result, the latest handoff and its evidence; what the log doesn't hold reads unknown", async () => { const r = root();
+	const a = await repo(r, "alpha");
 	const acc = (changed, total = 5) => ({ changed, closed: 0, total });
 	log(a, [
 		logged("g1", "a5", 200, { handoff: { reported: { commit: "1".repeat(40), acceptance: ["c1", "c2", "c3"], evidence: ["old run"], blocker: null }, acceptance: acc([]) }, omp: { cost: 1 } }),
@@ -672,7 +639,7 @@ test("the detail shows each criterion's result, the latest handoff and its evide
 		logged("n1", "a6", 40, { handoff: { reported: null, commit: "c".repeat(40), acceptance: { changed: [], closed: 0, total: 0 } } }), // no reported handoff, no criteria
 		logged("n2", "a7", 30, { handoff: null }), // logged with no handoff at all
 	]);
-	const v = tower(a.dir);
+	const v = await tower(a.dir);
 	const h = history(v.targets["done g2"]);
 	expect(h.Acceptance).toEqual(["c1: passed", "c2: passed", "c3: failed", "c4: not evaluated", "1 more: unknown"]);
 	expect(h.Handoff).toEqual(["Commit: 22222222 (generator)", "Blocker: none", "Claims: c1 c2 c3 c4"]);
@@ -682,35 +649,31 @@ test("the detail shows each criterion's result, the latest handoff and its evide
 	const none = history(v.targets["done n1"]);
 	expect([none.Handoff, none.Acceptance, none["Evidence links"]]).toEqual([["Handoff: unknown"], ["Criteria: none"], ["Links: unknown"]]);
 	const bare = history(v.targets["done n2"]);
-	expect([bare.Handoff, bare.Acceptance, bare["Evidence links"], bare.Attempts.at(-1)]).toEqual([["Handoff: unknown"], ["Criteria: unknown"], ["Links: unknown"], " | Total |  |  |  | unknown"]);
-});
+	expect([bare.Handoff, bare.Acceptance, bare["Evidence links"], bare.Attempts.at(-1)]).toEqual([["Handoff: unknown"], ["Criteria: unknown"], ["Links: unknown"], " | Total |  |  |  | unknown"]); });
 
-test("the same issue id in two projects shows only its own project's history", () => {
-	const r = root();
-	const a = repo(r, "alpha"), b = repo(r, "beta");
+test("the same issue id in two projects shows only its own project's history", async () => { const r = root();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	const handoff = (n) => ({ reported: { commit: String(n).repeat(40), acceptance: [], evidence: [`.evidence/ab12/${n}.png`], blocker: null }, acceptance: { changed: [], closed: 0, total: 0 } });
 	log(a, [logged("a-1", "ab12", 90, { omp: { cost: 1 } }), logged("a-2", "ab12", 60, { role: "evaluator", status: "closed", handoff: handoff(1), omp: { cost: 2 } })]);
 	log(b, [logged("b-1", "ab12", 30, { handoff: handoff(7), omp: { cost: 0.25 } })]);
-	const v = tower(a.dir, b.dir);
+	const v = await tower(a.dir, b.dir);
 	const ha = history(v.targets["done a-2"]), hb = history(v.targets["done b-1"]);
 	expect(ha.Attempts).toEqual(["1 | generator | 1h40m ago | 10m | unfinished | $1.00", "2 | evaluator | 1h10m ago | 10m | closed | $2.00", " | Total |  |  |  | $3.00"]);
 	expect(ha.Handoff[0]).toBe("Commit: 11111111 (evaluator)");
 	expect(ha["Evidence links"]).toEqual(["1.: .evidence/ab12/1.png"]);
 	expect(hb.Attempts).toEqual(["1 | generator | 40m ago | 10m | unfinished | $0.25", " | Total |  |  |  | $0.25"]);
 	expect(hb.Handoff[0]).toBe("Commit: 77777777 (generator)");
-	expect(hb["Evidence links"]).toEqual(["1.: .evidence/ab12/7.png"]);
-});
+	expect(hb["Evidence links"]).toEqual(["1.: .evidence/ab12/7.png"]); });
 
-test("each running loop's section shows its run budget, and a selected session's card its issue's, per project: a shared issue id never mixes", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta");
+test("each running loop's section shows its run budget, and a selected session's card its issue's, per project: a shared issue id never mixes", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", budget: { issue: 5, run: 10 } }));
 	for (const [x, cost] of [[a, 1], [b, 2]]) {
 		x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1, run: now - 60 * 60_000 });
 		x.put("log.jsonl", [logged("old", "x1", 120, { omp: { session: "o", cost: 4 } }), logged("f", "x1", 30, { omp: { session: "f", cost } })].map((e) => JSON.stringify(e)).join("\n") + "\n");
 		x.put("runs/r.json", { runId: `r-${cost}`, id: "x1", role: "evaluator", title: "Shared", state: "running", start: now, tab: "7" });
 	}
-	const v = tower(a.dir, b.dir);
+	const v = await tower(a.dir, b.dir);
 	// with no run or issue limit configured, only what was spent: no limit row or "no … limit configured" text
 	expect(v.sections.map((s) => Object.fromEntries(s.facts)["Run budget"])).toEqual([
 		[{ t: "$1.00 completed, unknown (1 cost unknown) active of the $10.00 run limit; at most $9.00 left (incomplete: unknown costs not counted)", s: "muted" }],
@@ -722,12 +685,10 @@ test("each running loop's section shows its run budget, and a selected session's
 		"Issue limit": [{ t: "$5.00 issue limit; limit reached: it isn't launched again and asks you (needs-human); a running session continues and can spend more", s: "warning" }],
 	});
 	expect(budget("run r-2")).toEqual({ "Issue spend": [{ t: "$6.00 completed, unknown (1 cost unknown) active" }] });
-	expect(JSON.stringify([v.sections[1].facts, v.targets["run r-2"].detail])).not.toMatch(/limit configured/);
-});
+	expect(JSON.stringify([v.sections[1].facts, v.targets["run r-2"].detail])).not.toMatch(/limit configured/); });
 
-test("a running loop's section has Pause or Resume and one Stop, whose confirm offers Let them finish and Stop now; draining offers only Stop now; a stopped loop has none, and --keep shows it", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta"), gone = repo(r, "gone");
+test("a running loop's section has Pause or Resume and one Stop, whose confirm offers Let them finish and Stop now; draining offers only Stop now; a stopped loop has none, and --keep shows it", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta"), gone = await repo(r, "gone");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	board(a, {});
@@ -736,7 +697,7 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 	board(b, { paused: true, idle: { slots: 1, reason: "paused" } });
 	gone.put("runs/g1.json", { runId: "g1", id: "g1", role: "generator", title: "g1", state: "running", start: now }); // no loop
 	writeFileSync(join(gone.dir, ".roundhouse.json"), "{}");
-	let [sa, sb, sg] = tower(a.dir, b.dir, gone.dir).sections;
+	let [sa, sb, sg] = (await tower(a.dir, b.dir, gone.dir)).sections;
 	const shape = (s) => s.controls.map((c) => [c.act, c.label, c.args?.join(" ") ?? null, c.confirm ? [c.confirm.head, ...c.confirm.choices.map((x) => `${x.act} ${x.label} ${x.args.join(" ")}${x.danger ? " danger" : ""}`)] : null]);
 	expect(shape(sa)).toEqual([
 		["pause", "Pause", "--pause", null],
@@ -756,17 +717,15 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 	expect(sg.buttons.map((b) => [b.label, b.variant])).toEqual([["Start", "primary"]]);
 
 	board(a, { draining: true });
-	[sa] = tower(a.dir).sections;
+	[sa] = (await tower(a.dir)).sections;
 	expect(shape(sa)).toEqual([["stop", "Stop", null, ["Stop alpha's loop?", "stop-now Stop now --stop --now danger"]]]);
 
 	b.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, slots: 1 }); // its loop exited
-	const [kept] = tower("--keep", b.dir).sections;
-	expect([kept.name, projectRow(kept), kept.controls]).toEqual(["beta", "beta stopped not verified", []]);
-});
+	const [kept] = (await tower("--keep", b.dir)).sections;
+	expect([kept.name, projectRow(kept), kept.controls]).toEqual(["beta", "beta stopped not verified", []]); });
 
-test("the bar's keys name only those that act on the selection: ↵ for a session with a tab, e and i for a row with a target, the loop keys for the loop they'd act on, then ⇥ for the views", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta");
+test("the bar's keys name only those that act on the selection: ↵ for a session with a tab, e and i for a row with a target, the loop keys for the loop they'd act on, then ⇥ for the views", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
 	board(a, { idle: { slots: 1, reason: null } });
@@ -775,7 +734,7 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
 	const keys = (list) => list.map((k) => `${k.key} ${k.what}`);
 	const loop = ["p pause / resume", "s stop", "⇧S stop now"], tab = "⇥ views", acts = ["e evidence", "i open issue"];
-	let v = tower(a.dir, b.dir);
+	let v = await tower(a.dir, b.dir);
 	expect(keys(v.keys.none)).toEqual(["↑↓ select", ...loop, tab]);
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
 	expect(keys(v.keys.rows["run r3"])).toEqual([...acts, ...loop, tab]); // blocked: no tab
@@ -787,22 +746,21 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	// two running loops: nothing selected names no loop; a finished row names its own project's, a draining loop's only ⇧S
 	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	board(b, { draining: true });
-	v = tower(a.dir, b.dir);
+	v = await tower(a.dir, b.dir);
 	expect(keys(v.keys.none)).toEqual(["↑↓ select", tab]);
 	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, "⇧S stop now", tab]);
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
 	board(a, { paused: true });
-	expect(keys(tower(a.dir).keys.none)).toEqual(["↑↓ select", ...loop, tab]);
+	expect(keys((await tower(a.dir)).keys.none)).toEqual(["↑↓ select", ...loop, tab]);
 	b.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, slots: 1 }); // beta's loop exited, unkept
-	expect(keys(tower(b.dir).keys.none)).toEqual(["↑↓ select", tab]);
+	expect(keys((await tower(b.dir)).keys.none)).toEqual(["↑↓ select", tab]);
 	board(a, { draining: true });
-	expect(keys(tower(a.dir).keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, "⇧S stop now", tab]);
-	expect(tower().keys.none).toEqual([]); // nothing listed: nothing to select
+	expect(keys((await tower(a.dir)).keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, "⇧S stop now", tab]);
+	expect((await tower()).keys.none).toEqual([]); // nothing listed: nothing to select
 });
 
-test("rows' right-click menus offer the actions their keys can run there: Sessions, Needs you and Recent, each mapped to its key", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta");
+test("rows' right-click menus offer the actions their keys can run there: Sessions, Needs you and Recent, each mapped to its key", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
 	board(a, { alerts: { r2: "approval" } });
@@ -815,7 +773,7 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [] } } }));
 	mkdirSync(join(b.dir, ".evidence/b1"), { recursive: true });
 	const menu = (rows, id) => rows.find((x) => x.id === id).menu;
-	let v = tower(a.dir, b.dir);
+	let v = await tower(a.dir, b.dir);
 	// every action names the key it runs on the row
 	expect(v.menuKeys).toEqual({ "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" });
 	expect(menu(v.rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue", "pause-loop", "stop-loop"]);
@@ -828,28 +786,27 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	expect(menu(v.needs, "run r3")).toEqual(["open-issue"]); // blocked: no tab, nothing to reply to
 	// open-issue runs `kata ui <id>` in the issue's repo: its target names both
 	expect([v.targets["run r3"].dir, v.targets["run r3"].id, v.targets[`${b.dir}#q1`].dir, v.targets[`${b.dir}#q1`].id]).toEqual([a.dir, "a3", b.dir, "q1"]);
-	v = tower(a.dir, b.dir, "--agents", JSON.stringify({ 43: "waiting_input" }));
+	v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 43: "waiting_input" }));
 	expect(menu(v.needs, "run r2")).toEqual(["reply", "show-tab", "open-issue"]);
 
 	// a paused loop resumes; a draining one offers neither p nor s; with no loop running, neither runs
 	board(a, { paused: true });
-	expect(menu(tower(a.dir).rows, "run r1").slice(3)).toEqual(["resume-loop", "stop-loop"]);
+	expect(menu((await tower(a.dir)).rows, "run r1").slice(3)).toEqual(["resume-loop", "stop-loop"]);
 	board(a, { draining: true });
-	expect(menu(tower(a.dir).rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue"]);
+	expect(menu((await tower(a.dir)).rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue"]);
 	a.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, slots: 3 }); // alpha's loop exited
-	expect(menu(tower(a.dir).rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue"]);
+	expect(menu((await tower(a.dir)).rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue"]);
 	// disabled rows (an idle slot) have no menu
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	board(a, { idle: { slots: 1, reason: null } });
-	expect(tower(a.dir).rows.find((x) => x.id === `idle ${a.dir}`).menu).toBeUndefined();
+	expect((await tower(a.dir)).rows.find((x) => x.id === `idle ${a.dir}`).menu).toBeUndefined();
 });
 
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without
 // .roundhouse.json isn't set up (Set up suggests scripts/check when it exists). A set-up one whose loop is
 // stopped offers Start. A repo the block doesn't list shows only as the repo of a --keep DIR, with Add.
-test("listed projects show stopped, not set up or lost, with Start, Set up and Remove; a kept unlisted repo offers Add; positional DIRs are refused", () => {
-	const r = root();
-	const fresh = repo(r, "fresh"), ready = repo(r, "ready"), ran = repo(r, "ran"), loose = repo(r, "loose"), idle = repo(r, "idle");
+test("listed projects show stopped, not set up or lost, with Start, Set up and Remove; a kept unlisted repo offers Add; positional DIRs are refused", async () => { const r = root();
+	const fresh = await repo(r, "fresh"), ready = await repo(r, "ready"), ran = await repo(r, "ran"), loose = await repo(r, "loose"), idle = await repo(r, "idle");
 	mkdirSync(join(fresh.dir, "scripts"));
 	writeFileSync(join(fresh.dir, "scripts/check"), "#!/bin/sh\n");
 	writeFileSync(join(ready.dir, ".roundhouse.json"), "{}");
@@ -859,7 +816,7 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	idle.put("checks.json", {}); // unlisted, not kept: no section
 	const gone = join(r, "gone");
 
-	const v = tower("--project", fresh.dir, "--project", ready.dir, "--project", ran.dir, "--project", gone, "--keep", loose.dir);
+	const v = await tower("--project", fresh.dir, "--project", ready.dir, "--project", ran.dir, "--project", gone, "--keep", loose.dir);
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
 	expect(Object.keys(by)).toEqual(["fresh", "gone", "loose", "ran", "ready"]);
 	const acts = (s) => s.buttons.map((b) => `${b.label}${b.variant === "primary" ? " (primary)" : ""}`);
@@ -874,18 +831,16 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	// one row per project, each selectable
 	for (const s of v.sections) expect(v.ids[s.row.id]).toBe(true);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
-	expect(Bun.spawnSync([process.execPath, tool, "tower", loose.dir], { env }).exitCode).toBe(2);
-});
+	expect((await runCommand([process.execPath, tool, "tower", loose.dir], { env })).code).toBe(2); });
 
 // A running loop offers no Show loop (it has no pane); a loop that exited at startup left its error,
 // shown on the stopped project until a loop gets through startup.
-test("a running loop's card head has its controls and it has no pane; a failed start shows its error on the stopped project, which offers Start again", () => {
-	const r = root();
-	const up = repo(r, "up"), down = repo(r, "down");
+test("a running loop's card head has its controls and it has no pane; a failed start shows its error on the stopped project, which offers Start again", async () => { const r = root();
+	const up = await repo(r, "up"), down = await repo(r, "down");
 	for (const x of [up, down]) writeFileSync(join(x.dir, ".roundhouse.json"), "{}");
 	up.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2, pane: 17 });
 	down.put("start-error.json", { at: 1, error: "Model bad/x (generator) failed its startup probe: not found" });
-	const v = tower("--project", up.dir, "--project", down.dir);
+	const v = await tower("--project", up.dir, "--project", down.dir);
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
 	const acts = (s) => s.buttons.map((b) => b.label);
 	expect([projectRow(by.up), acts(by.up), err(by.up), "pane" in by.up]).toEqual(["up running 0/2 not verified", ["Pause", "Stop"], "", false]);
@@ -893,32 +848,28 @@ test("a running loop's card head has its controls and it has no pane; a failed s
 	expect(err(by.down)).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found");
 	// while a loop runs, an error a failed second start left (the lock was held) isn't shown
 	up.put("start-error.json", { at: 2, error: "Another loop is running (pid 1)." });
-	expect(err(tower("--project", up.dir).sections[0])).toBe("");
+	expect(err((await tower("--project", up.dir)).sections[0])).toBe("");
 	// a project the plugin keeps running (--wanted) whose loop isn't up is starting: no Start, Cancel start
 	// instead, and the last failure is stale (a new one would have stopped it); a running one shows as running
-	const w = Object.fromEntries(tower("--project", up.dir, "--project", down.dir, "--wanted", up.dir, "--wanted", down.dir).sections.map((s) => [s.name, s]));
+	const w = Object.fromEntries((await tower("--project", up.dir, "--project", down.dir, "--wanted", up.dir, "--wanted", down.dir)).sections.map((s) => [s.name, s]));
 	expect([projectRow(w.down), acts(w.down), err(w.down)]).toEqual(["down starting not verified", ["Cancel start"], ""]);
-	expect([projectRow(w.up), acts(w.up)]).toEqual(["up running 0/2 not verified", ["Pause", "Stop"]]);
-});
+	expect([projectRow(w.up), acts(w.up)]).toEqual(["up running 0/2 not verified", ["Pause", "Stop"]]); });
 
-test("a running loop's card names its slots, lock holder (or free), infra failures in a row and sessions done this run", () => {
-	const r = root(), x = repo(r, "x");
+test("a running loop's card names its slots, lock holder (or free), infra failures in a row and sessions done this run", async () => { const r = root(), x = await repo(r, "x");
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	const board = (over) => x.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
 	board({ lock: { holder: "g1-run" }, infra: 2, done: 3 });
-	expect(facts(tower(x.dir).sections[0])).toBe("Slots: 0/1 busy · Main: main not verified · Lock: g1-run · Infra failures: 2 · Done this run: 3");
+	expect(facts((await tower(x.dir)).sections[0])).toBe("Slots: 0/1 busy · Main: main not verified · Lock: g1-run · Infra failures: 2 · Done this run: 3");
 	board({ lock: { holder: null } });
-	expect(facts(tower(x.dir).sections[0])).toBe("Slots: 0/1 busy · Main: main not verified · Lock: free · Infra failures: 0 · Done this run: 0");
-});
+	expect(facts((await tower(x.dir)).sections[0])).toBe("Slots: 0/1 busy · Main: main not verified · Lock: free · Infra failures: 0 · Done this run: 0"); });
 
 // y2vh, 1p2x: after `roundhouse --slots N` lowered a loop's count, it runs more sessions than slots until they end.
-test("a loop over its slot count shows it honestly, shrinking, with no negative idle row; a running, undrained loop's card has its live preview", () => {
-	const r = root(), x = repo(r, "x"), now = Date.now();
+test("a loop over its slot count shows it honestly, shrinking, with no negative idle row; a running, undrained loop's card has its live preview", async () => { const r = root(), x = await repo(r, "x"), now = Date.now();
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	const board = (over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
 	board({ idle: { slots: -2, reason: null } }); // a board an older loop wrote while over its count
 	for (let n = 1; n <= 6; n++) x.put(`runs/r${n}.json`, { runId: `r${n}`, id: `x${n}`, role: "generator", title: `T${n}`, state: "running", start: now });
-	let [s] = tower(x.dir).sections;
+	let [s] = (await tower(x.dir)).sections;
 	expect(facts(s)).toStartWith("Slots: 6/4 busy  shrinking · ");
 	expect(s.facts[0][1]).toEqual([{ t: "6/4 busy", s: "mono" }, { t: "  shrinking", s: "muted" }]);
 	expect(unpad(s.row.cells[2])).toEqual([{ t: "6/4" }, { t: "  shrinking", s: "muted" }]);
@@ -928,19 +879,17 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	// at or under its count: no note; paused: the key says so; draining or stopped: no preview
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
 	board({ paused: true });
-	[s] = tower(x.dir).sections;
+	[s] = (await tower(x.dir)).sections;
 	expect([facts(s).split(" · ")[0], cell(s.row.cells[2])]).toEqual(["Slots: 6/6 busy", "6/6"]);
 	expect(s.live).toMatchObject({ slots: 6, paused: true, key: "6 true r1 r2 r3 r4 r5 r6" });
 	board({ draining: true });
-	expect(tower(x.dir).sections[0].live).toBeNull();
+	expect((await tower(x.dir)).sections[0].live).toBeNull();
 	x.put("loop.lock/owner.json", { pid: 99_999, protocol: 2, slots: 6 }); // never alive: stopped
-	expect(tower(x.dir).sections[0].live).toBeNull();
-});
+	expect((await tower(x.dir)).sections[0].live).toBeNull(); });
 
 // 20zq: the Queue view, from each running loop's board queue (next-issue --queue, its picks' order).
-test("the Queue lists each running loop's ready issues in pick order: the first not held back next, a held one what it waits for, the rest queued; then what isn't ready, muted", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta"), off = repo(r, "off");
+test("the Queue lists each running loop's ready issues in pick order: the first not held back next, a held one what it waits for, the rest queued; then what isn't ready, muted", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta"), off = await repo(r, "off");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	const board = (x, queue) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, queue });
 	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Parse the config", state: "running", start: now });
@@ -954,7 +903,7 @@ test("the Queue lists each running loop's ready issues in pick order: the first 
 	});
 	board(b, { ready: [{ role: "generator", id: "b1", title: "Beta thing", priority: 0, held: null }], notReady: [] });
 	off.put("loop.lock/board.json", { queue: { ready: [{ role: "generator", id: "o1", title: "Off", priority: 0, held: null }], notReady: [] } }); // no loop: never shown
-	const v = tower(a.dir, b.dir, off.dir);
+	const v = await tower(a.dir, b.dir, off.dir);
 	const line = (row) => row.cells.map(cell).filter(Boolean).join(" | ");
 	expect(v.queue.rows.map(line)).toEqual([
 		"1 | alpha | Config loader  a2 | generator | P1 | held back: waits for Parse the config (both change src/config.js)",
@@ -972,31 +921,27 @@ test("the Queue lists each running loop's ready issues in pick order: the first 
 	expect(Object.keys(v.ids).some((id) => id.startsWith("queue ") || id.startsWith("later "))).toBe(false); // nothing to select
 	// no loop running anywhere: nothing queued, and the empty line says why
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: 99_999, protocol: 2, slots: 2 });
-	const stopped = tower(a.dir, b.dir);
-	expect([stopped.queue, stopped.views.find((x) => x.id === "queue")]).toEqual([{ rows: [], notReady: [] }, { id: "queue", label: "Queue", count: 0, counts: { all: 0, [a.dir]: 0, [b.dir]: 0 }, empty: "No loop is running" }]);
-});
+	const stopped = await tower(a.dir, b.dir);
+	expect([stopped.queue, stopped.views.find((x) => x.id === "queue")]).toEqual([{ rows: [], notReady: [] }, { id: "queue", label: "Queue", count: 0, counts: { all: 0, [a.dir]: 0, [b.dir]: 0 }, empty: "No loop is running" }]); });
 
 // b3aa: a loop runs the code it started with (owner.json hash); the tower tells it from the code it runs from itself.
-test("a running loop on other code than the tower's install shows an Update fact and one notice; on the same code, or stopped, none", () => {
-	const r = root(), x = repo(r, "x");
+test("a running loop on other code than the tower's install shows an Update fact and one notice; on the same code, or stopped, none", async () => { const r = root(), x = await repo(r, "x");
 	const installed = toolHash(join(import.meta.dir, ".."));
 	const update = (v) => [v.sections[0].facts.find(([k]) => k === "Update")?.[1].map((s) => s.t).join("") ?? null, v.notices.filter((n) => n.key.startsWith("update ")).map((n) => `${n.text} · ${n.sub}`)];
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, hash: "older" });
-	expect(update(tower(x.dir))).toEqual(["installed; Stop, then Start, runs it", ["x: an update is installed · Stop, then Start, runs it"]]);
+	expect(update(await tower(x.dir))).toEqual(["installed; Stop, then Start, runs it", ["x: an update is installed · Stop, then Start, runs it"]]);
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, hash: installed });
-	expect(update(tower(x.dir))).toEqual([null, []]);
+	expect(update(await tower(x.dir))).toEqual([null, []]);
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 }); // a loop from before owner.json named its code
-	expect(update(tower(x.dir))).toEqual([null, []]);
+	expect(update(await tower(x.dir))).toEqual([null, []]);
 	x.put("loop.lock/owner.json", { pid: 99_999, protocol: 2, slots: 3, hash: "older" }); // never alive: stopped
-	expect(update(tower(x.dir))).toEqual([null, []]);
-});
+	expect(update(await tower(x.dir))).toEqual([null, []]); });
 
 // A headless loop's feed.jsonl: its latest entries newest first (a torn line skipped), each issue by the title its
 // repo's read gives (a session's, what waits on you), else its id; its alerts as error notices naming the project,
 // ahead of the others, the issue's title below one whose text doesn't say it; a blocked run's row carries its reason and steps.
-test("the feed lists the loop's entries newest first; an alert in it is an error notice; a blocked run's target has the steps to clear it", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha");
+test("the feed lists the loop's entries newest first; an alert in it is an error notice; a blocked run's target has the steps to clear it", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Name it", why: "which name?" }] });
 	const at = (ago) => new Date(now - ago * 60_000).toISOString();
@@ -1008,7 +953,7 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	].map((e) => JSON.stringify(e)).join("\n") + "\n{torn\n" + JSON.stringify({ time: at(5), level: "warn", issue: null, text: "Draining:\n  no new sessions" }) + "\n");
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "evaluator", title: "Third", state: "blocked", reason: "tab vanished", session: "s3", token: "tok3", start: now });
 
-	const v = tower(a.dir);
+	const v = await tower(a.dir);
 	expect(v.sections[0].feed).toBeUndefined(); // no project section holds a feed
 	expect(texts({ rows: v.feed.pages.all[0] })).toEqual([
 		"5m ago alpha warn Draining: no new sessions",
@@ -1034,14 +979,12 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	const code = (step) => step.filter((p) => p.s === "code").map((p) => p.t);
 	expect(t.clear.steps.map(code)).toEqual([["roundhouse --stop --now"], ["ps"], ["kata show a3"],
 		["kata label rm a3 evaluating", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`]]);
-	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
-});
+	expect(t.clear.steps[2][1]).toContain("work.run is tok3"); });
 
 // The Project filter: Sessions, Needs you, Recent and Feed share one choice of All and each project; a row
 // names its project's dir, and each view's counts and pages are what the choice leaves.
-test("the Project filter lists All then each project; every row of Sessions, Needs you, Recent and Feed names its project, and counts and pages follow the choice", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha"), b = repo(r, "beta"), c = repo(r, "gamma");
+test("the Project filter lists All then each project; every row of Sessions, Needs you, Recent and Feed names its project, and counts and pages follow the choice", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta"), c = await repo(r, "gamma");
 	const at = (ago) => new Date(now - ago * 60_000).toISOString();
 	const feed = (...es) => es.map(([ago, issue, text]) => JSON.stringify({ time: at(ago), level: "info", issue, text })).join("\n") + "\n";
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
@@ -1054,7 +997,7 @@ test("the Project filter lists All then each project; every row of Sessions, Nee
 	a.put("feed.jsonl", feed([30, "a1", "alpha first"], [10, "a2", "alpha second"]));
 	b.put("feed.jsonl", feed([20, "b1", "beta first"], [5, "b2", "beta second"]));
 
-	const v = tower(a.dir, b.dir, c.dir);
+	const v = await tower(a.dir, b.dir, c.dir);
 	expect(v.filters).toEqual([{ id: "all", label: "All" }, { id: a.dir, label: "alpha" }, { id: b.dir, label: "beta" }, { id: c.dir, label: "gamma" }]);
 	// every row says which project's it is
 	for (const [name, rows] of [["rows", v.rows], ["needs", v.needs], ["dock", v.dock], ["feed", v.feed.pages.all.flat()]]) {
@@ -1096,34 +1039,30 @@ test("the Project filter lists All then each project; every row of Sessions, Nee
 
 	// 120 of alpha's entries: pages of 50 under All and under alpha, beta's own page unchanged
 	a.put("feed.jsonl", feed(...Array.from({ length: 120 }, (_, i) => [200 - i, "a1", `entry ${i}`])));
-	const w = tower(a.dir, b.dir, c.dir);
+	const w = await tower(a.dir, b.dir, c.dir);
 	expect(w.views.find((x) => x.id === "feed").counts).toEqual({ all: 122, [a.dir]: 120, [b.dir]: 2, [c.dir]: 0 });
 	expect(w.feed.pages.all.map((p) => p.length)).toEqual([50, 50, 22]);
 	expect(w.feed.pages[a.dir].map((p) => p.length)).toEqual([50, 50, 20]);
-	expect(w.feed.pages[b.dir].map((p) => p.length)).toEqual([2]);
-});
+	expect(w.feed.pages[b.dir].map((p) => p.length)).toEqual([2]); });
 
 // Recent keeps up to 100 finished sessions, newest first, 20 a page.
-test("with 60 finished sessions Recent holds all 60 in three pages of 20; past 100 it keeps the newest 100", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha");
+test("with 60 finished sessions Recent holds all 60 in three pages of 20; past 100 it keeps the newest 100", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha");
 	const log = (n) => a.put("log.jsonl", Array.from({ length: n }, (_, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "generator", title: `T${i}`, start: now - (n - i + 1) * 60_000, end: new Date(now - (n - i) * 60_000).toISOString(), exit: 0, status: "open" })).join("\n") + "\n");
 	log(60);
-	const v = tower(a.dir);
+	const v = await tower(a.dir);
 	expect(v.views.find((x) => x.id === "recent").count).toBe(60);
 	expect([v.recent.size, v.recent.pages.all.map((p) => p.length)]).toEqual([20, [20, 20, 20]]);
 	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[1]))).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
 	expect(v.recent.pages.all.flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
 	log(130);
-	const w = tower(a.dir);
-	expect([w.views.find((x) => x.id === "recent").count, w.recent.pages.all.length, cell(w.recent.pages.all[0][0].cells[1]), cell(w.recent.pages.all[4][19].cells[1])]).toEqual([100, 5, "i129", "i30"]);
-});
+	const w = await tower(a.dir);
+	expect([w.views.find((x) => x.id === "recent").count, w.recent.pages.all.length, cell(w.recent.pages.all[0][0].cells[1]), cell(w.recent.pages.all[4][19].cells[1])]).toEqual([100, 5, "i129", "i30"]); });
 
 // A session's activity is its issue's newest feed entry since it started: the feed is sparse, so it's the
 // last recorded event with its age, never a current step; none is unknown, never stuck.
-test("an active row shows its issue's last recorded event and its age; one with none says no recorded activity and isn't stuck", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha");
+test("an active row shows its issue's last recorded event and its age; one with none says no recorded activity and isn't stuck", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 	const at = (ago) => new Date(now - ago * 60_000).toISOString();
@@ -1137,20 +1076,18 @@ test("an active row shows its issue's last recorded event and its age; one with 
 		{ time: "invalid", level: "info", issue: "a1", text: "undated event" },
 		{ time: at(1), level: "info", issue: null, text: "14:09  Nothing is ready." },
 	].map((e) => JSON.stringify(e)).join("\n") + "\n");
-	const v = tower(a.dir);
+	const v = await tower(a.dir);
 	expect(texts(v.sections[0])).toEqual([
 		"running generator a1 First 4m ago · a1: handoff written 10m ?",
 		"running evaluator a2 Second no recorded activity 3m ?",
 	]);
 	expect(v.notices).toEqual([]);
-	expect(v.stats[1]).toMatchObject({ label: "Needs you", value: "0" });
-});
+	expect(v.stats[1]).toMatchObject({ label: "Needs you", value: "0" }); });
 
 // What a session's omp reports (omp/one-shot.js's state file) is current, so it shows instead of the feed's last
 // event; a run without a readable report (an older loop's, or a torn file) falls back to the feed.
-test("an active row shows its session's reported state; one without a readable report shows its feed event", () => {
-	const r = root(), now = Date.now();
-	const a = repo(r, "alpha");
+test("an active row shows its session's reported state; one without a readable report shows its feed event", async () => { const r = root(), now = Date.now();
+	const a = await repo(r, "alpha");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 	const at = (ago) => new Date(now - ago * 60_000).toISOString();
@@ -1166,35 +1103,29 @@ test("an active row shows its session's reported state; one without a readable r
 	run(5, "Unreported");
 	run(6, "Torn", "{ not json");
 	a.put("feed.jsonl", JSON.stringify({ time: at(3), level: "info", issue: "a5", text: "14:06  a5: handoff written" }) + "\n");
-	expect(texts(tower(a.dir).sections[0])).toEqual([
+	expect(texts((await tower(a.dir)).sections[0])).toEqual([
 		"running generator a1 Tool running bun test · 4 min 19m ?",
 		"running generator a2 Approval waiting for approval 18m ?",
 		"running generator a3 Idle idle 17m ?",
 		"running generator a4 Asking waiting for an answer 16m ?",
 		"running generator a5 Unreported 3m ago · a5: handoff written 15m ?",
 		"running generator a6 Torn no recorded activity 14m ?",
-	]);
-});
+	]); });
 
-test("an outage before any successful read is unavailable, not fresh or stuck", () => {
-	const r = root(), a = repo(r, "alpha");
-	const p = Bun.spawnSync([process.execPath, tool, "tower", "--outage", "refresh failed", "--project", a.dir], {
-		env: { ...env, TERN_PLUGIN_DATA: join(r, "plugin-data") },
-	});
-	expect(p.exitCode).toBe(0);
-	const v = JSON.parse(p.stdout.toString());
+test("an outage before any successful read is unavailable, not fresh or stuck", async () => { const r = root(), a = await repo(r, "alpha");
+	const p = await runCommand([process.execPath, tool, "tower", "--outage", "refresh failed", "--project", a.dir], { env: { ...env, TERN_PLUGIN_DATA: join(r, "plugin-data") } });
+	expect(p.code).toBe(0);
+	const v = JSON.parse(p.out);
 	expect(v.head).toMatchObject({ stale: true, error: "refresh failed" });
 	expect(v.head.updated).toContain("unavailable");
 	expect(err(v.sections[0])).toBe("refresh failed");
 	expect(v.sections[0].rows).toEqual([]);
-	expect(v.notices).toEqual([]);
-});
+	expect(v.notices).toEqual([]); });
 
 // one repo's misshapen status, feed line or run record costs that repo (or that row), never the whole block
 const goodStatus = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });
 
-test("a repo whose status lacks active, pending or main is an error section while the others render", () => {
-	const good = { dir: "/good", name: "good", status: goodStatus() };
+test("a repo whose status lacks active, pending or main is an error section while the others render", async () => { const good = { dir: "/good", name: "good", status: goodStatus() };
 	for (const key of ["active", "pending", "main"]) {
 		const { [key]: _, ...broken } = goodStatus();
 		const v = towerView([good, { dir: "/bad", name: "bad", status: broken }], 1_000);
@@ -1205,17 +1136,12 @@ test("a repo whose status lacks active, pending or main is an error section whil
 	}
 	// a kept good read stands in, stale, when a fresh one is misshapen
 	const v = towerView([{ dir: "/bad", name: "bad", status: { running: true }, last: { at: 0, status: goodStatus() } }], 1_000);
-	expect(projectRow(v.sections[0])).toContain("stale");
-});
+	expect(projectRow(v.sections[0])).toContain("stale"); });
 
-test("a feed entry without a level is shown with the default info level", () => {
-	const v = towerView([{ dir: "/a", name: "a", status: goodStatus(), feed: [{ time: new Date(1_000).toISOString(), text: "no level here" }] }], 1_000);
-	expect(v.feed.pages.all[0].map((r) => r.cells.map(cell).join(" "))).toEqual([expect.stringContaining("info")]);
-});
+test("a feed entry without a level is shown with the default info level", async () => { const v = towerView([{ dir: "/a", name: "a", status: goodStatus(), feed: [{ time: new Date(1_000).toISOString(), text: "no level here" }] }], 1_000);
+	expect(v.feed.pages.all[0].map((r) => r.cells.map(cell).join(" "))).toEqual([expect.stringContaining("info")]); });
 
-test("a recent run record without end renders in the dock with an empty date", () => {
-	const recent = [{ runId: "r1", id: "a1", role: "generator", title: "First", state: "done" }, { runId: "r2", id: "a2", role: "generator", title: "Second", state: "done", end: new Date(500).toISOString() }];
+test("a recent run record without end renders in the dock with an empty date", async () => { const recent = [{ runId: "r1", id: "a1", role: "generator", title: "First", state: "done" }, { runId: "r2", id: "a2", role: "generator", title: "Second", state: "done", end: new Date(500).toISOString() }];
 	const v = towerView([{ dir: "/a", name: "a", status: goodStatus({ recent }) }], 1_000);
 	expect(v.dock.map((r) => r.id)).toEqual(["done r2", "done r1"]);
-	expect(cell(v.dock[1].cells[0])).toBe("");
-});
+	expect(cell(v.dock[1].cells[0])).toBe(""); });

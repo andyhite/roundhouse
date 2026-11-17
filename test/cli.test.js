@@ -6,10 +6,12 @@
 // a running loop, supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts. What the
 // loop decides is tested in-process in test/loop.test.js.
 import { afterAll, describe, expect } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pidAlive, stepLines } from "../src/core.js";
 import { checksFile, claimRecord, cleanup, cli, concurrent as test, exited, fixture, gitIn, owned, patient, readRecord, runsDir, setKata, startLoop, status, waitFor } from "./loop-fixture.js";
+import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;
 
@@ -165,27 +167,27 @@ describe("roundhouse run (no terminal)", () => {
 		mkdirSync(shim);
 		writeFileSync(join(shim, "git"), `#!/bin/sh\n[ "$1 $2" = "rev-parse --verify" ] && { echo "fatal: main is unreadable" >&2; exit 128; }\nexec ${real} "$@"\n`);
 		chmodSync(join(shim, "git"), 0o755);
-		const tower = (broken, outage = null) => {
+		const tower = async (broken, outage = null) => {
 			const env = { ...fx.env, TERN_PLUGIN_DATA: join(fx.dir, "plugin-data"), PATH: broken ? `${shim}:${fx.env.PATH}` : fx.env.PATH };
-			const p = Bun.spawnSync([bun, join(fx.tool, "bin/roundhouse"), "tower", ...(outage ? ["--outage", outage] : ["--project", fx.repo])], { cwd: fx.repo, env });
-			expect(p.exitCode).toBe(0);
-			return JSON.parse(p.stdout.toString());
+			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", ...(outage ? ["--outage", outage] : ["--project", fx.repo])], { cwd: fx.repo, env });
+			expect(p.code).toBe(0);
+			return JSON.parse(p.out);
 		};
 		const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t).join("") : c.text ?? c.badge.text);
 		const row = (v) => v.sections[0].rows.find((r) => r.id.startsWith("run ")).cells.map(cell);
 		const worktree = join(fx.dir, "status-worktree");
-		expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "status-worktree", worktree], { cwd: fx.repo, env: fx.env }).exitCode).toBe(0);
+		expect((await runCommand(["git", "worktree", "add", "-q", "-b", "status-worktree", worktree], { cwd: fx.repo, env: fx.env })).code).toBe(0);
 		const loop = headless(fx);
 		await waitFor(fx, "g1's launch in the feed", () => feed(fx).some((e) => e.issue === "g1" && e.text.includes("▶")));
 
-		let v = tower(false);
+		let v = await tower(false);
 		expect(row(v)[0]).toBe("running");
 		expect(row(v)[5]).toMatch(/^\d+s ago · ▶ generator g1 Issue one$/);
 		expect([v.head.updated, v.head.stale, v.sections[0].errors]).toEqual(["updated just now", false, []]);
 		expect(v.status[0].segments[0].text).toBe("alpha 1/8 busy"); // headless: 8 slots
 		expect(v.status[0].dirs).toContain(worktree);
 
-		v = tower(true);
+		v = await tower(true);
 		const [alpha] = v.sections;
 		expect(alpha.errors.flat().map((s) => s.t ?? s).join("")).toContain("main is unreadable");
 		expect(row(v)[0]).toBe("running (stale)");
@@ -198,7 +200,7 @@ describe("roundhouse run (no terminal)", () => {
 		const snapshot = JSON.parse(readFileSync(snapshotFile, "utf8"));
 		snapshot.repos[fx.repo].at = Date.now() - 4 * 60_000;
 		writeFileSync(snapshotFile, JSON.stringify(snapshot));
-		v = tower(false, "tower failed");
+		v = await tower(false, "tower failed");
 		expect(v.head).toMatchObject({ error: "tower failed", stale: true, updated: "stale · alpha updated 4m ago" });
 		expect(row(v)[0]).toBe("running (stale)");
 		expect(v.sections[0].errors.flat().map((s) => s.t ?? s).join("")).toContain("tower failed");
@@ -209,17 +211,17 @@ describe("roundhouse run (no terminal)", () => {
 		snapshot.repos["/null"] = null;
 		snapshot.repos["/nocwds"] = { dir: "/nocwds", name: "nocwds", common: "/nocwds/.git", status: snapshot.repos[fx.repo].status };
 		writeFileSync(snapshotFile, JSON.stringify(snapshot));
-		v = tower(false, "tower failed");
+		v = await tower(false, "tower failed");
 		expect(v.sections).toHaveLength(1);
 		expect(row(v)[0]).toBe("running (stale)");
 		// an old-format or unrelated snapshot is an empty, valid view
 		for (const old of [{ repos: { "/y": null } }, [], null, "x"]) {
 			writeFileSync(snapshotFile, JSON.stringify(old));
-			v = tower(false, "tower failed");
+			v = await tower(false, "tower failed");
 			expect([v.sections, v.head.error]).toEqual([[], "tower failed"]);
 		}
 
-		v = tower(false);
+		v = await tower(false);
 		expect(row(v)[0]).toBe("running");
 		expect([v.head.updated, v.head.stale, v.sections[0].errors, [v.sections[0].row.cells[2]].flat().map((s) => s.t ?? s).join("").trim()]).toEqual(["updated just now", false, [], "1/8"]);
 		expect(v.status[0].segments[1].tone).not.toBe("warning");
@@ -565,27 +567,27 @@ describe("updates", () => {
 	test("a change to the tool's own files neither stops nor restarts the loop; the tower says an update waits until Stop and Start runs it", async () => {
 		const fx = fixture({}, { ownTool: true });
 		// the Update fact roundhouse tower (run from the changed tool, as the plugin's install runs it) gives the project's card
-		const update = () => {
-			const p = Bun.spawnSync([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
-			expect(p.exitCode).toBe(0);
-			return JSON.parse(p.stdout.toString()).sections[0].facts.find(([k]) => k === "Update")?.[1][0].t ?? null;
+		const update = async () => {
+			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
+			expect(p.code).toBe(0);
+			return JSON.parse(p.out).sections[0].facts.find(([k]) => k === "Update")?.[1][0].t ?? null;
 		};
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const pid = fx.loopPid();
-		expect(update()).toBeNull();
+		expect(await update()).toBeNull();
 
 		const f = join(fx.tool, "src/loop.js");
 		writeFileSync(f, `${readFileSync(f, "utf8")}\nconsole.log("new code running");\n`);
 		for (const d of ["bin", "libexec", "omp", "prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
-		expect(update()).toBe("installed; Stop, then Start, runs it");
+		expect(await update()).toBe("installed; Stop, then Start, runs it");
 		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue g2", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 		fx.release(); // g1's generator ends: this loop finalizes it and admits g2 (and g1's evaluator)
 		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().some((r) => r.id === "g1" && r.role === "generator"));
 		await waitFor(fx, "g2 to launch", () => existsSync(fx.f("omp-g2.started")));
 		expect([fx.loopPid(), loop.p.exitCode]).toEqual([pid, null]);
 		expect(loop.out).not.toContain("new code running");
-		expect(update()).toBe("installed; Stop, then Start, runs it");
+		expect(await update()).toBe("installed; Stop, then Start, runs it");
 		loop.stop();
 		fx.release("g2");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -593,7 +595,7 @@ describe("updates", () => {
 		const next = startLoop(fx);
 		await until(fx, "the next loop", (s) => s.running);
 		expect(next.out).toContain("new code running");
-		expect(update()).toBeNull();
+		expect(await update()).toBeNull();
 		next.stop();
 		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
 	}, 90_000);
@@ -733,7 +735,7 @@ test("bare roundhouse and its pane-era flags start no loop: they point at the Ro
 // there, managed, and the run's status is what that omp exits with.
 describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH
-	const relaunch = (fx) => expect(Bun.spawnSync(["tern", "relaunch", "101"], { env: fx.env }).exitCode).toBe(0);
+	const relaunch = async (fx) => expect((await runCommand(["tern", "relaunch", "101"], { env: fx.env })).code).toBe(0);
 	// The first loop launches g1 and is killed (SIGKILL: nothing of it is cleaned up) while g1's omp runs.
 	async function killedMidSession(fx) {
 		const first = startLoop(fx);
@@ -771,7 +773,7 @@ describe("a session across restarts", () => {
 		const fx = fixture({ limits: { infra: 1 } }); // the failed session drains the loop
 		const first = await killedMidSession(fx);
 		rmSync(fx.f("omp-g1.env"));
-		relaunch(fx);
+		await relaunch(fx);
 		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.env")));
 		expect(envOf(fx)).toEqual(first); // the same worktree, managed, the same session, this tool's roundhouse first on PATH
 		const loop = startLoop(fx);
@@ -787,7 +789,7 @@ describe("a session across restarts", () => {
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const first = envOf(fx);
 		rmSync(fx.f("omp-g1.env"));
-		relaunch(fx); // its old omp is killed: no status from it reaches the run
+		await relaunch(fx); // its old omp is killed: no status from it reaches the run
 		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.env")));
 		expect(envOf(fx)).toEqual(first);
 		await waitFor(fx, "the loop to wait on the relaunched tab", () => fx.count("tern.log", /^tern wait 101 /) === 2);
@@ -807,4 +809,16 @@ describe("a session across restarts", () => {
 		expect(loop.out).toContain("1 infrastructure failures in a row");
 		expect(infraAlert(fx)).toBe(true);
 	}, 60_000);
+});
+
+// fixture() proves its init commit with rev-parse HEAD, so a git that returns exit 0 and no output (roundhouse#3rn5) fails loudly in setup.
+test("fixture names the step when git leaves it without a HEAD", async () => {
+	const shim = mkdtempSync(join(tmpdir(), "no-head-")), real = Bun.which("git");
+	writeFileSync(join(shim, "git"), `#!/bin/sh\ncase "$*" in *commit*|*rev-parse*) exit 0;; esac\nexec ${real} "$@"\n`);
+	chmodSync(join(shim, "git"), 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${shim}:${path}`;
+	let made; // fixture() reads PATH before its first await: restoring it at once keeps concurrent tests off the shim
+	try { made = fixture(); } finally { process.env.PATH = path; }
+	try { await expect(made).rejects.toThrow("fixture: initial commit left the repo without a HEAD"); } finally { rmSync(shim, { recursive: true, force: true }); }
 });

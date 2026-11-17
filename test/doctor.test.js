@@ -9,7 +9,7 @@ import { cli, concurrent, fixture } from "./loop-fixture.js";
 
 // A healthy project: committed config with models, a check and a lock that each leave a trace if run,
 // kata bound, init's links, a local-path remote, a running loop with one run, main checked.
-function healthy() {
+async function healthy() {
 	const fx = fixture({ check: `touch "$FAKE_DIR/check-ran"`, lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } });
 	const git = (...a) => Bun.spawnSync(["git", ...a], { cwd: fx.repo, env: fx.env }).stdout.toString().trim();
 	writeFileSync(join(fx.repo, "lock.sh"), `#!/bin/sh\necho "$@" >> "$FAKE_DIR/lock.log"\n`);
@@ -76,7 +76,7 @@ async function doctor(fx, cwd) {
 }
 
 concurrent("doctor reports a healthy project's setup and runtime policy in both forms, read-only", async () => {
-	const { fx, sha } = healthy();
+	const { fx, sha } = await healthy();
 	const { code, report, human, find } = await doctor(fx);
 	expect(code).toBe(0);
 	expect(report).toMatchObject({ ok: true, failed: 0 });
@@ -103,7 +103,7 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 });
 
 concurrent("doctor from the main checkout fails on a dirty main and names the files", async () => {
-	const { fx } = healthy();
+	const { fx } = await healthy();
 	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } }));
 	writeFileSync(join(fx.repo, "stray.txt"), "x");
 	const { code, find } = await doctor(fx);
@@ -117,7 +117,7 @@ concurrent("doctor from the main checkout fails on a dirty main and names the fi
 });
 
 concurrent("doctor from a worktree reports the main checkout's uncommitted changes, and nothing once it is clean", async () => {
-	const { fx } = healthy();
+	const { fx } = await healthy();
 	const wt = join(fx.dir, "wt");
 	Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "side", wt, "main"], { cwd: fx.repo, env: fx.env });
 	writeFileSync(join(fx.repo, "stray.txt"), "x");
@@ -132,7 +132,7 @@ concurrent("doctor from a worktree reports the main checkout's uncommitted chang
 });
 
 concurrent("doctor shows a role selector's resolved model, or the role name when omp's roles can't be read", async () => {
-	const { fx } = healthy();
+	const { fx } = await healthy();
 	writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "pi/smol" } }));
 	const resolved = await doctor(fx);
 	expect(resolved.find("models", /^generator: pi\/smol/)[0]).toMatchObject({ text: "generator: pi/smol → anthropic/claude-haiku-5-5:low (model.generator in .roundhouse.json)", data: { modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" } });
@@ -145,7 +145,7 @@ concurrent("doctor shows a role selector's resolved model, or the role name when
 });
 
 concurrent("doctor lists a route's judge, tiers and roles, each sourced to the file that sets it, and not pi/smol", async () => {
-	const { fx } = healthy(); // project: model.generator and model.judge; user config: the route, roles pinned in the project
+	const { fx } = await healthy(); // project: model.generator and model.judge; user config: the route, roles pinned in the project
 	const userFile = join(fx.env.HOME, ".config/roundhouse/config.json");
 	mkdirSync(dirname(userFile), { recursive: true });
 	writeFileSync(userFile, JSON.stringify({ route: { judge: "typesafe/jev", tiers: { light: "t/l", standard: "t/s", heavy: "t/h" } } }));
@@ -165,7 +165,7 @@ concurrent("doctor lists a route's judge, tiers and roles, each sourced to the f
 });
 
 concurrent("doctor isolates each broken prerequisite with its own next step, read-only", async () => {
-	const { fx, sha, state } = healthy();
+	const { fx, sha, state } = await healthy();
 	rmSync(join(fx.dir, "bin/tern"));
 	rmSync(join(fx.repo, ".omp/extensions/kata.js"));
 	symlinkSync(join(fx.dir, "moved/kata.js"), join(fx.repo, ".omp/extensions/kata.js"));
@@ -203,7 +203,7 @@ concurrent("doctor isolates each broken prerequisite with its own next step, rea
 });
 
 concurrent("doctor reports an unparseable config once and still shows a worktree's own check; a plain prompt file in HOME isn't git rm'd", async () => {
-	const { fx, sha } = healthy();
+	const { fx, sha } = await healthy();
 	const wt = join(fx.dir, "wt");
 	Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "side", wt, "main"], { cwd: fx.repo, env: fx.env });
 	writeFileSync(join(wt, ".roundhouse.json"), JSON.stringify({ check: "other" }));
