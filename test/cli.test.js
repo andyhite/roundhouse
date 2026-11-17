@@ -59,6 +59,32 @@ describe("graceful shutdown", () => {
 		}, 60_000);
 	}
 
+	test("a loop takes over a lock whose owner pid is dead, and refuses one whose owner is alive", async () => {
+		const fx = await fixture();
+		const dead = Bun.spawn(["true"]);
+		await dead.exited;
+		mkdirSync(fx.lockDir, { recursive: true });
+		writeFileSync(join(fx.lockDir, "owner.json"), JSON.stringify({ protocol: 2, pid: dead.pid, token: "old" }));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const owner = JSON.parse(readFileSync(join(fx.lockDir, "owner.json"), "utf8"));
+		expect(owner.pid).toBe(fx.loopPid());
+		expect(owner.pid).not.toBe(dead.pid);
+		expect(owner.token).not.toBe("old");
+		fx.kill9(loop);
+
+		const live = await fixture();
+		const holder = Bun.spawn(["sleep", "60"]); // cleanup kills it with the fixture's processes
+		live.procs.push(holder);
+		mkdirSync(live.lockDir, { recursive: true });
+		writeFileSync(join(live.lockDir, "owner.json"), JSON.stringify({ protocol: 2, pid: holder.pid, token: "theirs" }));
+		const refused = startLoop(live);
+		expect(await exited(live, refused, "the loop to refuse")).toBe(1);
+		expect(refused.err + refused.out).toContain(`Another loop is running (pid ${holder.pid})`);
+		expect(live.count("kata.log", /\bclaim\b/)).toBe(0);
+		expect(JSON.parse(readFileSync(join(live.lockDir, "owner.json"), "utf8")).pid).toBe(holder.pid);
+	}, 60_000);
+
 	test("a stop that arrives during next --claim releases the claim before the loop exits", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("hold-claim"), "");
@@ -736,7 +762,8 @@ describe("claiming", () => {
 		setKata(fx, (s) => Object.assign(s.issues.g1, owned("theirs", [])));
 		rmSync(fx.f("hold-claim"));
 		await waitFor(fx, "the record to be dropped", () => fx.records().length === 0);
-		await fx.rounds("admit", 1, 0); // the admission that made the claim is over
+		const m = fx.mark();
+		await fx.rounds("admit", 1, m); // a whole admission after the drop: the one that made the claim is over
 		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.run": "theirs" } });
 		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
 		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
@@ -787,7 +814,8 @@ describe("startup recovery", () => {
 		writeFileSync(fx.f("hold-show-g2"), ""); // registering the second record stays stuck until released
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "the finalizing record to finish", () => fx.jsonl().some((r) => r.runId === fin));
-		await fx.rounds("admit", 1, 0); // the finalized record's admission, refused while recovery runs
+		const m = fx.mark();
+		await fx.rounds("admit", 1, m); // a whole admission after the finalized record, refused while recovery runs
 		expect(fx.count("kata.log", /^ready\b/)).toBe(0); // nothing was picked
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);

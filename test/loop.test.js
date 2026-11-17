@@ -10,7 +10,7 @@ import { GUARDED, tell, towerView, verifyState } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
 import { cli, exited, fakeClock, fixture, startLoop, status, waitFor } from "./loop-harness.js";
-import { checksFile, claimRecord, cleanup, concurrent as test, gitIn, owned, patient, readRecord, runsDir, scratchDir, setKata } from "./loop-fixture.js";
+import { checksFile, claimRecord, cleanup, concurrent as test, gitIn, onCleanup, owned, patient, readRecord, runsDir, scratchDir, setKata } from "./loop-fixture.js";
 
 afterAll(() => cleanup());
 // The Tern block's toasts for this loop's repo: `roundhouse tower`'s notices, each of which host.luau toasts once.
@@ -343,6 +343,7 @@ describe("routing", () => {
 		} });
 		fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${server.port}`;
 		fx.stopServer = () => server.stop(true);
+		onCleanup(fx.stopServer); // a test that times out never reaches its finally
 		return seen;
 	};
 	const gatewayLog = (fx) => fx.lines("gateway.log");
@@ -594,7 +595,7 @@ describe("routing", () => {
 		"a gateway that won't start": [(fx) => writeFileSync(fx.f("gateway-down"), ""), "Routing judge typesafe/j failed its startup judgment: omp auth-gateway exited 1: fake gateway is down"],
 		"an omp without judge models": [(fx) => writeFileSync(fx.f("gateway-no-judges"), ""), "Routing judge typesafe/j failed its startup judgment: omp 0.0.0-fake serves no judge models: routing needs omp 18.18.8 or newer"],
 		"a refused key": [(fx) => judgeServer(fx, () => Response.json({ error: { message: "invalid API key" } }, { status: 401 })), "Routing judge typesafe/j failed its startup judgment: HTTP 401: invalid API key"],
-		"an unreachable judge": [(fx) => { fx.env.FAKE_SYSTEMONE = "http://127.0.0.1:9"; }, "Routing judge typesafe/j failed its startup judgment: HTTP 502"],
+		"an unreachable judge": [(fx) => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = s.port; s.stop(true); fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${port}`; }, "Routing judge typesafe/j failed its startup judgment: HTTP 502"],
 		"a bad tier selector": [(fx) => judgeServer(fx, () => ({ choice: "light", p: 1 })), "Model bad/typo (tier heavy) failed its startup probe"],
 	};
 	for (const [name, [setup, why]] of Object.entries(refused)) {
@@ -719,7 +720,7 @@ describe("intake", () => {
 	// request is kept and answered by answer(body) → answers, or a Response.
 	const intakeServer = (fx, answer) => {
 		const seen = [];
-		const server = Bun.serve({ port: 0, async fetch(req) {
+		const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
 			const body = await req.json();
 			if (body.questions.tier) return Response.json({ answers: { tier: { type: "choice", choice: "light", probabilities: { light: 1 } } } });
 			if (!body.questions.buildable) return Response.json({ answers: Object.fromEntries(Object.keys(body.questions).map((k) => [k, { type: "noul", noul: 0 }])) });
@@ -729,6 +730,7 @@ describe("intake", () => {
 		} });
 		fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${server.port}`;
 		fx.stopServer = () => server.stop(true);
+		onCleanup(fx.stopServer);
 		return seen;
 	};
 	// SystemOne's answers to intake's questions: a priority level (score) and its probability, buildable (noul), the top
@@ -1741,6 +1743,24 @@ describe("the tern event stream", () => {
 		expect([inspects(fx), streams(fx)]).toEqual([1, 1]);
 	}, 30_000);
 
+	test("a tab-closed event for a pane no run owns leaves every run active", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const mine = tabOf(loop, "g1");
+		expect(mine).toBeDefined();
+		fx.event({ event: "pane_closed", pane: 9999, by: 9 });
+		await fx.rounds("admit", 3); // the loop kept reading its board after the event
+		expect(loop.handle.state().running.map((r) => [r.id, r.tab])).toEqual([["g1", mine]]);
+		expect(fx.jsonl()).toEqual([]);
+		expect(loop.handle.code).toBeUndefined();
+		loop.stop();
+		fx.event({ event: "pane_closed", pane: Number(mine), by: 9 }); // its own tab still ends it
+		expect(await exited(fx, loop, "the loop to end g1's run and exit")).toBe(0);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: -1 }]);
+	}, 30_000);
+
 	test("a broken stream is read once with tern inspect and followed again: a tab closed meanwhile is noticed, and later events still are", async () => {
 		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue g2", created_at: "2026-01-02T00:00:00Z" }; });
@@ -1794,6 +1814,51 @@ describe("a session's tab", () => {
 			expect(fx.count("tern.log", /^tern close 101$/)).toBe(code ? 0 : 1);
 			expect(fx.count("tern.log", /^tern rename 101 Issue one · ✗ generator$/)).toBe(code ? 1 : 0);
 		}
+	}, 60_000);
+
+	// A closed tab ends a run with exit -1, a failure of the session's infrastructure; a tab whose program exited 0 ends it
+	// as a success, which clears the count. Every agent lingers, so each run ends only when the test says (a released
+	// agent of an earlier, closed tab would take the release of a later one).
+	const launches = (fx) => fx.count("tern.log", /^tern new /);
+	const tabOfRun = async (fx, loop, n) => { let tab; await waitFor(fx, `run ${n}'s tab`, () => launches(fx) === n && (tab = loop.handle.state().running.find((r) => r.id === "g1")?.tab)); return Number(tab); };
+	test("with limits.infra 2 an infra failure, a success and another failure leave the loop running with one failure counted", async () => {
+		const fx = await fixture({ limits: { infra: 2 } });
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx);
+		const counted = () => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")).infra;
+		fx.event({ event: "pane_closed", pane: await tabOfRun(fx, loop, 1), by: 9 });
+		await waitFor(fx, "the first failure", () => fx.jsonl().length === 1);
+		expect(counted()).toBe(1);
+		const second = await tabOfRun(fx, loop, 2); // g1 again: one failure is under the limit
+		writeFileSync(fx.f(`exited-${second}`), "0\n"); // the session's program ends cleanly
+		fx.event({ event: "pane_exited", pane: second, status: 0 });
+		await waitFor(fx, "the success", () => fx.jsonl().length === 2);
+		expect(fx.jsonl().map((r) => r.exit)).toEqual([-1, 0]);
+		expect(counted()).toBe(0);
+		fx.event({ event: "pane_closed", pane: await tabOfRun(fx, loop, 3), by: 9 });
+		await waitFor(fx, "the second failure", () => fx.jsonl().length === 3);
+		expect(counted()).toBe(1); // 2 in all, but not in a row
+		await tabOfRun(fx, loop, 4); // and the loop goes on rather than drain
+		expect((await status(fx)).draining).toBe(false);
+		expect(loop.out).not.toContain("infrastructure failures in a row");
+		loop.stop();
+		fx.event({ event: "pane_closed", pane: await tabOfRun(fx, loop, 4), by: 9 });
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a restart clears the infra failures the last loop stopped at, saying it counts as acknowledging them", async () => {
+		const fx = await fixture({ limits: { infra: 2 } });
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		const file = join(fx.repo, ".git/roundhouse/counters.json");
+		writeFileSync(file, JSON.stringify({ infra: 2, noProgress: {}, rounds: {}, counted: [], escalated: {} }));
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the agent to start", () => existsSync(fx.f("omp-g1.started")));
+		expect(loop.out).toContain("The last loop stopped after 2 infrastructure failures; starting again counts as acknowledging them.");
+		expect(JSON.parse(readFileSync(file, "utf8")).infra).toBe(0);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
 	test("a run an older loop typed into a shell tab is still finalized from the status file its command line writes", async () => {

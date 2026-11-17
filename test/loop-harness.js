@@ -396,7 +396,7 @@ export async function cli(fx, args, ms = 15_000, cwd) {
 	}
 	return { code, out: out.join(""), err: err.join("") };
 }
-export const status = async (fx) => JSON.parse((await cli(fx, ["status", "--json"])).out);
+export const status = async (fx) => { const r = await cli(fx, ["status", "--json"]); if (r.code) throw new Error(`status --json exit ${r.code}: ${r.err}`); return JSON.parse(r.out); };
 // `roundhouse reply` signals the lock's pid, this process, with SIGUSR2, once it asked for a clear in the repo's
 // replied/: the loops of a fixture with one waiting get it, as only that repo's spawned loop would, and only while
 // one holds the lock (as reply reads its owner.json): a loop still starting up has no SIGUSR2 handler yet, so another

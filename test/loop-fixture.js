@@ -339,7 +339,7 @@ export const exited = async (fx, loop, what, ms = 25_000) => {
 };
 
 // ── what the loop tests read and set (test/cli.test.js, test/loop.test.js) ──────────────────
-export const status = async (fx) => JSON.parse((await cli(fx, ["status", "--json"])).out);
+export const status = async (fx) => { const r = await cli(fx, ["status", "--json"]); if (r.code) throw new Error(`status --json exit ${r.code}: ${r.err}`); return JSON.parse(r.out); };
 export const runsDir = (fx) => join(fx.repo, ".git/roundhouse/runs");
 export const setKata = (fx, change) => withKata(fx.f(""), change);
 export const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx), name), "utf8"));
