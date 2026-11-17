@@ -2296,7 +2296,7 @@ describe("--slots on a running loop", () => {
 		for (const id of ["g1", "g2", "g3"]) writeFileSync(fx.f(`linger-${id}`), ""); // each runs until released
 		const loop = startLoop(fx, ["--slots", "1"]);
 		await until(fx, "g1 running at 1 slot", (s) => s.active.length === 1 && s.slots === 1);
-		expect(runs(fx)).toBe(1);
+		await waitFor(fx, "g1's tab launched", () => runs(fx) === 1); // the status shows g1 active a beat before tern.log records its tab
 		const r = await cli(fx, ["--slots", "3"]);
 		expect(r).toMatchObject({ code: 0 });
 		expect(r.out).toContain(`Asked loop ${process.pid} to run 3 slots (was 1)`);
