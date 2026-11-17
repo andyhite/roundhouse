@@ -69,7 +69,7 @@ test("a dead waiter's ticket holds no place in line", async () => {
 	expect(ticket(r, 4_999_999)).toBe(false); // the next verify to start prunes it
 });
 
-// roundhouse merge's check (merge-to-main runs `verify --main --for "merge <branch>"`) lands work: it goes ahead of
+// roundhouse merge's check (src/merge.js asks for `verify --main --for "merge <branch>"`) lands work: it goes ahead of
 // waiting session checks, never ahead of the holder.
 const mergeCheck = (w, r, branch) => w.verify(r, `merge-${branch}`, { args: ["--main", "--for", `merge ${branch}`] });
 

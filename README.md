@@ -29,7 +29,7 @@ Stuck? See [Troubleshooting](#troubleshooting).
 - macOS
 - Tern
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
-- git, jq, `lockf` and `uuidgen` (both ship with macOS)
+- git, jq (`roundhouse next` reads kata's JSON with it), `lockf` and `uuidgen` (both ship with macOS)
 - kata
 - omp
 

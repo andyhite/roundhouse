@@ -1,737 +1,674 @@
 import { expect } from "bun:test";
-import { existsSync, writeFileSync, mkdirSync, chmodSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { concurrent as test, onCleanup, scratchDir, isolatedEnv, patient } from "./loop-fixture.js";
 import { runCommand } from "../src/command.js";
+import { startMerge } from "../src/merge.js";
+import { fakeClock } from "./loop-harness.js";
+import { concurrent as test, isolatedEnv, onCleanup, patient, scratchDir } from "./loop-fixture.js";
+import { mergeWorld } from "./merge-harness.js";
 
-// Every test is concurrent and owns its scratch dir and processes (scratchDir / spawnTracked clean up per test).
-// Spawned processes run detached; their whole groups go even when a test fails before releasing them. Their output
-// is drained into p.log from the start, so a test can wait for a line (a positive signal) before asserting a negative.
-const until = async (what, ok, ms = 10_000) => {
-  for (const end = Date.now() + patient(ms); Date.now() < end; await Bun.sleep(20)) if (await ok()) return;
-  throw new Error(`timed out waiting for ${what}`);
-};
-const spawnTracked = (cmd, opts) => {
-  const p = Bun.spawn(cmd, { ...opts, detached: true });
-  onCleanup(() => { try { process.kill(-p.pid, "SIGKILL"); } catch {} });
-  p.log = "";
-  p.drained = Promise.all(["stdout", "stderr"].map(async (k) => {
-    if (!(p[k] instanceof ReadableStream)) return;
-    const dec = new TextDecoder();
-    for await (const c of p[k]) p.log += dec.decode(c, { stream: true });
-  }));
-  return p;
-};
-const toolBin = join(import.meta.dir, "../bin/roundhouse");
-const run = async (cwd, cmd, env = {}) => {
-  const r = await runCommand(cmd, { cwd, env: isolatedEnv(env) });
-  return { code: r.code, out: [r.out, r.err].filter(Boolean).join("\n") };
-};
-const git = async (cwd, ...a) => {
-  const r = await run(cwd, ["git", ...a]);
-  if (r.code) throw new Error(r.out);
-  if (a[0] === "rev-parse" && !r.out) throw new Error(`git ${a.join(" ")} printed nothing`);
-  return r.out;
-};
+// 1. What merge decides: startMerge in-process on a fake git, lock, verify, push and clock (test/merge-harness.js).
+//    These start no process and wait on no real time.
+// 2. What only a process shows, at the end: a signal reaching roundhouse merge during its check, the kernel freeing
+//    the publish lock of a merge that died, a hook's background process, the push's process group, and one real
+//    publish and push.
 
-async function fixture(checkBody = "exit 0", config = {}) {
-  const base = scratchDir("gate-");
-  const root = join(base, "repo");
-  mkdirSync(join(root, "scripts"), { recursive: true });
-  await git(root, "init", "-q", "-b", "main");
-  writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "scripts/check", ...config }));
-  const setCheck = (dir, body) => { writeFileSync(join(dir, "scripts/check"), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, "scripts/check"), 0o755); };
-  setCheck(root, checkBody);
-  // The temp dir in the root commit makes every SHA in this repo its own: tests match their merges' processes by
-  // `merge-to-main <branch> --verified <sha>`, and other checks (another worktree's) run these same tests beside them.
-  await git(root, "add", "-A"); await git(root, "commit", "-qm", `init ${base}`);
-  const wt = join(base, "wt");
-  await git(root, "worktree", "add", "-q", "-b", "feat", wt);
-  writeFileSync(join(wt, "f.txt"), "x");
-  await git(wt, "add", "-A"); await git(wt, "commit", "-qm", "feat");
-  const merge = (...a) => run(root, [toolBin, "merge", ...a], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
-  return { root, wt, merge, sha: await git(wt, "rev-parse", "HEAD"), setCheck };
-}
+const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
+const answer = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
+const stamp = (w) => new Date(w.clock.now()).toISOString().replace(/\.\d+Z$/, "Z");
+const lockOf = (w) => join(w.common, "roundhouse-merge.lock");
+const mergeOf = (w, sha = w.sha, branch = "feat") => [branch, "--verified", sha];
+const rebase = (b) => `Rebase ${b} onto main, then recheck and re-walk affected slices.`;
+// A world where main and every branch say "push": false, so a publication ends at the fast-forward.
+const quiet = () => mergeWorld({ config: { check: "scripts/check", push: false } });
 
-test("missing --verified prints usage", async () => { const f = await fixture();
-const r = await f.merge("feat");
-expect(r.code).toBe(2);
-expect(r.out).toContain("usage:");
-expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha); });
+// ── 1. what merge decides ───────────────────────────────────────────────────────────────────
 
-test("--help prints usage on stdout and exits 0; nothing is checked or merged", async () => { const f = await fixture();
-for (const flag of ["--help", "-h"]) {
-  const r = await runCommand([toolBin, "merge", flag], { cwd: f.root, env: isolatedEnv({}) });
-  expect(r.code).toBe(0);
-  expect(r.out).toBe("usage: roundhouse merge <branch> --verified <full-sha>");
-  expect(r.err).toBe("");
-}
-expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha); });
-
-// Under ROUNDHOUSE_MANAGED=1 merge needs the evaluator of an issue that owns the branch; kata is a fake on PATH
-// whose `list --json` prints `issues` (a JSON array).
-async function managed(f, author, issues) {
-  const bin = scratchDir("kata-");
-  writeFileSync(join(bin, "kata"), `#!/bin/sh\n[ "$1 $2" = "list --limit" ] && [ "$3" = 0 ] && [ "$4" = --json ] || exit 2\ncat <<'EOF'\n${JSON.stringify(issues)}\nEOF\n`);
-  chmodSync(join(bin, "kata"), 0o755);
-  return await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2", ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: author, PATH: `${bin}:${process.env.PATH}` });
-}
-const owns = (labels, branch = "feat") => [{ short_id: "x", labels, metadata: { "work.branch": branch } }];
-
-test("managed: a caller that isn't the evaluator is refused, main unchanged, nothing pushed", async () => { const f = await fixture();
-const r = await managed(f, "generator", owns(["evaluating"]));
-expect(r.code).not.toBe(0);
-expect(r.out).toContain("only as the evaluator");
-expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha);
-expect(existsSync(join(f.root, ".git/roundhouse/published"))).toBe(false); });
-
-test("managed: the evaluator is refused for a branch no evaluating issue owns, and merges when one does", async () => { const f = await fixture();
-for (const issues of [[], owns(["evaluating"], "other"), owns(["needs-review", "generating"])]) {
-  const r = await managed(f, "evaluator", issues);
-  expect(r.code).not.toBe(0);
-  expect(r.out).toContain("no issue labelled evaluating has work.branch feat");
-  expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha);
-}
-const ok = await managed(f, "evaluator", owns(["needs-review", "evaluating"]));
-expect(ok.out).toContain(`Published feat at ${f.sha}`);
-expect(await git(f.root, "rev-parse", "main")).toBe(f.sha); });
-
-test("verified candidate fast-forwards main, no merge commit, reports unpushed", async () => { const f = await fixture();
-const r = await f.merge("feat", "--verified", f.sha);
-expect(r.code).toBe(0);
-expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
-expect(await git(f.root, "rev-parse", "main")).toBe(f.sha);
-expect((await git(f.root, "rev-list", "--merges", "main")).length).toBe(0); });
-
-test("a branch that changes .roundhouse.json is refused and main stays put", async () => { const f = await fixture();
-writeFileSync(join(f.wt, ".roundhouse.json"), JSON.stringify({ check: "true" }));
-await git(f.wt, "commit", "-qam", "weaken");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const before = await git(f.root, "rev-parse", "main");
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("changes .roundhouse.json; a human merges that");
-expect(await git(f.root, "rev-parse", "main")).toBe(before); });
-
-test("merge reuses a clean configured verification of the exact candidate SHA", async () => { const f = await fixture("exit 0", { push: false });
-const marker = join(f.root, "../check.log");
-f.setCheck(f.wt, `echo ran >> "${marker}"`);
-await git(f.wt, "commit", "-qam", "logging check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-expect((await run(f.wt, [toolBin, "verify"])).code).toBe(0);
-expect(readFileSync(marker, "utf8")).toBe("ran\n");
-expect(await git(f.root, "rev-parse", "main")).not.toBe(sha);
-
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(0);
-expect(readFileSync(marker, "utf8")).toBe("ran\n");
-expect(await git(f.root, "rev-parse", "main")).toBe(sha);
-expect(r.out).toContain(`Published feat at ${sha} to main.`); }, 15_000);
-
-test('"push": false publishes without pushing', async () => { const f = await fixture("exit 0", { push: false });
-const r = await f.merge("feat", "--verified", f.sha);
-expect(r.code).toBe(0);
-expect(r.out).toContain("Not pushed");
-expect(r.out).not.toContain("UNPUSHED");
-expect(await git(f.root, "rev-parse", "main")).toBe(f.sha); });
-
-test("main checkout on another branch: main moves, the checkout's branch and edits don't", async () => { const f = await fixture();
-await git(f.root, "switch", "-q", "-c", "dev");
-writeFileSync(join(f.root, "wip.txt"), "mine");
-const r = await f.merge("feat", "--verified", f.sha);
-expect(r.code).toBe(0);
-expect(await git(f.root, "rev-parse", "main")).toBe(f.sha);
-expect(await git(f.root, "branch", "--show-current")).toBe("dev");
-expect(readFileSync(join(f.root, "wip.txt"), "utf8")).toBe("mine"); });
-
-test("failing check leaves main untouched", async () => { const f = await fixture();
-f.setCheck(f.wt, "exit 1");
-await git(f.wt, "commit", "-qam", "bad check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const before = await git(f.root, "rev-parse", "main");
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("the check failed");
-expect(await git(f.root, "rev-parse", "main")).toBe(before); });
-
-test("a branch can't swap in its own check: changing .roundhouse.json is refused even with a recorded cheap pass", async () => { const f = await fixture("exit 0", { check: "test ! -e broken" });
-writeFileSync(join(f.wt, "broken"), "");
-writeFileSync(join(f.wt, ".roundhouse.json"), JSON.stringify({ check: "true" }));
-await git(f.wt, "add", "-A"); await git(f.wt, "commit", "-qm", "swap the check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const before = await git(f.root, "rev-parse", "main");
-expect((await run(f.wt, [toolBin, "verify"])).code).toBe(0);
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("changes .roundhouse.json");
-expect(await git(f.root, "rev-parse", "main")).toBe(before); }, 15_000);
-
-test("wrong sha and dirty tree are refused", async () => { const f = await fixture();
-const before = await git(f.root, "rev-parse", "main");
-const wrong = await f.merge("feat", "--verified", "a".repeat(40));
-expect(wrong.code).toBe(1);
-expect(wrong.out).toContain(`feat HEAD is ${f.sha}, not verified ${"a".repeat(40)}.`);
-writeFileSync(join(f.wt, "untracked"), "x");
-const r = await f.merge("feat", "--verified", f.sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("uncommitted or untracked");
-expect(await git(f.root, "rev-parse", "main")).toBe(before); });
-
-test("main advanced: stale candidate refused, main unchanged", async () => { const f = await fixture();
-writeFileSync(join(f.root, "m.txt"), "m");
-await git(f.root, "add", "-A"); await git(f.root, "commit", "-qm", "main moves");
-const before = await git(f.root, "rev-parse", "main");
-const r = await f.merge("feat", "--verified", f.sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("Rebase feat onto main");
-expect(await git(f.root, "rev-parse", "main")).toBe(before); });
-
-test("a commit main already contains is reported published at once: no check, no wait, even after main moved past it", async () => { const f = await fixture("exit 0", { push: false });
-const marker = join(f.root, "../check.log");
-f.setCheck(f.wt, `echo ran >> "${marker}"`);
-await git(f.wt, "commit", "-qam", "logging check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-expect((await f.merge("feat", "--verified", sha)).code).toBe(0);
-expect(readFileSync(marker, "utf8")).toBe("ran\n");
-writeFileSync(join(f.root, "m.txt"), "m"); // another issue lands on top
-await git(f.root, "add", "-A"); await git(f.root, "commit", "-qm", "main moves");
-const main = await git(f.root, "rev-parse", "main");
-const verify = join(f.root, ".git/roundhouse/verify"), seen = () => readdirSync(verify, { recursive: true }).sort();
-const before = seen();
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(0);
-expect(r.out.trim()).toBe(`Already published: main (${main.slice(0, 7)}) contains ${sha}. Nothing to check or merge.`);
-expect(readFileSync(marker, "utf8")).toBe("ran\n");
-expect(seen()).toEqual(before);
-expect(await git(f.root, "rev-parse", "main")).toBe(main); });
-
-test("merging advanced main into a verified branch requires a check at the new merge SHA", async () => { const f = await fixture("exit 0", { push: false });
-const marker = join(f.root, "../check.log");
-f.setCheck(f.wt, `echo ran >> "${marker}"`);
-await git(f.wt, "commit", "-qam", "logging check");
-const oldSha = await git(f.wt, "rev-parse", "HEAD");
-expect((await run(f.wt, [toolBin, "verify"])).code).toBe(0);
-expect(readFileSync(marker, "utf8")).toBe("ran\n");
-
-writeFileSync(join(f.root, "m.txt"), "main advances");
-await git(f.root, "add", "-A"); await git(f.root, "commit", "-qm", "main advances");
-const mainSha = await git(f.root, "rev-parse", "main");
-await git(f.wt, "merge", "--no-ff", "-qm", "incorporate main", "main");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-expect(sha).not.toBe(oldSha);
-expect(await git(f.wt, "show", "-s", "--format=%P", "HEAD")).toBe(`${oldSha} ${mainSha}`);
-expect(readFileSync(marker, "utf8")).toBe("ran\n");
-
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(0);
-expect(readFileSync(marker, "utf8")).toBe("ran\nran\n");
-expect(await git(f.root, "rev-parse", "main")).toBe(sha); }, 15_000);
-
-test("main advancing during check is caught by the recheck after it", async () => { const f = await fixture();
-f.setCheck(f.wt, `cd "${f.root}" && echo m > m.txt && git add -A && git commit -qm race`);
-await git(f.wt, "commit", "-qam", "racing check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("Rebase feat onto main");
-expect(await git(f.root, "rev-parse", "main")).not.toBe(sha); });
-
-test("main fast-forwarding during the check with identical config is refused", async () => { const f = await fixture();
-const mid = await git(f.wt, "rev-parse", "HEAD");
-f.setCheck(f.wt, `git -C "${f.root}" update-ref refs/heads/main ${mid}`);
-await git(f.wt, "commit", "-qam", "moving check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("main changed during the check");
-expect(await git(f.root, "rev-parse", "main")).toBe(mid); });
-
-test("main's policy changing during the check is refused: the pinned config is the one that gated", async () => { const f = await fixture();
-f.setCheck(f.wt, `cd "${f.root}" && echo '{"check":"true"}' > .roundhouse.json && git commit -qam policy`);
-await git(f.wt, "commit", "-qam", "check edits main's policy");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("main changed during the check");
-expect(await git(f.root, "rev-parse", "main")).not.toBe(sha); });
-
-test("unchecked-out main changed just before update-ref: CAS refuses, no rewind", async () => { const f = await fixture();
-await git(f.root, "switch", "-q", "-c", "dev");
-const realGit = Bun.which("git");
-const shimDir = scratchDir("shim-");
-const racer = join(shimDir, "racer");
-writeFileSync(join(shimDir, "git"), `#!/bin/sh
-if [ "$1" = -C ] && [ "$3" = update-ref ] && [ ! -e "${racer}" ]; then
-: > "${racer}"
-t=$("${realGit}" -C "$2" rev-parse main^{tree})
-n=$("${realGit}" -C "$2" commit-tree -p main -m external "$t")
-"${realGit}" -C "$2" update-ref refs/heads/main "$n"
-fi
-exec "${realGit}" "$@"
-`);
-chmodSync(join(shimDir, "git"), 0o755);
-const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { PATH: `${shimDir}:${process.env.PATH}`, ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
-expect(r.code).toBe(1);
-expect(r.out).toContain("main moved concurrently");
-expect(existsSync(racer)).toBe(true);
-expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha); });
-
-test("check that dirties the worktree is refused", async () => { const f = await fixture();
-f.setCheck(f.wt, "echo junk > junk.txt");
-await git(f.wt, "commit", "-qam", "dirtying check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("changed during the check"); });
-
-test("check that corrupts git status fails closed", async () => { const f = await fixture();
-f.setCheck(f.wt, 'echo garbage > "$(git rev-parse --absolute-git-dir)/index"');
-await git(f.wt, "commit", "-qam", "corrupting check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const before = await git(f.root, "rev-parse", "main");
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain(`Stopping: cannot read git status of ${realpathSync(f.wt)}.`);
-expect(await git(f.root, "rev-parse", "main")).toBe(before); });
-
-test("check that switches the worktree branch is refused", async () => { const f = await fixture();
-f.setCheck(f.wt, "git switch -q -c other");
-await git(f.wt, "commit", "-qam", "switching check");
-const sha = await git(f.wt, "rev-parse", "HEAD");
-const before = await git(f.root, "rev-parse", "main");
-const r = await f.merge("feat", "--verified", sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain(`Stopping: ${realpathSync(f.wt)} is on refs/heads/other, not feat.`);
-expect(r.out).toContain("changed during the check");
-expect(await git(f.root, "rev-parse", "main")).toBe(before); });
-
-// The branch is then checked out nowhere, so it's refused before the snapshot (and the check) ever runs.
-test("worktree on another branch is refused before check", async () => { const f = await fixture();
-await git(f.wt, "switch", "-q", "-c", "other");
-const before = await git(f.root, "rev-parse", "main");
-const r = await f.merge("feat", "--verified", f.sha);
-expect(r.code).toBe(1);
-expect(r.out).toContain("Stopping: feat is not checked out in any worktree, so its check cannot run.");
-expect(await git(f.root, "rev-parse", "main")).toBe(before); });
-
-test("bad lock timeout is rejected", async () => { const f = await fixture();
-const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "abc" });
-expect(r.code).toBe(1);
-expect(r.out).toContain("whole seconds"); });
-
-test("main checked out with uncommitted changes: refused, main and the user's edit untouched", async () => {
-  const f = await fixture();
-  writeFileSync(join(f.root, "scripts/check"), "#!/bin/sh\nmy edit\n");
-  const before = await git(f.root, "rev-parse", "main");
-  const r = await f.merge("feat", "--verified", f.sha);
-  expect(r.code).toBe(1);
-  expect(r.out).toContain(`${f.root} has main checked out with uncommitted changes; main untouched.`);
-  expect(await git(f.root, "rev-parse", "main")).toBe(before);
-  expect(readFileSync(join(f.root, "scripts/check"), "utf8")).toBe("#!/bin/sh\nmy edit\n");
-  expect(existsSync(join(f.root, "f.txt"))).toBe(false);
+test("usage: missing --verified, a sha that isn't full lowercase hex and main as the branch exit 2 on stderr; --help prints usage", async () => {
+	const w = mergeWorld();
+	for (const [args, text] of [
+		[["feat"], usage],
+		[["feat", "--verified"], usage],
+		[mergeOf(w, w.sha.toUpperCase()), `Stopping: --verified needs a full lowercase hex sha. ${usage}`],
+		[mergeOf(w, w.sha.slice(0, 12)), `Stopping: --verified needs a full sha. ${usage}`],
+		[mergeOf(w, w.sha, "main"), "Stopping: branch must not be main."],
+	]) {
+		const m = await w.publish(args);
+		expect([m.code, m.stderr, m.stdout]).toEqual([2, `${text}\n`, ""]);
+	}
+	for (const flag of ["--help", "-h"]) {
+		const m = await w.publish([flag]);
+		expect([m.code, m.stdout, m.stderr]).toEqual([0, `${usage}\n`, ""]);
+	}
+	expect(w.refs.get("main")).not.toBe(w.sha);
+	expect(w.checks).toEqual([]);
 });
 
-// Main's config is read from main's commit; the branch must carry the same bytes or the config-diff guard refuses first.
-for (const [name, setup, message] of [
-  ["missing", (root) => git(root, "rm", "-q", ".roundhouse.json"), "main has no .roundhouse.json"],
-  ["unparseable", (root) => writeFileSync(join(root, ".roundhouse.json"), "{ not json"), "can't parse main's .roundhouse.json"],
-  ["without a check", (root) => writeFileSync(join(root, ".roundhouse.json"), "{}"), "main's .roundhouse.json has no check"],
+// Under ROUNDHOUSE_MANAGED=1 merge needs the evaluator of an issue that owns the branch, as `kata list` shows it.
+const managed = (w, author, issues) => {
+	w.kata = (args) => (args.join(" ") === "list --limit 0 --json" ? (typeof issues === "function" ? issues() : answer(0, JSON.stringify(issues))) : answer(2, "", "unexpected"));
+	return w.publish(mergeOf(w), { env: { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: author } });
+};
+const owns = (labels, branch = "feat") => [{ short_id: "x", labels, metadata: { "work.branch": branch } }];
+
+test("managed: a caller that isn't the evaluator is refused, main unchanged, nothing checked or recorded", async () => {
+	const w = mergeWorld();
+	const m = await managed(w, "generator", owns(["evaluating"]));
+	expect(m.code).toBe(1);
+	expect(m.stderr).toBe("Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is 'generator'); main untouched. Finish instead: commit, record work.handoff, label the issue needs-review.\n");
+	expect(w.refs.get("main")).not.toBe(w.sha);
+	expect(w.checks).toEqual([]);
+	expect(existsSync(join(w.common, "roundhouse/published"))).toBe(false);
+});
+
+test("managed: the evaluator is refused for a branch no evaluating issue owns or when kata can't say, and merges when one does", async () => {
+	const w = quiet();
+	for (const issues of [[], owns(["evaluating"], "other"), owns(["needs-review", "generating"]), () => answer(0, "not json")]) {
+		const m = await managed(w, "evaluator", issues);
+		expect([m.code, m.stderr]).toEqual([1, "Stopping: no issue labelled evaluating has work.branch feat; main untouched.\n"]);
+	}
+	const down = await managed(w, "evaluator", () => answer(1, "", "kata: no daemon"));
+	expect([down.code, down.stderr]).toEqual([1, "kata: no daemon\nStopping: can't read kata to check that an evaluating issue owns feat; main untouched.\n"]);
+	expect(w.refs.get("main")).not.toBe(w.sha);
+	expect(w.checks).toEqual([]);
+	const ok = await managed(w, "evaluator", { issues: owns(["needs-review", "evaluating"]) }); // kata's { issues } form too
+	expect(ok.code).toBe(0);
+	expect(ok.out).toContain(`Published feat at ${w.sha} to main.`);
+	expect(w.refs.get("main")).toBe(w.sha);
+});
+
+test("a verified candidate: main's check through roundhouse verify in the branch's worktree, under the publish lock, then main fast-forwards where it's checked out", async () => {
+	const w = mergeWorld(), from = w.refs.get("main");
+	w.onCheck = (c) => { c.lock = readFileSync(lockOf(w), "utf8"); c.held = w.locks.has(lockOf(w)); c.exit(0); };
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect(m.checks.map((c) => [c.argv, c.cwd, c.held, c.lock])).toEqual([[["verify", "--main", "--for", "merge feat"], w.wt.path, true, `merge feat at ${w.sha} (pid ${m.pid}, since ${stamp(w)})\n`]]);
+	expect(w.refs.get("main")).toBe(w.sha);
+	expect(m.stdout).toBe([
+		`Updating ${from.slice(0, 7)}..${w.sha.slice(0, 7)}`, "Fast-forward",
+		`Published feat at ${w.sha} to main.`,
+		`UNPUSHED: ${w.sha} (main is published locally; the push to origin failed: fatal: 'origin' does not appear to be a git repository fatal: Could not read from remote repository.). Retry: git push origin main (the next publication also pushes again).`,
+		"",
+	].join("\n"));
+	expect(w.locks.size).toBe(0);
+	expect(w.main.ref).toBe("refs/heads/main");
+});
+
+test("main checked out on another branch: main's ref moves by compare-and-swap, the checkout's branch doesn't", async () => {
+	const w = quiet();
+	w.refs.set("dev", w.refs.get("main"));
+	w.main.ref = "refs/heads/dev";
+	const dev = w.refs.get("dev");
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect(w.refs.get("main")).toBe(w.sha);
+	expect(w.updateRefMessage).toBe("roundhouse merge feat");
+	expect([w.main.ref, w.refs.get("dev")]).toEqual(["refs/heads/dev", dev]);
+});
+
+test("a branch that changes .roundhouse.json is refused before the lock and any check, main untouched", async () => {
+	const w = mergeWorld();
+	const sha = w.commit("feat", { config: { check: "true" } });
+	w.locks.set(lockOf(w), "another merge"); // asking for the lock would wait
+	const before = w.refs.get("main");
+	const m = await w.publish(mergeOf(w, sha));
+	expect(m.code).toBe(1);
+	expect(m.stdout).toBe("Stopping: feat changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
+	expect(w.checks).toEqual([]);
+	expect(w.refs.get("main")).toBe(before);
+});
+
+test("a check that fails or gave up waiting for verification leaves main untouched, nothing pushed or recorded", async () => {
+	for (const code of [1, 75]) {
+		const w = mergeWorld();
+		w.addRemote("origin");
+		w.onCheck = (c) => c.exit(code);
+		const before = w.refs.get("main");
+		const m = await w.publish(mergeOf(w));
+		expect(m.code).toBe(1);
+		expect(m.stdout).toBe(`Stopping: the check failed or didn't run for ${w.sha} (exit ${code}; roundhouse verify exits 75 when it gave up waiting, see above); main untouched.\n`);
+		expect(w.refs.get("main")).toBe(before);
+		expect([w.locks.size, w.pushes.length, existsSync(join(w.common, "roundhouse/published"))]).toEqual([0, 0, false]);
+	}
+});
+
+test("a wrong sha, a dirty worktree, a branch nobody has checked out and an unknown branch are refused before any check", async () => {
+	const w = mergeWorld(), before = w.refs.get("main");
+	const cases = [
+		[() => {}, mergeOf(w, "a".repeat(40)), `Stopping: feat HEAD is ${w.sha}, not verified ${"a".repeat(40)}.`],
+		[() => { w.wt.dirty = "?? untracked"; }, mergeOf(w), `Stopping: ${w.wt.path} has uncommitted or untracked changes.`],
+		[() => { w.wt.dirty = ""; w.wt.ref = "refs/heads/other"; }, mergeOf(w), "Stopping: feat is not checked out in any worktree, so its check cannot run."],
+		[() => {}, mergeOf(w, w.sha, "nope"), "Stopping: no branch nope."],
+	];
+	for (const [setup, args, text] of cases) {
+		setup();
+		const m = await w.publish(args);
+		expect([m.code, m.stdout]).toEqual([1, `${text}\n`]);
+	}
+	expect(w.checks).toEqual([]);
+	expect(w.refs.get("main")).toBe(before);
+});
+
+test("main advanced past the candidate: refused before the lock, main unchanged", async () => {
+	const w = mergeWorld();
+	const main = w.commit("main");
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, m.stdout]).toEqual([1, `Stopping: main moved past feat (not an ancestor of ${w.sha}). ${rebase("feat")}\n`]);
+	expect(w.refs.get("main")).toBe(main);
+	expect(w.checks).toEqual([]);
+});
+
+test("a commit main already contains is reported published at once: no check, no wait for the lock, even after main moved past it", async () => {
+	const w = quiet();
+	expect((await w.publish(mergeOf(w))).code).toBe(0);
+	const main = w.commit("main"); // another issue lands on top
+	w.locks.set(lockOf(w), "another merge");
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, m.stdout, m.stderr]).toEqual([0, `Already published: main (${main.slice(0, 7)}) contains ${w.sha}. Nothing to check or merge.\n`, ""]);
+	expect(w.checks.length).toBe(1);
+	expect(w.refs.get("main")).toBe(main);
+});
+
+test("a branch that merged advanced main in publishes at the merge commit, after its own check", async () => {
+	const w = quiet();
+	const main = w.commit("main");
+	const sha = w.commit("feat", { parents: [w.sha, main] });
+	const m = await w.publish(mergeOf(w, sha));
+	expect(m.code).toBe(0);
+	expect(m.checks.length).toBe(1);
+	expect(w.refs.get("main")).toBe(sha);
+});
+
+test("main or the worktree changing during the check is refused after it, main untouched", async () => {
+	const changes = [
+		["main gains a commit", (w) => w.commit("main"), (w, before) => `Stopping: main changed during the check (was ${before}, now ${w.refs.get("main")}); main untouched. ${rebase("feat")}`],
+		["main's policy changes", (w) => w.commit("main", { config: { check: "true" } }), (w, before) => `Stopping: main changed during the check (was ${before}, now ${w.refs.get("main")}); main untouched. ${rebase("feat")}`],
+		["the check dirties the worktree", (w) => { w.wt.dirty = "?? junk.txt"; }, (w) => `Stopping: ${w.wt.path} has uncommitted or untracked changes.\nStopping: feat HEAD, branch or working state changed during the check; main untouched.`],
+		["the check corrupts git status", (w) => { w.wt.broken = true; }, (w) => `Stopping: cannot read git status of ${w.wt.path}.\nStopping: feat HEAD, branch or working state changed during the check; main untouched.`],
+		["the check switches the worktree's branch", (w) => { w.refs.set("other", w.sha); w.wt.ref = "refs/heads/other"; }, (w) => `Stopping: ${w.wt.path} is on refs/heads/other, not feat.\nStopping: feat HEAD, branch or working state changed during the check; main untouched.`],
+	];
+	for (const [name, change, text] of changes) {
+		const w = mergeWorld(), before = w.refs.get("main");
+		w.onCheck = (c) => { change(w); c.exit(0); };
+		const m = await w.publish(mergeOf(w));
+		expect([name, m.code, m.stdout]).toEqual([name, 1, `${text(w, before)}\n`]);
+		expect(w.refs.get("main")).not.toBe(w.sha);
+		expect(w.locks.size).toBe(0);
+	}
+});
+
+test("main fast-forwarding during the check with the same config is refused: main stays where it moved", async () => {
+	const w = mergeWorld(), mid = w.sha;
+	const sha = w.commit("feat");
+	w.onCheck = (c) => { w.refs.set("main", mid); c.exit(0); };
+	const m = await w.publish(mergeOf(w, sha));
+	expect(m.code).toBe(1);
+	expect(m.stdout).toContain("Stopping: main changed during the check");
+	expect(w.refs.get("main")).toBe(mid);
+});
+
+test("main moving just before the compare-and-swap: refused, main not rewound", async () => {
+	const w = mergeWorld();
+	w.refs.set("dev", w.refs.get("main"));
+	w.main.ref = "refs/heads/dev";
+	let raced = null;
+	w.onGit = (a) => { if (a[0] === "update-ref" && !raced) raced = w.commit("main"); };
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(1);
+	expect(m.stdout).toBe(`Stopping: could not fast-forward main to ${w.sha} (main moved concurrently); main untouched.\n`);
+	expect(m.stderr).toContain("cannot lock ref 'refs/heads/main'");
+	expect(w.refs.get("main")).toBe(raced);
+});
+
+test("a fast-forward git refuses is reported with git's error, main untouched", async () => {
+	const w = mergeWorld(), before = w.refs.get("main");
+	w.refLocked = true;
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, m.stdout]).toEqual([1, `Stopping: could not fast-forward main to ${w.sha}.\n`]);
+	expect(m.stderr).toContain("refs/heads/main.lock': File exists.");
+	expect(w.refs.get("main")).toBe(before);
+});
+
+test("main checked out with uncommitted changes: refused after the check, main untouched", async () => {
+	const w = mergeWorld(), before = w.refs.get("main");
+	w.main.dirty = " M scripts/check";
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, m.stdout]).toEqual([1, `Stopping: ${w.root} has main checked out with uncommitted changes; main untouched.\n`]);
+	expect(w.refs.get("main")).toBe(before);
+});
+
+test("timeouts that aren't whole seconds are refused before anything is published", async () => {
+	for (const [env, text] of [
+		[{ ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "abc" }, "Stopping: ROUNDHOUSE_MERGE_LOCK_TIMEOUT must be whole seconds, got 'abc'."],
+		[{ ROUNDHOUSE_PUSH_TIMEOUT: "0" }, "Stopping: ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, got '0'."],
+		[{ ROUNDHOUSE_PUSH_TIMEOUT: "1.5" }, "Stopping: ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, got '1.5'."],
+	]) {
+		const w = mergeWorld();
+		const m = await w.publish(mergeOf(w), { env });
+		expect([m.code, m.stdout]).toEqual([1, `${text}\n`]);
+		expect(w.checks).toEqual([]);
+		expect(w.refs.get("main")).not.toBe(w.sha);
+	}
+});
+
+// Main's config is read from main's commit; the branch carries the same bytes, or the config-diff guard refuses first.
+for (const [name, config, text] of [
+	["missing", null, "Stopping: main has no .roundhouse.json; merge the branch that adds it by hand."],
+	["unparseable", "{ not json", "Stopping: can't parse main's .roundhouse.json."],
+	["not an object", "[]", "Stopping: can't parse main's .roundhouse.json."],
+	["without a check", {}, "Stopping: main's .roundhouse.json has no check."],
 ]) {
-  test(`main's .roundhouse.json ${name}: refused naming the problem, main untouched`, async () => {
-    const f = await fixture();
-    await setup(f.root);
-    await git(f.root, "add", "-A"); await git(f.root, "commit", "-qm", "break main's config");
-    await git(f.wt, "rebase", "-q", "main");
-    const sha = await git(f.wt, "rev-parse", "HEAD"), before = await git(f.root, "rev-parse", "main");
-    const r = await f.merge("feat", "--verified", sha);
-    expect(r.code).toBe(1);
-    expect(r.out).toContain(message);
-    expect(await git(f.root, "rev-parse", "main")).toBe(before);
-  });
+	test(`main's .roundhouse.json ${name}: refused naming the problem, no check, main untouched`, async () => {
+		const w = mergeWorld({ config });
+		const m = await w.publish(mergeOf(w));
+		expect([m.code, m.stdout]).toEqual([1, `${text}\n`]);
+		expect(w.checks).toEqual([]);
+		expect(w.refs.get("main")).not.toBe(w.sha);
+	});
 }
 
 test("a publish lock path that is a directory is refused with the older-merge message, main untouched", async () => {
-  const f = await fixture();
-  const lock = join(await commonOf(f), "roundhouse-merge.lock");
-  mkdirSync(lock);
-  const before = await git(f.root, "rev-parse", "main");
-  const r = await f.merge("feat", "--verified", f.sha);
-  expect(r.code).toBe(1);
-  expect(r.out).toContain(`${lock} is a directory left by an older roundhouse merge; main untouched.`);
-  expect(await git(f.root, "rev-parse", "main")).toBe(before);
+	const w = mergeWorld();
+	mkdirSync(lockOf(w));
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, m.stdout]).toEqual([1, `Stopping: ${lockOf(w)} is a directory left by an older roundhouse merge; main untouched. If no merge is running, remove it: rm -rf ${lockOf(w)}\n`]);
+	expect(w.checks).toEqual([]);
 });
 
-test("a fast-forward git refuses is reported, main untouched", async () => {
-  const f = await fixture();
-  const before = await git(f.root, "rev-parse", "main");
-  writeFileSync(join(await commonOf(f), "refs/heads/main.lock"), ""); // git can't take main's ref lock
-  const r = await f.merge("feat", "--verified", f.sha);
-  expect(r.code).toBe(1);
-  expect(r.out).toContain(`could not fast-forward main to ${f.sha}.`);
-  expect(await git(f.root, "rev-parse", "main")).toBe(before);
+// ── the publish lock: one merge at a time, held from before the check through the push ──
+// feat's check holds until the test ends it; feat2 is a second branch in its own worktree, from `from`.
+const holding = (w) => { w.onCheck = (c) => { if (c.argv.at(-1) !== "merge feat") c.exit(0); }; };
+const second = (w, from) => {
+	w.refs.set("feat2", from);
+	w.worktree(join(w.root, "../wt2"), "feat2");
+	return w.commit("feat2");
+};
+const checking = async (w, m) => { await w.until("feat's check to start", () => m.checks.length === 1); return m.checks[0]; };
+const waiting = (w, m) => w.until("the merge to wait for the publish lock", () => m.out.includes("Waiting up to"));
+
+test("a merge based on main, started while another checks, waits for the lock naming its holder, and checks only after that one lands", async () => {
+	const w = quiet();
+	holding(w);
+	const sha2 = second(w, w.sha); // stacked on feat: still based on main once feat lands
+	const a = w.merge(mergeOf(w));
+	const check = await checking(w, a);
+	const since = stamp(w);
+	const b = w.merge(mergeOf(w, sha2, "feat2"));
+	await waiting(w, b);
+	expect(b.stdout).toBe(`Waiting up to 3600s for the publish lock, held by merge feat at ${w.sha} (pid ${a.pid}, since ${since}).\n`);
+	for (let i = 0; i < 25; i++) w.clock.next(); // 5 s of asking again
+	await w.until("a moment", () => true);
+	expect([b.code, b.checks.length]).toEqual([undefined, 0]); // b's check hasn't started beside a's
+	check.exit(0);
+	await w.ended(a);
+	await w.ended(b);
+	expect([a.code, b.code, b.checks.length]).toEqual([0, 0, 1]);
+	expect(w.refs.get("main")).toBe(sha2);
 });
-
-// ── the publish lock: one merge at a time, held from before the check through the fast-forward ──
-const mergeScript = join(import.meta.dir, "../libexec/merge-to-main");
-const commonOf = (f) => git(f.root, "rev-parse", "--path-format=absolute", "--git-common-dir");
-const lockFree = async (f) => (await run(f.root, ["lockf", "-s", "-t", "0", join(await commonOf(f), "roundhouse-merge.lock"), "true"])).code === 0;
-// feat's check logs its start and holds until ../go exists; spawned as the sh itself so a test can signal it.
-async function holding() {
-  const f = await fixture();
-  const log = join(f.root, "../check.log"), go = join(f.root, "../go");
-  f.setCheck(f.wt, `echo start-feat >> "${log}"; until [ -e "${go}" ]; do sleep 0.02; done`);
-  await git(f.wt, "commit", "-qam", "holding check");
-  const sha = await git(f.wt, "rev-parse", "HEAD");
-  const start = (b = "feat", s = sha, env = {}) => spawnTracked([mergeScript, b, "--verified", s], { cwd: f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "", ...env }), stdout: "pipe", stderr: "pipe" });
-  const ran = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
-  const out = async (p) => { await p.drained; return p.log; };
-  // b's merge printed that it is waiting for the lock: it ran and reached the lock, so "still running" means something.
-  const waiting = (p) => until("the merge to wait for the publish lock", () => p.log.includes("Waiting up to"));
-  return { f, sha, go, start, ran, out, waiting, started: () => until("feat's check to start", () => ran().includes("start-feat")) };
-}
-// A second branch in its own worktree, from `from`, whose check logs that it ran.
-async function second(h, from) {
-  const wt2 = join(h.f.root, "..", "wt2");
-  await git(h.f.root, "worktree", "add", "-q", "-b", "feat2", wt2, from);
-  h.f.setCheck(wt2, `echo ran-feat2 >> "${join(h.f.root, "../check.log")}"`);
-  writeFileSync(join(wt2, "g.txt"), "y");
-  await git(wt2, "add", "-A"); await git(wt2, "commit", "-qm", "feat2");
-  return await git(wt2, "rev-parse", "HEAD");
-}
-
-test("a merge based on main, started while another checks, starts its check only after that one lands", async () => {
-  const h = await holding();
-  const sha2 = await second(h, h.sha); // stacked on feat: still based on main once feat lands
-  const a = h.start(); await h.started();
-  const b = h.start("feat2", sha2);
-  await h.waiting(b);
-  expect(b.exitCode).toBeNull();
-  expect(h.ran()).toBe("start-feat\n"); // b's check hasn't started beside a's
-  writeFileSync(h.go, "");
-  expect(await a.exited).toBe(0);
-  expect(await b.exited).toBe(0);
-  expect(await h.out(b)).toContain(`held by merge feat at ${h.sha}`);
-  expect(h.ran()).toBe("start-feat\nran-feat2\n");
-  expect(await git(h.f.root, "rev-parse", "main")).toBe(sha2);
-}, 20_000);
 
 test("a merge not based on the main another merge lands while it waits stops without running its check", async () => {
-  const h = await holding();
-  const sha2 = await second(h, "main"); // diverges from feat
-  const a = h.start(); await h.started();
-  const b = h.start("feat2", sha2);
-  await h.waiting(b);
-  expect(b.exitCode).toBeNull();
-  writeFileSync(h.go, "");
-  expect(await a.exited).toBe(0);
-  expect(await b.exited).toBe(1);
-  const out = await h.out(b);
-  expect(out).toContain("main moved past feat2");
-  expect(out).toContain("Rebase feat2 onto main, then recheck");
-  expect(h.ran()).toBe("start-feat\n"); // no check ran for feat2
-  expect(await git(h.f.root, "rev-parse", "main")).toBe(h.sha);
-}, 20_000);
+	const w = quiet();
+	holding(w);
+	const sha2 = second(w, w.refs.get("main")); // diverges from feat
+	const a = w.merge(mergeOf(w));
+	const check = await checking(w, a);
+	const b = w.merge(mergeOf(w, sha2, "feat2"));
+	await waiting(w, b);
+	check.exit(0);
+	await w.ended(b);
+	expect(b.code).toBe(1);
+	expect(b.stdout).toContain(`Stopping: main moved past feat2 (not an ancestor of ${sha2}). ${rebase("feat2")}`);
+	expect(b.checks).toEqual([]);
+	expect(w.refs.get("main")).toBe(w.sha);
+});
 
-test("a merge waiting for the publish lock names its holder and gives up after ROUNDHOUSE_MERGE_LOCK_TIMEOUT, main untouched", async () => {
-  const h = await holding();
-  const sha2 = await second(h, h.sha);
-  const before = await git(h.f.root, "rev-parse", "main");
-  const a = h.start(); await h.started();
-  const t0 = Date.now();
-  const r = await run(h.f.root, [toolBin, "merge", "feat2", "--verified", sha2], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "1", ROUNDHOUSE_SESSION: "" });
-  expect(Date.now() - t0).toBeLessThan(patient(10_000));
-  expect(r.code).toBe(1);
-  expect(r.out).toContain(`Waiting up to 1s for the publish lock, held by merge feat at ${h.sha} (pid ${a.pid}`);
-  expect(r.out).toContain(`timed out after 1s waiting for the publish lock, held by merge feat at ${h.sha}`);
-  expect(r.out).toContain("main untouched");
-  expect(h.ran()).toBe("start-feat\n");
-  expect(await git(h.f.root, "rev-parse", "main")).toBe(before);
-  writeFileSync(h.go, "");
-  expect(await a.exited).toBe(0);
-}, 20_000);
+test("a merge waiting for the publish lock gives up after exactly ROUNDHOUSE_MERGE_LOCK_TIMEOUT, naming the holder, main untouched", async () => {
+	const w = quiet();
+	holding(w);
+	const sha2 = second(w, w.sha), before = w.refs.get("main");
+	const a = w.merge(mergeOf(w));
+	const check = await checking(w, a);
+	const holder = `merge feat at ${w.sha} (pid ${a.pid}, since ${stamp(w)})`, t0 = w.clock.now();
+	const b = await w.publish(mergeOf(w, sha2, "feat2"), { env: { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "1" } });
+	expect(w.clock.now() - t0).toBe(1000);
+	expect([b.code, b.stdout]).toEqual([1, `Waiting up to 1s for the publish lock, held by ${holder}.\nStopping: timed out after 1s waiting for the publish lock, held by ${holder}; main untouched. Retry once it has landed or given up.\n`]);
+	expect(b.checks).toEqual([]);
+	expect(w.refs.get("main")).toBe(before);
+	check.exit(0);
+	expect((await w.ended(a)).code).toBe(0);
+});
 
-test("a merge killed during its check frees the publish lock, and the next merge proceeds", async () => {
-  const h = await holding();
-  const before = await git(h.f.root, "rev-parse", "main");
-  // SIGTERM: the merge ends at once (its check is stopped), publishing nothing.
-  const a = h.start(); await h.started();
-  expect(await lockFree(h.f)).toBe(false);
-  a.kill("SIGTERM");
-  expect(await a.exited).not.toBe(0);
-  expect(await lockFree(h.f)).toBe(true);
-  expect(await git(h.f.root, "rev-parse", "main")).toBe(before);
-  // SIGKILL: no trap runs, yet the kernel drops the lock; nothing is left to remove by hand.
-  rmSync(join(h.f.root, "../check.log"));
-  const b = h.start(); await h.started();
-  b.kill("SIGKILL");
-  await b.exited;
-  expect(await lockFree(h.f)).toBe(true);
-  writeFileSync(h.go, ""); // lets the orphaned check finish and give up the verification lock
-  const r = await h.f.merge("feat", "--verified", h.sha);
-  expect(r.out).not.toContain("Waiting");
-  expect(r.code).toBe(0);
-  expect(await git(h.f.root, "rev-parse", "main")).toBe(h.sha);
-}, 30_000);
+test("a signal ends a wait for the publish lock at once with 130, publishing nothing; the holder goes on", async () => {
+	const w = quiet();
+	holding(w);
+	const sha2 = second(w, w.sha);
+	const a = w.merge(mergeOf(w));
+	const check = await checking(w, a);
+	const b = w.merge(mergeOf(w, sha2, "feat2"));
+	await waiting(w, b);
+	const t0 = w.clock.now();
+	b.signal("SIGHUP");
+	await w.ended(b);
+	expect([b.code, w.clock.now() - t0, b.checks.length]).toEqual([130, 0, 0]);
+	check.exit(0);
+	expect((await w.ended(a)).code).toBe(0);
+	expect(w.refs.get("main")).toBe(w.sha);
+});
 
-// Killing the bin/roundhouse wrapper (not the script) must still stop the script.
-test("killing the roundhouse merge wrapper with SIGTERM during the check leaves no merge running and main unpublished", async () => {
-  const h = await holding();
-  const before = await git(h.f.root, "rev-parse", "main");
-  const a = spawnTracked([toolBin, "merge", "feat", "--verified", h.sha], { cwd: h.f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "" }), stdout: "pipe", stderr: "pipe" });
-  await h.started();
-  a.kill("SIGTERM");
-  await a.exited;
-  await until("the lock to be free", () => lockFree(h.f));
-  expect((await run(h.f.root, ["pgrep", "-g", String(a.pid), "-f", `merge-to-main feat --verified ${h.sha}`])).code).not.toBe(0); // only this test's group
-  // The script is proven gone (pgrep above, lock free), so nothing is left that could publish once the check is released.
-  writeFileSync(h.go, "");
-  expect(await git(h.f.root, "rev-parse", "main")).toBe(before);
-}, 30_000);
-
-test("killing the roundhouse merge wrapper with SIGHUP while it waits for the publish lock ends the merge script", async () => {
-  const h = await holding();
-  const sha2 = await second(h, h.sha);
-  const a = h.start(); await h.started();
-  const b = spawnTracked([toolBin, "merge", "feat2", "--verified", sha2], { cwd: h.f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "" }), stdout: "pipe", stderr: "pipe" });
-  await h.waiting(b);
-  b.kill("SIGHUP");
-  await b.exited;
-  await until("the waiting script to end", async () => (await run(h.f.root, ["pgrep", "-g", String(b.pid), "-f", `merge-to-main feat2 --verified ${sha2}`])).code !== 0);
-  writeFileSync(h.go, "");
-  expect(await a.exited).toBe(0);
-}, 30_000);
-
-// The merge's main-owned check runs through roundhouse verify: the same boundary as sessions' and the loop's checks.
-// verify runs only a committed check, so the holder runs main's from the root checkout, which waits for go when HOLD is set.
-const holdCheck = 'if [ -n "$HOLD" ]; then until [ -e "$HOLD" ]; do sleep 0.02; done; fi';
-const holdVerify = (root, go) => {
-  const p = spawnTracked([toolBin, "verify", "--fresh", "--for", "session check"], { cwd: root, env: isolatedEnv({ HOLD: go }), stdout: "ignore", stderr: "ignore" });
-  const holder = join(root, ".git/roundhouse/verify/holder.0.json");
-  return { p, held: () => until("the holder to hold", () => existsSync(holder)) };
-};
-
-test("the merge's check waits for the verification lock another check holds, then runs and publishes", async () => {
-  const f = await fixture(holdCheck);
-  f.setCheck(f.wt, `echo ran >> "${join(f.root, "..", "check.log")}"`);
-  await git(f.wt, "commit", "-qam", "logging check");
-  const sha = await git(f.wt, "rev-parse", "HEAD");
-  const go = join(f.root, "../go");
-  const h = holdVerify(f.root, go);
-  await h.held();
-  const m = spawnTracked([toolBin, "merge", "feat", "--verified", sha], { cwd: f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "" }), stdout: "pipe", stderr: "pipe" });
-  // its own waiting line, not just its ticket: verify takes the ticket first and says it waits after it found the slot held
-  await until("the merge's check to say it waits", () => m.log.includes("waiting for verification: 1st in line, held by session check"));
-  expect(existsSync(join(f.root, "../check.log"))).toBe(false); // the merge's check hasn't started beside the holder
-  expect(m.exitCode).toBeNull();
-  writeFileSync(go, "");
-  expect(await m.exited).toBe(0);
-  await m.drained; const out = m.log;
-  expect(out).toContain("waiting for verification: 1st in line, held by session check");
-  expect(readFileSync(join(f.root, "../check.log"), "utf8")).toBe("ran\n");
-  expect(await git(f.root, "rev-parse", "main")).toBe(sha);
-}, 15_000);
-
-test("a merge whose check gives up waiting for the verification lock publishes nothing", async () => {
-  const f = await fixture(holdCheck);
-  const go = join(f.root, "../go");
-  const h = holdVerify(f.root, go);
-  await h.held();
-  const before = await git(f.root, "rev-parse", "main");
-  const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_VERIFY_TIMEOUT: "1", ROUNDHOUSE_SESSION: "" });
-  writeFileSync(go, "");
-  await h.p.exited;
-  expect(r.code).toBe(1);
-  expect(r.out).toContain("gave up after 1s waiting for verification, held by session check");
-  expect(r.out).toContain("the check failed or didn't run");
-  expect(await git(f.root, "rev-parse", "main")).toBe(before);
-}, 15_000);
-
-test("a background process a hook starts during the publish does not keep the publish lock", async () => { const f = await fixture(), sleeper = await sleepIn(f);
-for (const name of ["post-merge", "reference-transaction"]) {
-  const h = join(f.root, ".git/hooks", name);
-  writeFileSync(h, `#!/bin/sh\n"${sleeper}" 20 >/dev/null 2>&1 &\n`); chmodSync(h, 0o755);
-}
-try {
-  expect((await f.merge("feat", "--verified", f.sha)).code).toBe(0);
-  expect((await run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"])).code).toBe(0);
-} finally { await run(f.root, ["pkill", "-f", sleeper]); } }, 15_000);
-
-// sleep under a path in the fixture's temp dir, so pgrep and pkill -f find this test's sleeps and never another check's
-const sleepIn = async (f) => { const p = join(f.root, "..", "sleep"); symlinkSync((await run(f.root, ["which", "sleep"])).out, p); return p; };
+test("a signal during the check is passed to verify as SIGTERM; the merge ends with 130 once the check has, publishing nothing", async () => {
+	const w = mergeWorld();
+	w.addRemote("origin");
+	holding(w);
+	const before = w.refs.get("main");
+	const m = w.merge(mergeOf(w));
+	const check = await checking(w, m);
+	check.stubborn = true; // the check takes its time to stop
+	m.signal("SIGINT");
+	await w.until("a moment", () => true);
+	expect([check.signals, m.code, w.locks.size]).toEqual([["SIGTERM"], undefined, 1]); // the lock is held while the check still runs
+	check.exit(143);
+	await w.ended(m);
+	expect([m.code, w.locks.size, w.pushes.length]).toEqual([130, 0, 0]);
+	expect(w.refs.get("main")).toBe(before);
+	expect(existsSync(join(w.common, "roundhouse/published"))).toBe(false);
+});
 
 // ── publication outcomes: .git/roundhouse/published/<sha>.json, shown by status and history ──
-const pub = (f, sha) => JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${sha}.json`), "utf8"));
-const hook = (dir, body) => { const h = join(dir, "hooks/pre-receive"); if (body === null) return rmSync(h, { force: true }); writeFileSync(h, `#!/bin/sh\n${body}\n`); chmodSync(h, 0o755); };
-// A local bare remote added to the fixture; reject: a pre-receive hook body that refuses pushes.
-async function bareRemote(f, name, reject = null) {
-  const dir = join(f.root, "..", `${name}.git`);
-  await git(f.root, "init", "-q", "--bare", dir);
-  await git(f.root, "remote", "add", name, dir);
-  if (reject) hook(dir, reject);
-  return dir;
-}
-const remoteMain = async (dir) => (await run(dir, ["git", "rev-parse", "--verify", "-q", "refs/heads/main"])).out;
-const advance = async (f, name) => { writeFileSync(join(f.wt, name), name); await git(f.wt, "add", "-A"); await git(f.wt, "commit", "-qm", name); return await git(f.wt, "rev-parse", "HEAD"); };
-// log.jsonl lines as the loop's finalize writes them for sessions whose work landed at these SHAs
-const landed = (f, shas) => {
-  mkdirSync(join(f.root, ".git/roundhouse"), { recursive: true });
-  writeFileSync(join(f.root, ".git/roundhouse/log.jsonl"), shas.map((sha, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "evaluator", status: "closed", exit: 0, end: `2026-01-0${i + 1}T00:00:00Z`, landed: true, handoff: { commit: sha } })).join("\n") + "\n");
+
+test("pushed, push failed and push disabled each keep main published and are recorded and reported apart", async () => {
+	// a requested push that succeeds: git never asks for credentials, whatever the env said
+	const ok = mergeWorld(), origin = ok.addRemote("origin");
+	const r1 = await ok.publish(mergeOf(ok), { env: { GIT_TERMINAL_PROMPT: "1" } });
+	expect(r1.code).toBe(0);
+	expect(r1.stdout.split("\n").slice(-3)).toEqual([`Published feat at ${ok.sha} to main.`, `PUSHED: ${ok.sha}`, ""]);
+	expect([ok.pushes.length, ok.pushes[0].cmd, ok.pushes[0].env.GIT_TERMINAL_PROMPT]).toEqual([1, ["git", "-C", ok.root, "push", "--quiet", "origin", "main"], "0"]);
+	expect(origin.main).toBe(ok.sha);
+	expect(ok.pub(ok.sha)).toEqual({ sha: ok.sha, branch: "feat", at: stamp(ok), remote: "origin", push: "pushed", pushedAt: stamp(ok) });
+	expect(ok.locks.size).toBe(0);
+
+	// a requested push the remote rejects: main stays published, the failure says how to retry, git's own lines go to stderr
+	const bad = mergeWorld(), badRemote = bad.addRemote("origin", { reject: "denied by policy" });
+	const r2 = await bad.publish(mergeOf(bad));
+	expect(r2.code).toBe(0);
+	expect(r2.stdout).toContain(`Published feat at ${bad.sha} to main.`);
+	const why = `remote: denied by policy  ! [remote rejected] main -> main (pre-receive hook declined) error: failed to push some refs to '${join(bad.root, "..")}/origin.git'`;
+	expect(r2.stdout).toContain(`UNPUSHED: ${bad.sha} (main is published locally; the push to origin failed: ${why}). Retry: git push origin main (the next publication also pushes again).`);
+	expect(r2.stderr).toContain("To "); // git's whole output, the To line too
+	expect(bad.refs.get("main")).toBe(bad.sha);
+	expect(badRemote.main).toBe(null);
+	expect(bad.pub(bad.sha)).toEqual({ sha: bad.sha, branch: "feat", at: stamp(bad), remote: "origin", push: "failed", error: why, retry: "git push origin main" });
+
+	// push: false
+	const off = quiet(), offRemote = off.addRemote("origin");
+	const r3 = await off.publish(mergeOf(off));
+	expect([r3.code, r3.stdout.split("\n").slice(-2)]).toEqual([0, ['Not pushed: .roundhouse.json says "push": false.', ""]]);
+	expect([off.pushes.length, offRemote.main]).toEqual([0, null]);
+	expect(off.pub(off.sha)).toEqual({ sha: off.sha, branch: "feat", at: stamp(off), remote: "origin", push: "disabled" });
+
+	// what status and history say about each
+	for (const w of [ok, bad, off]) w.landed([w.sha]);
+	expect((await ok.json("history"))[0].publish.push).toBe("pushed");
+	expect((await bad.json("history"))[0].publish.push).toBe("failed");
+	expect((await off.json("history"))[0].publish.push).toBe("disabled");
+	expect((await ok.cli("history")).out).toContain("on main, pushed to origin");
+	expect((await off.cli("history")).out).toContain("on main, push disabled");
+	expect((await bad.cli("history")).out).toContain(`on main, push to origin failed: ${why}. Retry: git push origin main`);
+	expect((await ok.json("status")).unpushed).toEqual([]);
+	expect((await off.json("status")).unpushed).toEqual([]);
+	expect((await bad.json("status")).unpushed.map((p) => [p.sha, p.push])).toEqual([[bad.sha, "failed"]]);
+	expect((await bad.cli("status")).out).toContain(`Unpushed: ${bad.sha.slice(0, 12)} (feat) is on main; its push to origin failed: `);
+});
+
+test("a failed push never shows the credentials in its remote URL", async () => {
+	const w = mergeWorld();
+	w.remote = "https://user:s3cret@127.0.0.1:1/x.git";
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect(w.pushes[0].cmd.at(-2)).toBe(w.remote); // git gets the URL it was configured with
+	expect(m.out).toContain(`UNPUSHED: ${w.sha}`);
+	expect(m.out).toContain("Retry: git push https://127.0.0.1:1/x.git main");
+	expect(m.out).not.toContain("s3cret");
+	expect(JSON.stringify(w.pub(w.sha))).not.toContain("s3cret");
+});
+
+test("a hanging push is stopped at exactly ROUNDHOUSE_PUSH_TIMEOUT (SIGTERM, SIGKILL 2 s on), recorded failed with the retry, and the lock is free", async () => {
+	for (const stubborn of [false, true]) {
+		const w = mergeWorld(), origin = w.addRemote("origin", { hang: true });
+		const m = w.merge(mergeOf(w), { env: { ROUNDHOUSE_PUSH_TIMEOUT: "1" } });
+		await w.until("the push to start", () => m.pushes.length === 1);
+		const p = m.pushes[0], t0 = w.clock.now();
+		expect(w.pub(w.sha).push).toBe("pending");
+		if (stubborn) { const kill = p.kill; p.kill = (sig) => (sig === "SIGKILL" ? kill(sig) : p.signals.push(sig)); }
+		await w.ended(m);
+		expect(w.clock.now() - t0).toBe(stubborn ? 3000 : 1000);
+		expect(p.signals).toEqual(stubborn ? ["SIGTERM", "SIGKILL", "SIGKILL"] : ["SIGTERM", "SIGKILL"]); // the last: what the group still holds
+		expect(m.code).toBe(0);
+		expect(m.stdout).toContain(`UNPUSHED: ${w.sha} (main is published locally; the push to origin failed: stopped after 1s (ROUNDHOUSE_PUSH_TIMEOUT)). Retry: git push origin main`);
+		expect(w.refs.get("main")).toBe(w.sha);
+		expect(origin.main).toBe(null);
+		expect(w.pub(w.sha)).toMatchObject({ push: "failed", error: "stopped after 1s (ROUNDHOUSE_PUSH_TIMEOUT)", retry: "git push origin main" });
+		expect(w.locks.size).toBe(0);
+		expect(readdirSync(join(w.common, "roundhouse/published"))).toEqual([`${w.sha}.json`]);
+	}
+});
+
+test("a record that can't be saved only warns: main stays published and the merge exits 0", async () => {
+	const w = quiet();
+	mkdirSync(join(w.common, "roundhouse"));
+	writeFileSync(join(w.common, "roundhouse/published"), ""); // a file where the folder goes
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect(m.stdout).toContain(`Warning: couldn't record the push outcome for ${w.sha} in ${join(w.common, "roundhouse/published")}.`);
+	expect(w.refs.get("main")).toBe(w.sha);
+});
+
+test("outcomes survive re-reading, stay bound to their own SHA, and a push a signal interrupts stays pending; legacy records are unknown", async () => {
+	const w = mergeWorld(), origin = w.addRemote("origin", { reject: "no" });
+	const legacy = "a".repeat(40); // landed before roundhouse recorded pushes
+	expect((await w.publish(mergeOf(w))).code).toBe(0);
+	const first = w.pub(w.sha);
+	// the next publication's push is interrupted: the merge is stopped while the remote holds the push
+	Object.assign(origin, { reject: null, hang: true });
+	const sha2 = w.commit("feat");
+	const m = w.merge(mergeOf(w, sha2));
+	await w.until("the push to start", () => m.pushes.length === 1);
+	expect(w.pub(sha2).push).toBe("pending");
+	m.signal("SIGTERM");
+	await w.ended(m);
+	expect([m.code, m.pushes[0].signals, w.locks.size]).toEqual([130, ["SIGTERM"], 0]);
+	expect(w.refs.get("main")).toBe(sha2);
+	expect(w.pub(sha2).push).toBe("pending");
+	expect(w.pub(w.sha)).toEqual(first); // the later publication left the earlier one's outcome alone
+
+	w.landed([w.sha, sha2, legacy]);
+	for (let n = 0; n < 2; n++) { // as a restarted loop or a fresh shell reads them
+		expect((await w.json("history")).map((r) => [r.handoff.commit, r.publish.push])).toEqual([[legacy, "unknown"], [sha2, "pending"], [w.sha, "failed"]]);
+		expect((await w.json("status")).unpushed.map((p) => `${p.sha} ${p.push}`).sort()).toEqual([`${w.sha} failed`, `${sha2} pending`].sort());
+	}
+	const text = (await w.cli("history")).out;
+	expect(text).toContain("on main, push unknown (no push recorded)");
+	expect(text).toContain("on main, push to origin unknown (interrupted or still running)");
+	expect(text).not.toContain("pushed to");
+});
+
+test("a later successful push resolves the earlier failures it carries, and only those", async () => {
+	const w = mergeWorld(), origin = w.addRemote("origin", { reject: "no" }), other = w.addRemote("other", { reject: "no" });
+	// sha1's push to other fails
+	w.remote = "other";
+	expect((await w.publish(mergeOf(w))).out).toContain("Retry: git push other main");
+	// sha2's push to origin fails
+	w.remote = null;
+	const sha2 = w.commit("feat");
+	expect((await w.publish(mergeOf(w, sha2))).out).toContain(`UNPUSHED: ${sha2}`);
+	// a failed origin record for a commit main doesn't contain
+	w.refs.set("side", w.sha);
+	const side = w.commit("side");
+	writeFileSync(join(w.common, "roundhouse/published", `${side}.json`), JSON.stringify({ sha: side, branch: "side", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "x", retry: "git push origin main" }));
+	// a descendant pushes to origin
+	origin.reject = null;
+	const sha3 = w.commit("feat");
+	const r = await w.publish(mergeOf(w, sha3));
+	expect(r.out).toContain(`PUSHED: ${sha3}`);
+	expect(origin.main).toBe(sha3);
+	const at = stamp(w);
+	expect(w.pub(sha2)).toEqual({ sha: sha2, branch: "feat", at, remote: "origin", push: "pushed", pushedAt: at, resolvedBy: sha3 });
+	expect(w.pub(w.sha).push).toBe("failed"); // another remote
+	expect(w.pub(side).push).toBe("failed"); // not carried by that push
+	w.landed([w.sha, sha2, sha3]);
+	expect((await w.json("status")).unpushed.map((p) => p.sha).sort()).toEqual([w.sha, side].sort());
+	expect((await w.json("history")).map((x) => x.publish.push)).toEqual(["pushed", "pushed", "failed"]);
+	// the printed retry, run by hand, resolves sha1 for status through other's tracking ref
+	other.reject = null;
+	w.pushByHand("other");
+	expect((await w.json("status")).unpushed.map((p) => p.sha)).toEqual([side]);
+	expect((await w.json("history")).at(-1).publish).toMatchObject({ sha: w.sha, push: "pushed", resolvedBy: "refs/remotes/other/main" });
+	expect(other.main).toBe(sha3);
+});
+
+// ── 2. what only a process shows ────────────────────────────────────────────────────────────
+// Each test owns its scratch dir and processes (scratchDir / spawnTracked clean up per test). Spawned processes run
+// detached; their whole groups go even when a test fails first. Their output is drained into p.log from the start.
+const until = async (what, ok, ms = 10_000) => {
+	for (const end = Date.now() + patient(ms); Date.now() < end; await Bun.sleep(20)) if (await ok()) return;
+	throw new Error(`timed out waiting for ${what}`);
 };
-const cli = (f, ...a) => run(f.root, [toolBin, ...a]);
-const json = async (f, ...a) => JSON.parse((await cli(f, ...a, "--json")).out);
+const spawnTracked = (cmd, opts) => {
+	const p = Bun.spawn(cmd, { ...opts, detached: true });
+	onCleanup(() => { try { process.kill(-p.pid, "SIGKILL"); } catch {} });
+	p.log = "";
+	p.drained = Promise.all(["stdout", "stderr"].map(async (k) => {
+		if (!(p[k] instanceof ReadableStream)) return;
+		const dec = new TextDecoder();
+		for await (const c of p[k]) p.log += dec.decode(c, { stream: true });
+	}));
+	return p;
+};
+const toolBin = join(import.meta.dir, "../bin/roundhouse");
+const run = async (cwd, cmd, env = {}) => {
+	const r = await runCommand(cmd, { cwd, env: isolatedEnv(env) });
+	return { code: r.code, out: [r.out, r.err].filter(Boolean).join("\n") };
+};
+const git = async (cwd, ...a) => {
+	const r = await run(cwd, ["git", ...a]);
+	if (r.code) throw new Error(r.out);
+	return r.out;
+};
+const lockFree = async (f) => (await run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"])).code === 0;
+// sleep under a path in the fixture's temp dir, so pgrep and pkill -f find this test's sleeps and never another check's
+const sleepIn = async (f) => { const p = join(f.root, "..", "sleep"); symlinkSync((await run(f.root, ["which", "sleep"])).out, p); return p; };
+const hook = (dir, name, body) => { const h = join(dir, "hooks", name); writeFileSync(h, `#!/bin/sh\n${body}\n`); chmodSync(h, 0o755); };
 
-test("pushed, push failed and push disabled each keep main published and are reported apart", async () => { // a requested push that succeeds
-const ok = await fixture(), okRemote = await bareRemote(ok, "origin");
-const r1 = await ok.merge("feat", "--verified", ok.sha);
-expect(r1.code).toBe(0);
-expect(r1.out).toContain(`PUSHED: ${ok.sha}`);
-expect(await remoteMain(okRemote)).toBe(ok.sha);
-expect(pub(ok, ok.sha)).toMatchObject({ sha: ok.sha, branch: "feat", remote: "origin", push: "pushed" });
+// A real repo: main with scripts/check as its check, feat one commit ahead in its own worktree.
+async function fixture(checkBody = "exit 0") {
+	const base = scratchDir("gate-"), root = join(base, "repo"), wt = join(base, "wt");
+	mkdirSync(join(root, "scripts"), { recursive: true });
+	await git(root, "init", "-q", "-b", "main");
+	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "scripts/check" }));
+	const setCheck = (dir, body) => { writeFileSync(join(dir, "scripts/check"), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, "scripts/check"), 0o755); };
+	setCheck(root, checkBody);
+	await git(root, "add", "-A"); await git(root, "commit", "-qm", "init");
+	await git(root, "worktree", "add", "-q", "-b", "feat", wt);
+	writeFileSync(join(wt, "f.txt"), "x");
+	await git(wt, "add", "-A"); await git(wt, "commit", "-qm", "feat");
+	const merge = (sha, env = {}) => run(root, [toolBin, "merge", "feat", "--verified", sha], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2", ...env });
+	return { base, root, wt, merge, setCheck, sha: await git(wt, "rev-parse", "HEAD") };
+}
+// feat's check writes its pid and holds until ../go exists.
+async function holdingFixture() {
+	const f = await fixture();
+	const pidFile = join(f.base, "check.pid"), go = join(f.base, "go");
+	f.setCheck(f.wt, `echo $$ > "${pidFile}"; until [ -e "${go}" ]; do sleep 0.02; done`);
+	await git(f.wt, "commit", "-qam", "holding check");
+	const sha = await git(f.wt, "rev-parse", "HEAD");
+	const start = () => spawnTracked([toolBin, "merge", "feat", "--verified", sha], { cwd: f.root, env: isolatedEnv(), stdout: "pipe", stderr: "pipe" });
+	const started = async () => { await until("feat's check to start", () => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n")); return Number(readFileSync(pidFile, "utf8")); };
+	const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+	return { ...f, sha, go, pidFile, start, started, alive };
+}
 
-// a requested push the remote rejects: main stays published and verified, the failure says how to retry
-const bad = await fixture(), badRemote = await bareRemote(bad, "origin", 'echo "denied by policy" >&2; exit 1');
-const r2 = await bad.merge("feat", "--verified", bad.sha);
-expect(r2.code).toBe(0);
-expect(r2.out).toContain(`Published feat at ${bad.sha} to main.`);
-expect(r2.out).toContain(`UNPUSHED: ${bad.sha}`);
-expect(r2.out).toContain("Retry: git push origin main");
-expect(await git(bad.root, "rev-parse", "main")).toBe(bad.sha);
-expect(await remoteMain(badRemote)).toBe("");
-expect(pub(bad, bad.sha)).toMatchObject({ sha: bad.sha, remote: "origin", push: "failed", retry: "git push origin main" });
-expect(pub(bad, bad.sha).error).toContain("denied by policy");
+test("end to end (a process): roundhouse merge runs main's check through roundhouse verify, fast-forwards main and pushes to a bare remote", async () => {
+	const f = await fixture();
+	const marker = join(f.base, "check.log"), origin = join(f.base, "origin.git");
+	f.setCheck(f.wt, `echo ran >> "${marker}"`);
+	await git(f.wt, "commit", "-qam", "logging check");
+	const sha = await git(f.wt, "rev-parse", "HEAD");
+	await git(f.root, "init", "-q", "--bare", origin);
+	await git(f.root, "remote", "add", "origin", origin);
+	const r = await f.merge(sha);
+	expect(r.code).toBe(0);
+	expect(r.out).toContain(`Published feat at ${sha} to main.`);
+	expect(r.out).toContain(`PUSHED: ${sha}`);
+	expect(readFileSync(marker, "utf8")).toBe("ran\n");
+	expect(await git(f.root, "rev-parse", "main")).toBe(sha);
+	expect(await git(f.root, "rev-list", "--merges", "main")).toBe("");
+	expect(await git(origin, "rev-parse", "main")).toBe(sha);
+	expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${sha}.json`), "utf8"))).toMatchObject({ sha, branch: "feat", remote: "origin", push: "pushed" });
+	expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${sha}.json`]);
+	expect(await lockFree(f)).toBe(true);
+}, 20_000);
 
-// push: false
-const off = await fixture("exit 0", { push: false }), offRemote = await bareRemote(off, "origin");
-const r3 = await off.merge("feat", "--verified", off.sha);
-expect(r3.code).toBe(0);
-expect(r3.out).toContain("Not pushed");
-expect(await git(off.root, "rev-parse", "main")).toBe(off.sha);
-expect(await remoteMain(offRemote)).toBe("");
-expect(pub(off, off.sha)).toMatchObject({ sha: off.sha, push: "disabled" });
+test("SIGTERM to roundhouse merge (a process) during its check stops the check, frees the publish lock and publishes nothing", async () => {
+	const h = await holdingFixture();
+	const before = await git(h.root, "rev-parse", "main");
+	const a = h.start();
+	const check = await h.started();
+	expect(await lockFree(h)).toBe(false);
+	a.kill("SIGTERM");
+	expect(await a.exited).toBe(130);
+	await until("the check to be stopped", () => !h.alive(check));
+	expect(await lockFree(h)).toBe(true);
+	writeFileSync(h.go, "");
+	expect(await git(h.root, "rev-parse", "main")).toBe(before);
+	expect(existsSync(join(h.root, ".git/roundhouse/published"))).toBe(false);
+}, 30_000);
 
-// what status and history say about each
-for (const f of [ok, bad, off]) landed(f, [f.sha]);
-expect((await json(ok, "history"))[0].publish.push).toBe("pushed");
-expect((await json(bad, "history"))[0].publish.push).toBe("failed");
-expect((await json(off, "history"))[0].publish.push).toBe("disabled");
-expect((await cli(ok, "history")).out).toContain("on main, pushed to origin");
-expect((await cli(off, "history")).out).toContain("on main, push disabled");
-expect((await cli(bad, "history")).out).toContain("on main, push to origin failed: ");
-expect((await cli(bad, "history")).out).toContain("Retry: git push origin main");
-expect((await json(ok, "status")).unpushed).toEqual([]);
-expect((await json(off, "status")).unpushed).toEqual([]);
-expect((await json(bad, "status")).unpushed.map((p) => [p.sha, p.push])).toEqual([[bad.sha, "failed"]]);
-expect((await cli(bad, "status")).out).toContain(`Unpushed: ${bad.sha.slice(0, 12)} (feat) is on main; its push to origin failed: `); }, 60_000);
+test("a merge killed with SIGKILL during its check (a process): the kernel frees the publish lock and the next merge proceeds", async () => {
+	const h = await holdingFixture();
+	const b = h.start();
+	const check = await h.started();
+	b.kill("SIGKILL");
+	await b.exited;
+	expect(await lockFree(h)).toBe(true);
+	await until("verify's guard to stop the orphaned check", () => !h.alive(check));
+	rmSync(h.pidFile);
+	writeFileSync(h.go, "");
+	const r = await h.merge(h.sha);
+	expect(r.out).not.toContain("Waiting");
+	expect(r.code).toBe(0);
+	expect(await git(h.root, "rev-parse", "main")).toBe(h.sha);
+}, 30_000);
 
-test("a failed push never shows the credentials in its remote URL", async () => { const f = await fixture();
-await git(f.root, "config", "branch.main.remote", "https://user:s3cret@127.0.0.1:1/x.git");
-const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { GIT_TERMINAL_PROMPT: "0" });
-expect(r.code).toBe(0);
-expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
-expect(r.out).toContain("Retry: git push https://127.0.0.1:1/x.git main");
-expect(r.out).not.toContain("s3cret");
-expect(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8")).not.toContain("s3cret"); });
+test("a background process a hook starts during the publish (a process) does not keep the publish lock", async () => {
+	const f = await fixture(), sleeper = await sleepIn(f);
+	for (const name of ["post-merge", "reference-transaction"]) hook(join(f.root, ".git"), name, `"${sleeper}" 20 >/dev/null 2>&1 &`);
+	try {
+		expect((await f.merge(f.sha)).code).toBe(0);
+		expect(await lockFree(f)).toBe(true);
+	} finally { await run(f.root, ["pkill", "-f", sleeper]); }
+}, 15_000);
 
-test("a hanging push is stopped after ROUNDHOUSE_PUSH_TIMEOUT, recorded failed with the retry command, and the lock is free", async () => { const f = await fixture(), sleeper = await sleepIn(f), origin = await bareRemote(f, "origin", `"${sleeper}" 21`);
-const t0 = Date.now();
-const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_PUSH_TIMEOUT: "1", ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
-try {
-  expect(Date.now() - t0).toBeLessThan(15_000);
-  expect(r.code).toBe(0);
-  expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
-  expect(r.out).toContain("stopped after 1s");
-  expect(r.out).toContain("Retry: git push origin main");
-  expect(await git(f.root, "rev-parse", "main")).toBe(f.sha);
-  expect(await remoteMain(origin)).toBe("");
-  expect(pub(f, f.sha)).toMatchObject({ push: "failed", retry: "git push origin main" });
-  expect(pub(f, f.sha).error).toContain("stopped after 1s");
-  expect((await run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"])).code).toBe(0);
-  expect((await run(f.root, ["pgrep", "-f", sleeper])).code).toBe(1); // the hook the push started is gone too
-  expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${f.sha}.json`]);
-} finally { await run(f.root, ["pkill", "-f", sleeper]); } }, 30_000);
-
-test("a push never prompts for credentials: git runs with GIT_TERMINAL_PROMPT=0 and the merge ends", async () => { const f = await fixture();
-const realGit = (await run(f.root, ["which", "git"])).out;
-const shim = scratchDir("git-");
-const seen = join(shim, "seen");
-writeFileSync(join(shim, "git"), `#!/bin/sh\ncase " $* " in *" push "*) echo "prompt=$GIT_TERMINAL_PROMPT" > "${seen}"; echo "fatal: could not read Username" >&2; exit 128;; esac\nexec "${realGit}" "$@"\n`);
-chmodSync(join(shim, "git"), 0o755);
-await git(f.root, "remote", "add", "origin", "https://example.invalid/x.git");
-const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { PATH: `${shim}:${process.env.PATH}`, GIT_TERMINAL_PROMPT: "1", ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
-expect(r.code).toBe(0);
-expect(readFileSync(seen, "utf8").trim()).toBe("prompt=0");
-expect(r.out).toContain(`UNPUSHED: ${f.sha}`);
-expect(pub(f, f.sha).push).toBe("failed"); });
-
-test("ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, refused before anything is published", async () => { const f = await fixture();
-const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_PUSH_TIMEOUT: "0" });
-expect(r.code).toBe(1);
-expect(r.out).toContain("ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds");
-expect(await git(f.root, "rev-parse", "main")).not.toBe(f.sha); });
-
-test("outcomes survive re-reading, stay bound to their own SHA, and an interrupted push stays pending; legacy records are unknown", async () => {
-  const f = await fixture(), origin = await bareRemote(f, "origin", "exit 1");
-  const legacy = "a".repeat(40); // landed before roundhouse recorded pushes
-  expect((await f.merge("feat", "--verified", f.sha)).code).toBe(0);
-  const first = pub(f, f.sha);
-  // the next publication's push is interrupted: the merge is killed while the remote holds the push
-  const sha2 = await advance(f, "g.txt");
-  const mark = join(f.root, "..", "mark");
-  hook(origin, `touch "${mark}.started"; sleep 2; touch "${mark}.done"; exit 1`);
-  // the script itself, not the bin/roundhouse wrapper, so SIGKILL lands on the process recording the push
-  const p = spawnTracked([join(import.meta.dir, "../libexec/merge-to-main"), "feat", "--verified", sha2], { cwd: f.root, env: isolatedEnv(), stdout: "ignore", stderr: "ignore" });
-  await until(`the hook's marker ${mark}.started`, () => existsSync(`${mark}.started`));
-  expect(pub(f, sha2).push).toBe("pending");
-  p.kill("SIGKILL");
-  await p.exited;
-  await until(`the hook's marker ${mark}.done`, () => existsSync(`${mark}.done`));
-  // the push watchdog follows the push it watched: nothing of the killed merge outlives the push
-  await until("the killed merge's watchdog to exit", async () => (await run(f.root, ["pgrep", "-f", `merge-to-main feat --verified ${sha2}`])).code !== 0);
-  expect(await git(f.root, "rev-parse", "main")).toBe(sha2);
-  expect(pub(f, sha2).push).toBe("pending");
-  expect(pub(f, f.sha)).toEqual(first); // the later publication left the earlier one's outcome alone
-
-  landed(f, [f.sha, sha2, legacy]);
-  for (let n = 0; n < 2; n++) { // as a restarted loop or a fresh shell reads them
-    expect((await json(f, "history")).map((r) => [r.handoff.commit, r.publish.push])).toEqual([[legacy, "unknown"], [sha2, "pending"], [f.sha, "failed"]]);
-    expect((await json(f, "status")).unpushed.map((p) => `${p.sha} ${p.push}`).sort()).toEqual([`${f.sha} failed`, `${sha2} pending`].sort());
-  }
-  const text = (await cli(f, "history")).out;
-  expect(text).toContain("on main, push unknown (no push recorded)");
-  expect(text).toContain("on main, push to origin unknown (interrupted or still running)");
-  expect(text).not.toContain("pushed to");
-}, 60_000);
-
-test("a later successful push resolves the earlier failures it carries, and only those", async () => { const f = await fixture();
-const origin = await bareRemote(f, "origin", "exit 1"), other = await bareRemote(f, "other", "exit 1");
-// sha1's push to other fails
-await git(f.root, "config", "branch.main.remote", "other");
-expect((await f.merge("feat", "--verified", f.sha)).out).toContain("Retry: git push other main");
-// sha2's push to origin fails
-await git(f.root, "config", "--unset", "branch.main.remote");
-const sha2 = await advance(f, "g.txt");
-expect((await f.merge("feat", "--verified", sha2)).out).toContain(`UNPUSHED: ${sha2}`);
-// a failed origin record for a commit main doesn't contain
-await git(f.root, "branch", "side", f.sha);
-writeFileSync(join(f.root, "side.txt"), "s");
-const side = await (async () => { await git(f.root, "switch", "-q", "side"); await git(f.root, "add", "side.txt"); await git(f.root, "commit", "-qm", "side"); const s = await git(f.root, "rev-parse", "HEAD"); await git(f.root, "switch", "-q", "main"); return s; })();
-writeFileSync(join(f.root, ".git/roundhouse/published", `${side}.json`), JSON.stringify({ sha: side, branch: "side", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "x", retry: "git push origin main" }));
-// a descendant pushes to origin
-hook(origin, null);
-const sha3 = await advance(f, "h.txt");
-const r = await f.merge("feat", "--verified", sha3);
-expect(r.out).toContain(`PUSHED: ${sha3}`);
-expect(await remoteMain(origin)).toBe(sha3);
-expect(pub(f, sha2)).toMatchObject({ push: "pushed", resolvedBy: sha3 });
-expect(pub(f, sha2).error).toBeUndefined();
-expect(pub(f, f.sha).push).toBe("failed"); // another remote
-expect(pub(f, side).push).toBe("failed"); // not carried by that push
-landed(f, [f.sha, sha2, sha3]);
-expect((await json(f, "status")).unpushed.map((p) => p.sha).sort()).toEqual([f.sha, side].sort());
-expect((await json(f, "history")).map((r) => r.publish.push)).toEqual(["pushed", "pushed", "failed"]);
-// the printed retry, run by hand, resolves sha1 for status through other's tracking ref
-hook(other, null);
-await git(f.root, "push", "-q", "other", "main");
-expect((await json(f, "status")).unpushed.map((p) => p.sha)).toEqual([side]);
-expect((await json(f, "history")).at(-1).publish).toMatchObject({ sha: f.sha, push: "pushed", resolvedBy: "refs/remotes/other/main" });
-expect(await remoteMain(other)).toBe(sha3); }, 60_000);
+// The push's bound is on the clock (fake here, moved once the remote's hook runs); stopping it is the process group's.
+test("a push stopped at its timeout (a process) takes the remote hook it started down with it, and is recorded failed", async () => {
+	const f = await fixture(), sleeper = await sleepIn(f), origin = join(f.base, "origin.git"), started = join(f.base, "hook.started");
+	await git(f.root, "init", "-q", "--bare", origin);
+	await git(f.root, "remote", "add", "origin", origin);
+	hook(origin, "pre-receive", `: > "${started}"; "${sleeper}" 30`);
+	const clock = fakeClock();
+	let out = "";
+	const m = startMerge({
+		argv: ["merge", "feat", "--verified", f.sha], cwd: f.root, env: isolatedEnv(), clock, exit: () => {},
+		verify: () => ({ exited: Promise.resolve(0), signal() {}, cleanup() {} }),
+		stdout: (t) => { out += `${t}\n`; }, stderr: (t) => { out += `${t}\n`; },
+	});
+	try {
+		await until("the remote's hook to run", () => existsSync(started));
+		expect(clock.next()).toBe(true); // ROUNDHOUSE_PUSH_TIMEOUT (120 s) passes
+		expect(await m.exited).toBe(0);
+		expect(out).toContain(`UNPUSHED: ${f.sha} (main is published locally; the push to origin failed: stopped after 120s (ROUNDHOUSE_PUSH_TIMEOUT)`);
+		await until("the hook's sleep to be gone", async () => (await run(f.root, ["pgrep", "-f", sleeper])).code === 1);
+		expect(await git(f.root, "rev-parse", "main")).toBe(f.sha);
+		expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8"))).toMatchObject({ push: "failed", retry: "git push origin main" });
+		expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${f.sha}.json`]);
+		expect(await lockFree(f)).toBe(true);
+	} finally { m.cleanup(); await run(f.root, ["pkill", "-f", sleeper]); }
+}, 20_000);

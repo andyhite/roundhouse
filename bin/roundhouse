@@ -7,22 +7,21 @@ import { dirname, join } from "node:path";
 
 const tool = dirname(dirname(realpathSync(import.meta.path))); // through the ~/.local/bin symlink
 const cmd = process.argv[2];
-const script = { next: "libexec/next-issue", merge: "libexec/merge-to-main" }[cmd];
-if (script) {
-	const p = Bun.spawn([join(tool, script), ...process.argv.slice(3)], { stdio: ["inherit", "inherit", "inherit"] });
-	// Forward every termination signal: merge-to-main ends a wait or check on them and publishes nothing, but only if it receives them.
+if (cmd === "next") {
+	const p = Bun.spawn([join(tool, "libexec/next-issue"), ...process.argv.slice(3)], { stdio: ["inherit", "inherit", "inherit"] });
 	for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => p.kill(s));
 	process.exit(await p.exited);
 }
 // status, history, tower, waiting, reply and --dry-run export main({ argv }) (they run in-process in the tests): their code is the exit code.
 const inProcess = { status: "src/status.js", history: "src/status.js", tower: "src/tower.js", waiting: "src/reply.js", reply: "src/reply.js" }[cmd];
 const own = ["init", "project", "supervise", "doctor"].includes(cmd);
-if (inProcess || (!own && cmd !== "verify" && process.argv.includes("--dry-run"))) process.exit(await (await import(join(tool, inProcess ?? "src/dry-run.js"))).main({ argv: process.argv.slice(2) }));
-else if (cmd === "verify") {
-	// startVerify ends this process itself, with the check's status, once it is done (src/verify.js).
-	const v = (await import(join(tool, "src/verify.js"))).startVerify({ argv: process.argv.slice(2) });
+if (inProcess || (!own && cmd !== "verify" && cmd !== "merge" && process.argv.includes("--dry-run"))) process.exit(await (await import(join(tool, inProcess ?? "src/dry-run.js"))).main({ argv: process.argv.slice(2) }));
+else if (cmd === "verify" || cmd === "merge") {
+	// startVerify and startMerge end this process themselves, with their exit code, once they are done (src/verify.js, src/merge.js).
+	const run = cmd === "verify" ? (await import(join(tool, "src/verify.js"))).startVerify : (await import(join(tool, "src/merge.js"))).startMerge;
+	const v = run({ argv: process.argv.slice(2) });
 	for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => v.signal(s));
-	process.on("exit", v.cleanup); // however the process ends, its ticket and holder file go with it
+	process.on("exit", v.cleanup); // however the process ends, what it holds goes with it
 	await v.exited;
 } else if (own) await import(join(tool, { init: "src/init.js", project: "src/project.js", supervise: "src/supervise.js", doctor: "src/doctor.js" }[cmd]));
 else {

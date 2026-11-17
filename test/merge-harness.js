@@ -1,0 +1,201 @@
+// roundhouse merge in-process: src/merge.js's startMerge on fakes, for the tests of what merge decides
+// (test/merge.test.js). A world is one repo with no git in it: git is answered from its model (commits with their
+// parents and .roundhouse.json, branches, worktrees, branch.main.remote), the publish lock is a map, roundhouse verify
+// is a check the world's onCheck(c) ends (c.exit(code); by default it passes at once), and the push goes to a remote
+// the test made (w.remote: it takes the push, rejects it, or hangs until killed). The lock's holder line,
+// published/<sha>.json and the remotes' tracking refs (status reads them) are real files in the world's .git. A
+// merge's pid is a number no process has. No real time passes: until() and ended() let what is due settle, then move
+// the clock to its next timer, until what they wait for is true; with no timer left they fail at once.
+//
+// What only a process shows (a signal reaching roundhouse merge, the kernel dropping a dead merge's lock, hooks, the
+// push's process group, a real publish and push) stays with the process tests in test/merge.test.js.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { constants } from "node:os";
+import { join } from "node:path";
+import { startMerge } from "../src/merge.js";
+import { main as statusMain } from "../src/status.js";
+import { fakeClock } from "./loop-harness.js";
+import { scratchDir } from "./loop-fixture.js";
+
+const answer = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
+const settle = () => new Promise((r) => setImmediate(r)); // every promise chain that waits on no timer has run by then
+const text = (config) => (config === null ? null : typeof config === "string" ? config : JSON.stringify(config));
+
+// One repo: main at a commit whose .roundhouse.json is config (an object, a string for a file that isn't JSON, null
+// for none), checked out at w.root; branch feat one commit ahead (w.sha), checked out at w.wt.path.
+export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
+	const clock = fakeClock(), base = scratchDir("roundhouse-merge-");
+	const root = join(base, "repo"), common = join(root, ".git");
+	mkdirSync(common, { recursive: true });
+	const env = { HOME: base, XDG_CONFIG_HOME: join(base, ".config"), XDG_STATE_HOME: join(base, ".state") };
+	const commits = new Map(), refs = new Map(); // sha -> { parents, config (its text) }; branch -> sha
+	const w = {
+		clock, root, common, env, refs, locks: new Map(), remotes: new Map(), worktrees: [], checks: [], pushes: [],
+		remote: null, // branch.main.remote, unset by default (git then pushes to origin)
+		refLocked: false, // git can't take main's ref lock: the fast-forward fails
+		onGit: null, // (args, dir): called before each git command is answered (a race a test stages)
+		onCheck: (c) => c.exit(0),
+		kata: () => { throw new Error("this world has no kata"); },
+	};
+	let n = 0, pids = 7_000_000;
+
+	// A new commit on branch name (its tip's child unless parents), with config (default: its first parent's).
+	w.commit = (name, { config: next, parents } = {}) => {
+		const tip = refs.get(name), sha = (++n).toString(16).padStart(7, "0").padEnd(40, "e");
+		const ps = parents ?? (tip ? [tip] : []);
+		commits.set(sha, { parents: ps, config: next === undefined ? commits.get(ps[0])?.config ?? null : text(next) });
+		refs.set(name, sha);
+		return sha;
+	};
+	w.worktree = (path, name) => { const t = { path, ref: name ? `refs/heads/${name}` : null, dirty: "", broken: false }; w.worktrees.push(t); return t; };
+	const head = (t) => (t.ref ? refs.get(t.ref.slice("refs/heads/".length)) : undefined);
+	const resolve = (rev, t) => {
+		if (rev === "HEAD") return head(t);
+		if (rev.startsWith("refs/heads/")) return refs.get(rev.slice("refs/heads/".length));
+		const remote = /^refs\/remotes\/(.+)\/main$/.exec(rev);
+		if (remote) return w.remotes.get(remote[1])?.tracking ?? undefined;
+		return commits.has(rev) ? rev : undefined;
+	};
+	const isAncestor = (a, b) => {
+		for (const seen = new Set(), todo = [b]; todo.length;) {
+			const c = todo.pop();
+			if (c === a) return true;
+			if (!seen.has(c)) { seen.add(c); todo.push(...commits.get(c).parents); }
+		}
+		return false;
+	};
+
+	const git = (dir, a) => {
+		const s = a.join(" "), t = w.worktrees.find((x) => x.path === dir);
+		if (s === "rev-parse --path-format=absolute --git-common-dir") return answer(0, common);
+		if (a[0] === "merge-base" && a[1] === "--is-ancestor") {
+			const x = resolve(a[2], t), y = resolve(a[3], t);
+			return !x || !y ? answer(128, "", `fatal: Not a valid commit name ${x ? a[3] : a[2]}`) : answer(isAncestor(x, y) ? 0 : 1);
+		}
+		if (a[0] === "rev-parse" && a[1] === "--short") return answer(0, resolve(a[2], t).slice(0, 7));
+		if (a[0] === "rev-parse" && a[1] === "--verify") { const x = resolve(a.at(-1), t); return x ? answer(0, x) : answer(1); }
+		if (s === "worktree list --porcelain") return answer(0, w.worktrees.map((x) => `worktree ${x.path}\nHEAD ${head(x)}\n${x.ref ? `branch ${x.ref}` : "detached"}`).join("\n\n"));
+		if (!t) throw new Error(`the fake git has no worktree at ${dir} for: git ${s}`);
+		if (s === "symbolic-ref -q HEAD") return t.ref ? answer(0, t.ref) : answer(1);
+		if (a[0] === "status") return t.broken ? answer(128, "", "fatal: index file smaller than expected") : answer(0, t.dirty);
+		if (a[0] === "diff" && a[1] === "--quiet" && s.endsWith(" -- .roundhouse.json")) return answer(commits.get(resolve(a[2], t)).config === commits.get(resolve(a[3], t)).config ? 0 : 1);
+		if (a[0] === "show" && a[1].endsWith(":.roundhouse.json")) {
+			const c = commits.get(resolve(a[1].slice(0, -":.roundhouse.json".length), t))?.config;
+			return c == null ? answer(128, "", `fatal: path '.roundhouse.json' does not exist in '${a[1]}'`) : answer(0, c);
+		}
+		if (a[0] === "merge" && a[1] === "--ff-only") {
+			const name = t.ref.slice("refs/heads/".length), from = refs.get(name);
+			if (w.refLocked) return answer(128, "", `fatal: Unable to create '${common}/refs/heads/${name}.lock': File exists.`);
+			if (!isAncestor(from, a[2])) return answer(128, "", "fatal: Not possible to fast-forward, aborting.");
+			refs.set(name, a[2]);
+			return answer(0, `Updating ${from.slice(0, 7)}..${a[2].slice(0, 7)}\nFast-forward`);
+		}
+		if (a[0] === "update-ref" && a[1] === "-m" && a[3] === "refs/heads/main") {
+			if (w.refLocked || refs.get("main") !== a[5]) return answer(128, "", `fatal: update_ref failed for ref 'refs/heads/main': cannot lock ref 'refs/heads/main': is at ${refs.get("main")} but expected ${a[5]}`);
+			refs.set("main", a[4]);
+			w.updateRefMessage = a[2];
+			return answer(0);
+		}
+		if (s === "config branch.main.remote") return w.remote ? answer(0, w.remote) : answer(1);
+		throw new Error(`the fake git has no answer for: git ${s}`);
+	};
+	const run = async (cmd, { cwd } = {}) => {
+		if (cmd[0] === "kata") return w.kata(cmd.slice(1));
+		if (cmd[0] !== "git") throw new Error(`the fake world runs only git and kata, not: ${cmd.join(" ")}`);
+		let a = cmd.slice(1), dir = cwd;
+		if (a[0] === "-C") { dir = a[1]; a = a.slice(2); }
+		await w.onGit?.(a, dir);
+		return git(dir, a);
+	};
+
+	// A remote named name: it takes pushes unless reject (the remote's message: it refuses them) or hang (a push to it
+	// runs until it is killed). Its tracking ref (refs/remotes/<name>/main) follows each push it takes.
+	w.addRemote = (name, { reject = null, hang = false } = {}) => {
+		const r = { name, reject, hang, main: null, tracking: null };
+		w.remotes.set(name, r);
+		return r;
+	};
+	// git push <name> main by hand (the printed retry): the remote and its tracking ref take main.
+	w.pushByHand = (name) => {
+		const r = w.remotes.get(name);
+		r.main = r.tracking = refs.get("main");
+		mkdirSync(join(common, "refs/remotes", name), { recursive: true });
+		writeFileSync(join(common, "refs/remotes", name, "main"), `${r.main}\n`);
+	};
+
+	// roundhouse merge <args>: its output (m.out, both streams in order; m.stdout, m.stderr), its checks and pushes, and
+	// m.code once it ended. env adds to the world's.
+	w.merge = (args, { env: extra = {} } = {}) => {
+		const m = { pid: ++pids, out: "", stdout: "", stderr: "", checks: [], pushes: [], code: undefined };
+		const flock = async (file) => {
+			if (w.locks.has(file)) return { code: 75 };
+			w.locks.set(file, m);
+			return { code: 0, release: () => { if (w.locks.get(file) === m) w.locks.delete(file); } };
+		};
+		// roundhouse verify: ends with c.exit(code); a signal ends it as the check it stops would (128+n), unless the
+		// test made it stubborn first.
+		const verify = (argv, { cwd }) => {
+			let done;
+			const c = { argv, cwd, signals: [], code: undefined, stubborn: false, exited: new Promise((r) => { done = r; }), cleanup() {} };
+			c.exit = (code = 0) => { if (c.code === undefined) { c.code = code; done(code); } };
+			c.signal = (sig) => { c.signals.push(sig); if (!c.stubborn) c.exit(128 + constants.signals[sig]); };
+			w.checks.push(c);
+			m.checks.push(c);
+			w.onCheck(c);
+			return c;
+		};
+		const push = (cmd, opts) => {
+			const name = cmd.at(-2), r = w.remotes.get(name);
+			let done;
+			const p = { cmd, env: opts.env, signals: [], ended: false, exited: new Promise((res) => { done = res; }) };
+			const end = (result) => { if (!p.ended) { p.ended = true; done(result); } };
+			p.kill = (sig) => { p.signals.push(sig); end({ code: 128 + constants.signals[sig], out: "" }); };
+			w.pushes.push(p);
+			m.pushes.push(p);
+			if (!r) end({ code: 128, out: name.includes("://") ? `fatal: unable to access '${name}/': Failed to connect to 127.0.0.1 port 1` : `fatal: '${name}' does not appear to be a git repository\nfatal: Could not read from remote repository.` });
+			else if (r.reject) end({ code: 1, out: `remote: ${r.reject}\nTo ${base}/${name}.git\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to '${base}/${name}.git'` });
+			else if (!r.hang) { w.pushByHand(name); end({ code: 0, out: "" }); }
+			return p;
+		};
+		m.handle = startMerge({
+			argv: ["merge", ...args], cwd: root, env: { ...env, ...extra }, run, flock, verify, push, clock, pid: m.pid, exit: () => {},
+			stdout: (t) => { m.stdout += `${t}\n`; m.out += `${t}\n`; }, stderr: (t) => { m.stderr += `${t}\n`; m.out += `${t}\n`; },
+		});
+		m.signal = (sig) => m.handle.signal(sig);
+		m.handle.exited.then((code) => { m.code = code; });
+		return m;
+	};
+
+	w.until = async (what, ok) => {
+		for (let steps = 0; steps < 50_000; steps++) {
+			await settle();
+			if (await ok()) return;
+			if (!clock.next()) throw new Error(`waiting for ${what}: no timer is left that could bring it`);
+		}
+		throw new Error(`waiting for ${what}: not after 50000 steps of the clock`);
+	};
+	w.ended = async (m) => { await w.until(`the merge (pid ${m.pid}) to end`, () => m.code !== undefined); return m; };
+	// roundhouse merge <args>, to its end.
+	w.publish = (args, opts) => w.ended(w.merge(args, opts));
+
+	// roundhouse status or history <args> in the repo, in-process, on the world's git: { code, out }.
+	w.cli = async (...args) => {
+		let out = "";
+		const code = await statusMain({ argv: args, cwd: root, env, run, alive: () => false, stdout: (t) => { out += `${t}\n`; }, stderr: (t) => { out += `${t}\n`; } });
+		return { code, out };
+	};
+	w.json = async (...args) => JSON.parse((await w.cli(...args, "--json")).out);
+	w.pub = (sha) => JSON.parse(readFileSync(join(common, "roundhouse/published", `${sha}.json`), "utf8"));
+	// log.jsonl lines as the loop's finalize writes them for sessions whose work landed at these SHAs
+	w.landed = (shas) => {
+		mkdirSync(join(common, "roundhouse"), { recursive: true });
+		writeFileSync(join(common, "roundhouse/log.jsonl"), shas.map((sha, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "evaluator", status: "closed", exit: 0, end: `2026-01-0${i + 1}T00:00:00Z`, landed: true, handoff: { commit: sha } })).join("\n") + "\n");
+	};
+
+	w.commit("main", { config });
+	w.main = w.worktree(root, "main");
+	refs.set("feat", refs.get("main"));
+	w.wt = w.worktree(join(base, "wt"), "feat");
+	w.sha = w.commit("feat");
+	return w;
+}

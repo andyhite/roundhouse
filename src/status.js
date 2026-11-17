@@ -50,7 +50,7 @@ const pushText = (p) => !p ? "" : `  on main, ${{
 }[p.push] ?? "push unknown (no push recorded)"}`;
 const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.interrupted ? "interrupted" : r.exit ? `exit ${r.exit}` : r.status}${pushText(r.publish)}${model(r)}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
 
-// roundhouse merge's outcome per published SHA (published/<sha>.json; see libexec/merge-to-main), by SHA.
+// roundhouse merge's outcome per published SHA (published/<sha>.json; see src/merge.js), by SHA.
 // A failed or pending push counts as pushed once that remote's tracking ref contains the SHA: a
 // `git push` by hand (the printed retry) updates it, and a ref without the SHA never clears it.
 // git runs only for a remote that has the ref, all at once: the block polls status on a short deadline.

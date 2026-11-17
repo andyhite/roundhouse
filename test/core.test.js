@@ -624,7 +624,7 @@ describe("finalize", () => {
 			expect(ctx.calls).toContain("kata reopen abcd as roundhouse");
 			const label = ctx.calls.find((c) => c.startsWith("kata label add abcd needs-review"));
 			expect(label).toContain(`--verified ${sha}`);
-			expect(ctx.calls.some((c) => c.includes("needs-human") || c.includes("merge-to-main abcd") && !c.startsWith("kata"))).toBe(false);
+			expect(ctx.calls.some((c) => c.includes("needs-human") || c.includes("roundhouse merge") && !c.startsWith("kata"))).toBe(false);
 			expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
 			expect(rec.final.status).toBe("open");
 			expect(rec.final.labels).toContain("needs-review");

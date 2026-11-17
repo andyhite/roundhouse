@@ -11,8 +11,9 @@ export const WORKING = ["generating", "evaluating"];
 export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── tools ───────────────────────────────────────────────────────────────────────────────────
-// What the loop runs besides bun: merge-to-main and verify take their locks with lockf; next-issue stamps
-// work.run with uuidgen. MIN_BUN is the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069).
+// What the loop runs besides bun: roundhouse merge (src/merge.js) and verify take their locks with lockf; next-issue
+// reads kata's JSON with jq and stamps work.run with uuidgen. MIN_BUN is the README's floor: older Bun has a
+// subprocess-wait bug (oven-sh/bun#34069).
 export const TOOLS = ["git", "jq", "kata", "tern", "omp", "lockf", "uuidgen"];
 export const MIN_BUN = "1.4.3";
 // The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.

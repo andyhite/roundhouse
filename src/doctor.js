@@ -43,7 +43,7 @@ await check("repo", async () => {
 	const main = await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main");
 	if (main.code) add("repo", "fail", "there's no main branch: the loop publishes to main.", "Create main (git branch main <commit>) with .roundhouse.json committed on it.");
 	else { hasMain = true; add("repo", "ok", `main at ${main.out.slice(0, 12)}`, null, { main: main.out }); }
-	// roundhouse merge refuses to publish while the checkout holding main has uncommitted changes (libexec/merge-to-main).
+	// roundhouse merge refuses to publish while the checkout holding main has uncommitted changes (src/merge.js).
 	// That checkout is whichever worktree has main checked out, which needn't be the one doctor runs from.
 	if (!main.code) {
 		const mainWt = ((await git(root, "worktree", "list", "--porcelain")).out.split("\n\n").find((b) => b.split("\n").includes("branch refs/heads/main")) ?? "").split("\n")[0].replace(/^worktree /, "");
