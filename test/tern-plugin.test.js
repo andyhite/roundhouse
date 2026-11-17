@@ -101,7 +101,20 @@ const poll = async (what, ok, ms) => {
 	throw new Error(`timed out waiting for ${what}`);
 };
 const until = (what, ok, ms = 30_000) => poll(what, ok, patient(ms));
-const test = (name, fn, ms = 30_000) => bunTest(name, fn, backstop(ms));
+// A test closes its block and empties the project list at its end. One that fails first would leave them to the next,
+// whose block then opens beside it at half the width, and whose clicks can land in the leftover block: so a failure
+// closes the focused block (the failing test's, while it ran) if it is a Roundhouse one, and empties the list.
+const test = (name, fn, ms = 30_000) => bunTest(name, async () => {
+	try {
+		return await fn();
+	} catch (e) {
+		try {
+			if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close");
+			setProjects();
+		} catch {} // the failure is what's reported
+		throw e;
+	}
+}, backstop(ms));
 // What shows something didn't happen, without a fixed sleep: n of the host half's polls finished after now. Each
 // `roundhouse tower` rewrites tower.json in the plugin's data dir (a rename: a new inode or mtime each time).
 const polls = async (n = 1) => {
@@ -2136,6 +2149,7 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 // Add project heads the page, at the head row's right, with the stats strip under the row and above the table,
 // in no card. The first runs a loop, so the bar has keys to name.
 test("the head row shows the title, its meta and Add project at its right, the stats strip under it in no card; the head, stats, key hints and an open confirm strip stay put while the table scrolls; Add project opens the picker", async () => {
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
 	const many = Array.from({ length: 24 }, (_, i) => repo(`many${String(i).padStart(2, "0")}`));
 	owner(many[0], 1);
 	board(many[0], {});
@@ -2190,7 +2204,8 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	expect(asking.bar).toContain("Let them finish");
 	expect(asking.bar.endsWith(hints)).toBe(true); // the key legend under it
 	shot("strip-scrolled");
-	await until("the first rows back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000);
+	await until("the first rows back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000)
+		.catch((e) => { throw new Error(`${e.message}; the block shows ${JSON.stringify({ ...view(), asking, before: v, panes: ctl("state").panes.length })}`); });
 	expect([view().dock, view().bar]).toEqual([asking.dock, asking.bar]);
 	shot("strip-top");
 	ctl("key", "Escape");
