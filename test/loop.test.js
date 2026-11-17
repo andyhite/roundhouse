@@ -1355,7 +1355,7 @@ describe("main check", () => {
 	test("a failing main check's output goes to a file under .git/roundhouse; the repair issue holds its path and a short tail", async () => {
 		const fx = await fixture({ check: 'i=1; while [ $i -le 500 ]; do echo "line $i DB_URL=secret"; i=$((i+1)); done; exit 1' });
 		const sha = await gitIn(fx, "rev-parse", "main");
-		startLoop(fx);
+		const loop = startLoop(fx);
 		await waitFor(fx, "the repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
 		const log = join(fx.repo, `.git/roundhouse/main-fail-${sha}.log`);
 		const full = readFileSync(log, "utf8");
@@ -1364,6 +1364,8 @@ describe("main check", () => {
 		expect(realpathSync(body.match(/Its full output is in (\S+)\.log\./)[1] + ".log")).toBe(realpathSync(log));
 		const shown = body.split("\n").filter((l) => /^line \d+ /.test(l));
 		expect(shown).toEqual(Array.from({ length: 20 }, (_, i) => `line ${481 + i} DB_URL=secret`));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
 	// A closed repair issue on main's unchanged SHA: the check reruns there rather than admission staying
