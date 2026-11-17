@@ -14,6 +14,7 @@
 // check's group). The evaluator never runs the check itself (roundhouse merge does): it gets no tool.
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { onExit } from "../src/command.js";
 
 const BIN = fileURLToPath(new URL("../bin/roundhouse", import.meta.url));
 const TAIL = 8000;
@@ -53,9 +54,10 @@ export function tool(pi, { bin = BIN, grace = 10_000 } = {}) {
 			};
 			signal?.addEventListener("abort", stop, { once: true });
 			const closed = new Promise((resolve) => child.on("close", resolve));
+			// onExit, not the exit event alone: bun can drop it (src/command.js), which would leave the call waiting for good
 			const { code, sig, error } = await new Promise((resolve) => {
-				child.on("error", (error) => resolve({ error }));
-				child.on("exit", (code, sig) => resolve({ code, sig }));
+				const unwatch = onExit(child, (code, sig) => resolve({ code, sig }));
+				child.on("error", (error) => { unwatch(); resolve({ error }); });
 			});
 			signal?.removeEventListener("abort", stop);
 			clearTimeout(kill);
