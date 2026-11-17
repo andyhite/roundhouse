@@ -820,11 +820,15 @@ test("bare roundhouse and its pane-era flags start no loop: they point at the Ro
 describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH
 	const relaunch = async (fx) => expect((await runCommand(["tern", "relaunch", "101"], { env: fx.env })).code).toBe(0);
-	// The first loop launches g1 and is killed (SIGKILL: nothing of it is cleaned up) while g1's omp runs.
+	// The loop's nth `tern wait` on g1's tab, logged once that wait has found the tab's program (the fake tern's
+	// generation): a kill or relaunch before the first would leave that loop no wait on the old omp at all.
+	const waited = (fx, n, what) => waitFor(fx, what, () => fx.count("tern.log", /^tern wait 101 /) === n);
+	// The first loop launches g1 and is killed (SIGKILL: nothing of it is cleaned up) while it waits on g1's omp.
 	async function killedMidSession(fx) {
 		const first = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const env = envOf(fx);
+		await waited(fx, 1, "the first loop to wait on the tab");
 		fx.kill9(first);
 		await exited(fx, first, "the first loop to die", 10_000);
 		return env;
@@ -872,11 +876,12 @@ describe("a session across restarts", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const first = envOf(fx);
+		await waited(fx, 1, "the loop to wait on the old omp");
 		rmSync(fx.f("omp-g1.env"));
 		await relaunch(fx); // its old omp is killed: no status from it reaches the run
 		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.env")));
 		expect(envOf(fx)).toEqual(first);
-		await waitFor(fx, "the loop to wait on the relaunched tab", () => fx.count("tern.log", /^tern wait 101 /) === 2);
+		await waited(fx, 2, "the loop to wait on the relaunched tab");
 		expect(fx.jsonl()).toEqual([]);
 		writeFileSync(fx.f("exit-g1"), "5");
 		expect(await exited(fx, loop, "the loop to finalize g1 and drain")).toBe(0);

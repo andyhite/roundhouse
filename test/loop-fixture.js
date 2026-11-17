@@ -62,6 +62,7 @@ process.exit(r.code);
 // pane_closed line for each closed-<block> and a window's client_connected or client_left as no-window goes or
 // comes, until restart-tern exists (it removes it and exits, as a Tern restart ends the stream).
 const fakeTern = `#!/bin/sh
+[ "$1" = wait ] && g=$(cat "$FAKE_DIR/gen-$2" 2>/dev/null) # before the log line: a logged wait is on the program it found
 echo "tern $*" >> "$FAKE_DIR/tern.log"
 # start BLOCK DIR COMMAND…: COMMAND in DIR as BLOCK's program; its status goes to exited-BLOCK unless the block was
 # relaunched meanwhile (gen-BLOCK moved on). No stdio of this process's: the loop waits for those to close.
@@ -123,7 +124,7 @@ new)
 	[ -e "$FAKE_DIR/fail-new" ] && { echo "timed out" >&2; exit 1; }
 	echo "{\\"block\\":$n}" ;;
 wait)
-	b=$2 g=$(cat "$FAKE_DIR/gen-$2" 2>/dev/null)
+	b=$2
 	while [ -d "$FAKE_DIR" ]; do
 		[ -e "$FAKE_DIR/tabs/$b" ] || { echo "tern wait: no block is called \\\`$b\\\`" >&2; exit 1; }
 		[ -e "$FAKE_DIR/closed-$b" ] && { echo "tern wait: the pane was closed" >&2; exit 1; }
