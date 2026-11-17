@@ -13,16 +13,19 @@ Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install
 
 ## Check
 
-`bun test/check.js` (the `check` in `.roundhouse.json`: the Tern plugin test in its own `bun test` beside a `--parallel` run of the
-other files; about a minute, bounded by the Tern plugin test; `ROUNDHOUSE_TEST_PARALLEL=1` runs it serially). Run it through
-`roundhouse verify`, which queues it behind this repo's other checks (plus any wait for them). It must pass before handoff and
-is what `roundhouse merge` reruns.
+`bun test/check.js` (the full check: each Tern plugin test file, `test/tern-plugin*.test.js`, in a `bun test` of its own with a
+Tern of its own, all at once beside one `--parallel` run of the other files, so its run time is the slowest group's;
+`ROUNDHOUSE_TEST_PARALLEL=1` runs every file serially in one `bun test`). Its closing `check:` lines give each group's own run
+time (each plugin file's, the other files'), a failed group's with its failing tests and their errors, then the total. A check
+runs through `roundhouse verify`, which queues it behind this repo's other checks (plus any wait for them). It must pass before
+handoff and is what `roundhouse merge` reruns.
 
-For now the configured `check` is `bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'`: one `bun test`
-of every file but the Tern plugin tests (about half a minute), with a failed test tried once more, because under load bun
-sometimes never reports a child's exit and the test waiting on it sits out its timeout. A change to the plugin (`host.luau`,
-`window.luau`, `styles.css`, `plugin.toml`, `src/tower.js`, `towerView`) MUST run `bun test/check.js test/tern-plugin.test.js`
-itself before handoff. Setting `check` back to `bun test/check.js` brings the plugin tests back into the check.
+For now the configured `check` in `.roundhouse.json` is `bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'`:
+one `bun test` of every file but the Tern plugin tests (about half a minute), with a failed test tried once more, because under
+load bun sometimes never reports a child's exit and the test waiting on it sits out its timeout. A change to the plugin
+(`host.luau`, `window.luau`, `styles.css`, `plugin.toml`, `src/tower.js`, `towerView`) MUST run the plugin test files that cover
+it itself before handoff (`bun test/check.js test/tern-plugin-polls.test.js`, one file at a time). Setting `check` back to
+`bun test/check.js` brings the plugin tests back into the check.
 
 ## Verifying behaviour
 
@@ -61,13 +64,19 @@ the clock. Real git in a temp repo is fine where git's own behaviour is the poin
 ### The Tern plugin
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
-plugin the user's own sessions run on. `test/tern-plugin.test.js` (part of the check, about a minute; its host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`)
-exercises a copy of the package (as `tern plugin install` leaves one) in a Tern of its own, with fake loop state in temp repos listed as its projects and
+plugin the user's own sessions run on. The plugin tests (their host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`)
+are split across `test/tern-plugin.test.js` (the block's views, palette, status line, project setup),
+`test/tern-plugin-loops.test.js` (Pause/Resume/Stop and Start on real loops), `test/tern-plugin-agents.test.js` (Tern's agents:
+banners, kv `agents`, tab titles) and `test/tern-plugin-polls.test.js` (the host's poll cadence and failed polls). Each file
+starts its own Tern through `test/tern-harness.js` (its helpers too) and
+exercises a copy of the package (as `tern plugin install` leaves one) in it, with fake loop state in temp repos listed as its projects and
 zsh panes cd'd into them (zsh, with HOME in the temp dir, is what reports a pane's working directory to
-Tern without the user's rc files); `TERN_SHOTS=.evidence/<id> roundhouse verify` keeps its shots and the measured
-update times. Run single test files with `bun test/check.js <files>`, not bare `bun test` (it sets the tests'
-timeout); `roundhouse verify` runs only the configured check, so these don't queue: Terns and loops tested side by
-side slow each other past the tests' waits, so keep them short. By hand, from the checkout, in a shell with no `TERN_*`
+Tern without the user's rc files); `TERN_SHOTS=.evidence/<id>` keeps its shots and the measured
+update times. A test that needs no earlier test's window state goes in the smallest file, or a new
+`test/tern-plugin-<name>.test.js` (the full check picks it up), so no one file bounds the check. Run single test files, one plugin
+file included, with `bun test/check.js <files>`, not bare `bun test` (it sets the tests' timeout); `roundhouse verify` runs only
+the configured check, so these don't queue: Terns and loops tested side by side slow each other past the tests' waits, so keep
+them short. By hand, from the checkout, in a shell with no `TERN_*`
 variables of the user's:
 
 ```sh
