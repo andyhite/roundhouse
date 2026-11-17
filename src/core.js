@@ -668,7 +668,7 @@ export function readIntake(answers, questions) {
 	if (!prob(oversized)) bad(`no answers.size.probabilities["${SIZE_LEVELS.length - 1}"] in 0..1`);
 	if (questions.duplicate) {
 		const a = answers?.duplicate;
-		if (!(a?.choice in questions.duplicate.criteria)) bad("no answers.duplicate.choice among the candidates and none");
+		if (!Object.hasOwn(questions.duplicate.criteria, a?.choice)) bad("no answers.duplicate.choice among the candidates and none");
 		const p = a.probabilities?.[a.choice];
 		if (a.choice !== "none") duplicate = { id: a.choice, p: prob(p) ? p : null };
 	}
@@ -1026,7 +1026,7 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists }) {
 	else if (commit !== head) bad.push(`commit ${commit} is not the head of work.branch ${snap.branch} (${head})`);
 	const bare = (s) => s.replace(/^.*#/, "");
 	for (const a of acceptance) if (!Object.keys(snap.children).some((c) => bare(c) === bare(a))) bad.push(`acceptance ${a} is not a child of ${id}`);
-	for (const e of evidence) if (/^\.evidence\/\S+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
+	for (const e of evidence) if (/^\.evidence\/[^\n]+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
 	if (!evidence.some((e) => e.trim()) && (acceptance.length || (role === "evaluator" && verdict === "pass"))) bad.push("evidence is empty: a handoff that claims acceptance ids or a pass needs at least one evidence entry (what ran, or a path under .evidence/)");
 	if (!message?.trim()) bad.push("message is empty: say the handoff in one line");
 	if (role === "evaluator" && verdict === "pass") {
@@ -2149,7 +2149,7 @@ export function clashReason({ linked, mineFiles, theirFiles, score = null, thres
 	if (both.length) return `both change ${both.slice(0, 3).join(", ")}${both.length > 3 ? "…" : ""}`;
 	if (score != null) return score >= threshold ? `the model expects overlap (${score.toFixed(2)})` : null;
 	if (!mineFiles.length || !theirFiles.length) return "no changed files to compare and the model didn't answer";
-	const area = (f) => f.split("/").slice(0, -1).slice(0, 2).join("/") || "."; // its directory, at most two levels
+	const area = (f) => f.split("/").slice(0, -1).slice(0, 2).join("/") || f; // its directory, at most two levels; a root file is its own area
 	const mine = new Set(mineFiles.map(area)), shared = [...new Set(theirFiles.map(area))].filter((a) => mine.has(a));
 	return shared.length ? `same area ${shared[0]} and the model didn't answer` : null;
 }

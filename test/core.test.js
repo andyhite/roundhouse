@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
-import { makeTernView, pidAlive, verifyState } from "../src/core.js";
+import { makeTernView, pidAlive, readIntake, verifyState } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -983,6 +983,10 @@ describe("handoffPlan refusals", () => {
 		expect(plan("evaluator", { acceptance: ["a1"], verdict: "fail" }).writes).toBeDefined();
 		expect(plan("evaluator", { acceptance: [], evidence: ["read the issue"] }, { ...env, shown: { ...shown, children: [] } }).writes).toBeDefined();
 	});
+	test("a missing .evidence path with spaces is refused", () => {
+		const r = plan("generator", { evidence: [".evidence/x1/screen shot.png"] }, { ...env, exists: () => false });
+		expect(r.error).toMatch(/does not exist/);
+	});
 	test("a blank message is refused", () => {
 		for (const message of ["", "   "]) {
 			const r = plan("generator", { message });
@@ -1213,6 +1217,8 @@ describe("overlap fallback is deterministic", () => {
 		expect(clashReason({ ...base })).toBeNull();
 		expect(clashReason({ ...base, theirFiles: [] })).toMatch(/didn't answer/);
 		expect(clashReason({ ...base, theirFiles: ["App/Other.swift"] })).toMatch(/same area/);
+		expect(clashReason({ linked: false, mineFiles: ["README.md"], theirFiles: ["package.json"] })).toBeNull();
+		expect(() => readIntake({ duplicate: { choice: "constructor", probabilities: { constructor: 0.9 } } }, { duplicate: { criteria: { a: 1, none: 1 } } })).toThrow();
 		expect(clashReason({ ...base })).toBe(clashReason({ ...base }));
 	});
 });
