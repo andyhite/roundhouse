@@ -1,7 +1,7 @@
 // A session's proposed change to the guarded files, after its handoff saved it (test/handoff.test.js covers that):
 // `roundhouse waiting` lists it with its diff, `roundhouse approve` applies it to main or drops it. In-process on the
-// loop harness (test/loop-harness.js): kata is the fake's, git is real in the fixture's temp repo, since whether a
-// patch applies is git's own behaviour.
+// loop harness (test/loop-harness.js), on a realGit fixture: kata is the fake's, git is real in the fixture's temp
+// repo, since whether a patch applies is git's own behaviour.
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ const AGENTS = "# repo\n\none\ntwo\nthree\n";
 // main has AGENTS.md; branch g1-work (one commit past main) is g1's; g1's proposal adds a line to AGENTS.md, as the
 // handoff tool saves it.
 async function proposed() {
-	const fx = await fixture();
+	const fx = await fixture({}, { realGit: true });
 	const git = (...a) => gitIn(fx, ...a);
 	writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS);
 	await git("add", "AGENTS.md");

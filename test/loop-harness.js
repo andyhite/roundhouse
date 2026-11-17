@@ -17,6 +17,7 @@
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
+import { runCommand } from "../src/command.js";
 import { LANDING_PROMPT, paneless, parseArgs, pidAlive } from "../src/core.js";
 import { main as dryMain } from "../src/dry-run.js";
 import { startLoop as start } from "../src/loop.js";
@@ -279,9 +280,11 @@ function gateway(fx, env, track) {
 }
 
 // ── the fixture ─────────────────────────────────────────────────────────────────────────────
-export async function fixture(config, opts) {
+// realGit: the repo is a real git repo and the loop's git is the real command, for a test where git's own behaviour is
+// the point (test/approve.test.js: whether a patch applies); such a fixture starts processes.
+export async function fixture(config, { realGit = false, ...opts } = {}) {
 	const model = gitModel();
-	const fx = await base(config, { ...opts, model });
+	const fx = await base(config, { ...opts, model: realGit ? null : model });
 	// Polls at their real periods: on the fake clock a minute costs one step per timer that fires in it, so the spawned
 	// loops' 0.05 time scale only multiplied the steps a test takes (20x), each slow under load (roundhouse#vjxh).
 	fx.env.ROUNDHOUSE_TIME_SCALE = "1";
@@ -292,8 +295,10 @@ export async function fixture(config, opts) {
 	fx.inflight = 0; // the loop's commands and processes still running: no time passes until they're done
 	fx.errors = [];
 	fx.inproc = [];
-	fx.model = model;
-	fx.r = Object.assign(model.find(fx.repo).r, { order: [], effect: null });
+	if (!realGit) {
+		fx.model = model;
+		fx.r = Object.assign(model.find(fx.repo).r, { order: [], effect: null });
+	}
 	// roundhouse verify, in-process on the loop's clock: its pids are fake, so what reads the line is told which live.
 	fx.vw = verifyWorld({ clock: fx.clock, model });
 	fx.alive = (pid) => fx.vw.alive(pid) || pidAlive(pid);
@@ -330,6 +335,7 @@ export async function fixture(config, opts) {
 		if (fx.programs.has(cmd[0])) return fx.programs.get(cmd[0])(cmd.slice(1), opts);
 		switch (basename(cmd[0])) {
 			case "git": { // answered a turn later, as a spawned git's answer comes on an event of its own
+				if (realGit) return runCommand(cmd, opts);
 				await new Promise((r) => setImmediate(r));
 				let r;
 				try { r = model.git(cmd.slice(1), opts.cwd); } catch (e) { fx.errors.push(e); throw e; }
