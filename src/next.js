@@ -1,0 +1,145 @@
+// roundhouse next: prints the role and kata issue the next build session takes, such as "evaluator 4xr6", or
+// nothing when no issue is ready. /roundhouse-next and the loop both pick through it.
+// Highest priority first; within a priority, issues awaiting review come first. Owned issues, ones
+// labelled generating/evaluating, and ones intake hasn't passed yet (no intake.done meta) are skipped.
+// kata's project is the one bound at the cwd.
+// --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
+// --only <id> asks what comes next for that one issue (the loop, between sessions);
+//   owned and generating/evaluating issues are skipped for it too.
+// --claim takes the pick atomically (kata claim --if-unowned as that role, lane label,
+// work.attention ok) and prints it. If another session claimed it first, the next eligible
+// issue is tried; any other kata error exits 1. Without --claim nothing changes. The loop picks without
+// --claim, then claims its pick with --only <id> --role <role> --run <token>: the token (work.run) is
+// one it saved first, so a crash mid-claim can be told from someone else's claim. --role (with --claim) skips picks of the other role.
+// --released <id> (repeatable) picks as if that issue's claim were already given back (no owner, no
+// generating/evaluating label): --dry-run, for a dead loop's claim its startup recovery will release.
+// --queue prints every pick in order instead, as JSON, for the loop's status (the block's Queue tab):
+// {"ready": [{role, id, title, priority}], "notReady": [{id, title, priority, why}]}. ready is the order the picks
+// above come from (picks); notReady, in the same order, is the open issues no role would pick yet and why
+// (queue): blocked by open issues, scheduled for later, someday, or waiting for intake. It claims nothing, so it
+// takes no --claim, --role or --run; nor do --role and --run come without --claim. Both are usage errors (exit 2).
+//
+// main(deps) runs it in this process, its kata calls through run (src/status.js's deps), so the tests give it a
+// fake kata; nextRun is the same for the loop and --dry-run, with runCommand's result.
+import { randomUUID } from "node:crypto";
+import { runCommand } from "./command.js";
+
+export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]";
+
+const lab = (i, l) => (i.labels ?? []).includes(l);
+const issues = (v) => (Array.isArray(v) ? v : v.issues);
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+// The pick order, the one both the picks and --queue use: highest priority first (none set: last), then issues
+// for review, then the oldest.
+const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || (lab(a, "needs-review") ? 0 : 1) - (lab(b, "needs-review") ? 0 : 1) || cmp(a.created_at ?? "", b.created_at ?? "");
+
+// kata ready's issues -> every pick in order, [{role, id, title, priority}]; acceptance entries are never picked.
+export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
+	return issues(ready)
+		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only))
+		.map((i) => (released.includes(i.short_id) ? { ...i, owner: null, labels: (i.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : i))
+		.filter((i) => i.owner == null && !lab(i, "generating") && !lab(i, "evaluating") && i.metadata?.["intake.done"] != null)
+		.sort(rank)
+		.flatMap((i) => {
+			const role = lab(i, "needs-review") ? "evaluator" : lab(i, "acceptance") ? null : "generator";
+			return role ? [{ role, id: i.short_id, title: i.title ?? null, priority: i.priority ?? null }] : [];
+		});
+}
+
+// kata ready's and kata list's issues -> --queue's {ready, notReady}; today is YYYY-MM-DD (UTC).
+export function queue(ready, open, { today, ...opts }) {
+	const q = picks(ready, opts), picked = new Set(q.map((p) => p.id)), readyIds = new Set(issues(ready).map((i) => i.short_id));
+	const why = (i) => {
+		if (readyIds.has(i.short_id)) return "waits for intake";
+		if ((i.scheduled_on ?? "").slice(0, 10) > today) return `scheduled for ${i.scheduled_on.slice(0, 10)}`;
+		if (i.metadata?.someday === true) return "someday";
+		const by = (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id);
+		return by.length ? `blocked by ${by.join(", ")}` : "blocked";
+	};
+	const notReady = issues(open)
+		.filter((i) => !picked.has(i.short_id) && i.owner == null && !["generating", "evaluating", "acceptance", "needs-human"].some((l) => lab(i, l)))
+		.sort(rank)
+		.map((i) => ({ id: i.short_id, title: i.title ?? null, priority: i.priority ?? null, why: why(i) }));
+	return { ready: q, notReady };
+}
+
+// argv as after `roundhouse` (next …); returns the exit code.
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+	const exclude = [], released = [];
+	let only = "", claim = false, role = "", token = "", listing = false;
+	for (let i = 1; i < argv.length; i++) {
+		const a = argv[i], has = i + 1 < argv.length;
+		if (a === "--exclude" || a === "--released" || a === "--only" || a === "--run") {
+			if (!has) { stderr(a === "--run" ? "--run needs a token" : `${a} needs an id`); return 2; }
+			const v = argv[++i];
+			if (a === "--exclude") exclude.push(v); else if (a === "--released") released.push(v); else if (a === "--only") only = v; else token = v;
+		} else if (a === "--role") {
+			if (argv[i + 1] !== "generator" && argv[i + 1] !== "evaluator") { stderr("--role needs generator or evaluator"); return 2; }
+			role = argv[++i];
+		} else if (a === "--claim") claim = true;
+		else if (a === "--queue") listing = true;
+		else if (a === "-h" || a === "--help") { stdout(usage); return 0; }
+		else { stderr(usage); return 2; }
+	}
+	// --role and --run only shape a claim; --queue claims nothing, so either with it is a mistake, not a no-op.
+	if (listing && (claim || role || token)) { stderr(`--queue takes no --claim, --role or --run. ${usage}`); return 2; }
+	if (!claim && (role || token)) { stderr(`--role and --run need --claim. ${usage}`); return 2; }
+
+	const kata = (...a) => run(["kata", ...a], { cwd, env });
+	const json = async (...a) => {
+		const r = await kata(...a);
+		if (r.code) throw new Error(r.err);
+		return JSON.parse(r.out);
+	};
+	let ready;
+	try {
+		ready = await json("ready", "--no-label", "needs-human", "--limit", "0", "--json");
+		if (listing) {
+			const open = await json("list", "--limit", "0", "--json");
+			stdout(JSON.stringify(queue(ready, open, { exclude, released, only, today: new Date().toISOString().slice(0, 10) })));
+			return 0;
+		}
+		ready = picks(ready, { exclude, released, only }).filter((p) => !role || p.role === role);
+	} catch (e) {
+		if (e.message) stderr(e.message);
+		return 1;
+	}
+	if (!ready.length) return 0;
+	if (!claim) { stdout(`${ready[0].role} ${ready[0].id}`); return 0; }
+
+	for (const { role: r, id } of ready) {
+		const as = (...a) => kata("--as", r, ...a);
+		const c = await as("claim", id, "--if-unowned");
+		// kata exits 5 when the issue already has an owner: another session got there first.
+		if (c.code === 5) continue;
+		if (c.code) { stderr(`kata claim ${id} failed (${c.code}): ${[c.out, c.err].filter(Boolean).join("\n")}`); return 1; }
+		const lane = r === "evaluator" ? "evaluating" : "generating";
+		// work.run is this claim's token: a later claim by the same actor gets a different one.
+		let set = true;
+		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ["label", "add", id, lane], ["meta", "set", id, "work.attention", "ok"]])
+			if ((await as(...a)).code) { set = false; break; }
+		if (set) { stdout(`${r} ${id}`); return 0; }
+		// Claimed but not set up: hand the issue back so it isn't stranded.
+		await as("label", "rm", id, lane);
+		if ((await as("unassign", id, "--expect-owner", r)).code) {
+			stderr(`Claimed ${id} as ${r} but could not finish setup or release it; run: kata --as ${r} unassign ${id} --expect-owner ${r}`);
+			return 1;
+		}
+		stderr(`Setup of ${id} failed after claiming; released it.`);
+		return 1;
+	}
+	return 0;
+}
+
+// `roundhouse next <argv…>` in this process, for the loop and --dry-run: runCommand's result ({code, out, err,
+// timedOut}). timedOut: one of its kata calls hit its deadline, so a claim's outcome is unknown.
+export async function nextRun(argv, { cwd, env, run }) {
+	const out = [], err = [];
+	let timedOut = false;
+	const code = await main({
+		argv: ["next", ...argv], cwd, env,
+		run: async (cmd, opts) => { const r = await run(cmd, opts); if (r.timedOut) timedOut = true; return r; },
+		stdout: (t) => out.push(t), stderr: (t) => err.push(t),
+	});
+	return { code, out: out.join("\n").trim(), err: err.join("\n").trim(), signal: null, timedOut };
+}

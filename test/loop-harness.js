@@ -1,8 +1,8 @@
 // The loop in-process: src/loop.js's startLoop with fake commands and a fake clock, for the tests of what the
 // loop decides (test/loop.test.js). A fixture is test/loop-fixture.js's (its temp repo, fake dir and the fake
 // commands on PATH), plus: fx.clock, the loop's fake clock; fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
-// test/fake-loop-kata.js on the fixture's files; tern, omp, next-issue, pgrep, ioreg and caffeinate
-// are answered here as the fixture's fake commands answer them, a tab's command running its fake agent in-process
+// test/fake-loop-kata.js on the fixture's files (so does roundhouse next, src/next.js, which the loop runs in-process);
+// tern, omp, pgrep, ioreg and caffeinate are answered here as the fixture's fake commands answer them, a tab's command running its fake agent in-process
 // on the fake clock; `tern events` is a stream fx.event(e) writes to (the fake tern's new and close write theirs, and
 // a pane_closed written there closes that tab) and fx.breakEvents() ends; each `tern wait` is a child that answers
 // once the tab's agent has exited or the tab is closed; anything else (git, roundhouse verify, a project's lock or
@@ -15,6 +15,7 @@ import { runCommand } from "../src/command.js";
 import { paneless, parseArgs } from "../src/core.js";
 import { main as dryMain } from "../src/dry-run.js";
 import { startLoop as start } from "../src/loop.js";
+import { main as nextMain } from "../src/next.js";
 import { main as replyMain } from "../src/reply.js";
 import { main as statusMain } from "../src/status.js";
 import { main as towerMain } from "../src/tower.js";
@@ -52,57 +53,6 @@ export function fakeClock(now = Date.now()) {
 
 // ── the fake commands, in-process ───────────────────────────────────────────────────────────
 const result = (code = 0, out = "", err = "") => ({ code, out: out.trim(), err: err.trim(), signal: null, timedOut: false });
-
-// next-issue (libexec/next-issue) on the fake kata: the same calls, in the same order, so kata.log reads the same.
-// --queue lists the picks as its JSON does (test/next-issue.test.js checks the real one: its order is the picks').
-// --released <id> picks as if that claim were given back (no owner, no lane label), as --dry-run asks for a dead loop's.
-async function nextIssue(argv, env) {
-	const exclude = [], released = [];
-	let only = "", claim = false, role = "", token = "", queue = false;
-	for (let i = 0; i < argv.length; i++) {
-		if (argv[i] === "--exclude") exclude.push(argv[++i]);
-		else if (argv[i] === "--released") released.push(argv[++i]);
-		else if (argv[i] === "--only") only = argv[++i];
-		else if (argv[i] === "--role") role = argv[++i];
-		else if (argv[i] === "--run") token = argv[++i];
-		else if (argv[i] === "--claim") claim = true;
-		else if (argv[i] === "--queue") queue = true;
-	}
-	const ready = await kataCall(["ready", "--no-label", "needs-human", "--limit", "0", "--json"], env);
-	if (ready.code) return result(1, "", ready.err);
-	const json = JSON.parse(ready.out), lab = (i, l) => (i.labels ?? []).includes(l);
-	const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || (lab(a, "needs-review") ? 0 : 1) - (lab(b, "needs-review") ? 0 : 1) || a.created_at.localeCompare(b.created_at);
-	const readyIssues = (Array.isArray(json) ? json : json.issues)
-		.map((i) => (released.includes(i.short_id) ? { ...i, owner: null, labels: (i.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : i));
-	const ordered = readyIssues
-		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only) && i.owner == null && !(lab(i, "generating") || lab(i, "evaluating")) && i.metadata?.["intake.done"] != null)
-		.sort(rank)
-		.flatMap((i) => (lab(i, "needs-review") ? [{ role: "evaluator", i }] : lab(i, "acceptance") ? [] : [{ role: "generator", i }]));
-	if (queue) {
-		const open = await kataCall(["list", "--limit", "0", "--json"], env);
-		if (open.code) return result(1, "", open.err);
-		const picked = new Set(ordered.map((p) => p.i.short_id)), readyIds = new Set(readyIssues.map((i) => i.short_id));
-		const notReady = JSON.parse(open.out).issues
-			.filter((i) => !picked.has(i.short_id) && i.owner == null && !["generating", "evaluating", "acceptance", "needs-human"].some((l) => lab(i, l)))
-			.sort(rank)
-			.map((i) => ({ id: i.short_id, title: i.title ?? null, priority: i.priority ?? null, why: readyIds.has(i.short_id) ? "waits for intake" : "blocked" }));
-		return result(0, JSON.stringify({ ready: ordered.map(({ role: r, i }) => ({ role: r, id: i.short_id, title: i.title ?? null, priority: i.priority ?? null })), notReady }));
-	}
-	let picks = ordered.map(({ role: r, i }) => [r, i.short_id]);
-	if (role) picks = picks.filter(([r]) => r === role);
-	if (!picks.length) return result();
-	if (!claim) return result(0, `${picks[0].join(" ")}\n`);
-	for (const [r, id] of picks) {
-		const c = await kataCall(["--as", r, "claim", id, "--if-unowned"], env);
-		if (c.code === 5) continue;
-		if (c.code) return result(1, "", `kata claim ${id} failed (${c.code}): ${c.out}${c.err}`);
-		const lane = r === "evaluator" ? "evaluating" : "generating";
-		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ["label", "add", id, lane], ["meta", "set", id, "work.attention", "ok"]])
-			if ((await kataCall(["--as", r, ...a], env)).code) return result(1, "", `Setup of ${id} failed after claiming; released it.`);
-		return result(0, `${r} ${id}\n`);
-	}
-	return result();
-}
 
 // omp config get modelRoles --json: the roles in model-roles.json, else a failure (as the fixture's fake omp does).
 function ompConfig(argv, dir) {
@@ -330,7 +280,6 @@ export async function fixture(config, opts) {
 		const env = opts.env ?? fx.env;
 		switch (basename(cmd[0])) {
 			case "kata": return kataCall(cmd.slice(1), env).then((r) => result(r.code, r.out, r.err));
-			case "next-issue": return nextIssue(cmd.slice(1), env);
 			case "tern": return tern(fx, cmd.slice(1));
 			case "omp":
 				// probe-hold: a model probe waits (in real time, the clock stopped) until the file goes, as a slow provider's does.
@@ -423,14 +372,14 @@ export async function exited(fx, loop, what, ms = 25_000) {
 // ── roundhouse's own commands, in-process ───────────────────────────────────────────────────
 // cli(fx, args, ms, cwd) and status(fx) as test/loop-fixture.js's, with the same result ({ code, out, err }: what the
 // command printed, a line each) but the commands that only read or control this repo's state run their mains in this
-// process, on the fixture's fake commands (fx.loopRun) and env: status, history, tower, waiting, reply, --dry-run, and
+// process, on the fixture's fake commands (fx.loopRun) and env: next, status, history, tower, waiting, reply, --dry-run, and
 // the loop's controls (--slots N, --pause, --resume, --stop: startLoop, as a script's `roundhouse` would start it).
-// Each is a command in flight, so the fake clock stands still under it. Anything else (verify, merge, next, init,
+// Each is a command in flight, so the fake clock stands still under it. Anything else (verify, merge, init,
 // doctor, project, supervise, run) is the real bin/roundhouse process. A control's SIGTERM from --stop would reach this
 // process (the lock names it): the loop tests drain their loops with loop.stop().
-const mains = { status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain };
+const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain };
 export async function cli(fx, args, ms = 15_000, cwd) {
-	const own = ["verify", "merge", "next", "init", "doctor", "project", "supervise", "run"].includes(args[0]);
+	const own = ["verify", "merge", "init", "doctor", "project", "supervise", "run"].includes(args[0]);
 	if (own) return processCli(fx, args, ms, cwd);
 	const dryRun = args.includes("--dry-run");
 	const main = mains[args[0]] ?? (dryRun ? dryMain : null);

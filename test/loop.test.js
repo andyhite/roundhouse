@@ -55,13 +55,6 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify") return ok("check passed");
 			if (name === "omp" && cmd.at(-1) === "Reply with OK.") return ok("OK");
 			if (name === "omp" && cmd.slice(1).join(" ") === "config get modelRoles --json") return ok(JSON.stringify({ key: "modelRoles", value: { default: "anthropic/claude-opus-5-5:medium" } }));
-			if (name === "next-issue") {
-				if (cmd.includes("--queue")) return ok(JSON.stringify({ ready: [], notReady: [] }));
-				if (!cmd.includes("--claim")) return ok("generator g1");
-				const token = cmd[cmd.indexOf("--run") + 1];
-				for (const a of [["claim", "g1"], ["meta", "set", "g1", "work.run", token], ["label", "add", "g1", "generating"]]) await kataCall(["--as", "generator", ...a], env);
-				return ok("generator g1");
-			}
 			if (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify") return ok("check passed");
 			if (name === "tern") {
 				const a = cmd.slice(1);
@@ -1101,7 +1094,7 @@ describe("status --json", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		await until(fx, "g2 queued", (s) => s.queue?.ready[0]?.id === "g2");
-		const reads = () => fx.lines("kata.log").filter((l) => l === "list --limit 0 --json").length; // next-issue --queue's second call
+		const reads = () => fx.lines("kata.log").filter((l) => l === "list --limit 0 --json").length; // roundhouse next --queue's second call
 		await fx.rounds("admit", 1); // the round the claim's list predates reads once more
 		const settled = reads();
 		await fx.rounds("admit", 3);

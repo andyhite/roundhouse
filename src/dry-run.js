@@ -14,6 +14,7 @@
 import { join, resolve } from "node:path";
 import { claimState, homeText, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, readJson, skipReason, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
+import { nextRun } from "./next.js";
 
 // argv as after `roundhouse` (--dry-run [--slots N] [--json]); returns the exit code. Its commands run in cwd with env
 // through run, and it prints through stdout/stderr, so tests run it in-process (test/loop-harness.js).
@@ -28,15 +29,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 }
 
 async function report({ args, cwd, env, run, stdout }) {
-	const tool = resolve(import.meta.dir, "..");
 	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
 	if (common.code) throw new Error("Run roundhouse inside the project's git repository.");
 	const root = resolve(common.out, ".."), dir = join(common.out, "roundhouse");
-	const must = async (cmd) => {
-		const r = await run(cmd, { cwd: root, env });
+	const ok = (cmd, r) => {
 		if (r.code) throw new Error(`${cmd.slice(0, 2).join(" ")} failed (${r.code}): ${r.err}`);
 		return r.out;
 	};
+	const must = async (cmd) => ok(cmd, await run(cmd, { cwd: root, env }));
 	const kata = async (...a) => JSON.parse(await must(["kata", ...a, "--json"]));
 	const list = (v) => (Array.isArray(v) ? v : v?.issues ?? []);
 
@@ -77,7 +77,10 @@ async function report({ args, cwd, env, run, stdout }) {
 		busy: () => [...records.map((r) => r.id), ...launches.map((l) => l.id)],
 		draining: () => paused,
 		gate: () => checks.gate(),
-		nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...released.flatMap((id) => ["--released", id]), ...(only ? ["--only", only] : [])]),
+		nextIssue: async ({ exclude, only }) => {
+			const a = [...exclude.flatMap((id) => ["--exclude", id]), ...released.flatMap((id) => ["--released", id]), ...(only ? ["--only", only] : [])];
+			return ok(["roundhouse", "next"], await nextRun(a, { cwd: root, env, run }));
+		},
 		reserve: (role, id) => ({ role, id }),
 		unreserve() {},
 		clash: () => null,

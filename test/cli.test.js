@@ -1,5 +1,5 @@
-// Child-process tests of roundhouse's shutdown glue: the real bin, loop, core, one-shot and
-// next-issue run in a scratch git repo against fake kata, tern, omp and caffeinate.
+// Child-process tests of roundhouse's shutdown glue: the real bin, loop, core and one-shot
+// run in a scratch git repo against fake kata, tern, omp and caffeinate.
 // The fake agent is a finite shell that runs the loop's own typed command, so the real status
 // file is written when it exits. Nothing here touches the live loop, kata, tern or defaults.
 // These are what only a process shows: signals, drains, --stop --now, a change to the tool's own files under
@@ -59,7 +59,7 @@ describe("graceful shutdown", () => {
 		}, 60_000);
 	}
 
-	test("a stop that arrives during next-issue --claim releases the claim before the loop exits", async () => {
+	test("a stop that arrives during next --claim releases the claim before the loop exits", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("hold-claim"), "");
 		const loop = startLoop(fx);
@@ -714,9 +714,10 @@ describe("claiming", () => {
 		expect(name).toBe(`${rec.token}.json`);
 		expect(fx.issue().owner).toBeNull();
 		fx.kill9(first);
-		rmSync(fx.f("hold-claim")); // next-issue outlives its loop and finishes the claim
-		await waitFor(fx, "the orphaned claim to finish", () => fx.issue().metadata["work.attention"] === "ok");
-		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.run": rec.token } });
+		rmSync(fx.f("hold-claim"));
+		// A real kata claim outlives its loop and may still land; the fixture's fake kata dies with its parent
+		// (--no-orphans), so land it as it would: owned, and unstamped, since the loop isn't there to stamp it.
+		setKata(fx, (s) => { s.issues.g1.owner = "generator"; });
 
 		const second = startLoop(fx);
 		await waitFor(fx, "the restart to report the interrupted claim", () => second.out.includes("is blocked"));

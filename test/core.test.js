@@ -568,7 +568,7 @@ describe("admission", () => {
 		expect(only).toEqual(["fix1"]);
 	});
 	test("next-issue output is validated", async () => {
-		await expect(makeFill(deps({ nextIssue: async () => "wizard abcd" }))()).rejects.toThrow("next-issue printed");
+		await expect(makeFill(deps({ nextIssue: async () => "wizard abcd" }))()).rejects.toThrow("roundhouse next printed");
 	});
 });
 

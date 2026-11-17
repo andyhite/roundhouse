@@ -37,7 +37,7 @@ async function healthy() {
 	// Only fakes and git/jq on PATH, so a removed fake can't be found further down the user's PATH.
 	const sys = join(fx.dir, "sys");
 	mkdirSync(sys);
-	for (const name of ["git", "jq", "lockf", "uuidgen"]) symlinkSync(Bun.which(name), join(sys, name));
+	for (const name of ["git", "jq", "lockf"]) symlinkSync(Bun.which(name), join(sys, name));
 	fx.env.PATH = `${join(fx.dir, "bin")}:${sys}`;
 	fx.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"; // bun's own cache under HOME isn't doctor's write, but would hide one
 	writeFileSync(fx.f("model-roles.json"), JSON.stringify({ default: "anthropic/claude-opus-5-5:medium", smol: "anthropic/claude-haiku-5-5:low" })); // what the fake omp's `config get modelRoles` answers
@@ -213,7 +213,7 @@ concurrent("doctor isolates each broken prerequisite with its own next step, rea
 	expect(find("main check", /inconclusive/)[0]).toMatchObject({ status: "unknown", data: { sha, status: "unknown" } });
 });
 
-for (const name of ["lockf", "uuidgen"])
+for (const name of ["lockf"])
 	concurrent(`doctor fails on a PATH without ${name}, naming it`, async () => {
 		const { fx } = await healthy();
 		rmSync(join(fx.dir, "sys", name));

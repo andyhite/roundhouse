@@ -11,10 +11,9 @@ export const WORKING = ["generating", "evaluating"];
 export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── tools ───────────────────────────────────────────────────────────────────────────────────
-// What the loop runs besides bun: roundhouse merge (src/merge.js) and verify take their locks with lockf; next-issue
-// reads kata's JSON with jq and stamps work.run with uuidgen. MIN_BUN is the README's floor: older Bun has a
-// subprocess-wait bug (oven-sh/bun#34069).
-export const TOOLS = ["git", "jq", "kata", "tern", "omp", "lockf", "uuidgen"];
+// What the loop runs besides bun: roundhouse merge (src/merge.js) and verify take their locks with lockf. MIN_BUN is
+// the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069).
+export const TOOLS = ["git", "jq", "kata", "tern", "omp", "lockf"];
 export const MIN_BUN = "1.4.3";
 // The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.
 // Only bun reports a version: running tern or omp could start a daemon or a session.
@@ -127,7 +126,7 @@ export function clearSteps(rec, file) {
 	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
 	return { lead: "Nothing is released or deleted for you. To clear it, in order:", steps: [
 		["Stop the loop now (Stop now in the Roundhouse block, or ", code("roundhouse --stop --now"), ")."],
-		[`Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"}${rec.statusFile ? ` and status file ${rec.statusFile}` : ""}, and no libexec/next-issue, kata claim or setup process for ${rec.id} still running (`, code("ps"), ")."],
+		[`Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"}${rec.statusFile ? ` and status file ${rec.statusFile}` : ""}, and no roundhouse loop, kata claim or setup process for ${rec.id} still running (`, code("ps"), ")."],
 		[code(`kata show ${rec.id}`), `. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`],
 		["Release only a claim you have proven is this run's: ", code(`kata label rm ${rec.id} ${lane}`), "; ", code(`kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`)],
 		[code(`rm '${file.replaceAll("'", `'\\''`)}'`), ` only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`],
@@ -659,7 +658,7 @@ export function makeRouter(route, gateway, warn, opts) {
 }
 
 // ── intake ──────────────────────────────────────────────────────────────────────────────────
-// Every open issue passes intake once before next-issue may pick it (its intake.done meta: done, asked or exempt).
+// Every open issue passes intake once before roundhouse next may pick it (its intake.done meta: done, asked or exempt).
 // What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: acceptance
 // children, the main-check repair issue, and work already in flight), "wait" (needs-human: until it leaves it), or "check".
 export const IN_FLIGHT = [...WORKING, "needs-review", "needs-work"];
@@ -1586,7 +1585,7 @@ export const tabName = (title, role, id) => `${title || id} · ${role}`;
 //   on every view but Projects: { [filter id]: rows the Project filter leaves }, count being All's.
 // - filters: the Project filter the Sessions, Needs you, Queue, Recent and Feed views share, [{ id, label }]: All (id
 //   "all"), then each section (id its dir, label its name). Every row in those views carries `dir`, its project's.
-// - queue: the Queue view, every running loop's (status queue: next-issue --queue, which the loop writes on each
+// - queue: the Queue view, every running loop's (status queue: roundhouse next --queue, which the loop writes on each
 //   admission) in section order; a loop that isn't running shows none. rows, in pick order per loop, under #, project,
 //   issue (title, then its id muted), role, priority (P0-P4) and status: a dot, `next` for the first not held back,
 //   `held back: waits for <running issue's title> (<why>)` for one clash detection holds back, else `queued`. notReady,
@@ -2175,7 +2174,7 @@ const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuc
 export function parseNext(out) {
 	if (!out) return null;
 	const m = /^(generator|evaluator) (\S+)$/.exec(out.trim());
-	if (!m) throw new Error(`next-issue printed "${out}"`);
+	if (!m) throw new Error(`roundhouse next printed "${out}"`);
 	return [m[1], m[2]];
 }
 export function makeFill(d) {
@@ -2224,7 +2223,7 @@ export function makeFill(d) {
 
 // roundhouse --dry-run: why an open issue (a kata list entry) wouldn't launch now, first reason wins.
 // c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, paused, slots, inUse }
-// A not-ready issue with no open blocker and no someday flag says "blocked", the word libexec/next-issue's --queue uses.
+// A not-ready issue with no open blocker and no someday flag says "blocked", the word roundhouse next --queue uses (src/next.js).
 export function skipReason(issue, c) {
 	const id = issue.short_id, labels = issue.labels ?? [], has = (l) => labels.includes(l);
 	const working = labels.filter((l) => WORKING.includes(l));

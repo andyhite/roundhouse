@@ -39,12 +39,12 @@ test("without a check it changes nothing and asks for one", async () => {
 	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
 });
 
-for (const name of ["lockf", "uuidgen"])
+for (const name of ["lockf"])
 	test(`on a PATH without ${name} it lists installing it as a next step`, async () => {
 		const f = (await fixture());
 		const sys = join(f.bin, "../sys");
 		mkdirSync(sys);
-		for (const t of ["bun", "git", "jq", "tern", "omp", "lockf", "uuidgen"].filter((t) => t !== name)) symlinkSync(Bun.which(t) ?? process.execPath, join(sys, t)); // tern/omp only need to exist
+		for (const t of ["bun", "git", "jq", "tern", "omp", "lockf"].filter((t) => t !== name)) symlinkSync(Bun.which(t) ?? process.execPath, join(sys, t)); // tern/omp only need to exist
 		f.env.PATH = `${f.bin}:${sys}`;
 		const r = (await f.init("--check", "true"));
 		expect(r.code).toBe(0);
@@ -81,7 +81,7 @@ test("without kata on PATH it exits 1 and writes nothing", async () => {
 	const f = (await fixture());
 	const sys = join(f.bin, "../sys");
 	mkdirSync(sys);
-	for (const t of ["bun", "git", "jq", "tern", "omp", "lockf", "uuidgen"]) symlinkSync(Bun.which(t) ?? process.execPath, join(sys, t));
+	for (const t of ["bun", "git", "jq", "tern", "omp", "lockf"]) symlinkSync(Bun.which(t) ?? process.execPath, join(sys, t));
 	f.env.PATH = sys;
 	const r = (await f.init("--check", "true"));
 	expect(r.code).toBe(1);

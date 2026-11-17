@@ -32,7 +32,7 @@
 // issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
 // to a tier runs that tier's selector with no judgment. Before each admission pass, intake marks every new open issue
 // (intake.done) once, giving it a priority if it has none and, with route.judge, checking that it is buildable, not
-// oversized and not a duplicate; next-issue skips an issue until intake has marked it (see intake below).
+// oversized and not a duplicate; roundhouse next skips an issue until intake has marked it (see intake below).
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. A closed issue whose
 // branch isn't in main is reopened for the evaluator. After main changes, the loop runs the check at
@@ -50,6 +50,7 @@ import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
 import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, readJson, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
+import { nextRun } from "./next.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -57,7 +58,7 @@ import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashRe
 // (bin/roundhouse's child), the bottom of this file passes the real ones and wires the process's signals.
 //   argv: its arguments as after `roundhouse` (run --session <name> [--slots N] …); cwd: where it was started;
 //   env: its environment, which every command it runs gets;
-//   run(cmd, opts): every command it runs and waits for (git, kata, tern, omp, next-issue, roundhouse verify, the
+//   run(cmd, opts): every command it runs and waits for (git, kata, tern, omp, roundhouse verify, the
 //     project lock, cache copies), with runCommand's options and result;
 //   spawn(cmd, opts): what it starts and doesn't wait for, or waits for as long as a session runs (the notify hook,
 //     caffeinate, the gateway, `tern events`, each session's `tern wait`), as Bun.spawn;
@@ -185,11 +186,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const run = (cmd, opts = {}) => (gone() ? new Promise(() => {}) : exec(cmd, { cwd: root, env, ...opts }));
 	// A failure's text is its last 2000 characters (where a command says what went wrong): it goes on into the feed,
 	// run records and the notify hook's argv.
-	async function must(cmd, opts) {
-		const r = await run(cmd, opts);
+	async function must(cmd, opts) { return ok(cmd, await run(cmd, opts)); }
+	function ok(cmd, r) {
 		if (r.code) throw Object.assign(new Error(`${cmd.slice(0, 3).join(" ")}: ${clip(r.err || r.out || `status ${r.code}`, 2000, true)}`), { status: r.code, timedOut: r.timedOut });
 		return r.out;
 	}
+	// roundhouse next (src/next.js) in this process, its kata calls through run, failing as must does.
+	const next = async (...a) => ok(["roundhouse", "next", ...a], await nextRun(a, { cwd: root, env, run }));
 	const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
 	const showIssue = async (id) => normalizeShow(await kata("show", id));
 	// The human's own writes and the loop's, whatever the starting environment's KATA_* says.
@@ -749,7 +752,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		onFinished: (record) => finished.push(record),
 	};
 
-	// The run's token (it becomes the issue's work.run) is saved in a "claiming" record before next-issue
+	// The run's token (it becomes the issue's work.run) is saved in a "claiming" record before next --claim
 	// claims, so there is no window where a claim exists that no record explains. Whatever follows (a
 	// conflict, a crash, a timeout) is settled by what the issue says about that token.
 	async function reserve(role, id) {
@@ -759,24 +762,24 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		running.set(token, rec);
 		idle = false;
 		let out;
-		try { out = await must([join(tool, "libexec/next-issue"), "--claim", "--only", id, "--role", role, "--run", token]); } catch (e) {
+		try { out = await next("--claim", "--only", id, "--role", role, "--run", token); } catch (e) {
 			// A deadline means the outcome is unknown (a submitted claim may still land): never reconcile it away.
 			if (e.timedOut) block(rec, `the claim command for ${id} timed out and may have taken effect: ${e.message}`);
 			else await settleClaim(rec);
 			throw e;
 		}
 		if (!out) { running.delete(token); records.remove(token); return null; } // someone else got it first
-		if (out !== `${role} ${id}`) { block(rec, `next-issue printed "${out}" while claiming ${role} ${id}`); throw new Error(`${id}: unexpected claim output`); }
+		if (out !== `${role} ${id}`) { block(rec, `roundhouse next printed "${out}" while claiming ${role} ${id}`); throw new Error(`${id}: unexpected claim output`); }
 		rec.state = "claimed";
 		records.save(rec);
 		const shown = await showIssue(id).catch((e) => { block(rec, `couldn't read ${id} after claiming it: ${e.message}`); throw e; });
 		if (shown.issue.owner !== role || claimState(shown, role, token) !== "ours") {
-			block(rec, `next-issue claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);
+			block(rec, `roundhouse next claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);
 			throw new Error(`${id}: claim not held by ${role}`);
 		}
 		return rec;
 	}
-	// next-issue returned (or was killed with its process group) without a usable answer. work.run == the
+	// next --claim returned without a usable answer (a kata call failed mid-claim). work.run == the
 	// record's token: ours, give it back. Owned by this role under any other token (or none): could be ours
 	// half set up or another session's, so a human decides. Free or another owner: never claimed, drop it.
 	async function settleClaim(rec) {
@@ -1004,14 +1007,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// ── admission ───────────────────────────────────────────────────────────────────────────────
 	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why, title, withTitle} from the latest fill
 	const toldSkip = new Map(); // id -> the admission failure the feed last reported for it, so one that repeats each pass is said once
-	// What the loop would pick next, in order (next-issue --queue: the order its picks come in), after each fill, for
+	// What the loop would pick next, in order (next --queue: the order its picks come in), after each fill, for
 	// board.json's queue and the block's Queue tab. null until read, or when the last read failed (said once per run of failures).
 	// queueSeen: the admission's key (see admit) the last good read followed; the same key means kata has shown no change since.
 	let queue = null, queueFailed = false, queueSeen = null;
 	async function refreshQueue(seen) {
 		if (seen && seen === queueSeen && queue) return;
 		try {
-			queue = JSON.parse(await must([join(tool, "libexec/next-issue"), "--queue"]));
+			queue = JSON.parse(await next("--queue"));
 			queueFailed = false;
 			queueSeen = seen;
 		} catch (e) {
@@ -1121,7 +1124,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 	// A running session omp reports retrying (omp/one-shot.js: its provider rate-limits it or is down) holds every
 	// launch that would run the same selector (null: omp's default), since it would only fail the same way: holds maps
-	// selector -> { by: the retrying session's issue, ids: issues held }, kept out of next-issue while the hold lasts.
+	// selector -> { by: the retrying session's issue, ids: issues held }, kept out of the picks while the hold lasts.
 	// The feed says so once when it starts and once when that selector has no retrying session left (releaseHolds,
 	// from each admission and the watch).
 	const holds = new Map();
@@ -1150,7 +1153,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		busy: () => [...ids(), ...[...holds.values()].flatMap((h) => [...h.ids])],
 		draining: () => draining || checkPause() || windowWait || lockHeld, // paused, waiting for a Tern window or a locked screen (holdWhenLocked) admits nothing either
 		gate: () => checks.gate(),
-		nextIssue: ({ exclude, only }) => must([join(tool, "libexec/next-issue"), ...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])]),
+		nextIssue: ({ exclude, only }) => next(...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])),
 		reserve,
 		unreserve,
 		clash,
@@ -1169,7 +1172,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	});
 
 	// ── intake ──────────────────────────────────────────────────────────────────────────────────
-	// Before each admission pass, every open issue without intake.done goes through intake once (next-issue skips it
+	// Before each admission pass, every open issue without intake.done goes through intake once (roundhouse next skips it
 	// until then; see intakeKind, intakeQuestions and intakeOutcome in core.js): with route.judge, one SystemOne request
 	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
 	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. An issue whose
@@ -1492,8 +1495,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		await tern.ready;
 		for (const rec of saved) {
 			if (rec.state === "blocked" || rec.state === "recovery") { pending.set(rec.runId, rec); continue; }
-			// The loop died around next-issue --claim, whose process may outlive it and still claim: only a human can say it's over.
-			if (rec.state === "claiming") { block(rec, `the loop stopped while next-issue was claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
+			// The loop died around next --claim, whose kata claim may outlive it and still land: only a human can say it's over.
+			if (rec.state === "claiming") { block(rec, `the loop stopped while claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
 			if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.started)) { // its tab never opened: omp never ran
 				if (rec.tab) await closeTab(rec.tab, rec.id);
 				await unreserve(rec);

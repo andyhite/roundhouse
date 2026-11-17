@@ -1,10 +1,10 @@
 # roundhouse
 
-Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install.
+Bun scripts plus a POSIX sh script. No build step, no dependencies to install.
 
-- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower, verify) and `libexec/` (next, merge).
+- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, next, status/history, doctor, tower, verify) and `libexec/` (merge).
 - `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly.
-- `src/verify.js`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status.js`, `src/tower.js`, `src/reply.js` and `src/dry-run.js` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
+- `src/verify.js`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/next.js`, `src/status.js`, `src/tower.js`, `src/reply.js` and `src/dry-run.js` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot, the generator's `verify` tool).
 - `host.luau`, `window.luau`, `styles.css`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
   toasts for the loops' notices, tab title when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
@@ -39,8 +39,8 @@ Exercise changes the way `test/cli.test.js` does: a temp git repo, a temp `HOME`
 `bin/roundhouse run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
 fixture). It prints nothing: read what it reports in the temp repo's `.git/roundhouse/feed.jsonl` and
 `roundhouse status --json`, and stop it with `roundhouse --stop` (drain) or `--stop --now` (detach). Keep
-the transcript or output of that run in `.evidence/<id>/`. Shell scripts in `libexec/` are covered the
-same way by `test/next-issue.test.js` and `test/merge.test.js`.
+the transcript or output of that run in `.evidence/<id>/`. The shell script in `libexec/` is covered the
+same way by `test/merge.test.js`; `roundhouse next` (`src/next.js`) runs in-process in `test/next-issue.test.js`, on an in-memory fake kata.
 
 What the loop decides (admission, budget, limits, waiting and replies, main checks, config, models, notify,
 dry run) is tested in-process in `test/loop.test.js`: `test/loop-harness.js` runs `startLoop` on a
