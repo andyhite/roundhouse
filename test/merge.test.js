@@ -297,14 +297,14 @@ const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { R
 expect(r.code).toBe(1);
 expect(r.out).toContain("whole seconds"); });
 
-test("main checked out with uncommitted changes: refused, main and the user's edit untouched", () => {
-  const f = fixture();
+test("main checked out with uncommitted changes: refused, main and the user's edit untouched", async () => {
+  const f = await fixture();
   writeFileSync(join(f.root, "scripts/check"), "#!/bin/sh\nmy edit\n");
-  const before = git(f.root, "rev-parse", "main");
-  const r = f.merge("feat", "--verified", f.sha);
+  const before = await git(f.root, "rev-parse", "main");
+  const r = await f.merge("feat", "--verified", f.sha);
   expect(r.code).toBe(1);
   expect(r.out).toContain(`${f.root} has main checked out with uncommitted changes; main untouched.`);
-  expect(git(f.root, "rev-parse", "main")).toBe(before);
+  expect(await git(f.root, "rev-parse", "main")).toBe(before);
   expect(readFileSync(join(f.root, "scripts/check"), "utf8")).toBe("#!/bin/sh\nmy edit\n");
   expect(existsSync(join(f.root, "f.txt"))).toBe(false);
 });
@@ -315,38 +315,38 @@ for (const [name, setup, message] of [
   ["unparseable", (root) => writeFileSync(join(root, ".roundhouse.json"), "{ not json"), "can't parse main's .roundhouse.json"],
   ["without a check", (root) => writeFileSync(join(root, ".roundhouse.json"), "{}"), "main's .roundhouse.json has no check"],
 ]) {
-  test(`main's .roundhouse.json ${name}: refused naming the problem, main untouched`, () => {
-    const f = fixture();
-    setup(f.root);
-    git(f.root, "add", "-A"); git(f.root, "commit", "-qm", "break main's config");
-    git(f.wt, "rebase", "-q", "main");
-    const sha = git(f.wt, "rev-parse", "HEAD"), before = git(f.root, "rev-parse", "main");
-    const r = f.merge("feat", "--verified", sha);
+  test(`main's .roundhouse.json ${name}: refused naming the problem, main untouched`, async () => {
+    const f = await fixture();
+    await setup(f.root);
+    await git(f.root, "add", "-A"); await git(f.root, "commit", "-qm", "break main's config");
+    await git(f.wt, "rebase", "-q", "main");
+    const sha = await git(f.wt, "rev-parse", "HEAD"), before = await git(f.root, "rev-parse", "main");
+    const r = await f.merge("feat", "--verified", sha);
     expect(r.code).toBe(1);
     expect(r.out).toContain(message);
-    expect(git(f.root, "rev-parse", "main")).toBe(before);
+    expect(await git(f.root, "rev-parse", "main")).toBe(before);
   });
 }
 
-test("a publish lock path that is a directory is refused with the older-merge message, main untouched", () => {
-  const f = fixture();
-  const lock = join(commonOf(f), "roundhouse-merge.lock");
+test("a publish lock path that is a directory is refused with the older-merge message, main untouched", async () => {
+  const f = await fixture();
+  const lock = join(await commonOf(f), "roundhouse-merge.lock");
   mkdirSync(lock);
-  const before = git(f.root, "rev-parse", "main");
-  const r = f.merge("feat", "--verified", f.sha);
+  const before = await git(f.root, "rev-parse", "main");
+  const r = await f.merge("feat", "--verified", f.sha);
   expect(r.code).toBe(1);
   expect(r.out).toContain(`${lock} is a directory left by an older roundhouse merge; main untouched.`);
-  expect(git(f.root, "rev-parse", "main")).toBe(before);
+  expect(await git(f.root, "rev-parse", "main")).toBe(before);
 });
 
-test("a fast-forward git refuses is reported, main untouched", () => {
-  const f = fixture();
-  const before = git(f.root, "rev-parse", "main");
-  writeFileSync(join(commonOf(f), "refs/heads/main.lock"), ""); // git can't take main's ref lock
-  const r = f.merge("feat", "--verified", f.sha);
+test("a fast-forward git refuses is reported, main untouched", async () => {
+  const f = await fixture();
+  const before = await git(f.root, "rev-parse", "main");
+  writeFileSync(join(await commonOf(f), "refs/heads/main.lock"), ""); // git can't take main's ref lock
+  const r = await f.merge("feat", "--verified", f.sha);
   expect(r.code).toBe(1);
   expect(r.out).toContain(`could not fast-forward main to ${f.sha}.`);
-  expect(git(f.root, "rev-parse", "main")).toBe(before);
+  expect(await git(f.root, "rev-parse", "main")).toBe(before);
 });
 
 // ── the publish lock: one merge at a time, held from before the check through the fast-forward ──
