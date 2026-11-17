@@ -134,7 +134,7 @@ describe("worker model", () => {
 	};
 	for (const [name, [config, extra, want, probed]] of Object.entries(cases)) {
 		test(name, async () => {
-			const fx = fixture(config);
+			const fx = await fixture(config);
 			const loop = startLoop(fx, ["--slots", "1", ...extra]);
 			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
 			const argv = fx.lines("omp-g1.argv");
@@ -157,7 +157,7 @@ describe("worker model", () => {
 	};
 	for (const [name, [config, extra, roles, probed]] of Object.entries(refused)) {
 		test(`an unknown ${name} selector exits non-zero before claiming anything, naming it and its roles`, async () => {
-			const fx = fixture(config);
+			const fx = await fixture(config);
 			const loop = startLoop(fx, ["--slots", "1", ...extra]);
 			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 			expect(loop.err).toContain(`Model bad/typo (${roles}) failed its startup probe: Model "bad/typo" not found`);
@@ -171,7 +171,7 @@ describe("worker model", () => {
 
 	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) {
 		test(`${signal} during a slow startup probe exits 0 with stopped.json and nothing claimed`, async () => {
-			const fx = fixture({});
+			const fx = await fixture({});
 			writeFileSync(fx.f("probe-hold"), "");
 			const loop = startLoop(fx, ["--slots", "1"]);
 			await waitFor(fx, "the loop to hold its lock", () => existsSync(fx.lockDir));
@@ -186,7 +186,7 @@ describe("worker model", () => {
 
 	// The Tern block shows a stopped project's failed start from status --json; a lock held elsewhere is one too.
 	test("a failed start leaves its error for status --json until a loop gets through startup", async () => {
-		const fx = fixture({ model: "bad/typo" });
+		const fx = await fixture({ model: "bad/typo" });
 		expect(await exited(fx, startLoop(fx), "the loop to refuse")).toBe(1);
 		const failed = await status(fx);
 		expect(failed.running).toBe(false);
@@ -209,7 +209,7 @@ describe("worker model", () => {
 	}, 60_000);
 
 	test("role flags pick each role's model, the judge keeps its own, and status and history show them", async () => {
-		const fx = fixture({ model: { default: "cfg/default", judge: "cfg/judge" } });
+		const fx = await fixture({ model: { default: "cfg/default", judge: "cfg/judge" } });
 		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
 		const loop = startLoop(fx, ["--slots", "2", "--model", "cli/model", "--generator-model", "gen/A", "--evaluator-model", "eval/B"]);
 		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.argv")));
@@ -235,7 +235,7 @@ describe("worker model", () => {
 	}, 60_000);
 
 	test("with no model configured a session records the selector (null), omp's role and the model the role maps to; status and history show that model", async () => {
-		const fx = fixture({});
+		const fx = await fixture({});
 		writeFileSync(fx.f("model-roles.json"), JSON.stringify({ default: "anthropic/claude-opus-5-5:medium", smol: "anthropic/claude-haiku-5-5:low" }));
 		const loop = startLoop(fx);
 		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.argv")));
@@ -253,7 +253,7 @@ describe("worker model", () => {
 	}, 60_000);
 
 	test("when omp's roles can't be read the session still launches, recorded with its role and no model, shown as @default", async () => {
-		const fx = fixture({}); // no model-roles.json: the fake omp's `config get` fails
+		const fx = await fixture({}); // no model-roles.json: the fake omp's `config get` fails
 		const loop = startLoop(fx);
 		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.argv")));
 		expect((await status(fx)).active[0]).toMatchObject({ model: null, modelRole: "default", resolved: null });
@@ -266,7 +266,7 @@ describe("worker model", () => {
 	}, 60_000);
 
 	test("a bad model shape stops the loop at startup", async () => {
-		const fx = fixture({ model: { generator: "a/b", planner: "c/d" } });
+		const fx = await fixture({ model: { generator: "a/b", planner: "c/d" } });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.err + loop.out).toContain("model must be");
@@ -291,7 +291,7 @@ describe("user config", () => {
 	};
 
 	test("a project without model or notify runs with the user's, and status --json says where each key came from", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		userConfig(fx, { model: "user/model", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
 		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("user/model");
 		await waitFor(fx, "the user's notify hook", () => fx.lines("hook.log").includes("The loop stopped."));
@@ -301,7 +301,7 @@ describe("user config", () => {
 	}, 60_000);
 
 	test("a project's own model wins, and XDG_CONFIG_HOME is where the user config lives when set", async () => {
-		const fx = fixture({ model: "proj/model" });
+		const fx = await fixture({ model: "proj/model" });
 		userConfig(fx, { model: "user/model" });
 		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("proj/model");
 		const xdg = join(fx.dir, "xdg");
@@ -313,7 +313,7 @@ describe("user config", () => {
 	}, 60_000);
 
 	test("a project-only key in it stops the loop at startup, naming the key and the file", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const file = userConfig(fx, { check: "make test" });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
@@ -322,7 +322,7 @@ describe("user config", () => {
 	}, 30_000);
 
 	test("a bad merged value stops the loop at startup, naming the file it came from", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const file = userConfig(fx, { notify: " " });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
@@ -361,7 +361,7 @@ describe("routing", () => {
 	const twoIssues = (fx) => setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", labels: ["needs-review"], created_at: "2026-01-02T00:00:00Z" }; });
 
 	test("each launch runs the tier the judge picks, every judgment a line to one omp gateway; log.jsonl records the tier; status and history text leave it out", async () => {
-		const fx = fixture({ model: "cfg/fallback", route: { judge: "typesafe/jev-1.14.0", tiers } });
+		const fx = await fixture({ model: "cfg/fallback", route: { judge: "typesafe/jev-1.14.0", tiers } });
 		twoIssues(fx);
 		setKata(fx, (s) => { s.issues.g2.metadata = { "intake.done": "done", "work.branch": "g2-branch" }; });
 		await gitIn(fx, "checkout", "-q", "-b", "g2-branch");
@@ -406,7 +406,7 @@ describe("routing", () => {
 
 	test("route.judge goes to the gateway as the model unchanged: omp resolves any selector", async () => {
 		const judge = "@judge,openrouter/typesafe/jev-1.14";
-		const fx = fixture({ route: { judge, tiers } });
+		const fx = await fixture({ route: { judge, tiers } });
 		const seen = judgeServer(fx, () => ({ choice: "standard", p: 0.7 }));
 		try {
 			const loop = startLoop(fx);
@@ -420,7 +420,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("a gateway that dies is started again: judgments fall back meanwhile with one warning, then route through it again", async () => {
-		const fx = fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
 		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // generators side by side
 		let issue;
 		setKata(fx, (s) => { issue = structuredClone(s.issues.g1); });
@@ -453,7 +453,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("rounds the evaluator sent the issue back raise the judged tier", async () => {
-		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 1 }, counted: [], escalated: {} }));
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
@@ -491,7 +491,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("a role flag skips routing for that role only", async () => {
-		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
 		twoIssues(fx);
 		const seen = judgeServer(fx, byTitle);
 		try {
@@ -508,7 +508,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("judgments failing mid-run launch on the fallback model and warn once", async () => {
-		const fx = fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
 		twoIssues(fx);
 		judgeServer(fx, (s) => (s.title === "Rename a variable" ? { choice: "light", p: 1 } : new Response("{}", { status: 503 })));
 		try {
@@ -532,7 +532,7 @@ describe("routing", () => {
 	});
 	const nouls = (seen) => seen.filter((r) => !r.questions.tier);
 	test("with route.judge, the clash check and question triage each ask one SystemOne request of noul questions, acted on by the thresholds; no omp -p judge runs", async () => {
-		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
 		clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.9 } : { technical: 0.95, product: 0.1, money: 0, physical: 0, contract: 0, review: 0.2 }));
 		try {
@@ -558,7 +558,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("below the thresholds the SystemOne judge's answers change nothing: no clash, the question stays yours", async () => {
-		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
 		clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.1 } : { technical: 0.95, product: 0.6, money: 0, physical: 0, contract: 0, review: 0 }));
 		try {
@@ -578,7 +578,7 @@ describe("routing", () => {
 		["an answer missing a question", () => ({}), "answered out of shape"],
 		["an answer out of 0..1", () => ({ overlap: 1.5, technical: 2, product: 0, money: 0, physical: 0, contract: 0, review: 0 }), "answered out of shape"],
 	]) test(`${name} from the SystemOne judge falls back to plain rules and warns once`, async () => {
-		const fx = fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
 		clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), answer);
 		try {
@@ -607,7 +607,7 @@ describe("routing", () => {
 	};
 	for (const [name, [setup, why]] of Object.entries(refused)) {
 		test(`${name} stops the loop at startup before it claims anything`, async () => {
-			const fx = fixture({ route: { judge: "typesafe/j", tiers: { ...tiers, heavy: "bad/typo" } } });
+			const fx = await fixture({ route: { judge: "typesafe/j", tiers: { ...tiers, heavy: "bad/typo" } } });
 			if (name !== "a bad tier selector") writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", route: { judge: "typesafe/j", tiers } }));
 			setup(fx);
 			try {
@@ -622,7 +622,7 @@ describe("routing", () => {
 	}
 
 	test("a bad route shape stops the loop at startup, naming it", async () => {
-		const fx = fixture({ route: { judge: " ", tiers } });
+		const fx = await fixture({ route: { judge: " ", tiers } });
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.err + loop.out).toContain("route.judge must be a non-blank omp selector");
@@ -630,7 +630,7 @@ describe("routing", () => {
 	}, 30_000);
 
 	test("route.roles pins the evaluator to heavy: no judgment, no send-back raise; generators still judged", async () => {
-		const fx = fixture({ route: { judge: "typesafe/j", tiers, roles: { evaluator: "heavy" } } });
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles: { evaluator: "heavy" } } });
 		twoIssues(fx);
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g2: 1 }, counted: [], escalated: {} }));
@@ -649,7 +649,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("route.roles \"light\" with no judge: the loop starts with no judge probe, both roles on light, sent-back rounds not raised", async () => {
-		const fx = fixture({ route: { tiers, roles: "light" } });
+		const fx = await fixture({ route: { tiers, roles: "light" } });
 		twoIssues(fx);
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 2, g2: 1 }, counted: [], escalated: {} }));
@@ -669,7 +669,7 @@ describe("routing", () => {
 
 	for (const [roles, why] of [["medium", 'route.roles "medium" must be auto, light, standard, heavy'], [{ planner: "heavy" }, "route.roles has unknown key planner"]]) {
 		test(`route.roles ${JSON.stringify(roles)} stops the loop at startup, naming it`, async () => {
-			const fx = fixture({ route: { judge: "typesafe/j", tiers, roles } });
+			const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles } });
 			const loop = startLoop(fx);
 			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 			expect(loop.err + loop.out).toContain(why);
@@ -680,7 +680,7 @@ describe("routing", () => {
 	const launchLines = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern new "));
 	test("route.subagents puts that tier's selector on every launch line; without it the line has no such variable", async () => {
 		for (const [route, has] of [[{ judge: "typesafe/j", tiers, roles: "light", subagents: "heavy" }, true], [{ judge: "typesafe/j", tiers, roles: "light" }, false]]) {
-			const fx = fixture({ route });
+			const fx = await fixture({ route });
 			twoIssues(fx);
 			judgeServer(fx, byTitle);
 			try {
@@ -701,7 +701,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("route.subagents that is no tier stops the loop at startup naming the key and file", async () => {
-		const fx = fixture({ route: { judge: "typesafe/j", tiers, subagents: "medium" } });
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers, subagents: "medium" } });
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.err + loop.out).toContain('route.subagents "medium" must be light, standard, heavy');
@@ -758,7 +758,7 @@ describe("intake", () => {
 	const finish = async (fx, loop, ids) => { loop.stop(); for (const id of ids) fx.release(id); expect(await exited(fx, loop, "the loop to exit")).toBe(0); };
 
 	test("an issue without intake.done isn't admitted until intake marks it, --dry-run says it waits for intake, then the usual order holds", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.n1 = fresh("n1", { priority: 0 }); });
 		const dry = await cli(fx, ["--dry-run", "--slots", "1"], 30_000);
 		expect(dry.out).toContain("Would launch:\n  generator g1  Issue one\n");
@@ -776,7 +776,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("acceptance children and in-flight issues are marked exempt untouched; a broken main still admits only its exempt repair issue", async () => {
-		const fx = fixture({ check: "exit 1", route: judged });
+		const fx = await fixture({ check: "exit 1", route: judged });
 		const seen = intakeServer(fx, answers());
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const list = [
@@ -811,7 +811,7 @@ describe("intake", () => {
 
 	for (const [config, value] of [[{}, 2], [{ intake: { defaultPriority: 4 } }, 4]]) {
 		test(`no judge: an issue without a priority gets intake.defaultPriority (${value}) and priority.source default; a set priority stays`, async () => {
-			const fx = fixture(config);
+			const fx = await fixture(config);
 			seed(fx, [fresh("n1"), fresh("n2", { priority: 3 })]);
 			const before = issues(fx);
 			const loop = startLoop(fx, ["--slots", "2"]);
@@ -831,7 +831,7 @@ describe("intake", () => {
 	}
 
 	test("with the judge: its score becomes the priority with priority.source judge and a comment; a set priority stays exactly", async () => {
-		const fx = fixture({ route: judged });
+		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1"), fresh("n2", { priority: 3 })]);
 		const seen = intakeServer(fx, answers({ priority: 1, pp: 0.77 }));
 		try {
@@ -855,7 +855,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("an issue the judge finds unbuildable gets one comment on what's missing and needs-human; after a reply it's admitted without asking again", async () => {
-		const fx = fixture({ route: judged });
+		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1", { priority: 2 })]);
 		const seen = intakeServer(fx, answers({ buildable: 0.2 }));
 		try {
@@ -883,7 +883,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("an oversized issue gets a split suggestion and is still admitted", async () => {
-		const fx = fixture({ route: judged });
+		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1", { priority: 2 })]);
 		intakeServer(fx, answers({ big: 0.75 }));
 		try {
@@ -901,7 +901,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("a likely duplicate among kata search's candidates is linked related with a comment, never closed; none or below 0.8 links nothing", async () => {
-		const fx = fixture({ route: judged });
+		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1", { priority: 1 }), fresh("n2", { priority: 1 }), fresh("n3", { priority: 1 }), fresh("a1", { labels: ["acceptance"] })]);
 		const picks = { "Issue n1": ["n2", 0.9], "Issue n2": ["n1", 0.6], "Issue n3": ["none", 0.99] };
 		const seen = intakeServer(fx, (body) => { const [dup, dp] = picks[body.state.title]; return answers({ dup, dp })(body); });
@@ -923,7 +923,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("one request per issue carries all four questions over one state; an HTTP error or an answer out of shape leaves it for the next tick, warned once", async () => {
-		const fx = fixture({ route: judged });
+		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1", { children: [{ short_id: "c1", title: "It prints hi", body: "Run it and see hi.", labels: ["acceptance"] }] })]);
 		let calls = 0;
 		const good = answers({ dup: "none" });
@@ -947,7 +947,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("a failing intake write on one issue doesn't stop intake of the issues after it, and is warned once", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		seed(fx, [fresh("n1", { created_at: "2026-01-01T00:00:00Z" }), fresh("n2")]);
 		writeFileSync(fx.f("fail-meta-n1"), "");
 		const loop = startLoop(fx, ["--slots", "2"]);
@@ -962,7 +962,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("a drain requested mid-intake waits for the issue being written: the loop exits only after its intake.done", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		seed(fx, [fresh("n1")]);
 		writeFileSync(fx.f("hold-comment-n1"), "");
 		const loop = startLoop(fx);
@@ -979,7 +979,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("an issue that already has a roundhouse intake comment and no intake.done gets no second one", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const posted = { author: "roundhouse", body: "roundhouse intake: Priority 2: posted by the loop that was killed before it marked the issue.", created_at: "2026-01-03T00:00:00Z" };
 		seed(fx, [fresh("n1", { comments: [posted] })]);
 		const loop = startLoop(fx);
@@ -991,7 +991,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("with candidates the one request asks priority, buildable, size and duplicate together", async () => {
-		const fx = fixture({ route: judged });
+		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1"), fresh("n2", { priority: 1 })]);
 		const seen = intakeServer(fx, answers());
 		try {
@@ -1007,7 +1007,7 @@ describe("intake", () => {
 
 	for (const [intake, why] of [[{ defaultPriority: 7 }, "intake.defaultPriority 7 must be an integer from 0 to 4"], [{ defaultPriority: 1, judge: "x" }, "intake has unknown key judge: only defaultPriority"]]) {
 		test(`intake ${JSON.stringify(intake)} stops the loop at startup, naming it`, async () => {
-			const fx = fixture({ intake });
+			const fx = await fixture({ intake });
 			const loop = startLoop(fx);
 			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 			expect(loop.err + loop.out).toContain(why);
@@ -1022,7 +1022,7 @@ describe("status --json", () => {
 
 	test("reports slots, session, waits, a main check, issues waiting on you, the lock holder and draining while running; null once stopped", async () => {
 		const check = `while [ -e "$FAKE_DIR/hold-check" ]; do sleep 0.1; done`;
-		const fx = fixture({ check });
+		const fx = await fixture({ check });
 		writeFileSync(fx.f("lock"), `#!/bin/sh\n[ "$1" = holder ] && cat "$FAKE_DIR/holder" 2>/dev/null\nexit 0\n`);
 		chmodSync(fx.f("lock"), 0o755);
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check, lock: fx.f("lock") }));
@@ -1062,7 +1062,7 @@ describe("status --json", () => {
 	}, 60_000);
 
 	test("the queue is read again only once kata shows a change: an added issue moves it, unchanged rounds cost no kata calls", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
 		writeFileSync(fx.f("linger-g1"), ""); // g1 runs until released: kata changes only when the test changes it
 		const loop = startLoop(fx);
@@ -1083,7 +1083,7 @@ describe("status --json", () => {
 	}, 60_000);
 
 	test("says free slots are idle because nothing is ready", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });
 		const loop = startLoop(fx, ["--slots", "2"]);
 		const s = await until(fx, "nothing ready", (s) => s.idle?.reason && !s.checking && s.waitingOnYou?.length); // the startup main check and the waiting list settle on their own schedule
@@ -1096,7 +1096,7 @@ describe("status --json", () => {
 // ── config ──────────────────────────────────────────────────────────────────────────────────
 describe("config", () => {
 	test("sessions start in the configured worktrees folder with the session's identity", async () => {
-		const fx = fixture({ worktrees: "../wt", shared: [".evidence"] });
+		const fx = await fixture({ worktrees: "../wt", shared: [".evidence"] });
 		mkdirSync(join(fx.repo, ".evidence")); // as init leaves it
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
@@ -1111,7 +1111,7 @@ describe("config", () => {
 	}, 60_000);
 
 	test("a dangling shared link in an existing worktree is relinked on launch", async () => {
-		const fx = fixture({ shared: [".evidence"] });
+		const fx = await fixture({ shared: [".evidence"] });
 		mkdirSync(join(fx.repo, ".evidence"));
 		const wt = join(fx.repo, ".worktrees/g1");
 		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
@@ -1133,7 +1133,7 @@ describe("config", () => {
 			(fx) => mkdirSync(join(fx.repo, "spikes/a/.work"), { recursive: true })], // only in the main checkout
 	]) {
 		test(name, async () => {
-			const fx = fixture({ shared });
+			const fx = await fixture({ shared });
 			setup(fx);
 			const loop = startLoop(fx);
 			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
@@ -1146,7 +1146,7 @@ describe("config", () => {
 	}
 
 	test("an existing shared file starts the loop and is linked into a new worktree", async () => {
-		const fx = fixture({ shared: [".env"] });
+		const fx = await fixture({ shared: [".env"] });
 		writeFileSync(join(fx.repo, ".env"), "KEY=1\n");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
@@ -1160,7 +1160,7 @@ describe("config", () => {
 	}, 60_000);
 
 	test("a missing shared path isn't made a folder: a file created later is what worktrees link to", async () => {
-		const fx = fixture({ shared: [".env"] });
+		const fx = await fixture({ shared: [".env"] });
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		expect(existsSync(join(fx.repo, ".env"))).toBe(false);
@@ -1172,7 +1172,7 @@ describe("config", () => {
 	}, 60_000);
 
 	test("a missing .evidence (as after a fresh clone) is created, so a worktree can mkdir -p into it", async () => {
-		const fx = fixture({ shared: [".evidence"] });
+		const fx = await fixture({ shared: [".evidence"] });
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const wt = readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[0];
@@ -1186,7 +1186,7 @@ describe("config", () => {
 	}, 60_000);
 
 	test("a cache copy that fails leaves no partial cache in the new worktree", async () => {
-		const fx = fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
+		const fx = await fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
 		mkdirSync(join(fx.repo, ".build"));
 		writeFileSync(join(fx.repo, ".build/object"), "");
 		const cp = join(fx.dir, "bin/cp"); // copies part of the cache, then fails
@@ -1203,7 +1203,7 @@ describe("config", () => {
 	}, 60_000);
 
 	test("a missing config refuses to start and points at init", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		rmSync(join(fx.repo, ".roundhouse.json"));
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
@@ -1217,7 +1217,7 @@ describe("main check", () => {
 	const verdict = async (fx, sha) => { await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]); return checksFile(fx); };
 
 	test("a dirty .main-check is refreshed to the exact commit before the check, so it can't turn a failing main green", async () => {
-		const fx = fixture({ check: "test ! -e bad" });
+		const fx = await fixture({ check: "test ! -e bad" });
 		writeFileSync(join(fx.repo, "bad"), "");
 		const sha = await commit(fx, "break main");
 		const mc = join(fx.repo, ".worktrees/.main-check");
@@ -1235,7 +1235,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("main is judged by the check committed at that SHA, not the checkout's current config", async () => {
-		const fx = fixture({ check: "exit 1" });
+		const fx = await fixture({ check: "exit 1" });
 		const sha = await gitIn(fx, "rev-parse", "main");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" })); // uncommitted edit of the root config
 		startLoop(fx);
@@ -1245,7 +1245,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a committed config with no valid check is unknown, never a pass", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "" }));
 		const sha = await commit(fx, "invalid committed policy");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" })); // the checkout itself is valid
@@ -1258,7 +1258,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("the main check waits its turn at the verification lock, says so in status and the feed, and runs once it's free", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const log = fx.f("order.log");
 		// the committed check runs $VERIFY_BODY when set: the holder's own command, through the only check verify runs
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else echo main-check >> ${log}; fi` }));
@@ -1284,7 +1284,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a main check that gives up waiting for the verification lock records nothing failed and files no repair", async () => {
-		const fx = fixture({ check: 'if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else exit 1; fi' });
+		const fx = await fixture({ check: 'if [ -n "$VERIFY_BODY" ]; then eval "$VERIFY_BODY"; else exit 1; fi' });
 		fx.env.ROUNDHOUSE_VERIFY_TIMEOUT = "1";
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const go = fx.f("go");
@@ -1300,7 +1300,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a .main-check deleted while still registered is added again and the check recorded, not unknown", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const loop = startLoop(fx);
 		expect((await verdict(fx, await gitIn(fx, "rev-parse", "main"))).results).toBeTruthy();
 		const mc = join(fx.repo, ".worktrees/.main-check");
@@ -1315,7 +1315,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a launch whose worktree was deleted while still registered starts its session, counting no infrastructure failure", async () => {
-		const fx = fixture({ limits: { infra: 1 } }); // one counted failure would drain it
+		const fx = await fixture({ limits: { infra: 1 } }); // one counted failure would drain it
 		writeFileSync(fx.f("hold-claim"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started"))); // past the startup prune
@@ -1332,7 +1332,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a check that leaves the tree dirty isn't recorded as ok", async () => {
-		const fx = fixture({ check: "touch litter" });
+		const fx = await fixture({ check: "touch litter" });
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx);
 		const state = await verdict(fx, sha);
@@ -1341,7 +1341,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a deleted repair issue is replaced and admission narrows to the new one", async () => {
-		const fx = fixture({ check: "exit 1" });
+		const fx = await fixture({ check: "exit 1" });
 		const sha = await gitIn(fx, "rev-parse", "main");
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "gone" } }));
@@ -1355,7 +1355,7 @@ describe("main check", () => {
 	// A closed repair issue on main's unchanged SHA: the check reruns there rather than admission staying
 	// narrowed to an issue kata ready never lists.
 	const closedRepair = async (check) => {
-		const fx = fixture({ check });
+		const fx = await fixture({ check });
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const kata = join(fx.dir, "fake/kata.json"), s = JSON.parse(readFileSync(kata, "utf8"));
 		s.issues.fix0 = { short_id: "fix0", title: "Fix main", status: "closed", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: {} };
@@ -1402,7 +1402,7 @@ describe("main check", () => {
 
 	// Main moves on while its check runs at X: X's check is killed and nothing is recorded for it.
 	const supersededCheck = async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const log = fx.f("checks.log"), pid = fx.f("x.pid");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `echo x >> ${log}; echo $$ > ${pid}; while :; do sleep 0.05; done` }));
 		const x = await commit(fx, "a check that never ends");
@@ -1429,7 +1429,7 @@ describe("main check", () => {
 	// roundhouse merge's own check (verify --main in the session's worktree) records a pass that verify shares by SHA
 	// across worktrees: the loop's main check must not take it.
 	test("a pass roundhouse merge recorded doesn't stand in for the check: it runs again, in the pristine .main-check, and the output doesn't say merge ran it", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const log = fx.f("where.log");
 		const check = `basename "$PWD" >> ${log}`;
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
@@ -1444,7 +1444,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a SHA that passes only with ignored state is recorded as failing on main, and a repair issue is filed", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const check = "test -e node_modules";
 		writeFileSync(join(fx.repo, ".gitignore"), "node_modules\n");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
@@ -1461,7 +1461,7 @@ describe("main check", () => {
 	}, 60_000);
 
 	test("a check that fails at a commit main has since left files nothing and doesn't narrow admission", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const ySha = fx.f("y.sha");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: `git update-ref refs/heads/main "$(cat ${ySha})"; exit 1` }));
 		const x = await commit(fx, "a check that moves main, then fails");
@@ -1482,7 +1482,7 @@ describe("main check", () => {
 
 	// Main failed at X and repair issue fix0 was filed; main is now Y, which passes.
 	const earlierRepair = async (fix0) => {
-		const fx = fixture();
+		const fx = await fixture();
 		const x = await gitIn(fx, "rev-parse", "main");
 		await gitIn(fx, "commit", "-q", "--allow-empty", "-m", "fix main");
 		const y = await gitIn(fx, "rev-parse", "main");
@@ -1517,7 +1517,7 @@ describe("main check", () => {
 // ── failures while launching ────────────────────────────────────────────────────────────────
 describe("launch failures", () => {
 	test("a tab tern made before tern new tab failed is found and closed", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("tabs/50"), "/somewhere/else"); // someone else's tab: never touched
 		writeFileSync(fx.f("fail-new"), "");
 		const loop = startLoop(fx);
@@ -1527,7 +1527,7 @@ describe("launch failures", () => {
 	}, 30_000);
 
 	test("a tab that won't close while abandoning a launch is reported with its id and the error", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("fail-new"), "");
 		writeFileSync(fx.f("fail-close"), "");
 		const loop = startLoop(fx);
@@ -1542,7 +1542,7 @@ describe("the tern event stream", () => {
 	const tabOf = (loop, id) => loop.handle.state().running.find((r) => r.id === id).tab;
 
 	test("a tab-closed event ends its session's run at once, with no tern inspect since startup", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("linger-g1"), ""); // the agent runs until released: only its tab closing ends the run
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
@@ -1557,7 +1557,7 @@ describe("the tern event stream", () => {
 	}, 30_000);
 
 	test("a broken stream is read once with tern inspect and followed again: a tab closed meanwhile is noticed, and later events still are", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue g2", created_at: "2026-01-02T00:00:00Z" }; });
 		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // the clash check lets them run side by side
 		for (const id of ["g1", "g2"]) writeFileSync(fx.f(`linger-${id}`), "");
@@ -1583,7 +1583,7 @@ describe("a session's tab", () => {
 	const statusFiles = (fx) => (existsSync(runsDir(fx)) ? readdirSync(runsDir(fx)).filter((n) => n.endsWith(".status")) : []);
 	test("is made running omp with the session's env, nothing typed into it and no status file; its run ends with tern wait's status, 0 or not", async () => {
 		for (const code of [0, 3]) {
-			const fx = fixture({ limits: { infra: 1 } }); // a failed session drains the loop rather than launch g1 again
+			const fx = await fixture({ limits: { infra: 1 } }); // a failed session drains the loop rather than launch g1 again
 			writeFileSync(fx.f(code ? "exit-g1" : "linger-g1"), String(code));
 			const loop = startLoop(fx);
 			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
@@ -1612,7 +1612,7 @@ describe("a session's tab", () => {
 	}, 60_000);
 
 	test("a run an older loop typed into a shell tab is still finalized from the status file its command line writes", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
 		mkdirSync(runsDir(fx), { recursive: true });
 		writeFileSync(fx.f("tabs/101"), fx.repo); // its shell tab, still open
@@ -1635,7 +1635,7 @@ describe("waiting and reply from another terminal", () => {
 	const c = (author, body, at) => ({ author, body, created_at: `2026-01-0${at}T00:00:00Z` });
 
 	test("waiting lists every issue waiting on you, oldest first, with its question: the newest comment that isn't yours", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => {
 			s.issues.h2 = asked("h2", [c("roundhouse", "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply.", 4)], { created_at: "2026-01-03T00:00:00Z" });
 			s.issues.h1 = asked("h1", [c("generator", "old question", 2), c("evaluator", "which one?", 3), c("human", "a note of mine", 4)], { metadata: { "work.attention_msg": "pick a name" } });
@@ -1651,7 +1651,7 @@ describe("waiting and reply from another terminal", () => {
 	// The judge finds every question technical and none of the human's kinds, so only who labelled decides.
 	const technical = (fx) => writeFileSync(fx.f("judge.answer"), JSON.stringify({ technical: 0.95, product: 0, money: 0, physical: 0, contract: 0, review: 0 }));
 	test("a needs-human the human added is their hold: the waiting check leaves it, posts nothing, and sends nothing back", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		technical(fx);
 		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("generator", "Implemented the cache with lru-cache; tests pass.", 2)], { labelBy: { "needs-human": "human" } }); });
 		const loop = startLoop(fx);
@@ -1666,7 +1666,7 @@ describe("waiting and reply from another terminal", () => {
 	}, 60_000);
 
 	test("an agent's technical needs-human question goes back to the agent with roundhouse's comment", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		technical(fx);
 		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("evaluator", "a review note", 2), c("generator", "Should the cache use lru-cache or a Map?", 3)], { labelBy: { "needs-human": "generator" } }); });
 		const loop = startLoop(fx);
@@ -1680,7 +1680,7 @@ describe("waiting and reply from another terminal", () => {
 	}, 60_000);
 
 	test("a reply to an issue the running loop stopped at the no-progress limit is posted as yours, and the loop launches it again", async () => {
-		const fx = fixture({ limits: { noProgress: 1 } });
+		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
@@ -1698,7 +1698,7 @@ describe("waiting and reply from another terminal", () => {
 	}, 60_000);
 
 	test("a reply is posted when the newest comment is yours but says something else", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("human", "which one?", 2)]); });
 		const r = await cli(fx, ["reply", "h1", "-m", "the second"]);
 		expect(r.code).toBe(0);
@@ -1709,7 +1709,7 @@ describe("waiting and reply from another terminal", () => {
 	}, 60_000);
 
 	test("a retried reply whose needs-human removal failed posts nothing, says so, and the next loop launches the issue", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("generator", "which one?", 2)]); });
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator h1": 3 }, rounds: {}, counted: [] }));
@@ -1735,7 +1735,7 @@ describe("waiting and reply from another terminal", () => {
 	}, 60_000);
 
 	test("reply refuses an issue that isn't waiting on you, and an empty reply", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.h1 = asked("h1", [c("generator", "which one?", 2)]); });
 		let r = await cli(fx, ["reply", "g1", "-m", "hi"]);
 		expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on you (no needs-human label): nothing posted."]);
@@ -1750,7 +1750,7 @@ describe("budget", () => {
 	const logged = (fx, entries) => { mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true }); writeFileSync(join(fx.repo, ".git/roundhouse/log.jsonl"), entries.map((e) => JSON.stringify(e)).join("\n") + "\n"); };
 
 	test("an issue whose logged sessions reach budget.issue isn't launched again and asks you, stating its spend", async () => {
-		const fx = fixture({ budget: { issue: 2 } });
+		const fx = await fixture({ budget: { issue: 2 } });
 		logged(fx, [{ runId: "old", id: "g1", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 0.75 } }]);
 		writeFileSync(fx.f("cost-g1"), "1.5");
 		const loop = startLoop(fx);
@@ -1766,7 +1766,7 @@ describe("budget", () => {
 	}, 60_000);
 
 	test("when the run's logged cost reaches budget.run the loop drains and raises one alert; earlier runs don't count", async () => {
-		const fx = fixture({ budget: { run: 1 }, notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		const fx = await fixture({ budget: { run: 1 }, notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
 		logged(fx, [{ runId: "old", id: "g0", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 50 } }]);
 		writeFileSync(fx.f("cost-g1"), "1.25");
 		const loop = startLoop(fx);
@@ -1781,7 +1781,7 @@ describe("budget", () => {
 	}, 60_000);
 
 	test("without budget, logged costs change nothing: the evaluator follows", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		logged(fx, [{ runId: "old", id: "g1", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 500 } }]);
 		writeFileSync(fx.f("cost-g1"), "100");
 		const loop = startLoop(fx);
@@ -1794,7 +1794,7 @@ describe("budget", () => {
 	}, 60_000);
 
 	test("a running session whose transcript cost crosses budget.issue is told once, in its inbox and the feed, and runs on; once it ends, a message to it is dropped and leaves no file", async () => {
-		const fx = fixture({ budget: { issue: 2 } });
+		const fx = await fixture({ budget: { issue: 2 } });
 		logged(fx, [{ runId: "old", id: "g1", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 0.75 } }]);
 		writeFileSync(fx.f("cost-g1"), "0.5");
 		writeFileSync(fx.f("linger-g1"), ""); // runs until released, however far the clock moves
@@ -1837,7 +1837,7 @@ describe("published", () => {
 	};
 
 	test("with every acceptance entry closed it's closed with the published commit, no evaluator launched", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const sha = await published(fx, [{ short_id: "a1", status: "closed" }]);
 		const loop = startLoop(fx);
 		await waitFor(fx, "g1 closed and released", () => fx.issue().status === "closed" && fx.issue().owner === null);
@@ -1850,7 +1850,7 @@ describe("published", () => {
 	}, 60_000);
 
 	test("with an acceptance entry open it asks you, naming it, and launches no evaluator", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		await published(fx, [{ short_id: "a1", status: "closed" }, { short_id: "a2", status: "open" }]);
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human") && fx.issue().owner === null);
@@ -1897,7 +1897,7 @@ describe("evaluator guard", () => {
 		["a link to some other file", (ext) => symlinkSync("/etc/hosts", ext)],
 	]) {
 		test(`${name} at the kata extension is relinked to the tool's before the evaluator launches`, async () => {
-			const fx = fixture();
+			const fx = await fixture();
 			setKata(fx, (s) => { s.issues.g1.labels = ["needs-review"]; });
 			const ext = await worktreeWith(fx, plant);
 			await launches(fx);
@@ -1906,7 +1906,7 @@ describe("evaluator guard", () => {
 	}
 
 	test("a copy main tracks is left alone", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		mkdirSync(join(fx.repo, ".omp/extensions"), { recursive: true });
 		writeFileSync(join(fx.repo, ".omp/extensions/kata.js"), "// the project's own\n");
 		await gitIn(fx, "add", ".omp");
@@ -1920,7 +1920,7 @@ describe("evaluator guard", () => {
 
 	for (const path of ["AGENTS.md", ".omp/commands/roundhouse-next.md", ".roundhouse.json"]) {
 		test(`a branch that changes ${path} gets no evaluator and needs you, naming it`, async () => {
-			const fx = fixture();
+			const fx = await fixture();
 			await review(fx, { [path]: "changed\n", "src/ok.txt": "fine\n" });
 			const loop = startLoop(fx);
 			await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
@@ -1934,7 +1934,7 @@ describe("evaluator guard", () => {
 	}
 
 	test("a file left untracked under .omp in the worktree gets no evaluator either", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		await review(fx, { "src/ok.txt": "fine\n" });
 		const wt = join(fx.repo, ".worktrees/g1");
 		await gitIn(fx, "worktree", "add", "-q", wt, "g1-branch");
@@ -1949,7 +1949,7 @@ describe("evaluator guard", () => {
 	}, 60_000);
 
 	test("a branch that touches none of those paths is evaluated as before", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		await review(fx, { "src/ok.txt": "fine\n" });
 		await launches(fx);
 		expect(fx.issue().labels).not.toContain("needs-human");
@@ -1960,7 +1960,7 @@ describe("evaluator guard", () => {
 // ── limits: the retry thresholds come from .roundhouse.json ─────────────────────────────────
 describe("limits", () => {
 	test("limits.noProgress 1: one session that leaves the issue where it was asks you", async () => {
-		const fx = fixture({ limits: { noProgress: 1 } });
+		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
@@ -1971,7 +1971,7 @@ describe("limits", () => {
 	}, 60_000);
 
 	test("needs-human taken off with kata label rm, not roundhouse reply, relaunches the issue in a running loop", async () => {
-		const fx = fixture({ limits: { noProgress: 1 } });
+		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
@@ -1987,7 +1987,7 @@ describe("limits", () => {
 	}, 60_000);
 
 	test("needs-human taken off with kata label rm while no loop runs: the next loop launches the issue", async () => {
-		const fx = fixture({ limits: { noProgress: 1 } });
+		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		let loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
@@ -2004,7 +2004,7 @@ describe("limits", () => {
 	}, 60_000);
 
 	test("limits.infra 1: one crashed session drains the loop and raises one alert", async () => {
-		const fx = fixture({ limits: { infra: 1 } });
+		const fx = await fixture({ limits: { infra: 1 } });
 		writeFileSync(fx.f("exit-g1"), "7");
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
@@ -2014,7 +2014,7 @@ describe("limits", () => {
 	}, 60_000);
 
 	test("an invalid limits value stops the loop and --dry-run at startup, naming it", async () => {
-		const fx = fixture({ limits: { rounds: 0 } });
+		const fx = await fixture({ limits: { rounds: 0 } });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.out + loop.err).toContain("limits must be an object with only noProgress, rounds and infra, each a positive integer");
@@ -2025,7 +2025,7 @@ describe("limits", () => {
 	}, 60_000);
 
 	test("an invalid checks value stops the loop at startup, naming each bad part", async () => {
-		const fx = fixture({ checks: { concurrent: 0, scope: "galaxy", fast: true } });
+		const fx = await fixture({ checks: { concurrent: 0, scope: "galaxy", fast: true } });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.out + loop.err).toContain("checks has unknown key fast: only concurrent, scope and timeout; checks.concurrent 0 must be a positive integer; checks.scope \"galaxy\" must be repo or machine");
@@ -2039,7 +2039,7 @@ describe("notify hook", () => {
 	const waitingOnYou = (fx) => setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = { short_id: "h1", title, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 
 	test("runs for every notification with the message as one argument, never as shell text", async () => {
-		const fx = fixture({ notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		const fx = await fixture({ notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
 		waitingOnYou(fx);
 		const loop = startLoop(fx);
 		await waitFor(fx, "the waiting notification", () => fx.lines("hook.log").length >= 2);
@@ -2054,7 +2054,7 @@ describe("notify hook", () => {
 	}, 30_000);
 
 	test("a failing hook is reported once and the loop carries on", async () => {
-		const fx = fixture({ notify: `echo x >> "$FAKE_DIR/hook.log"; exit 3` });
+		const fx = await fixture({ notify: `echo x >> "$FAKE_DIR/hook.log"; exit 3` });
 		waitingOnYou(fx);
 		const loop = startLoop(fx);
 		await waitFor(fx, "two hook runs", () => fx.lines("hook.log").length >= 2);
@@ -2081,7 +2081,7 @@ describe("dry run", () => {
 	};
 
 	test("lists what would launch and why each other open issue is skipped, creating no state", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		seed(fx, [
 			issue("g1", { priority: 1, blocks: [{ short_id: "b1" }] }),
 			issue("r1", { labels: ["needs-review"] }),
@@ -2111,7 +2111,7 @@ describe("dry run", () => {
 	}, 60_000);
 
 	test("counts saved sessions' slots and shows the main-check gate and retry limits, changing nothing", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		seed(fx, [issue("g1", { priority: 1 }), issue("n1", { priority: 1 }), issue("fix1"), issue("o1", { owner: "generator", labels: ["generating"] })]);
 		const dir = join(fx.repo, ".git/roundhouse");
 		mkdirSync(join(dir, "runs"), { recursive: true });
@@ -2138,7 +2138,7 @@ describe("dry run", () => {
 	}, 60_000);
 
 	test("--json gives the same as one object, and an error as { error }", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		seed(fx, [issue("g1", { priority: 1 }), issue("r1", { labels: ["needs-review"] }), issue("g2", { priority: 3 }), issue("h1", { labels: ["needs-human"] })]);
 		let r = await dryRun(fx, ["--slots", "2", "--json"]);
 		expect(r).toMatchObject({ code: 0, err: "" });
@@ -2158,7 +2158,7 @@ describe("dry run", () => {
 	}, 60_000);
 
 	test("a reply made while no loop runs counts as cleared, in memory only", async () => {
-		const fx = fixture({ limits: { noProgress: 1 } });
+		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
@@ -2175,7 +2175,7 @@ describe("dry run", () => {
 	}, 60_000);
 
 	test("a running loop that --pause paused launches nothing, and says so; after --resume the issue is listed", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const loop = startLoop(fx, ["--slots", "1"]); // g1 fills its one slot, so the resumed loop doesn't take g2 itself
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const ctl = async (arg) => expect((await cli(fx, [arg])).code).toBe(0);
@@ -2199,7 +2199,7 @@ describe("dry run", () => {
 	}, 60_000);
 
 	test("with no loop running, leftover records count as startup recovery leaves them: claimed frees its slot and issue, claiming holds neither slot nor launch", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		seed(fx, [issue("x1", { priority: 1, ...owned("t1"), metadata: { "work.run": "t1", "intake.done": "exempt" } }), issue("c1", { priority: 1 }), issue("y1", { priority: 2 })]);
 		mkdirSync(runsDir(fx), { recursive: true });
 		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { id: "x1", state: "claimed" })));
@@ -2220,7 +2220,7 @@ describe("dry run", () => {
 	}, 60_000);
 
 	test("while a loop runs, its claimed record holds the slot", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("hold-show-g1"), ""); // the loop stops right after claiming g1, its record claimed
 		const loop = startLoop(fx, ["--slots", "1"]);
 		await waitFor(fx, "the claimed record", () => fx.records().some((n) => readRecord(fx, n).state === "claimed"));
@@ -2248,7 +2248,7 @@ describe("dry run", () => {
 		return JSON.parse(r.out);
 	};
 	test("a running loop's preview uses its current slots, follows Pause, Resume and --slots, and writes nothing", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { for (const id of ["g2", "g3", "g4", "g5"]) s.issues[id] = issue(id); });
 		writeFileSync(fx.f("linger-g1"), ""); // runs until released, however far the clock moves
 		const loop = startLoop(fx, ["--slots", "2"]);
@@ -2291,7 +2291,7 @@ describe("--slots on a running loop", () => {
 	const runs = (fx) => fx.count("tern.log", /^tern new /);
 
 	test("more slots launch more sessions at once, well within the 60 s tick", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		seed(fx, ["g2", "g3", "g4"]);
 		for (const id of ["g1", "g2", "g3"]) writeFileSync(fx.f(`linger-${id}`), ""); // each runs until released
 		const loop = startLoop(fx, ["--slots", "1"]);
@@ -2312,7 +2312,7 @@ describe("--slots on a running loop", () => {
 	}, 60_000);
 
 	test("fewer slots stop and detach nothing: running sessions finish and, hand-offs included, nothing launches until it is under the count, then at most that many run", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		seed(fx, ["g2", "g3", "g4"]);
 		for (const id of ["g1", "g2", "g3"]) writeFileSync(fx.f(`linger-${id}`), ""); // each runs until released
 		const loop = startLoop(fx, ["--slots", "3"]);
@@ -2347,7 +2347,7 @@ describe("--slots on a running loop", () => {
 
 // ── admission failures: one bad issue doesn't starve the queue ──────────────────────────────
 test("an issue whose admission throws is skipped within the pass and reported once; the next-ranked issue launches", async () => {
-	const fx = fixture();
+	const fx = await fixture();
 	setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
 	writeFileSync(fx.f("fail-show-g1"), ""); // the claim of g1 can't be confirmed: reserve throws for the first-ranked issue only
 	const loop = startLoop(fx, ["--slots", "2"]);
@@ -2364,7 +2364,7 @@ test("an issue whose admission throws is skipped within the pass and reported on
 
 // ── finalization retries: one pending retry per run, nothing after it finished ──────────────
 test("ticks during repeated finalization failures add no retries; once it succeeds the run says its outcome once and leaves no record", async () => {
-	const fx = fixture();
+	const fx = await fixture();
 	const loop = startLoop(fx);
 	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 	const feed = () => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -2417,7 +2417,7 @@ describe("watch", () => {
 	};
 
 	test("a tool waiting for approval alerts once within one watch, clears when it resolves, and alerts again on the next", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const { loop, file } = await launched(fx);
 		report(fx, file, { state: "waiting_approval", tool: { name: "bash", command: "rm -rf build" } });
 		await watches(fx);
@@ -2435,7 +2435,7 @@ describe("watch", () => {
 	}, 60_000);
 
 	test("15 min with no activity and no tool alerts once; new activity clears it and a later stall alerts again", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const { loop, file } = await launched(fx);
 		report(fx, file, { min: 10 });
 		await watches(fx, 2);
@@ -2457,7 +2457,7 @@ describe("watch", () => {
 	}, 60_000);
 
 	test("a running tool gets 45 min before the stuck alert, which names it and how long it has run", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const { loop, file } = await launched(fx);
 		report(fx, file, { min: 20, tool: { name: "bash", command: "bun test" } });
 		await watches(fx, 2);
@@ -2472,7 +2472,7 @@ describe("watch", () => {
 	}, 60_000);
 
 	test("a session carried over from an older loop, with no state file, gets no approval or stuck alert; the locked screen still alerts", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const { loop } = await launched(fx);
 		loop.p.kill("SIGUSR1"); // --stop --now: g1 runs on for the next loop
 		expect(await exited(fx, loop, "the loop to detach")).toBe(0);
@@ -2499,7 +2499,7 @@ describe("watch", () => {
 	const addReview = (fx) => setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: ["needs-review"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done" } }; });
 
 	test("a session retrying a failing provider is never stuck: no alert before the stuck time, then one naming the provider; status shows it", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const { loop, file } = await launched(fx);
 		retrying(fx, file, { min: 10, activity: 16 }); // 16 min without an event would be stuck if it were working
 		await watches(fx, 2);
@@ -2519,7 +2519,7 @@ describe("watch", () => {
 	}, 60_000);
 
 	test("while a session reports retrying, no session on its selector launches and the feed says why once; launches resume when it reports working", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("linger-g1"), "");
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
@@ -2546,7 +2546,7 @@ describe("watch", () => {
 	}, 60_000);
 
 	test("launches on another selector aren't held; a model omp fell back to is logged with the run and shown", async () => {
-		const fx = fixture({ model: { generator: "gen/A", evaluator: "eval/B" } });
+		const fx = await fixture({ model: { generator: "gen/A", evaluator: "eval/B" } });
 		writeFileSync(fx.f("linger-g1"), "");
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
@@ -2588,7 +2588,7 @@ describe("asking you", () => {
 	};
 
 	test("answered within ask.timeoutSeconds: the same session carries on with the answer; no needs-human, no comment, no stuck alert while it waits", async () => {
-		const fx = fixture({ ask: { timeoutSeconds: 1800 } });
+		const fx = await fixture({ ask: { timeoutSeconds: 1800 } });
 		const { loop, tab } = await asking(fx);
 		expect(overlay(fx)).toEqual({ ask: { timeout: 1800 }, compaction: { methodOrder: ["soft"] } });
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
@@ -2611,7 +2611,7 @@ describe("asking you", () => {
 	}, 60_000);
 
 	test("no answer within the default 600 s: the session comments the question, adds needs-human and finishes; waiting and Needs you list it as a question", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const { loop, tab, since } = await asking(fx);
 		expect(overlay(fx)).toEqual({ ask: { timeout: 600 }, compaction: { methodOrder: ["soft"] } });
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 omp ");
@@ -2629,7 +2629,7 @@ describe("asking you", () => {
 	}, 60_000);
 
 	test("ask.timeoutSeconds 0 skips the ask: the session escalates to needs-human at once", async () => {
-		const fx = fixture({ ask: { timeoutSeconds: 0 } });
+		const fx = await fixture({ ask: { timeoutSeconds: 0 } });
 		writeFileSync(fx.f("ask-g1"), question);
 		const loop = startLoop(fx);
 		await waitFor(fx, "the session to be finalized", () => fx.jsonl().length === 1);

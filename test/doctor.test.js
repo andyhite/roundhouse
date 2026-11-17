@@ -10,7 +10,7 @@ import { cli, concurrent, fixture } from "./loop-fixture.js";
 // A healthy project: committed config with models, a check and a lock that each leave a trace if run,
 // kata bound, init's links, a local-path remote, a running loop with one run, main checked.
 async function healthy() {
-	const fx = fixture({ check: `touch "$FAKE_DIR/check-ran"`, lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } });
+	const fx = await fixture({ check: `touch "$FAKE_DIR/check-ran"`, lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } });
 	const git = (...a) => Bun.spawnSync(["git", ...a], { cwd: fx.repo, env: fx.env }).stdout.toString().trim();
 	writeFileSync(join(fx.repo, "lock.sh"), `#!/bin/sh\necho "$@" >> "$FAKE_DIR/lock.log"\n`);
 	chmodSync(join(fx.repo, "lock.sh"), 0o755);
@@ -224,7 +224,7 @@ concurrent("doctor reports an unparseable config once and still shows a worktree
 });
 
 concurrent("doctor --help documents it; a bad flag exits 2", async () => {
-	const fx = fixture();
+	const fx = await fixture();
 	const help = await cli(fx, ["doctor", "--help"]);
 	expect(help.code).toBe(0);
 	expect(help.out).toContain("usage: roundhouse doctor [--json]");

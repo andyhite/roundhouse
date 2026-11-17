@@ -1604,7 +1604,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 	// what one project shows in the Projects view: its row and its card, selected
 	const section = (name) => cardText(name).split("\n");
 	const took = {};
-	const lf = fixture({}, { name: "aardvark" }), lf2 = fixture({}, { name: "aardvark2" });
+	const lf = await fixture({}, { name: "aardvark" }), lf2 = await fixture({}, { name: "aardvark2" });
 	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l)).map((l) => /roundhouse-next (\w+ \w+)/.exec(l)[1]);
 	const kata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
 	try {

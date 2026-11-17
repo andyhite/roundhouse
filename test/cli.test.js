@@ -34,7 +34,7 @@ describe("graceful shutdown", () => {
 	};
 	for (const [name, trigger] of Object.entries(triggers)) {
 		test(`${name} waits for the running agent and starts no evaluator`, async () => {
-			const fx = fixture();
+			const fx = await fixture();
 			const loop = startLoop(fx);
 			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 			expect(fx.issue()).toMatchObject({ owner: "generator" });
@@ -61,7 +61,7 @@ describe("graceful shutdown", () => {
 	}
 
 	test("a stop that arrives during next-issue --claim releases the claim before the loop exits", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("hold-claim"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
@@ -82,7 +82,7 @@ describe("graceful shutdown", () => {
 	}, 60_000);
 
 	test("after a SIGTERM drain, a single Ctrl-C detaches and leaves the session running", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		loop.p.kill("SIGTERM");
@@ -96,7 +96,7 @@ describe("graceful shutdown", () => {
 	}, 60_000);
 
 	test("a drain stops a hung main check and exits without it; the next loop runs that check again", async () => {
-		const fx = fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
+		const fx = await fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check.pid")));
@@ -116,7 +116,7 @@ describe("graceful shutdown", () => {
 	}, 60_000);
 
 	test("--stop --now stops a running main check and leaves the session running", async () => {
-		const fx = fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
+		const fx = await fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
 		const loop = startLoop(fx);
 		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check.pid")));
 		const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
@@ -137,7 +137,7 @@ describe("roundhouse run (no terminal)", () => {
 	const sessionOf = (fx) => (existsSync(fx.f("where")) ? readdirSync(fx.f("where")).map((b) => readFileSync(fx.f(`where/${b}`), "utf8")) : []);
 
 	test("takes the lock, launches the ready issues in Tern session T (made by the first launch) and feeds feed.jsonl, never stdout", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("no-window"), ""); // no Tern window: tern still opens tabs, so it launches as usual
 		setKata(fx, (s) => { s.issues.e1 = { ...s.issues.g1, short_id: "e1", title: "Issue e", labels: ["needs-review"] }; });
 		const loop = headless(fx, ["--slots", "2"]);
@@ -162,7 +162,7 @@ describe("roundhouse run (no terminal)", () => {
 	// What the Tern block draws for that loop (roundhouse tower, as the plugin runs it with its data dir).
 	// A `git` that can't read main, on status's PATH alone, makes its status read fail; the loop's git is the real one.
 	test("the block's row shows its session's last recorded event; a failed status read keeps the last rows, stale, until a read succeeds", async () => {
-		const fx = fixture({}, { name: "alpha" });
+		const fx = await fixture({}, { name: "alpha" });
 		const shim = join(fx.dir, "shim"), real = Bun.which("git");
 		mkdirSync(shim);
 		writeFileSync(join(shim, "git"), `#!/bin/sh\n[ "$1 $2" = "rev-parse --verify" ] && { echo "fatal: main is unreadable" >&2; exit 128; }\nexec ${real} "$@"\n`);
@@ -231,7 +231,7 @@ describe("roundhouse run (no terminal)", () => {
 	}, 60_000);
 
 	test("an alert goes to the feed (the block's toast) and the notify hook", async () => {
-		const fx = fixture({ check: "exit 1", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
+		const fx = await fixture({ check: "exit 1", notify: `printf '%s\\n' "$1" >> "$FAKE_DIR/hook.log"` });
 		setKata(fx, (s) => { delete s.issues.g1; });
 		const loop = headless(fx);
 		await waitFor(fx, "the alert in the feed", () => feed(fx).some((e) => e.level === "alert" && e.text.startsWith("main fails the check")));
@@ -253,7 +253,7 @@ describe("roundhouse run (no terminal)", () => {
 	}, 30_000);
 
 	test("a run it blocks feeds the alert and the steps to clear it, and status --json carries the steps", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		mkdirSync(runsDir(fx), { recursive: true });
 		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx)));
 		const loop = headless(fx);
@@ -267,7 +267,7 @@ describe("roundhouse run (no terminal)", () => {
 	}, 30_000);
 
 	test("when Tern can't open a tab with no window open it waits, counting no infrastructure failure, and launches once a window opens", async () => {
-		const fx = fixture({ limits: { infra: 1 } }); // one counted failure would drain it
+		const fx = await fixture({ limits: { infra: 1 } }); // one counted failure would drain it
 		writeFileSync(fx.f("no-window"), "");
 		writeFileSync(fx.f("refuse-new"), "");
 		const loop = headless(fx, ["--slots", "1"]);
@@ -298,7 +298,7 @@ describe("--stop, --pause, --resume and --slots", () => {
 	const pauseFile = (fx) => join(fx.repo, ".git/roundhouse/paused");
 
 	test("say so when no loop runs; --now goes only with --stop", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		for (const args of [["--stop"], ["--stop", "--now"], ["--pause"], ["--resume"]]) {
 			const r = await cli(fx, args);
 			expect(r.code).toBe(1);
@@ -319,7 +319,7 @@ describe("--stop, --pause, --resume and --slots", () => {
 	}, 30_000);
 
 	test("a paused loop finalizes its running generator but launches neither its evaluator nor another ready issue until --resume", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const pid = fx.loopPid();
@@ -349,7 +349,7 @@ describe("--stop, --pause, --resume and --slots", () => {
 	}, 60_000);
 
 	test("a loop started after the paused one stops starts unpaused", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing ready yet
 		const loop = startLoop(fx);
 		await until(fx, "the loop to run", (s) => s.running && s.paused === false);
@@ -370,7 +370,7 @@ describe("--stop, --pause, --resume and --slots", () => {
 	}, 90_000);
 
 	test("a loop started later uses its own --slots and drops the count --slots set for the one before", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch
 		const slotsFile = join(fx.repo, ".git/roundhouse/slots");
 		const loop = startLoop(fx, ["--slots", "1"]);
@@ -392,7 +392,7 @@ describe("--stop, --pause, --resume and --slots", () => {
 	}, 90_000);
 
 	test("--stop --now exits at once, leaving the running session for the next loop", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const pid = fx.loopPid();
@@ -416,7 +416,7 @@ describe("--stop, --pause, --resume and --slots", () => {
 	}, 60_000);
 
 	test("--stop --now during a claim waits for the claim to be recorded, then exits", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("hold-claim"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
@@ -445,7 +445,7 @@ describe("supervise", () => {
 	const ended = async (fx, loop, what) => { const code = await exited(fx, loop, what); return { status: code, stderr: loop.err, timedOut: false }; };
 
 	test("Start runs it headless in the Tern session holding a pane in the repo, else one named after it; a running loop is adopted, never started twice; a detach is a stop", async () => {
-		const fx = fixture({}, { name: "proj" });
+		const fx = await fixture({}, { name: "proj" });
 		expect(await ask(fx)).toMatchObject({ act: "start", delay: 0, args: ["run", "--session", "proj", "--slots", "2"] });
 		writeFileSync(fx.f("tabs/150"), join(fx.repo, "sub")); // a pane in the repo, in fake tern's session "pane"
 		const a = await ask(fx);
@@ -464,7 +464,7 @@ describe("supervise", () => {
 	}, 60_000);
 
 	test("a killed loop is started again, backing off; one that fails at startup, or exits at once saying why, is stopped with its error shown", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const since = (await ask(fx)).now;
 		const loop = headless(fx, ["run", "--session", "T"]);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
@@ -489,7 +489,7 @@ describe("supervise", () => {
 	}, 60_000);
 
 	test("a git that times out or fails transiently is retried, not a failure; a missing folder or one that isn't a checkout still fails", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const owner = Bun.spawn(["sleep", "60"]); // a live loop's pid; cleanup kills the lock's owner
 		fx.procs.push(owner);
 		mkdirSync(fx.lockDir, { recursive: true });
@@ -515,7 +515,7 @@ describe("supervise", () => {
 	}, 60_000);
 
 	test("a git that keeps failing other than by timing out is reported failed with its error once it has lasted a minute", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const real = Bun.which("git");
 		writeFileSync(join(fx.dir, "bin/git"), `#!/bin/sh\ncase "$*" in *--git-common-dir*) [ -e "$FAKE_DIR/git-hang" ] && exec sleep 30; echo "fatal: detected dubious ownership in repository at '$PWD'" >&2; exit 128 ;; esac\nexec ${real} "$@"\n`);
 		chmodSync(join(fx.dir, "bin/git"), 0o755);
@@ -531,7 +531,7 @@ describe("supervise", () => {
 // ── restart ─────────────────────────────────────────────────────────────────────────────────
 describe("restart", () => {
 	test("a run that finished while no loop ran is finalized once", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		const first = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0); // detach: leaves the agent running
@@ -565,7 +565,7 @@ describe("restart", () => {
 // ── updates: a loop runs the code it started with until it is stopped ─────────────────────
 describe("updates", () => {
 	test("a change to the tool's own files neither stops nor restarts the loop; the tower says an update waits until Stop and Start runs it", async () => {
-		const fx = fixture({}, { ownTool: true });
+		const fx = await fixture({}, { ownTool: true });
 		// the Update fact roundhouse tower (run from the changed tool, as the plugin's install runs it) gives the project's card
 		const update = async () => {
 			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
@@ -602,7 +602,7 @@ describe("updates", () => {
 });
 
 test("a run's id is the claim's work.run token", async () => {
-	const fx = fixture();
+	const fx = await fixture();
 	const loop = startLoop(fx);
 	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 	const token = fx.issue().metadata["work.run"];
@@ -619,7 +619,7 @@ test("a run's id is the claim's work.run token", async () => {
 
 describe("claiming", () => {
 	test("the token is on disk before kata claims; a loop killed mid-claim leaves a blocked record that names how to clear it, never an orphan", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("hold-claim"), "");
 		const first = startLoop(fx);
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
@@ -643,7 +643,7 @@ describe("claiming", () => {
 	}, 60_000);
 
 	test("a claim lost to someone else drops the intent and leaves their ownership alone", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		writeFileSync(fx.f("hold-claim"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
@@ -660,7 +660,7 @@ describe("claiming", () => {
 
 	test("a restart blocks an unfinished claiming intent whatever the issue says", async () => {
 		for (const state of [{ owner: null, labels: [], metadata: {} }, { owner: "generator", labels: [], metadata: {} }, owned("newer", [])]) {
-			const fx = fixture();
+			const fx = await fixture();
 			setKata(fx, (s) => Object.assign(s.issues.g1, state));
 			mkdirSync(runsDir(fx), { recursive: true });
 			writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx)));
@@ -674,7 +674,7 @@ describe("claiming", () => {
 	}, 90_000);
 
 	test("a launching record whose tab is gone is blocked, visible in the record, and leaves the claim untouched", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
 		mkdirSync(runsDir(fx), { recursive: true });
 		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", launch: { started: true } })));
@@ -688,7 +688,7 @@ describe("claiming", () => {
 
 describe("startup recovery", () => {
 	test("no admission while earlier records are still being registered, even when one finishes finalizing first", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		setKata(fx, (s) => {
 			Object.assign(s.issues.g1, owned("tok1"));
 			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", ...owned("tok2") };
@@ -715,7 +715,7 @@ describe("startup recovery", () => {
 
 // ── bare roundhouse: loops are the Tern plugin's to start ───────────────────────────────────
 test("bare roundhouse and its pane-era flags start no loop: they point at the Roundhouse block and the headless command, and exit 2", async () => {
-	const fx = fixture();
+	const fx = await fixture();
 	for (const args of [[], ["--model", "a/b"]]) { // bare --slots N is a control of the running loop now (y2vh)
 		const r = await cli(fx, args);
 		expect(r.code).toBe(2);
@@ -757,7 +757,7 @@ describe("a session across restarts", () => {
 	}
 
 	test("a loop killed while a session runs and started again adopts its tab and finalizes the run with its omp's status", async () => {
-		const fx = fixture();
+		const fx = await fixture();
 		await killedMidSession(fx);
 		const loop = startLoop(fx);
 		await pickedUp(fx, loop);
@@ -770,7 +770,7 @@ describe("a session across restarts", () => {
 	}, 60_000);
 
 	test("a tab Tern relaunched while no loop ran: the session goes on in it, managed, and the next loop finalizes it with that run's status", async () => {
-		const fx = fixture({ limits: { infra: 1 } }); // the failed session drains the loop
+		const fx = await fixture({ limits: { infra: 1 } }); // the failed session drains the loop
 		const first = await killedMidSession(fx);
 		rmSync(fx.f("omp-g1.env"));
 		await relaunch(fx);
@@ -784,7 +784,7 @@ describe("a session across restarts", () => {
 	}, 60_000);
 
 	test("a tab Tern relaunches under a running loop: the wait that ended with the old omp is asked again, and the run ends with the new omp's status", async () => {
-		const fx = fixture({ limits: { infra: 1 } });
+		const fx = await fixture({ limits: { infra: 1 } });
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const first = envOf(fx);
@@ -800,7 +800,7 @@ describe("a session across restarts", () => {
 	}, 60_000);
 
 	test("a closed tab ends its run as -1 and counts as an infrastructure failure", async () => {
-		const fx = fixture({ limits: { infra: 1 } }); // one counted failure drains it
+		const fx = await fixture({ limits: { infra: 1 } }); // one counted failure drains it
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		writeFileSync(fx.f("closed-101"), ""); // you closed it in Tern
