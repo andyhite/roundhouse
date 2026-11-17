@@ -2,7 +2,7 @@
 // The tower's main runs in this process; verify waiters are fake pids that `alive` says live or not.
 import { expect } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mins, toolHash, towerView } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
