@@ -28,23 +28,28 @@ test("with nothing open or kept running the host polls every 10 s; opening the b
 	};
 	await until("kappa in the tower", () => busy() === "kappa 0/2 busy", 15_000);
 	// each change lands a whole idle period after the poll that showed the last one: the first right after a poll,
-	// not after the setup above, whose commands let app time run ahead of the test's. A gap is read on serve's app
-	// clock, the one the host schedules its polls on: under a loaded check that clock ran ahead of real time, and read
-	// on the test's clock a 5 s idle period came out at 3.5 s, and at 2.9 s between the polls' own writes.
-	const polled = () => ctl("stats").now;
-	await polls(1);
-	let last = polled();
+	// not after the setup above, whose commands let app time run ahead of the test's. The host starts each idle poll
+	// that period after the last one started (host.luau's arm), so a gap runs from start to start: a bun ahead of the
+	// real one on the host's PATH logs when each `roundhouse tower` starts. Measured to when the test saw a poll's answer
+	// instead, the previous poll's slow run under a loaded check came off the gap: 2.9 to 3.5 s read for a 5 s period.
+	const shim = join(env.HOME, ".bun/bin/bun"), log = join(tmp, "idle-starts.log");
+	writeFileSync(shim, `#!/bin/sh\n[ "$2" = tower ] && perl -MTime::HiRes=time -e 'printf "%d\\n", time * 1000' >> '${log}'\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+	const started = () => { try { return readFileSync(log, "utf8").split("\n").filter(Boolean).map(Number); } catch { return []; } };
 	const gaps = [];
-	for (const [n, change] of [[1, () => running(kappa, { runId: "k1", id: "k1", title: "Kappa one" })], [0, () => unlinkSync(kappa.state("runs/k1.json"))]]) {
-		change();
-		await until(`kappa ${n}/2 busy`, () => busy() === `kappa ${n}/2 busy`, 15_000);
-		const at = polled();
-		gaps.push(at - last);
-		last = at;
+	try {
+		await polls(2); // the second one started through the shim
+		for (const [n, change] of [[1, () => running(kappa, { runId: "k1", id: "k1", title: "Kappa one" })], [0, () => unlinkSync(kappa.state("runs/k1.json"))]]) {
+			change();
+			await until(`kappa ${n}/2 busy`, () => busy() === `kappa ${n}/2 busy`, 15_000);
+			const s = started();
+			gaps.push(s.at(-1) - s.at(-2)); // the poll that showed it and the one before
+		}
+	} finally {
+		rmSync(shim, { force: true });
 	}
 	for (const g of gaps) {
 		expect(g).toBeGreaterThan(idle * 0.8);
-		expect(g).toBeLessThan(idle + 5_000 * slack()); // the idle period, then the tower's own run (slower on a loaded machine); a busy poll (1 s) would show well before
+		expect(g).toBeLessThan(idle + 5_000 * slack()); // the idle period; a busy poll (1 s) would start well before
 	}
 
 	running(kappa, { runId: "k2", id: "k2", title: "Kappa two" });
