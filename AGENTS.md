@@ -1,10 +1,11 @@
 # roundhouse
 
-Bun scripts plus two POSIX sh scripts. No build step, no dependencies to install.
+Bun scripts. No build step, no dependencies to install.
 
-- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower, verify) and `libexec/` (next, merge).
+- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower, verify, next, merge).
 - `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly.
 - `src/verify.js`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status.js`, `src/tower.js`, `src/reply.js` and `src/dry-run.js` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
+- `src/merge.js`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/next.js`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot, the generator's `verify` tool).
 - `host.luau`, `window.luau`, `styles.css`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
   toasts for the loops' notices, tab title when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
@@ -27,6 +28,9 @@ load bun sometimes never reports a child's exit and the test waiting on it sits 
 it itself before handoff (`bun test/check.js test/tern-plugin-polls.test.js`, one file at a time). Setting `check` back to
 `bun test/check.js` brings the plugin tests back into the check.
 
+With `precheck` set in `.roundhouse.json`, the generator's verify tool runs `roundhouse verify --pre` (the precheck, in a line
+of its own) and hands off on that; `roundhouse merge` still runs the full check. This repo sets none yet.
+
 ## Verifying behaviour
 
 This repo is built by the loop it contains. NEVER run the real loop, `roundhouse next --claim` or
@@ -39,8 +43,8 @@ Exercise changes the way `test/cli.test.js` does: a temp git repo, a temp `HOME`
 `bin/roundhouse run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
 fixture). It prints nothing: read what it reports in the temp repo's `.git/roundhouse/feed.jsonl` and
 `roundhouse status --json`, and stop it with `roundhouse --stop` (drain) or `--stop --now` (detach). Keep
-the transcript or output of that run in `.evidence/<id>/`. Shell scripts in `libexec/` are covered the
-same way by `test/next-issue.test.js` and `test/merge.test.js`.
+the transcript or output of that run in `.evidence/<id>/`. `roundhouse next` (`src/next.js`) runs in-process in
+`test/next-issue.test.js`, on an in-memory fake kata.
 
 What the loop decides (admission, budget, limits, waiting and replies, main checks, config, models, notify,
 dry run) is tested in-process in `test/loop.test.js`: `test/loop-harness.js` runs `startLoop` on a
@@ -57,6 +61,12 @@ tests start no process and wait on no real time. A new decision test goes there.
 in-process on the real git, `lockf` and `sh` (`verifyHere`); real `roundhouse verify` processes are kept for what
 only a process shows (the kernel dropping a dead holder's lock, the guard, signals reaching the check's process
 group, the sessions' verify tool).
+
+What `roundhouse merge` decides (each refusal, already published, the publish lock's wait and its timeout, the check's
+outcome, each push outcome and its record, the managed-session rule) is tested the same way in `test/merge.test.js`:
+`mergeWorld()` in `test/merge-harness.js` runs `startMerge` with a fake git, lock, verify, push and clock. Real processes are
+kept for what only a process shows (a signal during the check, the kernel freeing a dead merge's lock, a hook's background
+process, the push's process group, one real publish and push). A new decision test goes there.
 
 A test of a decision MUST NOT start a process or wait on real time when a fake can stand in: mock the command and
 the clock. Real git in a temp repo is fine where git's own behaviour is the point.
@@ -116,3 +126,4 @@ with `tern new tab <session> --keep-open -- omp …`: the window's kv `agents` l
 
 - Keep the README's command and `.roundhouse.json` tables in step with behaviour changes.
 - Comments explain why; the file header comments describe each file's contract.
+- A session's branch never changes `AGENTS.md`, `.roundhouse.json` or `.omp`: the generator's handoff refuses it and the loop launches no evaluator for it. Put the wording you want in the handoff's comment for a human to merge.
