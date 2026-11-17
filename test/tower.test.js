@@ -346,6 +346,34 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual([`${a.dir}#h1`, `${a.dir}#h2`]);
 	expect(err(br)).toStartWith("Can't list what's waiting on you: "); });
 
+test("an issue with a pending proposed change is a proposal row in Needs you; its card carries the files and the diff, and an issue that also asks keeps its question", async () => { const r = root(), now = NOW;
+	const a = await repo(r, "alpha");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	const patch = "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n";
+	const proposal = (id, files, at) => a.put(`proposals/${id}.json`, { id, files, patch, branch: `roundhouse/${id}`, by: "generator", at: new Date(now - at).toISOString() });
+	proposal("p1", ["AGENTS.md"], 5 * 60_000);
+	proposal("h1", [".roundhouse.json", "AGENTS.md"], 2 * 60_000);
+	const issue = (id, labels, comments) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels, created_at: "2026-01-01T00:00:00Z", metadata: {}, comments });
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
+		p1: issue("p1", [], []),
+		h1: issue("h1", ["needs-human"], [{ author: "generator", body: "Which name?", created_at: new Date(now - 7 * 60_000).toISOString() }]),
+	} }));
+
+	const v = await tower(a.dir);
+	expect(v.needs.map(unpadRow)).toEqual([
+		{ id: `${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "open-issue"] },
+		{ id: `${a.dir}#p1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue p1" }, { t: "  p1", s: "muted" }], { text: "proposes a change to AGENTS.md", title: "proposes a change to AGENTS.md" }, "5m"], menu: ["reply", "open-issue"] },
+	]);
+	expect(v.targets[`${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/p1", by: "generator" } });
+	expect(v.targets[`${a.dir}#p1`].detail.facts).toContainEqual(["Proposes", [{ t: "AGENTS.md", s: "mono" }]]);
+	// an issue that also asks keeps its question beside the proposal
+	expect(v.targets[`${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], diff: patch } });
+	expect(v.keys.proposal).toEqual([{ key: "Esc", what: "closes" }]);
+	// a question without a proposal has no proposal on its target
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", ["needs-human"], []) } }));
+	rmSync(join(a.dir, ".git/roundhouse/proposals"), { recursive: true });
+	expect((await tower(a.dir)).targets[`${a.dir}#q2`]).not.toHaveProperty("proposal"); });
+
 test("Needs you lists a question, a blocked run and an alert from three projects; each leaves once resolved, and one condition shows once", async () => { const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), c = await repo(r, "gamma"), clone = await repo(r, "alpha-clone");
 	for (const x of [a, b, c, clone]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });

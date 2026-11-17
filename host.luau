@@ -62,6 +62,10 @@
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it, which drops
 -- it from towerView's needs once its needs-human label is gone.
+-- An issue with a pending proposed change to the guarded files (276f) is such a row of kind proposal: its card shows the files and
+-- the diff as text and, in the editor, Approve (`roundhouse approve <id>`) and Reject (`roundhouse approve <id> --reject -m
+-- <draft>`, the draft being the reason; disabled while it's empty). ⌘↵ sends nothing there. Each shows the command's message in the
+-- card: an error keeps the row, a success hides it as a sent reply does.
 --
 -- A running loop's card head has its controls (towerView's `controls`, among its `buttons`): Pause or Resume, and
 -- Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
@@ -1347,6 +1351,11 @@ local function send(state: any, cx: BlockCx, key: string)
 		return answerSend(state, cx, key)
 	end
 	local dir, id = string.match(key, "^(.*)#([^#]+)$")
+	-- a proposal's row has no reply to send (its Approve and Reject are decide's), unless an issue also asks something
+	local at = state.data and state.data.targets[key]
+	if at and at.proposal and not at.question then
+		return
+	end
 	local text = state.drafts[key] or ""
 	if not dir or not id or not state.data or trim(text) == "" or state.sending[key] then
 		return
@@ -1362,6 +1371,31 @@ local function send(state: any, cx: BlockCx, key: string)
 			end
 		else
 			state.failed[key] = trim(if r.stderr ~= "" then r.stderr else `roundhouse reply exited {r.status}`)
+		end
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+end
+
+-- Approve (reject false) or Reject (the draft is the reason) of the proposed change an issue waits on, `roundhouse approve`
+-- in its repo. Its message shows in the card either way: an error keeps the row (and the draft), a success hides it until a
+-- poll started after it answers, as a sent reply does. key: the waiting row's id.
+local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
+	local dir, id = string.match(key, "^(.*)#([^#]+)$")
+	local reason = trim(state.drafts[key] or "")
+	if not dir or not id or not state.data or state.sending[key] or (reject and reason == "") then
+		return
+	end
+	state.sending[key], state.failed[key], state.notes[key] = true, nil, nil
+	roundhouse(if reject then { "approve", id, "--reject", "-m", reason } else { "approve", id }, dir, 60000, function(r)
+		state.sending[key] = nil
+		pollNow()
+		if r.status == 0 then
+			state.drafts[key], state.cursors[key], state.hidden[key] = nil, nil, gen
+			state.notes[key] = trim(r.stdout)
+		else
+			state.failed[key] = trim(if r.stderr ~= "" then r.stderr else if r.stdout ~= "" then r.stdout else `roundhouse approve exited {r.status}`)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -1467,16 +1501,37 @@ local function selectedLoop(state: any): string?
 	return if count == 1 then only else nil
 end
 
--- An issue waiting on you, in its Needs you card: its question, then the reply editor. key: its row id.
+-- An issue waiting on you, in its Needs you card: its question, then the reply editor. A pending proposal adds the files it
+-- changes, Approve and Reject in the editor (the draft being Reject's reason) and, under them so the buttons stay in view
+-- while the card scrolls, its diff as plain text. key: its row id.
 local function replyField(state: any, t: any, key: string): { any }
 	local draft = state.drafts[key] or ""
+	local p = t.proposal
 	local nodes = {
 		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span(if t.from ~= "" then "  " .. t.from else "", "muted") }),
-		if t.question then tern.ui.text(t.question) else tern.ui.text(tern.ui.span("No question asked", "muted")),
-		tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Reply to {t.id}`, maxLines = 8, buttons = { sendButton(state, key, "Type a reply first") } }),
 	}
+	if p then
+		table.insert(nodes, tern.ui.text({ tern.ui.span("Proposes a change to ", "muted"), tern.ui.span(table.concat(p.files, ", "), "code") }))
+	end
+	if t.question then
+		table.insert(nodes, tern.ui.text(t.question))
+	elseif not p then
+		table.insert(nodes, tern.ui.text(tern.ui.span("No question asked", "muted")))
+	end
+	local buttons = {}
+	if t.question or not p then
+		table.insert(buttons, sendButton(state, key, "Type a reply first"))
+	end
+	if p then
+		table.insert(buttons, { act = "approve=" .. key, text = "Approve", variant = if t.question then "default" else "primary", busy = state.sending[key] ~= nil })
+		table.insert(buttons, { act = "reject=" .. key, text = "Reject", variant = "default", busy = state.sending[key] ~= nil, disabled = if trim(draft) == "" then "Type the reason first" else nil })
+	end
+	table.insert(nodes, tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = if p then `Reason for rejecting {t.id}'s proposal` else `Reply to {t.id}`, maxLines = 8, buttons = buttons }))
 	if state.failed[key] then
 		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
+	end
+	if p then
+		table.insert(nodes, tern.ui.text(tern.ui.span(p.diff, "mono")))
 	end
 	return nodes
 end
@@ -1685,7 +1740,8 @@ local function hint(state: any): any
 		return nil
 	end
 	local sel = state.sel
-	local list = if sel and (string.find(sel, "#", 1, true) or answering(state)) then keys.field else (sel and keys.rows[sel]) or keys.none
+	local picked = sel and state.data.targets[sel]
+	local list = if sel and (string.find(sel, "#", 1, true) or answering(state)) then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) else (sel and keys.rows[sel]) or keys.none
 	local spans = {}
 	local function add(k: any)
 		table.insert(spans, tern.ui.span(k.key, "key"))
@@ -1778,7 +1834,7 @@ local function detailCard(state: any, asking: any): any
 		table.insert(body, tern.ui.col(answerField(state, asking)))
 	end
 	if question and state.hidden[state.sel] then
-		table.insert(body, tern.ui.text(tern.ui.span("Reply sent: it leaves the list once the next poll shows it answered.", "muted")))
+		table.insert(body, tern.ui.text(tern.ui.span(if state.notes[state.sel] then state.notes[state.sel] else "Reply sent: it leaves the list once the next poll shows it answered.", "muted")))
 	elseif question then
 		table.insert(body, tern.ui.col(replyField(state, t, state.sel)))
 	end
@@ -1967,7 +2023,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the latest poll's answer until the next; that one only learns the notices already there
-		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, lives = {}, liveSlots = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, notes = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, lives = {}, liveSlots = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the Project filter (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -2130,6 +2186,8 @@ tern.block.define("loops", {
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "send" and type(ev.value) == "string" then
 			send(state, cx, ev.value)
+		elseif ev.ev == "action" and (ev.act == "approve" or ev.act == "reject") and type(ev.value) == "string" then
+			decide(state, cx, ev.value, ev.act == "reject")
 		elseif ev.ev == "action" and ev.act == "ctl" and type(ev.value) == "string" then
 			local act, dir = string.match(ev.value, "^(%S+) (.+)$")
 			if act and dir then

@@ -1610,7 +1610,8 @@ export const tabName = (title, role, id) => `${title || id} · ${role}`;
 // - needs: the Needs you view's rows, every condition waiting on you, each project's by rank, under kind (a dot:
 //   question and agent asks pending, alert warning, blocked error, unknown muted), issue (its title, the id
 //   muted after it; the id alone while no read names a title), reason, age:
-//   issues waiting on you (row id "<dir>#<issue>", reason its question), agents waiting for input and sessions the
+//   issues waiting on you (row id "<dir>#<issue>", reason its question; an issue with a pending proposed change to the guarded files,
+//   roundhouse waiting's `proposal`, is kind "proposal", reason its question else the files it proposes), agents waiting for input and sessions the
 //   loop's watch alerts about (approval, stuck, provider; their session row's id), blocked runs (theirs), then one disabled
 //   unknown row per project that can't be read (no fresh status: none of its stale rows show; a partial read or
 //   failed waiting list: beside what was read). Each condition is listed once (one issue in two clones of its
@@ -1636,6 +1637,8 @@ export const tabName = (title, role, id) => `${title || id} · ${role}`;
 //   alert: what the loop's watch says of the session (ALERT_WHY), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null,
 //   question and from: an issue waiting on you's question (null: none asked) and who asked how long ago,
+//   proposal: { files, diff, branch, by } for an issue with a pending proposal (the card shows the files and the diff as text,
+//   with Approve and Reject; absent otherwise),
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
 //   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree (with ~); "unknown"
 //   where not recorded, but a finished session's worktree is its path with ~, "· removed" after it once the
@@ -1649,7 +1652,7 @@ export const tabName = (title, role, id) => `${title || id} · ${role}`;
 //   restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
-//   answer field): ⌘↵ send, Esc closes; rows: per row id, ↵ (a running session with a tab), e, o and i (a row with
+//   answer field): ⌘↵ send, Esc closes (proposal: Esc closes alone, for a proposal row with no question, where ⌘↵ sends nothing); rows: per row id, ↵ (a running session with a tab), e, o and i (a row with
 //   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the selected row's own
 //   project's running loop, none when that project has none; a project's row: its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
@@ -1760,13 +1763,19 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 		for (const i of waiting) {
 			const from = i.question ? [i.question.author, ago(now, Date.parse(i.question.at))].filter(Boolean).join(" · ") : "";
 			const question = i.question?.body ?? null, id = `${dir}#${i.id}`;
+			// a pending proposed change to the guarded files (roundhouse waiting's `proposal`): its row, like a question's, carries
+			// the files and the diff, which the card shows beside its Approve and Reject
+			const p = Array.isArray(i.proposal?.files) && typeof i.proposal.diff === "string" ? i.proposal : null;
+			const key = `${p ? "proposal" : "question"} ${i.id} ${i.title} ${question}`;
 			// the same issue (two clones of one kata project) is one question, replied to from the first
-			if (!unreadAll && !needed.has(`question ${i.id} ${i.title} ${question}`)) {
+			if (!unreadAll && !needed.has(key)) {
 				questions++;
-				need(`question ${i.id} ${i.title} ${question}`, 0, id, NEED.question, dir, issueCell(i.id, i.title), question ?? i.why ?? "no question asked", Date.parse(i.question?.at));
+				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, issueCell(i.id, i.title), question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), Date.parse(i.question?.at ?? p?.at));
 				targets[id] = { name, dir, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
-					asked: null, alert: null, reason: null, clear: null, question, from, detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
-						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : [])], agent: null,
+					asked: null, alert: null, reason: null, clear: null, question, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null } } : {}),
+					detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
+						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
+							...(p ? [["Proposes", [{ t: p.files.join(", "), s: "mono" }]], ...(p.branch ? [["Branch", [{ t: p.branch, s: "mono" }]]] : [])] : [])], agent: null,
 						history: issueHistory(s?.issues?.[i.id] ?? [], null, now) } };
 			}
 		}
@@ -2065,7 +2074,7 @@ function hintKeys(sections, dock, targets, tabs) {
 	for (const s of sections) rows[s.row.id] = [...loopKeys(s), ...views];
 	for (const r of dock) rows[r.id] = rowKeys(r.id, loopKeys(sections.find((s) => s.dir === r.dir)));
 	const any = Object.keys(targets).length > 0 || sections.length > 0;
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" } };
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" } };
 }
 
 // A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions.
@@ -2167,7 +2176,7 @@ const projectTag = (name) => {
 	return { badge: { text: name, tone: PROJECT_TONES[h % PROJECT_TONES.length] } };
 };
 // The Needs you view's kinds, [text, dot tone]; and what a session's alert (the loop's watch, board alerts) says.
-const NEED = { question: ["question", "pending"], asks: ["agent asks", "pending"], alert: ["alert", "warning"], blocked: ["blocked", "error"], unknown: ["unknown", "muted"] };
+const NEED = { question: ["question", "pending"], proposal: ["proposal", "pending"], asks: ["agent asks", "pending"], alert: ["alert", "warning"], blocked: ["blocked", "error"], unknown: ["unknown", "muted"] };
 const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "looks stuck: no activity from its agent for a while", provider: "its model provider keeps failing: omp has retried it for a while" };
 // A session's state cell while the loop's watch alerts about it.
 const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };
