@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, expect } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MAIN, board, cellOf, click, ctl, has, node, owner, plugin, polls, repo, setProjects, shellIn, shot, showView, start, stop, test, texts, until } from "./tern-harness.js";
+import { MAIN, board, cellOf, click, ctl, has, node, owner, plugin, polls, repo, setProjects, shellIn, shot, showView, start, stop, takenSoFar, test, texts, until } from "./tern-harness.js";
 
 beforeAll(start);
 afterAll(stop);
@@ -51,6 +51,7 @@ export async function main({ argv, cwd = process.cwd(), stdout = console.log, st
 	shot("proposal");
 	click(label("Reject")); // disabled: nothing runs
 	ctl("key", "Meta+Enter"); // and ⌘↵ sends nothing here
+	await takenSoFar(); // the block took both (Tab and ⇧Tab back, drawn after them)
 	await polls(1);
 	expect(calls()).toEqual([]);
 
