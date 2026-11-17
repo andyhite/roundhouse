@@ -763,6 +763,7 @@ describe("claiming", () => {
 		rmSync(fx.f("hold-claim"));
 		await waitFor(fx, "the record to be dropped", () => fx.records().length === 0);
 		const m = fx.mark();
+		process.kill(fx.loopPid(), "SIGUSR2"); // stands in for the 60 s tick
 		await fx.rounds("admit", 1, m); // a whole admission after the drop: the one that made the claim is over
 		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.run": "theirs" } });
 		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
@@ -804,17 +805,25 @@ describe("startup recovery", () => {
 		setKata(fx, (s) => {
 			Object.assign(s.issues.g1, owned("tok1"));
 			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", ...owned("tok2") };
+			s.issues.g3 = { ...s.issues.g1, short_id: "g3", title: "Issue three", ...owned("tok3") };
 		});
 		mkdirSync(runsDir(fx), { recursive: true });
-		for (const n of ["x1", "x2"]) writeFileSync(join(runsDir(fx), `${n}.json`), "{}");
-		const [firstName, secondName] = readdirSync(runsDir(fx)); // the order the loop will meet them in
-		const fin = firstName.replace(".json", ""), held = secondName.replace(".json", "");
-		writeFileSync(join(runsDir(fx), firstName), JSON.stringify(claimRecord(fx, { runId: fin, token: "tok1", session: "g1-tok1", state: "finalizing", exit: 0, tab: "55", wt: fx.repo, launch: { started: true } })));
-		writeFileSync(join(runsDir(fx), secondName), JSON.stringify(claimRecord(fx, { runId: held, id: "g2", title: "Issue two", token: "tok2", session: "g2-tok2", state: "claimed", wt: join(fx.repo, ".worktrees/g2") })));
-		writeFileSync(fx.f("hold-show-g2"), ""); // registering the second record stays stuck until released
+		for (const n of ["x1", "x2", "x3"]) writeFileSync(join(runsDir(fx), `${n}.json`), "{}");
+		const [finName, laterName, heldName] = readdirSync(runsDir(fx)); // the order the loop will meet them in
+		const [fin, later, held] = [finName, laterName, heldName].map((n) => n.replace(".json", ""));
+		const finalizing = (runId, id, title, token) => claimRecord(fx, { runId, id, title, token, session: `${id}-${token}`, state: "finalizing", exit: 0, tab: "55", wt: fx.repo, launch: { started: true } });
+		writeFileSync(join(runsDir(fx), finName), JSON.stringify(finalizing(fin, "g1", "Issue one", "tok1")));
+		writeFileSync(join(runsDir(fx), laterName), JSON.stringify(finalizing(later, "g3", "Issue three", "tok3")));
+		writeFileSync(join(runsDir(fx), heldName), JSON.stringify(claimRecord(fx, { runId: held, id: "g2", title: "Issue two", token: "tok2", session: "g2-tok2", state: "claimed", wt: join(fx.repo, ".worktrees/g2") })));
+		writeFileSync(fx.f("hold-show-g2"), ""); // registering the claimed record stays stuck until released
+		writeFileSync(fx.f("hold-show-g3"), ""); // and so does the second finalizing record, until the first is in
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "the finalizing record to finish", () => fx.jsonl().some((r) => r.runId === fin));
+		// The first record's admission ran as it finished, before the test could see it: the second record finishing
+		// brings a whole admission after this mark, still during recovery.
 		const m = fx.mark();
+		rmSync(fx.f("hold-show-g3"));
+		await waitFor(fx, "the second finalizing record to finish", () => fx.jsonl().some((r) => r.runId === later));
 		await fx.rounds("admit", 1, m); // a whole admission after the finalized record, refused while recovery runs
 		expect(fx.count("kata.log", /^ready\b/)).toBe(0); // nothing was picked
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
