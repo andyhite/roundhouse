@@ -449,6 +449,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		checks.setRepair(b.sha, created.issue.short_id);
 		alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
 	}
+	// A failing main check's whole output goes to .git/roundhouse/main-fail-<sha>.log; the repair issue gets that
+	// path and a short tail. Check output is untrusted text (it can print env values, or text written to steer an
+	// agent), and kata is shared with everyone the daemon serves: a tail is enough to start from.
+	function mainFailDetail(sha, output) {
+		const tail = output.split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().split("\n").slice(-20).map((l) => l.slice(0, 300)).join("\n");
+		const log = join(statusDir, `main-fail-${sha}.log`);
+		let where = `Its full output is in ${log}.`;
+		try { atomicWrite(log, output); } catch (e) { where = `Its full output couldn't be saved (${e.message}): run the check on that commit.`; }
+		return `${where} Its last lines:\n\n\`\`\`\n${tail}\n\`\`\``;
+	}
 	// The check main is judged by is the one committed at that SHA, never the startup checkout's config.
 	async function committedCheck(sha) {
 		const r = await run(["git", "show", `${sha}:${CONFIG}`]);
@@ -545,7 +555,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
 				} else if (r.signal) { why = `it was interrupted (${r.signal})`; say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`)); }
 				else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) { why = r.err.split("\n").at(-1).replace(/^roundhouse verify: /, ""); say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${why} It runs again.`)); }
-				else { status = "fail"; detail = [r.out, r.err].join("\n").split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().slice(-8000); }
+				else { status = "fail"; detail = mainFailDetail(sha, [r.out, r.err].join("\n")); }
 			} catch (e) {
 				why = e.message;
 				say(red(`${clock()}  checking main: ${e.message}`));
@@ -1199,8 +1209,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 
 	// A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model
-	// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question. Only an
-	// agent's needs-human is judged, on that agent's own comment: one you added (to park an issue, say) is your hold.
+	// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question. Only a
+	// needs-human a loop session (generator or evaluator) added is judged, on that session's own comment: one anyone
+	// else added (you, to park an issue, or another person on a shared kata) is a hold no model argues away.
 	const humanKinds = {
 		product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
 		money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
@@ -1212,7 +1223,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if ((issue.labels ?? []).includes("spike")) return false;
 		const { comments, labels } = await showIssue(issue.short_id);
 		const by = labels.find((l) => l.label === "needs-human")?.author;
-		if (!by || by === human || by === "roundhouse") return false;
+		if (by !== "generator" && by !== "evaluator") return false;
 		const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
 		const question = since.findLast((c) => c.author === by);
 		if (!question || since.some((c) => c.author === "roundhouse")) return false;

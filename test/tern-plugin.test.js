@@ -1100,6 +1100,22 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	await until("e2's agent to get it", () => log(b).includes("Keep the old flag") && log(b).includes("INT"), 5_000);
 	expect(log(a)).toBe("");
 
+	// The block's answer field: e1's answer goes once; the block then drops main.ask, so the same
+	// roundhouse://answer link opened again (a stale or forged one) delivers nothing.
+	await showView("Sessions");
+	click(cellOf("e1"));
+	const draft = () => { const n = node((x) => /\bsf-ed-text\b/.test(x.class ?? "")); return n ? n.text ?? "" : null; };
+	await until("e1's answer field", () => draft() === "", 5_000);
+	ctl("type", '"Use the block"');
+	await until("the typed answer", () => draft() === "Use the block", 5_000);
+	ctl("key", "Meta+Enter");
+	await until("e1's agent to get it", () => log(a).includes("Use the block"), 10_000);
+	await until("the draft gone", () => draft() !== "Use the block", 5_000);
+	for (let seq = 1; seq <= 20; seq++) ctl("open-url", `roundhouse://answer/${seq}`);
+	await until("the stale link refused", () => toast().includes("That request came from no Roundhouse block"), 10_000);
+	await Bun.sleep(2_500); // past claimAnswer's 2 s of looking again
+	expect(log(a).split("\n").filter((l) => l === "Use the block")).toHaveLength(1);
+
 	// Add project: the block opens with its picker.
 	ctl("plugins", "run", "plugin.roundhouse.add");
 	await until("the Add project picker", () => texts().includes("Other folder…"), 10_000);
@@ -1222,11 +1238,14 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		// a session whose agent waits for input (the window's kv `agents` and `asked`, faked here): selecting
 		// it in Sessions opens its answer field in its card, with Send inside that editor too
 		running(eps, { runId: "ra", id: "a9", title: "Ask the agent", tab: "9999" });
-		setKv({ agents: { 9999: "waiting_input" }, asked: { 9999: "Which parser name should I use?" } });
+		// a markdown link in what an agent or a comment says is drawn as written: text, never a link the block opens
+		const mdA9 = "Which parser name should I use? See [x](roundhouse://answer/1).", mdH3 = "Ship it as is? See [x](roundhouse://answer/1).";
+		setKv({ agents: { 9999: "waiting_input" }, asked: { 9999: mdA9 } });
 		await showView("Sessions");
 		await until("a9's row", () => block().includes("Ask the agent"), 10_000);
 		click(row("a9"));
 		await until("a9's answer field", () => shown().includes("Which parser name should I use?") && draft() === "", 5_000);
+		expect(cardWith(mdA9)).not.toBeNull();
 		expect(sends()).toEqual({ all: 1, inEditor: 1 });
 		expect(primaries()).toEqual([expect.stringContaining("Send")]);
 		expect(texts(MAIN)).toContain("Show tab"); // the card's, beside the field
@@ -1240,7 +1259,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		owner(theta, 1); board(theta, { alerts: { rt: "stuck" } });
 		running(theta, { runId: "rt", id: "t7", title: "Quiet one" });
 		const k = JSON.parse(readFileSync(kataFile, "utf8"));
-		k.issues.h3 = asked("h3", "Ship it as is?", 2, "2026-01-03T00:00:00Z");
+		k.issues.h3 = asked("h3", mdH3, 2, "2026-01-03T00:00:00Z");
 		writeFileSync(kataFile, JSON.stringify(k));
 		setProjects(eps.dir, eta.dir, theta.dir);
 		await showView("Needs you");
@@ -1256,12 +1275,28 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		shot("needs-you-alert");
 		click(row("a9"));
 		await until("a9's answer field in Needs you", () => draft() === "" && shown().includes("its agent asks"), 5_000);
+		click(row("h3"));
+		await until("h3's question in its card, as written", () => cardWith(mdH3) !== null, 5_000);
 		// resolved: the blocked run cleared and the alert gone leave the list at the next poll
 		rmSync(eta.state("runs/rb.json"));
 		board(theta, {});
 		await until("e1 and t7 to leave", () => !row("e1") && !row("t7"), 10_000);
 		expect(kinds()).toEqual(["question", "agent asks"]);
 		shot("needs-you-resolved");
+		// Carly's loops export: a 5000-character question and why reach it cut to 200 characters
+		const k4 = JSON.parse(readFileSync(kataFile, "utf8"));
+		k4.issues.h4 = { ...asked("h4", "q".repeat(5000), 1, "2026-01-04T00:00:00Z"), metadata: { "work.attention_msg": "w".repeat(5000) } };
+		writeFileSync(kataFile, JSON.stringify(k4));
+		await until("h4 listed", () => row("h4"), 10_000);
+		ctl("carly", "open");
+		ctl("carly", "lua", JSON.stringify(`for _, l in await(plugins.roundhouse.loops()) do
+	for _, x in l.needsYou do
+		if x.issue == "h4" then return utf8.len(x.question) .. " " .. utf8.len(x.why) .. " " .. string.sub(x.question, 1, 3) end
+	end
+end
+return "no h4"`));
+		ctl("carly", "last", JSON.stringify("200 200 qqq"));
+		ctl("carly", "close");
 	} finally {
 		setKv({ agents: {}, asked: {} });
 		fakeLoop.kill();

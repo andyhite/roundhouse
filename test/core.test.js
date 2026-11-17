@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell } from "../src/core.js";
-import { makeTernView, pidAlive, readIntake, verifyState } from "../src/core.js";
+import { makeTernView, pidAlive, readIntake, sessionAlert, verifyState } from "../src/core.js";
 // Under /tmp, not tmpdir() (see the fixtures' base in test/loop-fixture.js), and removed after the file.
 const scratch = [];
 const tmp = () => { const d = mkdtempSync("/tmp/roundhouse-core-"); scratch.push(d); return d; };
@@ -1310,6 +1310,17 @@ describe("omp usage", () => {
 		say(main, 1.5);
 		expect(runUsage(rec)).toEqual({ session: "abc", cost: 3.97 });
 		expect(runUsage(rec).cost).toBe(ompUsage(rec.ompFile).cost);
+	});
+});
+
+describe("session alerts", () => {
+	test("an alert about a running or waiting bash command names only the tool", () => {
+		const now = Date.parse("2026-01-01T01:00:00Z"), at = "2026-01-01T00:00:00Z";
+		const tool = { name: "bash", command: "curl -H 'Authorization: Bearer abc123' https://example.test", since: at };
+		const stuck = sessionAlert({ state: "working", since: at, activity: at, tool }, now);
+		expect(stuck).toEqual({ kind: "stuck", why: "has run bash for 60 min: it looks stuck" });
+		const approval = sessionAlert({ state: "waiting_approval", since: at, activity: at, tool }, now);
+		expect(approval).toEqual({ kind: "approval", why: "is waiting for you to approve bash in its tab" });
 	});
 });
 

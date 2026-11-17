@@ -735,14 +735,20 @@ end
 
 -- Asks the window: what (a table) becomes the hidden node main.ask, which roundhouse://<kind>/<seq> claims. Not kv:
 -- each machine has its own, and the window runs on another one than this block when it shows a remote host. seq
--- names this ask, so the window never takes an older one still on screen. Only `answer` needs this.
+-- names this ask, so the window never takes an older one still on screen. Only `answer` needs this. It stays only
+-- until that answer is settled (dropAsk): a link opened again later finds no node to deliver.
 local asks = 0
 local function ask(cx: BlockCx, kind: string, what: any)
 	asks += 1
 	what.kind, what.seq = kind, asks
-	blocks[cx].ask = tern.json.encode(what)
+	blocks[cx].ask, blocks[cx].askFor = tern.json.encode(what), what.key
 	cx:render() -- on screen before the window is told to read it
 	cx:open(`roundhouse://{kind}/{asks}`)
+end
+local function dropAsk(state: any, key: string)
+	if state.askFor == key then
+		state.ask, state.askFor = nil, nil
+	end
 end
 
 -- The overlay's one text field; the caret shows in it once it's the surface's focus.
@@ -1257,13 +1263,16 @@ local function answerSend(state: any, cx: BlockCx, key: string)
 	tern.timer(10000, function()
 		if state.sending[key] == at and blocks[cx] then
 			state.sending[key], state.failed[key] = nil, "No Tern window answered: is the roundhouse plugin loaded there?"
+			dropAsk(state, key)
 			cx:render()
 		end
 	end)
 end
 
+-- The window took the ask (or failed it): main.ask goes, so a stale roundhouse://answer link finds nothing.
 local function answered(state: any, cx: BlockCx, key: string, err: string?)
 	state.sending[key] = nil
+	dropAsk(state, key)
 	if err then
 		state.failed[key] = err
 	else
@@ -1278,7 +1287,8 @@ local function answerField(state: any, t: any): { any }
 	local said = type(t.asked) == "string" and string.find(t.asked, "%S")
 	local nodes = {
 		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span(if type(t.asked) == "string" then "  its agent asks" else "  its agent isn't waiting now", "muted") }),
-		if said then tern.ui.md(t.asked)
+		-- an agent's and a comment's text are untrusted: drawn as text, never markdown, so a link in them is no link
+		if said then tern.ui.text(t.asked)
 			elseif type(t.asked) == "string" then tern.ui.text(tern.ui.span("It said nothing before waiting: its tab has the whole conversation.", "muted"))
 			else tern.ui.text(tern.ui.span("Send tries again; its tab has the whole conversation.", "muted")),
 		tern.ui.node("editor", { key = "answer", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8, buttons = { sendButton(state, key, "Type an answer first") } }),
@@ -1420,7 +1430,7 @@ local function replyField(state: any, t: any, key: string): { any }
 	local draft = state.drafts[key] or ""
 	local nodes = {
 		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span(if t.from ~= "" then "  " .. t.from else "", "muted") }),
-		if t.question then tern.ui.md(t.question) else tern.ui.text(tern.ui.span("No question asked", "muted")),
+		if t.question then tern.ui.text(t.question) else tern.ui.text(tern.ui.span("No question asked", "muted")),
 		tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Reply to {t.id}`, maxLines = 8, buttons = { sendButton(state, key, "Type a reply first") } }),
 	}
 	if state.failed[key] then

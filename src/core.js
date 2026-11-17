@@ -1345,13 +1345,14 @@ export const retryLabel = (retry) => `${retry?.model ?? "its model"}${retry?.err
 // are activity), which gets 45 min. A question (ask) waits on you and the block says so: no alert. A session omp
 // is retrying (its provider rate-limits it or is down) is never stuck: after 15 min of retrying it's a provider
 // alert naming the model and error, since nothing done in its tab helps. why finishes "<id> (<title>) …". null:
-// nothing to alert.
+// nothing to alert. An alert names the tool, never a bash command's text: alerts go to feed.jsonl (kept) and the
+// notify hook (off the machine), and a command line can carry a token.
 export function sessionAlert(r, now) {
-	if (r?.state === "waiting_approval") return { kind: "approval", why: `is waiting for you to approve ${r.tool ? toolLabel(r.tool) : "something"} in its tab` };
+	if (r?.state === "waiting_approval") return { kind: "approval", why: `is waiting for you to approve ${r.tool?.name ?? "something"} in its tab` };
 	if (r?.state === "retrying") return now - Date.parse(r.since) >= 15 * 60_000 ? { kind: "provider", why: `has been retrying ${retryLabel(r.retry)} for ${ranFor(r.since, now)}: its model provider is failing, not the agent` } : null;
 	if (!r || r.state === "waiting_input" || !(now - Date.parse(r.activity) >= 15 * 60_000)) return null;
 	if (!r.tool) return { kind: "stuck", why: `has shown no activity for ${ranFor(r.activity, now)}: it looks stuck` };
-	return now - Date.parse(r.tool.since) >= 45 * 60_000 ? { kind: "stuck", why: `has run ${toolLabel(r.tool)} for ${ranFor(r.tool.since, now)}: it looks stuck` } : null;
+	return now - Date.parse(r.tool.since) >= 45 * 60_000 ? { kind: "stuck", why: `has run ${r.tool.name} for ${ranFor(r.tool.since, now)}: it looks stuck` } : null;
 }
 // The block's activity for a reported state: "running bun test · 4 min", "waiting for approval", "idle",
 // "retrying stub/m1 (429 rate limited) · 3 min".
@@ -1606,8 +1607,11 @@ export const tabName = (title, role) => `${title} · ${role}`;
 // - carly: what window.luau hands Carly. context: `N loops running; M need you: <project issue, …>` over the
 //   listed projects, cut to CARLY_MAX characters. loops (the `loops` export): per listed project { project, dir,
 //   state (running, paused, draining, stopped, starting, not set up, unknown, error), busy, slots, needsYou:
-//   [{ kind: session | issue, issue, title, why, question (what it asked, else null), role?, pane? }] }.
+//   [{ kind: session | issue, issue, title, why, question (what it asked, else null), role?, pane? }] }. why and
+//   question are kata's or an agent's text, which another model reads: only their first CARLY_TEXT characters.
 export const CARLY_MAX = 400;
+const CARLY_TEXT = 200;
+const carlyCap = (s) => (!s ? null : s.length > CARLY_TEXT ? `${s.slice(0, CARLY_TEXT - 1)}…` : s);
 // Why a status --json read can't be drawn (null when it can): towerView reads active, pending and main without checks, so a
 // repo on an older or newer roundhouse, or a hand-edited file, costs its own section rather than the whole block.
 export const statusShapeError = (s) => {
@@ -1702,7 +1706,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, issueCell(e.issue, titles.get(e.issue)),
 			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
 		], FEED_W) } }));
-		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: i.why ?? "waiting on you", question: i.question?.body ?? null }));
+		const waitingItems = (w ?? []).map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: carlyCap(i.why || "waiting on you"), question: carlyCap(i.question?.body) }));
 		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
 		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
 		// The newest valid event naming the issue since this run started; a bad date or an older run's is skipped.
@@ -1732,7 +1736,7 @@ export function towerView(repos, now = Date.now(), agents = {}, asked = {}, outa
 		const shrinking = Boolean(s.running) && Number.isFinite(s.slots) && active.length > s.slots;
 		const busyText = `${active.length}/${s.slots ?? "?"}`, shrinkNote = { t: "  shrinking", s: "muted" };
 		loopOf(active.length, active.filter(needs).map((r) => ({ kind: "session", issue: r.id, title: r.title ?? r.id, role: r.role, pane: r.tab ? Number(r.tab) : null,
-			why: r.alert ? ALERT_STATE[r.alert]?.text ?? r.alert : "waiting for input", question: asked[r.tab] || null })));
+			why: carlyCap(r.alert ? ALERT_STATE[r.alert]?.text ?? r.alert : "waiting for input"), question: carlyCap(asked[r.tab]) })));
 		if (inTotals) { busy += active.length; slots += s.slots ?? 0; loops++; }
 		// a session's alert from the loop's watch (approval, stuck, provider), its agent's question, a blocked run: while they hold
 		if (!unreadAll) {
