@@ -87,8 +87,12 @@ describe("graceful shutdown", () => {
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		loop.p.kill("SIGTERM");
 		await waitFor(fx, "the drain notice", () => loop.out.includes("Draining"));
-		process.kill(fx.loopPid(), "SIGINT");
-		expect(await exited(fx, loop, "the loop to detach")).toBe(0);
+		// An interrupt while a claim is being recorded is refused ("press Ctrl-C again in a moment"), and under load the
+		// agent's start can come first: press again until the loop detaches.
+		const ctrlC = () => { try { process.kill(fx.loopPid(), "SIGINT"); } catch {} };
+		ctrlC();
+		const again = setInterval(ctrlC, 200);
+		try { expect(await exited(fx, loop, "the loop to detach")).toBe(0); } finally { clearInterval(again); }
 		expect(loop.out).toContain("Detaching: 1 session left running");
 		const agent = Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]);
 		expect(pidAlive(agent)).toBe(true);
