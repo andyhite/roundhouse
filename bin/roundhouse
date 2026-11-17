@@ -7,10 +7,10 @@ import { dirname, join } from "node:path";
 
 const tool = dirname(dirname(realpathSync(import.meta.path))); // through the ~/.local/bin symlink
 const cmd = process.argv[2];
-// next, status, history, tower, waiting, reply, approve and --dry-run export main({ argv }) (they run in-process in the tests): their code is the exit code.
-const inProcess = { next: "src/next.js", status: "src/status.js", history: "src/status.js", tower: "src/tower.js", waiting: "src/reply.js", reply: "src/reply.js", approve: "src/approve.js" }[cmd];
-const own = ["init", "project", "supervise", "doctor"].includes(cmd);
-if (inProcess || (!own && cmd !== "verify" && cmd !== "merge" && process.argv.includes("--dry-run"))) process.exit(await (await import(join(tool, inProcess ?? "src/dry-run.js"))).main({ argv: process.argv.slice(2) }));
+// next, status, history, tower, waiting, reply, approve, init, project, supervise, doctor and --dry-run export main({ argv })
+// (they run in-process in the tests): their code is the exit code.
+const inProcess = { next: "src/next.js", status: "src/status.js", history: "src/status.js", tower: "src/tower.js", waiting: "src/reply.js", reply: "src/reply.js", approve: "src/approve.js", init: "src/init.js", project: "src/project.js", supervise: "src/supervise.js", doctor: "src/doctor.js" }[cmd];
+if (inProcess || (cmd !== "verify" && cmd !== "merge" && process.argv.includes("--dry-run"))) process.exit(await (await import(join(tool, inProcess ?? "src/dry-run.js"))).main({ argv: process.argv.slice(2) }));
 else if (cmd === "verify" || cmd === "merge") {
 	// startVerify and startMerge end this process themselves, with their exit code, once they are done (src/verify.js, src/merge.js).
 	const run = cmd === "verify" ? (await import(join(tool, "src/verify.js"))).startVerify : (await import(join(tool, "src/merge.js"))).startMerge;
@@ -18,8 +18,7 @@ else if (cmd === "verify" || cmd === "merge") {
 	for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => v.signal(s));
 	process.on("exit", v.cleanup); // however the process ends, what it holds goes with it
 	await v.exited;
-} else if (own) await import(join(tool, { init: "src/init.js", project: "src/project.js", supervise: "src/supervise.js", doctor: "src/doctor.js" }[cmd]));
-else {
+} else {
 	const { paneless, parseArgs } = await import(join(tool, "src/core.js"));
 	const a = parseArgs(process.argv.slice(2)); // a usage error or --help is src/loop.js's to print
 	if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven) { console.error(paneless); process.exit(2); }

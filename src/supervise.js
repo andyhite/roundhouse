@@ -12,47 +12,53 @@
 // and a start while Tern's sessions couldn't be read (a start then would pick the wrong session). A missing folder,
 // one git says isn't a checkout, or a git failure other than a timeout that has lasted RETRY_MS (dubious
 // ownership, no permission, a broken .git: none of them go away by asking again) is "failed".
+// main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run with env
+// through run, its clock is now() and a loop's liveness alive(pid), so tests run it in-process.
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, lockOwner, ownerAlive, readJson, supervision } from "./core.js";
+import { atomicWrite, lockOwner, ownerAlive, pidAlive, readJson, supervision } from "./core.js";
 
 const RETRY_MS = 60_000; // long enough for a busy index or a moving .git; a timeout alone retries forever (a live loop's git under load)
-let projects;
-try {
-	const at = process.argv.indexOf("--projects");
-	projects = JSON.parse(process.argv[at + 1]);
-	if (at < 0 || !Array.isArray(projects)) throw new Error();
-} catch { console.error("usage: roundhouse supervise --projects JSON"); process.exit(2); }
-
-const now = Date.now();
 const safe = (f) => { try { return readJson(f); } catch { return null; } };
-let tern = null; // tern inspect's sessions, read once and only for a start; null when Tern couldn't be read
-const sessions = async () => (tern ??= runCommand(["tern", "inspect", "--json"], { timeout: 5_000 }).then((r) => {
-	try { const s = JSON.parse(r.out).sessions; if (!r.code && Array.isArray(s)) return s; } catch {}
-	return null;
-}));
 const inside = (cwd, dir) => typeof cwd === "string" && (cwd === dir || cwd.startsWith(`${dir}/`) || cwd === `/private${dir}` || cwd.startsWith(`/private${dir}/`));
-const out = await Promise.all(projects.map((p) => decide(p).catch((e) => ({ dir: p?.dir ?? null, act: "retry", error: e.message }))));
-console.log(JSON.stringify({ now, projects: out }));
 
-async function decide(p) {
-	if (typeof p?.dir !== "string") throw new Error(`a project entry without a dir: ${JSON.stringify(p)}`);
-	const r = await runCommand(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: p.dir, env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
-	if (r.code) {
-		const why = r.err || `git exited ${r.code}`;
-		const gone = !existsSync(p.dir) || (r.code === 128 && /not a git repository/.test(r.err));
-		if (gone) return { dir: p.dir, act: "failed", error: `${p.dir} isn't a git checkout: ${why}` };
-		const error = `git rev-parse in ${p.dir} failed: ${why}`;
-		return !r.timedOut && now - (p.retrying ?? now) >= RETRY_MS ? { dir: p.dir, act: "failed", error } : { dir: p.dir, act: "retry", error };
-	}
-	const state = join(r.out, "roundhouse");
-	const d = supervision(p, { alive: ownerAlive(lockOwner(join(state, "loop.lock"))), stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
-	if (d.save) { mkdirSync(state, { recursive: true }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }
-	const { save, ...answer } = d;
-	if (d.act !== "start") return { dir: p.dir, ...answer };
-	const list = await sessions();
-	if (!list) return { dir: p.dir, act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
-	const held = list.find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir))));
-	return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? basename(p.dir), "--slots", String(p.slots ?? 8)] };
+export async function main({ argv, env = process.env, run = runCommand, now: clock = Date.now, alive = pidAlive, stdout = console.log, stderr = console.error }) {
+	let projects;
+	try {
+		const at = argv.indexOf("--projects");
+		projects = JSON.parse(argv[at + 1]);
+		if (at < 0 || !Array.isArray(projects)) throw new Error();
+	} catch { stderr("usage: roundhouse supervise --projects JSON"); return 2; }
+
+	const now = clock();
+	let tern = null; // tern inspect's sessions, read once and only for a start; null when Tern couldn't be read
+	const sessions = async () => (tern ??= run(["tern", "inspect", "--json"], { env, timeout: 5_000 }).then((r) => {
+		try { const s = JSON.parse(r.out).sessions; if (!r.code && Array.isArray(s)) return s; } catch {}
+		return null;
+	}));
+
+	const decide = async (p) => {
+		if (typeof p?.dir !== "string") throw new Error(`a project entry without a dir: ${JSON.stringify(p)}`);
+		const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: p.dir, env: { ...env, LC_ALL: "C" }, timeout: 5_000 });
+		if (r.code) {
+			const why = r.err || `git exited ${r.code}`;
+			const gone = !existsSync(p.dir) || (r.code === 128 && /not a git repository/.test(r.err));
+			if (gone) return { dir: p.dir, act: "failed", error: `${p.dir} isn't a git checkout: ${why}` };
+			const error = `git rev-parse in ${p.dir} failed: ${why}`;
+			return !r.timedOut && now - (p.retrying ?? now) >= RETRY_MS ? { dir: p.dir, act: "failed", error } : { dir: p.dir, act: "retry", error };
+		}
+		const state = join(r.out, "roundhouse");
+		const d = supervision(p, { alive: ownerAlive(lockOwner(join(state, "loop.lock")), alive), stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
+		if (d.save) { mkdirSync(state, { recursive: true }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }
+		const { save, ...answer } = d;
+		if (d.act !== "start") return { dir: p.dir, ...answer };
+		const list = await sessions();
+		if (!list) return { dir: p.dir, act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
+		const held = list.find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir))));
+		return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? basename(p.dir), "--slots", String(p.slots ?? 8)] };
+	};
+	const out = await Promise.all(projects.map((p) => decide(p).catch((e) => ({ dir: p?.dir ?? null, act: "retry", error: e.message }))));
+	stdout(JSON.stringify({ now, projects: out }));
+	return 0;
 }
