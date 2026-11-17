@@ -654,12 +654,12 @@ test("outcomes survive re-reading, stay bound to their own SHA, and an interrupt
   const mark = join(f.root, "..", "mark");
   hook(origin, `touch "${mark}.started"; sleep 2; touch "${mark}.done"; exit 1`);
   // the script itself, not the bin/roundhouse wrapper, so SIGKILL lands on the process recording the push
-  const p = Bun.spawn([join(import.meta.dir, "../libexec/merge-to-main"), "feat", "--verified", sha2], { cwd: f.root, env: isolatedEnv(), stdout: "ignore", stderr: "ignore" });
-  for (let i = 0; i < 600 && !existsSync(`${mark}.started`); i++) await Bun.sleep(100);
+  const p = spawnTracked([join(import.meta.dir, "../libexec/merge-to-main"), "feat", "--verified", sha2], { cwd: f.root, env: isolatedEnv(), stdout: "ignore", stderr: "ignore" });
+  await until(`the hook's marker ${mark}.started`, () => existsSync(`${mark}.started`));
   expect(pub(f, sha2).push).toBe("pending");
   p.kill("SIGKILL");
   await p.exited;
-  for (let i = 0; i < 600 && !existsSync(`${mark}.done`); i++) await Bun.sleep(100);
+  await until(`the hook's marker ${mark}.done`, () => existsSync(`${mark}.done`));
   // the push watchdog follows the push it watched: nothing of the killed merge outlives the push
   await until("the killed merge's watchdog to exit", () => run(f.root, ["pgrep", "-f", `merge-to-main feat --verified ${sha2}`]).code !== 0);
   expect(git(f.root, "rev-parse", "main")).toBe(sha2);
