@@ -1,5 +1,5 @@
 import { test, expect, afterEach } from "bun:test";
-import { existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backstop, isolatedEnv, patient } from "./loop-fixture.js";
@@ -37,7 +37,9 @@ async function fixture(checkBody = "exit 0", config = {}) {
   writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "scripts/check", ...config }));
   const setCheck = (dir, body) => { writeFileSync(join(dir, "scripts/check"), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, "scripts/check"), 0o755); };
   setCheck(root, checkBody);
-  await git(root, "add", "-A"); await git(root, "commit", "-qm", "init");
+  // The temp dir in the root commit makes every SHA in this repo its own: tests match their merges' processes by
+  // `merge-to-main <branch> --verified <sha>`, and other checks (another worktree's) run these same tests beside them.
+  await git(root, "add", "-A"); await git(root, "commit", "-qm", `init ${base}`);
   const wt = base + "-wt";
   await git(root, "worktree", "add", "-q", "-b", "feat", wt);
   writeFileSync(join(wt, "f.txt"), "x");
@@ -475,7 +477,7 @@ test("killing the roundhouse merge wrapper with SIGTERM during the check leaves 
   a.kill("SIGTERM");
   await a.exited;
   await until("the lock to be free", () => lockFree(h.f));
-  expect((await run(h.f.root, ["pgrep", "-f", "merge-to-main feat"])).code).not.toBe(0);
+  expect((await run(h.f.root, ["pgrep", "-f", `merge-to-main feat --verified ${h.sha}`])).code).not.toBe(0);
   writeFileSync(h.go, "");
   await Bun.sleep(500);
   expect(await git(h.f.root, "rev-parse", "main")).toBe(before);
@@ -486,10 +488,10 @@ test("killing the roundhouse merge wrapper with SIGHUP while it waits for the pu
   const sha2 = await second(h, h.sha);
   const a = h.start(); await h.started();
   const b = spawnTracked([toolBin, "merge", "feat2", "--verified", sha2], { cwd: h.f.root, env: isolatedEnv({ ROUNDHOUSE_SESSION: "" }), stdout: "pipe", stderr: "pipe" });
-  await until("the waiter to start", async () => (await run(h.f.root, ["pgrep", "-f", "merge-to-main feat2"])).code === 0);
+  await until("the waiter to start", async () => (await run(h.f.root, ["pgrep", "-f", `merge-to-main feat2 --verified ${sha2}`])).code === 0);
   b.kill("SIGHUP");
   await b.exited;
-  await until("the waiting script to end", async () => (await run(h.f.root, ["pgrep", "-f", "merge-to-main feat2"])).code !== 0);
+  await until("the waiting script to end", async () => (await run(h.f.root, ["pgrep", "-f", `merge-to-main feat2 --verified ${sha2}`])).code !== 0);
   writeFileSync(h.go, "");
   expect(await a.exited).toBe(0);
 }, backstop(30_000));
@@ -540,15 +542,18 @@ test("a merge whose check gives up waiting for the verification lock publishes n
   expect(await git(f.root, "rev-parse", "main")).toBe(before);
 }, backstop(15_000));
 
-test("a background process a hook starts during the publish does not keep the publish lock", async () => { const f = await fixture();
+test("a background process a hook starts during the publish does not keep the publish lock", async () => { const f = await fixture(), sleeper = await sleepIn(f);
 for (const name of ["post-merge", "reference-transaction"]) {
   const h = join(f.root, ".git/hooks", name);
-  writeFileSync(h, "#!/bin/sh\nsleep 20 >/dev/null 2>&1 &\n"); chmodSync(h, 0o755);
+  writeFileSync(h, `#!/bin/sh\n"${sleeper}" 20 >/dev/null 2>&1 &\n`); chmodSync(h, 0o755);
 }
 try {
   expect((await f.merge("feat", "--verified", f.sha)).code).toBe(0);
   expect((await run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"])).code).toBe(0);
-} finally { await run(f.root, ["pkill", "-f", "sleep 20"]); } }, backstop(15_000));
+} finally { await run(f.root, ["pkill", "-f", sleeper]); } }, backstop(15_000));
+
+// sleep under a path in the fixture's temp dir, so pgrep and pkill -f find this test's sleeps and never another check's
+const sleepIn = async (f) => { const p = join(f.root, "..", "sleep"); symlinkSync((await run(f.root, ["which", "sleep"])).out, p); return p; };
 
 // ── publication outcomes: .git/roundhouse/published/<sha>.json, shown by status and history ──
 const pub = (f, sha) => JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${sha}.json`), "utf8"));
@@ -623,7 +628,7 @@ expect(r.out).toContain("Retry: git push https://127.0.0.1:1/x.git main");
 expect(r.out).not.toContain("s3cret");
 expect(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8")).not.toContain("s3cret"); });
 
-test("a hanging push is stopped after ROUNDHOUSE_PUSH_TIMEOUT, recorded failed with the retry command, and the lock is free", async () => { const f = await fixture(), origin = await bareRemote(f, "origin", "sleep 21");
+test("a hanging push is stopped after ROUNDHOUSE_PUSH_TIMEOUT, recorded failed with the retry command, and the lock is free", async () => { const f = await fixture(), sleeper = await sleepIn(f), origin = await bareRemote(f, "origin", `"${sleeper}" 21`);
 const t0 = Date.now();
 const r = await run(f.root, [toolBin, "merge", "feat", "--verified", f.sha], { ROUNDHOUSE_PUSH_TIMEOUT: "1", ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2" });
 try {
@@ -637,9 +642,9 @@ try {
   expect(pub(f, f.sha)).toMatchObject({ push: "failed", retry: "git push origin main" });
   expect(pub(f, f.sha).error).toContain("stopped after 1s");
   expect((await run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"])).code).toBe(0);
-  expect((await run(f.root, ["pgrep", "-f", "sleep 21"])).code).toBe(1); // the hook the push started is gone too
+  expect((await run(f.root, ["pgrep", "-f", sleeper])).code).toBe(1); // the hook the push started is gone too
   expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${f.sha}.json`]);
-} finally { await run(f.root, ["pkill", "-f", "sleep 21"]); } }, backstop(30_000));
+} finally { await run(f.root, ["pkill", "-f", sleeper]); } }, backstop(30_000));
 
 test("a push never prompts for credentials: git runs with GIT_TERMINAL_PROMPT=0 and the merge ends", async () => { const f = await fixture();
 const realGit = (await run(f.root, ["which", "git"])).out;
