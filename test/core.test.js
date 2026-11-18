@@ -1899,6 +1899,19 @@ describe("session prompt", () => {
 		expect(step).toContain("Derive the failed criteria from the acceptance children's status and evidence");
 		expect(step).toMatch(/The last comment on the issue .* is secondary/);
 	});
+	test("no rendering tells the evaluator to include or reopen criteria closed in an earlier round: children close only after a publish, with the issue", () => {
+		expect(prompt).not.toMatch(/earlier round|[Rr]eopen/);
+	});
+	test("a role with no issue id gets a usage message instead of the managed header", () => {
+		const head = prompt.slice(0, prompt.indexOf("## Start"));
+		expect(head).toMatch(/\{\{#if args\.\[1\]\}\}\nYou are the \*\*\$1\*\* for kata issue `\$2`[^\n]*\n\{\{else\}\}\nUsage:[^\n]*stop/);
+	});
+	test("a manual session flips the labels after it records work.handoff, never in a step before Finish", () => {
+		const manual = prompt.slice(prompt.indexOf("\n{{else}}\n2. Record the handoff"));
+		expect(manual.indexOf("work.handoff '")).toBeGreaterThan(-1);
+		expect(manual.indexOf("needs-review")).toBeGreaterThan(manual.indexOf("work.handoff '"));
+		expect(prompt.slice(0, prompt.indexOf("## Finish"))).not.toMatch(/kata label (rm|add) <id> needs-(review|work)/);
+	});
 	test("the generator section names every guarded path and says a wanted change goes in the handoff's proposal; the evaluator section doesn't", () => {
 		const generator = prompt.slice(prompt.indexOf("## Generator"), prompt.indexOf("## Evaluator"));
 		const rule = generator.split("\n").find((l) => l.startsWith("NEVER change"));

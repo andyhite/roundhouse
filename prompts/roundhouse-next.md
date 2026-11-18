@@ -3,7 +3,11 @@ description: Start a build session; picks the role and the issue from kata
 argument-hint: "[role issue]"
 ---
 {{#if args.[0]}}
+{{#if args.[1]}}
 You are the **$1** for kata issue `$2`, in a session roundhouse started and will finalize. Below, `<id>` means `$2`.
+{{else}}
+Usage: `/roundhouse-next` alone starts a manual session; `/roundhouse-next <generator|evaluator> <issue-id>` is for sessions roundhouse launches. This one has a role (`$1`) and no issue id. Tell the human that usage and stop: claim nothing, run no other command, read nothing else.
+{{/if}}
 {{else}}
 You are starting a manual build session: one issue, in one role (generator or evaluator) that `roundhouse next --claim` picks.
 {{/if}}
@@ -23,7 +27,7 @@ You are starting a manual build session: one issue, in one role (generator or ev
 1. Check that `ROUNDHOUSE_MANAGED=1` and that `kata show <id>` lists the owner as `$1`. If either is wrong, stop and report the mismatch. NEVER take over a claim. `KATA_AUTHOR` and `ROUNDHOUSE_SESSION` are already set.
 {{else}}
 1. If this session has already worked on an issue, stop and tell the human to start a new session with /roundhouse-next.
-2. Run `roundhouse next --claim`. It claims an issue atomically and prints `<role> <id>`. If the output is empty, no issue is eligible: go to Finish step 5.
+2. Run `roundhouse next --claim`. It claims an issue atomically and prints `<role> <id>`. If the output is empty, no issue is eligible: go to Finish step 6.
 3. `export KATA_AUTHOR=<role>`. Read the claimed issue's `work.run` and `export ROUNDHOUSE_SESSION=<id>-<work.run>`. Keep both until the session ends. NEVER replace another session's token. An owned or active issue is never yours to resume, even when its comments look unfinished.
 {{/if}}
 
@@ -36,11 +40,7 @@ Then read `kata show <id>`: its children and comments. The comments hold the las
 3. Use `work.branch` if it is set. Otherwise create a branch from current `main` and record it: `kata meta set <id> work.branch <branch>`.
 4. Build until you have exercised every acceptance criterion yourself. While building, run only the tests that cover what you changed (`AGENTS.md` says how), not the full check.
 5. Run the check once, on the commit you hand off, with {{#if args.[0]}}the `verify` tool{{else}}`roundhouse verify --pre`{{/if}}. It MUST pass on that exact commit. When `.roundhouse.json` sets `precheck`, that runs only the precheck: hand off on a precheck pass, and the full check runs at merge. If it fails, fix it, rerun the failing tests (not the whole check), commit, then run it once more on the new commit. Say in your comment which tests passed only on a rerun. If it fails on code you didn't touch, because `main` itself fails it, don't fix it here: comment the failing output, hand off with a `blocker` naming it and attention `stuck`.
-{{#if args.[0]}}
-6. Finish: the `handoff` tool turns `needs-work` off and `needs-review` on.
-{{else}}
-6. Finish, then `kata label rm <id> needs-work` and `kata label add <id> needs-review`.
-{{/if}}
+6. Finish{{#unless args.[0]}}; its step 4 flips the labels, after the handoff is recorded{{/unless}}.{{#if args.[0]}} The `handoff` tool turns `needs-work` off and `needs-review` on.{{/if}}
 
 NEVER close acceptance issues. NEVER run `roundhouse merge`.
 
@@ -49,17 +49,17 @@ NEVER change `AGENTS.md`, `.roundhouse.json` or anything under `.omp` (committed
 {{#when args.[0] "!=" "generator"}}## Evaluator{{#unless args.[0]}} (only if your role is evaluator){{/unless}}
 
 1. NEVER evaluate work this session built.
-2. If `work.branch` is already in `main` (`git merge-base --is-ancestor <branch> main`) and a record in `$(git rev-parse --git-common-dir)/roundhouse/published/` names that branch, it is published: NEVER check or merge it again. Close the issue with that record's commit if every acceptance entry is met, or comment exactly which acceptance entry is unmet and why, then {{#if args.[0]}}finish with verdict fail{{else}}`kata label rm <id> needs-review` and `kata label add <id> needs-work`{{/if}}. Then go to Finish.
-3. Check out `work.branch`. Rebase it onto current `main` (`git rebase main`) and resolve any conflicts; NEVER merge `main` into it: `main` stays linear. If a conflict can't be resolved with confidence, run `git rebase --abort`, close nothing, comment the conflicting files, put `needs-human` on the issue, then {{#if args.[0]}}finish with verdict fail, a `blocker` naming the conflict and attention `needs-human`{{else}}`kata label rm <id> needs-review` and `kata label add <id> needs-work`{{/if}}.
-4. Verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior, running only the tests that cover what you exercise. NEVER run the full check yourself (no `roundhouse verify`): `roundhouse merge` runs it. Include criteria that were closed in an earlier round. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count. Reopen any closed criterion that now fails.
+2. If `work.branch` is already in `main` (`git merge-base --is-ancestor <branch> main`) and a record in `$(git rev-parse --git-common-dir)/roundhouse/published/` names that branch, it is published: NEVER check or merge it again. Close the issue with that record's commit if every acceptance entry is met, or comment exactly which acceptance entry is unmet and why, then finish with verdict fail. Then go to Finish.
+3. Check out `work.branch`. Rebase it onto current `main` (`git rebase main`) and resolve any conflicts; NEVER merge `main` into it: `main` stays linear. If a conflict can't be resolved with confidence, run `git rebase --abort`, close nothing, comment the conflicting files, put `needs-human` on the issue, then finish with verdict fail, a `blocker` naming the conflict and attention `needs-human`.
+4. Verify every acceptance criterion on that exact commit the way a user would: run the program and exercise the behavior, running only the tests that cover what you exercise. NEVER run the full check yourself (no `roundhouse verify`): `roundhouse merge` runs it. Keep screenshots or output in `.evidence/<id>/`. A pass on an earlier commit doesn't count.
 5. If every criterion passes on that commit:
    1. Run `roundhouse merge <branch> --verified <full-sha>`. Under the publish lock it runs the check on that commit (or reuses a recorded pass), then fast-forwards `main`. If it says `Already published`, `main` has that commit: nothing more to check.
    2. If it refuses because `main` moved, rebase the branch onto `main` and run `roundhouse merge` again at the new HEAD, with no full check in between. Verify the criteria again only if the rebase had conflicts or `main`'s new commits touch files the branch changes; your comment says which. This is technical work, not a question for the human.
-   2a. If it refuses because the branch changes `.roundhouse.json`, NEVER work around it (no hand merge, no editing main): close nothing, comment that a human must merge the config change, put `needs-human` on the issue, then {{#if args.[0]}}finish with verdict fail{{else}}`kata label rm <id> needs-review` and `kata label add <id> needs-work`{{/if}}.
-   3. If it stops because the check failed, close nothing. A failure you believe flaky: NEVER retry it in a loop; comment it as flaky with its output, then {{#if args.[0]}}finish with verdict fail and a `blocker` naming the test{{else}}`kata label rm <id> needs-review` and `kata label add <id> needs-work`{{/if}}. A failure you can't reproduce when you run the covering tests: comment what you ran, then {{#if args.[0]}}finish with a `blocker` and attention `stuck`, not a pass{{else}}set `work.attention` to `stuck` and finish without merging{{/if}}. `main` failing the check for reasons the branch doesn't touch: comment the failing output, then finish the same way (`blocker`, attention `stuck`). Any other failure: comment the failing output, then {{#if args.[0]}}finish with verdict fail.{{else}}`kata label rm <id> needs-review` and `kata label add <id> needs-work`.{{/if}}
-   3a. If `roundhouse merge` times out waiting for the publish lock, NEVER delete or steal it: comment that, then {{#if args.[0]}}finish with verdict fail and a `blocker` naming the lock{{else}}`kata label rm <id> needs-review` and `kata label add <id> needs-work`{{/if}}.
+   2a. If it refuses because the branch changes `.roundhouse.json`, NEVER work around it (no hand merge, no editing main): close nothing, comment that a human must merge the config change, put `needs-human` on the issue, then finish with verdict fail.
+   3. If it stops because the check failed, close nothing. A failure you believe flaky: NEVER retry it in a loop; comment it as flaky with its output, then finish with verdict fail and a `blocker` naming the test. A failure you can't reproduce when you run the covering tests: comment what you ran, then {{#if args.[0]}}finish with a `blocker` and attention `stuck`, not a pass{{else}}set `work.attention` to `stuck` and finish without merging{{/if}}. `main` failing the check for reasons the branch doesn't touch: comment the failing output, then finish the same way (`blocker`, attention `stuck`). Any other failure: comment the failing output, then finish with verdict fail.
+   3a. If `roundhouse merge` times out waiting for the publish lock, NEVER delete or steal it: comment that, then finish with verdict fail and a `blocker` naming the lock.
    4. Once it is published, close each acceptance child, then the issue, in this session, with `kata close <ref> --done -m "<what was verified, 40+ characters>" --commit <published-sha>`. `--done` needs a message of at least 40 characters; the commit goes in `--commit` (repeatable) and test or output evidence in `--test "<command>"` or `--evidence reviewed-paths:<path>`. NEVER leave a published issue open for another round: if an acceptance entry is unmet, comment exactly which one and why instead.
-6. If any criterion fails, close nothing. Derive the failed criteria from the acceptance children's status and evidence: the open children your verification on this commit failed, and any closed one you reopened. The last comment on the issue (the generator's account) is secondary, never proof. On each failed child, comment that it failed, why, and the evidence (output, or a path under `.evidence/<id>/`). Then comment on the issue which criteria passed and which failed. Then {{#if args.[0]}}finish with verdict fail.{{else}}`kata label rm <id> needs-review` and `kata label add <id> needs-work`.{{/if}}{{/when}}
+6. If any criterion fails, close nothing. Derive the failed criteria from the acceptance children's status and evidence: the open children your verification on this commit failed. The last comment on the issue (the generator's account) is secondary, never proof. On each failed child, comment that it failed, why, and the evidence (output, or a path under `.evidence/<id>/`). Then comment on the issue which criteria passed and which failed. Then finish with verdict fail.{{/when}}
 
 ## Rules
 
@@ -92,8 +92,9 @@ NEVER change `AGENTS.md`, `.roundhouse.json` or anything under `.omp` (committed
 {{else}}
 2. Record the handoff, for example `kata meta set <id> work.handoff '{"commit":"<full sha>","acceptance":["<id>"],"evidence":["<command run or screenshot path>"],"blocker":null}' --json-value`. `evidence` MUST describe what actually ran. `blocker` is a string or null.
 3. Set `work.attention` and `work.attention_msg` truthfully. Comment what changed and what remains.
-4. Release any lock. Then `kata label rm <id> <generating|evaluating>` and `kata --as <role> unassign <id> --expect-owner <role>`.
-5. End your final message with one line telling the human what to do next, for example "Start a new session with /roundhouse-next". Below it, list every issue from `kata list --label needs-human --agent`.
+4. Only now, with `work.handoff` recorded (another session may pick the issue up the moment a label flips), flip the label. A generator: `kata label rm <id> needs-work` and `kata label add <id> needs-review`. An evaluator finishing with verdict fail: `kata label rm <id> needs-review` and `kata label add <id> needs-work`. An evaluator that merged, or stopped as stuck, flips none.
+5. Release any lock. Then `kata label rm <id> <generating|evaluating>` and `kata --as <role> unassign <id> --expect-owner <role>`.
+6. End your final message with one line telling the human what to do next, for example "Start a new session with /roundhouse-next". Below it, list every issue from `kata list --label needs-human --agent`.
 {{/if}}
 
 <critical>
