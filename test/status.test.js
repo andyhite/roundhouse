@@ -1,7 +1,7 @@
-import { expect } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../src/status.js";
+import { history, main } from "../src/status.js";
 import { concurrent as test } from "./loop-fixture.js";
 import { repoWorld } from "./repo-world.js";
 
@@ -162,4 +162,34 @@ test("damaged state and torn log lines leave the remaining diagnostics readable"
 	expect(history.err).toContain("log.jsonl:2");
 	expect(history.err).toContain("log.jsonl:4");
 	expect(readFileSync(join(f.state, "log.jsonl"), "utf8")).toBe(text);
+});
+
+test("history's issues hold every record of the wanted ids, as a full parse finds them, without parsing other issues' lines", () => {
+	const f = fixture();
+	mkdirSync(f.state, { recursive: true });
+	const rec = (id, i) => ({ runId: `${id}-${i}`, id, role: i % 2 ? "evaluator" : "generator", start: i, end: `2026-01-01T00:00:${String(i % 60).padStart(2, "0")}Z`, exit: 0, status: "closed", labels: ["x"], omp: { cost: i / 100, session: "s" }, handoff: i % 3 ? { reported: { commit: "c" }, acceptance: ["a"], extra: 1 } : null });
+	const lines = [];
+	for (let i = 0; i < 4000; i++) lines.push(JSON.stringify(rec(i % 7 ? `filler${i % 50}` : "w1", i)));
+	lines.push("{torn", JSON.stringify(rec("w2", 4000)), JSON.stringify(rec("w1", 4001)));
+	writeFileSync(join(f.state, "log.jsonl"), lines.join("\n") + "\n");
+	// what parsing every line, then keeping the wanted ids, finds
+	const want = new Set(["w1", "w2", "w3"]), expected = {};
+	for (const line of lines) {
+		let r;
+		try { r = JSON.parse(line); } catch { continue; }
+		if (!want.has(r.id)) continue;
+		const h = r.handoff;
+		(expected[r.id] ??= []).push({ runId: r.runId, role: r.role, start: r.start, end: r.end, exit: r.exit, interrupted: r.interrupted, status: r.status, labels: r.labels, omp: { cost: r.omp.cost }, handoff: h ? { reported: h.reported, acceptance: h.acceptance } : null });
+	}
+	// synchronous, so no concurrent test's JSON.parse lands in the spy
+	const parse = spyOn(JSON, "parse");
+	let got, calls;
+	try { got = history(f.state, 2, ["w3"]); calls = parse.mock.calls.map(([t]) => t); } finally { parse.mockRestore(); }
+	expect(got.records.map((r) => r.runId)).toEqual(["w1-4001", "w2-4000"]);
+	expect(got.unreadable).toEqual([]);
+	expect(got.issues).toEqual(expected);
+	expect(expected.w1.length).toBeGreaterThan(500);
+	// the newest 2, then only the wanted issues' lines (the torn one names no id, so it isn't parsed)
+	expect(calls.filter((t) => t.includes("filler"))).toEqual([]);
+	expect(calls.length).toBe(2 + expected.w1.length + expected.w2.length);
 });

@@ -48,7 +48,7 @@
 // is TERMed when it passes (KILL 10 s later) and verify exits 124, recording that exit, so no pass stands for the commit.
 // Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees (in
 // <git common dir>/roundhouse/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
-// under a slot; lookup is repeated after waiting.
+// under a slot; lookup is repeated after waiting. Each recorded result prunes results/ to the newest KEEP (200) by mtime.
 //
 // --pre (the generator's verify tool always passes it) runs HEAD's committed `precheck` instead, when it has one: the
 // fast part of the check, which a generator hands off on while the full check runs at merge. Prechecks have a line of
@@ -74,7 +74,7 @@
 // above; before it handles them, and for any other, it ends with 128+n) and cleanup() (what an exit releases: its
 // ticket and holder file, its guard, a slot it still holds).
 import { spawn as nodeSpawn } from "node:child_process";
-import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
@@ -84,6 +84,7 @@ import { atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, prech
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 const STOPPED = Symbol("stopped"); // what an exit throws, so nothing after it runs (process.exit doesn't return)
+const KEEP = 200; // recorded results kept, newest by mtime
 // The guard: fd 3 is the slot's lock; its stdin closes when this process is gone, however it went.
 const GUARD = `read c || exit 0
 read x
@@ -392,9 +393,12 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 					const payload = { sha: before.sha, clean: before.clean && end.clean && before.sha === end.sha, check: before.check,
 						command: cmd, cwd, configured: before.configured, exit, at: new Date(clock.now()).toISOString(), by: label, pid, run: runId, session };
 					atomicWrite(join(results, `${before.sha}.json`), JSON.stringify({ ...payload, signature: signature(key, payload) }));
+					// Only the newest KEEP results by mtime stay: an older SHA is rarely checked again, and then runs its check.
+					const aged = readdirSync(results).filter((n) => n.endsWith(".json")).flatMap((n) => { try { return [[n, statSync(join(results, n)).mtimeMs]]; } catch { return []; } });
+					for (const [n] of aged.sort((a, b) => b[1] - a[1]).slice(KEEP)) rmSync(join(results, n), { force: true });
 				} catch (e) {
 					if (e === STOPPED) throw e;
-					stderr(`roundhouse verify: couldn't record its observed result: ${e.message}`);
+					stderr(`roundhouse verify: couldn't record its observed result, or prune old ones: ${e.message}`);
 				}
 			}
 			handle.end(exit);

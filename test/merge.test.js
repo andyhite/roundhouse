@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { startMerge } from "../src/merge.js";
@@ -433,6 +433,26 @@ test("pushed, push failed and push disabled each keep main published and are rec
 	expect((await off.json("status")).unpushed).toEqual([]);
 	expect((await bad.json("status")).unpushed.map((p) => [p.sha, p.push])).toEqual([[bad.sha, "failed"]]);
 	expect((await bad.cli("status")).out).toContain(`Unpushed: ${bad.sha.slice(0, 12)} (feat) is on main; its push to origin failed: `);
+});
+
+test("a publication keeps the newest 200 records by mtime and every failed or pending one, pushed or not", async () => {
+	const ok = mergeWorld();
+	ok.addRemote("origin");
+	for (const w of [ok, quiet()]) {
+		const dir = join(w.common, "roundhouse/published");
+		mkdirSync(dir, { recursive: true });
+		// 206 older records, oldest first: a failed and a pending push (to a remote no push here resolves), an unreadable
+		// one, then pushed, disabled and already ones. The new record makes 207: of the 7 oldest only the 3 unresolved stay.
+		const old = Array.from({ length: 206 }, (_, i) => String(i).padStart(40, "0"));
+		old.forEach((sha, i) => {
+			const push = ["failed", "pending"][i] ?? ["pushed", "disabled", "already"][i % 3];
+			writeFileSync(join(dir, `${sha}.json`), i === 2 ? "{torn" : JSON.stringify({ sha, branch: `b${i}`, at: "2026-01-01T00:00:00Z", remote: "elsewhere", push }));
+			utimesSync(join(dir, `${sha}.json`), 1_000_000 + i, 1_000_000 + i);
+		});
+		expect((await w.publish(mergeOf(w))).code).toBe(0);
+		expect(readdirSync(dir).sort()).toEqual([...old.slice(0, 3), ...old.slice(7), w.sha].map((s) => `${s}.json`).sort());
+		expect((await w.json("status")).unpushed.map((p) => p.push)).toEqual(["failed", "pending"]);
+	}
 });
 
 test("a failed push never shows the credentials in its remote URL", async () => {

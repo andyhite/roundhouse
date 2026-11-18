@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/project.js";
-import { repoWorld } from "./repo-world.js";
+import { answer, repoWorld } from "./repo-world.js";
 import { concurrent as test } from "./loop-fixture.js";
 
 function fixture() {
@@ -12,8 +12,10 @@ function fixture() {
 	const w = repoWorld({ prefix: "roundhouse-project-", root: "/var/tmp" });
 	const code = join(w.base, "code");
 	mkdirSync(code);
+	// project({ VAR: … }, ...args) runs with those env overrides.
 	const project = async (...args) => {
-		const p = await w.main(main, ["project", ...args], { cwd: w.base });
+		const env = typeof args[0] === "object" ? args.shift() : {};
+		const p = await w.main(main, ["project", ...args], { cwd: w.base, env });
 		return { code: p.code, json: JSON.parse(p.out || "null") };
 	};
 	return { w, home: w.home, temp: w.tmp, code, repo: (dir) => w.repo(dir), project };
@@ -43,6 +45,18 @@ test("candidates: each kata project's main checkouts, not its worktrees, missing
 	r = await project("candidates", running);
 	expect(r.json.items.map((i) => i.path)).toEqual([running]);
 	expect(r.json.error).toContain("JSON");
+});
+
+test("candidates: a project whose kata projects show fails is named in error; the others are still offered", async () => {
+	const { w, home, code, repo, project } = fixture();
+	const alpha = repo(join(code, "alpha")).dir;
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ alpha: [alpha], broken: [], gone: [] }));
+	w.override((cmd) => cmd.join(" ") === "kata projects show broken --json" ? answer(1, "", "kata: project broken unavailable")
+		: cmd.join(" ") === "kata projects show gone --json" ? answer(124, "", "kata projects show timed out after 5000ms", { timedOut: true }) : undefined);
+	const r = await project("candidates");
+	expect(r.code).toBe(0);
+	expect(r.json.items.map((i) => i.path)).toEqual([alpha]);
+	expect(r.json.error).toBe("kata projects show broken failed: kata: project broken unavailable; kata projects show gone failed: kata projects show timed out after 5000ms");
 });
 
 test("candidates: a project kata knows only by its remote is the main checkout beside a known folder with that remote", async () => {
@@ -114,4 +128,15 @@ test("setup: lists a tracked .gitignore init changes by its exact path, already 
 	writeFileSync(join(theta, ".gitignore"), "node_modules/\ndist/\n"); // uncommitted edits before Set up
 	writeFileSync(join(theta, "notes.md"), "b\n");
 	expect((await project("setup", theta, "--check", "bun test")).json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse.json"]);
+});
+
+test("setup: the git status deadline stretches with ROUNDHOUSE_DEADLINE_SCALE, so a slow git isn't read as no checkout", async () => {
+	const { w, code, repo, project } = fixture();
+	const iota = repo(join(code, "iota")).dir;
+	// git status takes 1 s here: past the 10 s deadline scaled by 0.02 (200 ms), well within it unscaled or stretched.
+	w.override((cmd, opts) => cmd[1] === "status" && opts.timeout < 1000 ? answer(124, "", "git status timed out", { timedOut: true }) : undefined);
+	let r = await project({ ROUNDHOUSE_DEADLINE_SCALE: "0.02" }, "setup", iota, "--check", "bun test");
+	expect(r.json.error).toBe(`${iota} isn't a git checkout.`);
+	r = await project({ ROUNDHOUSE_DEADLINE_SCALE: "3" }, "setup", iota, "--check", "bun test");
+	expect(r.json).toMatchObject({ ok: true, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
 });

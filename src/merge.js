@@ -21,7 +21,8 @@
 // returns (an interrupted push stays pending, never success), then "pushed", "failed" (plus error and retry) or
 // "disabled". A successful push also marks pushed every earlier failed or pending record for the same remote whose
 // SHA it contains. An already-published SHA with no record gets {sha, branch, at, push: "already"} (no lock: nothing
-// is published, and a real record is never replaced).
+// is published, and a real record is never replaced). After a publication's record, only the newest KEEP (200) records
+// by mtime stay, except failed or pending ones, kept until a push resolves them.
 // The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) on a descriptor only this
 // process keeps (the check and the push never inherit it), so the kernel frees it the moment this merge dies, however
 // it dies: no stale lock, nothing to remove by hand. The file holds the holder's line, which a waiting merge prints;
@@ -49,7 +50,7 @@
 // The handle: exited (a promise of that code), code (once it ended), signal(name) and cleanup() (what an exit
 // releases: the publish lock, its timers, verify's files).
 import { spawn as nodeSpawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
@@ -58,6 +59,7 @@ import { lockf, startVerify } from "./verify.js";
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 const STOPPED = Symbol("stopped"); // what an exit throws, so nothing after it runs (process.exit doesn't return)
+const KEEP = 200; // publish records kept, newest by mtime (plus every unresolved push)
 // Credentials in a URL (scheme://user:token@host) never reach a record or the output.
 const clean = (s) => s.replace(/:\/\/[^/@\s]*@/g, "://");
 const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
@@ -161,6 +163,21 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			writeFileSync(join(pubs, `${s}.json.${pid}`), `${JSON.stringify(record)}\n`);
 			renameSync(join(pubs, `${s}.json.${pid}`), join(pubs, `${s}.json`));
 		} catch { stdout(`Warning: couldn't record the push outcome for ${s} in ${pubs}.`); }
+	};
+	// Only the newest KEEP records by mtime stay, but a failed or pending one is a push still owed (status lists it) and
+	// stays until a push resolves it. Best effort under the lock, after main is published: nothing here fails the merge,
+	// and a name that isn't a regular file (a read that could hang) or that can't be read is kept.
+	const prune = () => {
+		try {
+			const aged = readdirSync(pubs).filter((n) => n.endsWith(".json")).flatMap((n) => {
+				try { const st = lstatSync(join(pubs, n)); return st.isFile() ? [[n, st.mtimeMs]] : []; } catch { return []; }
+			});
+			for (const [n] of aged.sort((a, b) => b[1] - a[1]).slice(KEEP)) {
+				let p;
+				try { p = JSON.parse(readFileSync(join(pubs, n), "utf8")).push; } catch { continue; }
+				if (p === "pushed" || p === "disabled" || p === "already") rmSync(join(pubs, n), { force: true });
+			}
+		} catch (e) { stdout(`Warning: couldn't prune old publish records in ${pubs}: ${e.message}`); }
 	};
 	const already = async () => {
 		if ((await git(root, "merge-base", "--is-ancestor", sha, "refs/heads/main")).code) return;
@@ -303,6 +320,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (policy.push === false) {
 		save(sha, { ...rec, push: "disabled" });
 		stdout('Not pushed: .roundhouse.json says "push": false.');
+		prune();
 		quit(0);
 	}
 	save(sha, { ...rec, push: "pending" });
@@ -343,5 +361,6 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		save(sha, { ...rec, push: "failed", error: why || "git push failed", retry });
 		stdout(`UNPUSHED: ${sha} (main is published locally; the push to ${rname} failed: ${why || "git push failed"}). Retry: ${retry} (the next publication also pushes again).`);
 	}
+	prune();
 	handle.end(0);
 }

@@ -6,7 +6,9 @@ import { runCommand } from "./command.js";
 
 // The last count records of the log, newest first; with ids, also issues: { [id]: that issue's records, oldest
 // first, slimmed to what the block's issue history reads }. A torn line is unreadable only within the last count.
-function history(dir, count, ids = null) {
+// Status runs this on every poll, so the issues pass parses only lines that contain a wanted id as a JSON string
+// (want.has still decides); a wanted id that isn't a string (none the loop writes) makes it parse every line.
+export function history(dir, count, ids = null) {
 	const file = join(dir, "log.jsonl"), records = [], unreadable = [];
 	let text;
 	try { text = readFileSync(file, "utf8"); } catch (e) {
@@ -25,7 +27,9 @@ function history(dir, count, ids = null) {
 	}
 	if (!ids) return { records, unreadable };
 	const want = new Set([...ids, ...records.map((r) => r.id)]), issues = {};
+	const needles = [...want].map((id) => typeof id === "string" ? JSON.stringify(id) : "");
 	for (const line of lines) {
+		if (!needles.some((n) => line.includes(n))) continue;
 		let r;
 		try { r = JSON.parse(line); } catch { continue; }
 		if (!want.has(r?.id)) continue;
@@ -62,7 +66,8 @@ async function publications(dir, unreadable, exec) {
 	const hasRef = (ref) => existsSync(join(common, ref)) || (packed ??= (() => { try { return readFileSync(join(common, "packed-refs"), "utf8"); } catch { return ""; } })()).includes(` ${ref}\n`);
 	const pubs = await Promise.all(names.map(async (n) => {
 		let p;
-		try { p = readJson(join(pubDir, n)); } catch { p = null; }
+		try { p = readJson(join(pubDir, n), false); } catch { p = null; }
+		if (p === false) return; // a merge pruned it since the listing
 		if (!p?.sha) return void unreadable.push(join(pubDir, n));
 		const tracking = `refs/remotes/${p.remote}/main`;
 		if ((p.push === "failed" || p.push === "pending") && p.remote && hasRef(tracking)

@@ -6,8 +6,8 @@
 //   folders), then the DIRs, repos where a loop was found running. kata knows a repo with a remote by
 //   that remote (a git alias such as github.com/owner/repo), not its folder: those are the main
 //   checkouts beside any folder it or the block knows (one level under their parents) with a remote of
-//   that name. Listed repos are left out, each repo is offered once. `error` says why kata's projects
-//   couldn't be read (the DIRs are still offered).
+//   that name. Listed repos are left out, each repo is offered once. `error` says why kata's projects,
+//   or any one project's `show`, couldn't be read (the rest are still offered).
 // - resolve PATH: JSON { path, name } for the main checkout of the repo PATH sits in (~ expands);
 //   exit 1 with why not.
 // - setup DIR --check CMD: runs `roundhouse init --check CMD` (in-process) in DIR and prints JSON { ok, wrote, output,
@@ -26,7 +26,8 @@ const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 const remoteId = (url) => url.trim().toLowerCase().replace(/^[a-z+]+:\/\//, "").replace(/^[^@/]+@/, "").replace(/^([^/:]+):/, "$1/").replace(/\.git$/, "").replace(/\/+$/, "");
 
 // main({ argv }) (argv as after `roundhouse`) returns the exit code. Commands run through `run`, in `cwd` with `env`.
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+// flock: init's lanes.toml lock (src/init.js), passed on.
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock, stdout = console.log, stderr = console.error }) {
 	const [sub, ...args] = argv.slice(1);
 	const out = (v, code = 0) => { stdout(JSON.stringify(v)); return code; };
 	const home = env.HOME || homedir();
@@ -75,8 +76,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		try { projects = JSON.parse(list.out).projects.filter((p) => p.active !== false); } catch { error = list.err || `kata projects list exited ${list.code}`; }
 		const shown = await Promise.all(projects.map(async (p) => {
 			const r = await run(["kata", "projects", "show", p.name, "--json"], { cwd, env, timeout: ms(5_000) });
-			try { return { name: p.name, aliases: JSON.parse(r.out).aliases ?? [] }; } catch { return { name: p.name, aliases: [] }; }
+			try { return { name: p.name, aliases: JSON.parse(r.out).aliases ?? [] }; } catch { return { name: p.name, aliases: [], why: `kata projects show ${p.name} failed: ${r.err || `exit ${r.code}`}` }; }
 		}));
+		const unshown = shown.filter((s) => s.why).map((s) => s.why);
+		if (unshown.length) error = [error, ...unshown].filter(Boolean).join("; ");
 		const local = (a) => /^local:\/\/(\/.*)$/.exec(a.alias_identity ?? "")?.[1];
 		const found = await Promise.all(shown.map(async ({ name, aliases }) => {
 			const dirs = await Promise.all(aliases.map(local).filter(Boolean).map(async (p) => {
@@ -118,7 +121,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		// -z keeps the first entry's leading space (a trimmed ` M .gitignore` read as `gitignore`) and leaves paths unquoted.
 		const status = async () => {
 			let r;
-			try { r = await run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: dir, env, timeout: 10_000, trim: false }); } catch { return null; } // a missing dir
+			try { r = await run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: dir, env, timeout: ms(10_000), trim: false }); } catch { return null; } // a missing dir
 			if (r.code !== 0) return null; // a timeout's kill too
 			const files = new Map(), entries = r.out.split("\0");
 			for (let i = 0; i < entries.length; i++) {
@@ -135,7 +138,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (!before) return out({ ok: false, wrote: [], output: "", error: `${dir} isn't a git checkout.` }, 1);
 		const so = [], se = [];
 		let code;
-		try { code = await init({ argv: ["init", "--check", check.trim()], cwd: dir, env, run, stdout: (t) => so.push(t), stderr: (t) => se.push(t) }); } catch (e) { code = 1; se.push(e?.message ?? String(e)); }
+		try { code = await init({ argv: ["init", "--check", check.trim()], cwd: dir, env, run, flock, stdout: (t) => so.push(t), stderr: (t) => se.push(t) }); } catch (e) { code = 1; se.push(e?.message ?? String(e)); }
 		const o = so.join("\n").trim(), er = se.join("\n").trim();
 		const after = (await status()) ?? new Map();
 		const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();

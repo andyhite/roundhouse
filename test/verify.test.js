@@ -12,7 +12,7 @@
 // shared but `base` (repo scope keeps its state in each repo; a world brings its own XDG_STATE_HOME).
 // The two verify-tool tests patch process.env, so they take turns (alone).
 import { expect } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive, verifyState } from "../src/core.js";
 import { runCommand } from "../src/command.js";
@@ -981,3 +981,16 @@ test("with a precheck set, the verify tool runs only the precheck and says so, p
 		expect(existsSync(join(r.dir, "check.log"))).toBe(false);
 	} finally { t.restore(); }
 }));
+
+test("recording a result keeps only the newest 200 in results/ by mtime", async () => {
+	const w = verifyWorld(), r = committedRepo(w);
+	const dir = join(r.vdir, "results");
+	mkdirSync(dir, { recursive: true });
+	// 205 older results, oldest first (the new one makes 206: the 6 oldest go); plus a file that isn't a result
+	const old = Array.from({ length: 205 }, (_, i) => `${String(i).padStart(40, "0")}.json`);
+	old.forEach((n, i) => { writeFileSync(join(dir, n), "{}"); utimesSync(join(dir, n), 1_000_000 + i, 1_000_000 + i); });
+	writeFileSync(join(dir, "notes.txt"), "");
+	expect((await w.invoke(r)).code).toBe(0);
+	expect(readdirSync(dir).sort()).toEqual([...old.slice(6), `${r.head}.json`, "notes.txt"].sort());
+	expect(r.result().exit).toBe(0);
+});

@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSyn
 import { join } from "node:path";
 import { main as initMain } from "../src/init.js";
 import { answer, repoWorld } from "./repo-world.js";
-import { concurrent as test } from "./loop-fixture.js";
+import { backstop, concurrent as test, isolatedEnv, patient, scratchDir } from "./loop-fixture.js";
+import { runCommand } from "../src/command.js";
 
 // Runs roundhouse init in-process on a repoWorld: git comes from the world's model, kata is answered here (project
 // uid UID1, metadata from a test) and every kata call is logged. Nothing touches the real tracker.
@@ -213,3 +214,21 @@ test("a malformed lanes file is reported and left untouched", async () => {
 	expect(r.code).toBe(1);
 	expect(readFileSync(f.lanes, "utf8")).toBe("[broken");
 });
+
+// Real processes: the race is between inits in separate processes, and the lock is the kernel's. Each repo is its own
+// kata project (the fake kata's uid-<name>), all with one HOME and so one lanes.toml.
+test("concurrent inits of different projects in separate processes each keep their board lanes", async () => {
+	const root = scratchDir("init-race-"), home = join(root, "home"), bin = join(root, "bin");
+	for (const d of [home, bin]) mkdirSync(d);
+	symlinkSync(join(import.meta.dir, "fake-kata.js"), join(bin, "kata"));
+	const env = isolatedEnv({ HOME: home, PATH: `${bin}:${process.env.PATH}` });
+	const names = ["p0", "p1", "p2", "p3", "p4", "p5"];
+	const rs = await Promise.all(names.map(async (name) => {
+		const dir = join(root, name);
+		mkdirSync(dir);
+		expect((await runCommand(["git", "init", "-q", "-b", "main"], { cwd: dir, env })).code).toBe(0);
+		return runCommand([join(import.meta.dir, "../bin/roundhouse"), "init", "--check", "true"], { cwd: dir, env, timeout: patient(20_000) });
+	}));
+	for (const r of rs) expect(r).toMatchObject({ code: 0, err: "" });
+	expect(Object.keys(Bun.TOML.parse(readFileSync(join(home, "Library/Application Support/tern-kata/lanes.toml"), "utf8"))).sort()).toEqual(names.map((n) => `uid-${n}`));
+}, backstop(30_000));

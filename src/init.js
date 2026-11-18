@@ -2,21 +2,26 @@
 // writes .roundhouse.json where it's missing. Links .omp/extensions/kata.js (kata's contract in every
 // omp prompt; kept out of git, and the loop links it into each worktree) and the user-level
 // /roundhouse-next, the prompt every session starts with (a project's .omp/commands/roundhouse-next.md
-// overrides it), to this tool so every repo runs the current version. Never overwrites a file; a link
-// that points nowhere (the tool moved) is relinked. Run it on a branch, then commit what it wrote.
+// overrides it), to this tool so every repo runs the current version. Outside the repo it also adds the loop's board
+// lanes for the project to tern-kata's lanes.toml (macOS: ~/Library/Application Support/tern-kata/) when neither kata
+// nor that file has them, under flock(2) on lanes.toml.lock beside it, so concurrent inits keep each other's entries.
+// Never overwrites a file; a link that points nowhere (the tool moved) is relinked. Run it on a branch, then commit
+// what it wrote.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
-// cwd with env through run, HOME and PATH (the tools it looks for) are env's, so tests run it in-process.
+// cwd with env through run, HOME and PATH (the tools it looks for) are env's, so tests run it in-process. flock(file)
+// takes the lanes.toml lock as verify's lockf does (asked once, without waiting; { code: 75 } while another holds it).
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, readJson, toolFindings } from "./core.js";
 import { runCommand } from "./command.js";
+import { lockf } from "./verify.js";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
 const FAILED = Symbol("failed");
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = lockf, stdout = console.log, stderr = console.error }) {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
 	const wrote = [];
 	let code = 0;
@@ -92,22 +97,32 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const home = env.HOME || homedir();
 		if (info.metadata?.["tern.lanes"]) done.push(`kept the shared board lanes of ${proj}`);
 		else {
-			const lanes = join(home, "Library/Application Support/tern-kata/lanes.toml");
-			let text = "";
-			try { text = readFileSync(lanes, "utf8"); } catch (e) { if (e.code !== "ENOENT") fail(`can't read ${lanes}: ${e.message}`); }
-			const parse = (t) => { try { return Bun.TOML.parse(t); } catch (e) { fail(`${lanes} isn't valid TOML, left untouched: ${e.message}`); } };
-			// The trailing newline surfaces a header cut off at EOF that some parsers accept.
-			const table = parse(text + "\n");
-			if (table[info.uid]) done.push(`kept the board lanes of ${proj} in ${lanes}`);
-			else {
-				const labels = JSON.stringify(["needs-human", "generating", "evaluating", "needs-review", "needs-work"]).replaceAll(",", ", ");
-				const sep = !text ? "" : text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
-				const next = `${text}${sep}[${JSON.stringify(info.uid)}]\nname = ${JSON.stringify(info.name ?? proj)}\nlabels = ${labels}\n`;
-				parse(next);
-				mkdirSync(dirname(lanes), { recursive: true });
-				atomicWrite(lanes, next);
-				done.push(`added board lanes for ${proj} to ${lanes}`);
+			const lanes = join(home, "Library/Application Support/tern-kata/lanes.toml"), lockFile = `${lanes}.lock`;
+			// Held through the read and the write, so concurrent inits each append to the file the other left. Asked
+			// every 200 ms for up to 30 s; the kernel frees it however init ends.
+			mkdirSync(dirname(lanes), { recursive: true });
+			let hold;
+			for (const deadline = Date.now() + 30_000; ; await Bun.sleep(200)) {
+				try { hold = await flock(lockFile); } catch (e) { fail(`can't open ${lockFile}: ${e.message}`); }
+				if (hold.code !== 75 || Date.now() >= deadline) break;
 			}
+			if (hold.code !== 0) fail(`couldn't lock ${lockFile} (lockf exit ${hold.code}${hold.error ? `: ${hold.error}` : ""}); ${lanes} left untouched.`);
+			try {
+				let text = "";
+				try { text = readFileSync(lanes, "utf8"); } catch (e) { if (e.code !== "ENOENT") fail(`can't read ${lanes}: ${e.message}`); }
+				const parse = (t) => { try { return Bun.TOML.parse(t); } catch (e) { fail(`${lanes} isn't valid TOML, left untouched: ${e.message}`); } };
+				// The trailing newline surfaces a header cut off at EOF that some parsers accept.
+				const table = parse(text + "\n");
+				if (table[info.uid]) done.push(`kept the board lanes of ${proj} in ${lanes}`);
+				else {
+					const labels = JSON.stringify(["needs-human", "generating", "evaluating", "needs-review", "needs-work"]).replaceAll(",", ", ");
+					const sep = !text ? "" : text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
+					const next = `${text}${sep}[${JSON.stringify(info.uid)}]\nname = ${JSON.stringify(info.name ?? proj)}\nlabels = ${labels}\n`;
+					parse(next);
+					atomicWrite(lanes, next);
+					done.push(`added board lanes for ${proj} to ${lanes}`);
+				}
+			} finally { hold.release(); }
 		}
 
 		const link = (src, dest) => {
