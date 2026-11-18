@@ -52,6 +52,39 @@ test("a command whose close event never comes still returns its status and outpu
 	expect(await seen).toEqual([5, null]);
 });
 
+// A bun child stream as seen under load: destroyed (and the child's status, or its close) before its last data is
+// delivered; only the stream's own close says nothing more can come.
+const lateStream = () => Object.assign(new EventEmitter(), { destroyed: false, closed: false, setEncoding() { return this; }, destroy() { this.destroyed = true; } });
+test("a command's whole stderr comes back even when its stream is destroyed, or the child closes, before the last of it arrives", async () => {
+	const child = (closes) => () => {
+		const p = Object.assign(new EventEmitter(), { pid: 4_000_003, exitCode: null, signalCode: null, stdout: lateStream(), stderr: lateStream(), kill() {} });
+		queueMicrotask(() => {
+			p.stdout.destroyed = p.stderr.destroyed = true;
+			p.exitCode = 2;
+			if (closes) p.emit("close", 2, null);
+		});
+		setTimeout(() => {
+			p.stderr.emit("data", "kata: unknown flag --bogus\n");
+			for (const s of [p.stdout, p.stderr]) { s.closed = true; s.emit("close"); }
+		}, 700); // past the watch's two looks
+		return p;
+	};
+	for (const closes of [false, true]) expect(await runCommand(["kata", "ready", "--bogus"], { spawn: child(closes) })).toEqual({ code: 2, signal: null, out: "", err: "kata: unknown flag --bogus", timedOut: false });
+});
+
+test("a command killed at its deadline returns even when no exit status or close ever comes", async () => {
+	const killed = [];
+	const child = () => Object.assign(new EventEmitter(), { pid: 4_000_004, exitCode: null, signalCode: null, stdout: lateStream(), stderr: lateStream(), kill: (s) => killed.push(s) });
+	const r = await runCommand(["omp", "-p", "x"], { timeout: 100, spawn: child });
+	expect(r).toMatchObject({ code: 124, signal: "SIGKILL", timedOut: true });
+	expect(r.err).toContain("timed out after 100ms");
+	expect(killed).toEqual(["SIGKILL"]);
+	const ac = new AbortController();
+	const aborted = runCommand(["omp", "-p", "x"], { timeout: 0, signal: ac.signal, spawn: child });
+	ac.abort();
+	expect(await aborted).toMatchObject({ code: 137, signal: "SIGKILL", timedOut: false });
+}, 5000);
+
 // The loop's main check runs with timeout 0 and a signal: a drain or a detach aborts it.
 test("an abort stops an unbounded command and its child, and resolves with the kill", async () => {
 	const ac = new AbortController();

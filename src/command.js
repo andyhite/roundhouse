@@ -9,12 +9,13 @@ import { constants } from "node:os";
 // space can be data: the first entry of `git status --porcelain -z`).
 export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, signal, spawn: start = spawn, trim = true } = {}) {
 	return new Promise((resolve) => {
-		let out = "", err = "", error = null, timedOut = false, done = false, gone = 0;
+		let out = "", err = "", error = null, timedOut = false, killed = false, done = false, gone = 0;
 		const p = start(cmd[0], cmd.slice(1), { cwd, env, detached: timeout > 0 || !!signal, stdio: ["ignore", "pipe", "pipe"] });
 		p.stdout.setEncoding("utf8").on("data", (text) => { out += text; });
 		p.stderr.setEncoding("utf8").on("data", (text) => { err += text; });
 		p.on("error", (e) => { error = e; });
 		const kill = () => {
+			killed = true;
 			try { process.kill(-p.pid, "SIGKILL"); } catch { p.kill("SIGKILL"); }
 			p.stdout.destroy();
 			p.stderr.destroy();
@@ -34,17 +35,28 @@ export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, sign
 				err: timedOut ? `${cmd.slice(0, 3).join(" ")} timed out after ${timeout}ms; its outcome may be unknown.${detail ? `\n${detail}` : ""}` : detail,
 			});
 		};
-		p.once("close", finish);
+		// A stream is over once it has emitted close, which comes after its last data; destroyed is set before that, so
+		// output still on its way can be lost by finishing on it (fake-kata's stderr came back "" under the full check's
+		// load, 2026-11-17). Streams this side destroyed at a kill are over at once: what they still held is dropped.
+		const over = (s) => s.closed || (killed && s.destroyed);
+		p.once("close", (code, sig) => {
+			const open = [p.stdout, p.stderr].filter((s) => !over(s));
+			let left = open.length;
+			if (!left) return finish(code, sig);
+			for (const s of open) s.once("close", () => { if (!--left) finish(code, sig); });
+		});
 		// A child's close can go missing: bun 1.4.4 sometimes gives a child its exitCode and ends its streams without
 		// ever emitting exit or close (2 of about 3000 spawns in a parallel test run, both `git init`, 2026-11-17). The
 		// command then never returned, and its deadline's kill of a group already gone brought no close either: a
 		// test sat out its whole timeout, and a loop's command would wait for good. So the exit is read off the child
 		// too: it has a status and both streams are over (nothing more can arrive; a grandchild still holding a pipe
 		// keeps them open and is waited for as before), seen twice running, a look apart, in case close is only late.
+		// Once this side has killed the group, the status isn't waited for either: it can go missing too (a timed-out
+		// judge call sat out a test's 120 s, 2026-11-17), and SIGKILL to the group is the outcome.
 		const watch = setInterval(() => {
-			const over = (p.exitCode != null || p.signalCode != null) && p.stdout.destroyed && p.stderr.destroyed;
-			if (!over) gone = 0;
-			else if (gone++) finish(p.exitCode, p.signalCode);
+			const exited = p.exitCode != null || p.signalCode != null;
+			if (!((exited || killed) && over(p.stdout) && over(p.stderr))) gone = 0;
+			else if (gone++) finish(p.exitCode, exited ? p.signalCode : "SIGKILL");
 		}, 250);
 	});
 }
