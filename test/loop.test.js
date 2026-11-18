@@ -1483,7 +1483,8 @@ describe("main check", () => {
 	test("a .main-check deleted while still registered is added again and the check recorded, not unknown", async () => {
 		const fx = await fixture();
 		const loop = startLoop(fx);
-		expect((await verdict(fx, await gitIn(fx, "rev-parse", "main"))).results).toBeTruthy();
+		const first = await gitIn(fx, "rev-parse", "main");
+		expect((await verdict(fx, first)).results[first].status).toBe("ok");
 		const mc = join(fx.repo, ".worktrees/.main-check");
 		rmSync(mc, { recursive: true, force: true }); // git still lists it
 		expect(await gitIn(fx, "worktree", "list", "--porcelain")).toContain(mc);
@@ -1973,7 +1974,7 @@ describe("the tern event stream", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const mine = tabOf(loop, "g1");
-		expect(mine).toBeDefined();
+		expect(mine).toMatch(/^\d+$/); // the pane tern made for it
 		fx.event({ event: "pane_closed", pane: 9999, by: 9 });
 		await fx.rounds("admit", 3); // the loop kept reading its board after the event
 		expect(loop.handle.state().running.map((r) => [r.id, r.tab])).toEqual([["g1", mine]]);
@@ -2687,7 +2688,7 @@ describe("dry run", () => {
 		writeFileSync(join(fx.repo, ".roundhouse.json"), "{ not json");
 		r = await dryRun(fx, ["--json"]);
 		expect(r.code).toBe(1);
-		expect(JSON.parse(r.out).error).toBeTruthy();
+		expect(JSON.parse(r.out).error).toContain(".roundhouse.json isn't valid JSON");
 	}, 60_000);
 
 	test("a reply made while no loop runs counts as cleared, in memory only", async () => {

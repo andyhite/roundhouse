@@ -142,13 +142,15 @@ test("--claim with every issue taken prints nothing", async () => {
   expect(await f.next("--claim")).toEqual({ code: 0, out: "", err: "" });
 });
 
-test("concurrent --claim sessions: exactly one gets the issue", async () => {
+// Which caller wins is kata's (here the fake's owner map, as real kata's `claim --if-unowned`), not roundhouse's;
+// roundhouse's part is that every loser reads its conflict (exit 5) as "taken" and skips cleanly: exit 0, nothing printed, no error.
+test("concurrent --claim sessions: claim conflicts skip cleanly under parallel callers", async () => {
   const f = fixture();
   f.ready = [issue("a")];
   const outs = await Promise.all(Array.from({ length: 8 }, () => f.next("--claim")));
-  expect(outs.every((o) => o.code === 0)).toBe(true);
-  expect(outs.filter((o) => o.out === "generator a\n").length).toBe(1);
-  expect(outs.filter((o) => o.out === "").length).toBe(7);
+  expect(f.calls.filter((c) => c.endsWith("claim a --if-unowned")).length).toBe(8); // all eight asked; seven were refused
+  expect(outs.filter((o) => o.out === "generator a\n")).toEqual([{ code: 0, out: "generator a\n", err: "" }]);
+  expect(outs.filter((o) => o.out !== "generator a\n")).toEqual(Array(7).fill({ code: 0, out: "", err: "" }));
 });
 
 test("--claim reports non-conflict kata errors instead of skipping", async () => {

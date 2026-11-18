@@ -20,7 +20,7 @@ import { nextRun } from "./next.js";
 // through run, and it prints through stdout/stderr, so tests run it in-process (test/loop-harness.js).
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
 	const args = parseArgs(argv);
-	if (args.error || args.stop) { stderr(usage); return 2; }
+	if (args.error || args.stop) { stderr(args.error ?? usage); return 2; }
 	try { await report({ args, cwd, env, run, stdout }); return 0; } catch (e) {
 		if (args.json) stdout(JSON.stringify({ error: homeText(e.message, env.HOME) }));
 		else stderr(e.message);

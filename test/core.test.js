@@ -18,6 +18,8 @@ const until = async (what, pred, ms = 5000) => {
 const sha = "a".repeat(40);
 
 describe("args", () => {
+	// Each refusal is its own: a row refused for the wrong reason (say "unknown option" for a valid flag) fails.
+	const refused = (rows) => { for (const [bad, why] of rows) expect([bad, parseArgs(bad).error]).toEqual([bad, expect.stringContaining(why)]); };
 	test("slots, stop, help; junk is refused", () => {
 		expect(parseArgs([])).toMatchObject({ slots: 8, stop: false, help: false });
 		expect(parseArgs(["--slots", "3"]).slots).toBe(3);
@@ -25,17 +27,28 @@ describe("args", () => {
 		expect(parseArgs(["--stop", "--now"])).toMatchObject({ stop: true, now: true });
 		expect(parseArgs(["--pause"]).pause).toBe(true);
 		expect(parseArgs(["--resume"]).resume).toBe(true);
-		for (const bad of [["--now"], ["--pause", "--resume"], ["--stop", "--pause"]]) expect(parseArgs(bad).error).toBeTruthy();
+		refused([[["--now"], "--now goes with --stop."], [["--pause", "--resume"], "one control at a time"], [["--stop", "--pause"], "one control at a time"], [["--pause", "--slots", "2"], "one control at a time"], [["--json"], "--json goes with --dry-run."]]);
 		expect(parseArgs(["--dry-run", "--slots", "2"])).toMatchObject({ dryRun: true, slots: 2 });
+		expect(parseArgs(["--dry-run", "--json"])).toMatchObject({ dryRun: true, json: true });
 		expect(parseArgs(["--help"]).help).toBe(true);
-		for (const bad of [["--slots", "0"], ["--slots", "x"], ["--slots"], ["--nope"]]) expect(parseArgs(bad).error).toBeTruthy();
+		refused([[["--slots", "0"], '--slots takes a whole number, 1 or more, not "0".'], [["--slots", "x"], '--slots takes a whole number, 1 or more, not "x".'], [["--slots"], "--slots takes a whole number, 1 or more.\n"], [["--nope"], 'unknown option "--nope".']]);
 		expect(parseArgs(["--model", "openai-codex/gpt-6-astra"]).model).toBe("openai-codex/gpt-6-astra");
 		expect(parseArgs(["--generator-model", "g", "--evaluator-model", "e", "--judge-model", "j"])).toMatchObject({ generatorModel: "g", evaluatorModel: "e", judgeModel: "j" });
 		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"])
-			for (const bad of [[flag], [flag, ""], [flag, " "], [flag, "--slots"], [flag, "-x"]]) expect(parseArgs(bad).error).toBeTruthy();
+			refused([[[flag], `${flag} takes a model selector.\n`], [[flag, ""], `${flag} takes a model selector, not "".`], [[flag, " "], `${flag} takes a model selector, not " ".`], [[flag, "--slots"], `${flag} takes a model selector, not "--slots".`], [[flag, "-x"], `${flag} takes a model selector, not "-x".`]]);
 		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2 });
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
-		for (const bad of [["run"], ["run", "--session"], ["run", "--session", "--slots"], ["--session", "T"], ["run", "--session", "T", "--stop"], ["run", "--session", "T", "--dry-run"], ["--slots", "1", "run", "--session", "T"]]) expect(parseArgs(bad).error).toBeTruthy();
+		refused([
+			[["run"], "run needs --session <name>."],
+			[["run", "--session"], "--session takes a session name.\n"],
+			[["run", "--session", "--slots"], '--session takes a session name, not "--slots".'],
+			[["--session", "T"], "--session goes with run"],
+			[["run", "--session", "T", "--stop"], "run takes no --stop, --pause, --resume or --dry-run."],
+			[["run", "--session", "T", "--dry-run"], "run takes no --stop, --pause, --resume or --dry-run."],
+			[["--slots", "1", "run", "--session", "T"], "run comes first"],
+		]);
+		// every refusal still ends with the usage
+		expect(parseArgs(["--nope"]).error).toEndWith(usage);
 	});
 });
 
@@ -1184,22 +1197,24 @@ describe("handoffPlan refusals", () => {
 	const env = { shown, commit: sha, head: sha, exists: () => true };
 	const input = { commit: sha, acceptance: ["a1", "b2"], evidence: ["bun test"], blocker: null, message: "done", verdict: "pass" };
 	const plan = (role, over, e = env) => handoffPlan(role, "x1", { ...input, ...over }, e);
+	// accepted: no refusal and a plan whose first write is work.handoff on the issue
+	const accepted = (r) => expect([r.error, r.writes?.[0]?.slice(0, 4)]).toEqual([undefined, ["meta", "set", "x1", "work.handoff"]]);
 	test("acceptance ids or an evaluator pass with no evidence are refused; a blocker handoff needs none", () => {
 		for (const r of [plan("generator", { evidence: [] }), plan("evaluator", { evidence: [] }), plan("evaluator", { evidence: ["  "] })]) {
 			expect(r.error).toMatch(/evidence is empty/);
 			expect(r.writes).toBeUndefined();
 		}
-		expect(plan("generator", { acceptance: [], evidence: [], blocker: "stuck" }).writes).toBeDefined();
-		expect(plan("generator", { evidence: ["bun test"] }).writes).toBeDefined();
+		accepted(plan("generator", { acceptance: [], evidence: [], blocker: "stuck" }));
+		accepted(plan("generator", { evidence: ["bun test"] }));
 	});
 	test("an evaluator pass must list every acceptance child and names the missing ones", () => {
 		const r = plan("evaluator", { acceptance: ["a1"] });
 		expect(r.error).toMatch(/missing: b2/);
 		expect(r.error).not.toMatch(/n3/);
 		expect(r.writes).toBeUndefined();
-		expect(plan("evaluator", { acceptance: ["a1", "b2"] }).writes).toBeDefined();
-		expect(plan("evaluator", { acceptance: ["a1"], verdict: "fail" }).writes).toBeDefined();
-		expect(plan("evaluator", { acceptance: [], evidence: ["read the issue"] }, { ...env, shown: { ...shown, children: [] } }).writes).toBeDefined();
+		accepted(plan("evaluator", { acceptance: ["a1", "b2"] }));
+		accepted(plan("evaluator", { acceptance: ["a1"], verdict: "fail" }));
+		accepted(plan("evaluator", { acceptance: [], evidence: ["read the issue"] }, { ...env, shown: { ...shown, children: [] } }));
 	});
 	test("a missing .evidence path with spaces is refused", () => {
 		const r = plan("generator", { evidence: [".evidence/x1/screen shot.png"] }, { ...env, exists: () => false });

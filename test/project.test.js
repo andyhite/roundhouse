@@ -1,10 +1,11 @@
 // roundhouse project: the Add project picker's candidates, typed paths and Set up, against temp repos, a
-// temp HOME and TMPDIR, and the fake kata (test/fake-kata.js), all in-process on test/repo-world.js.
+// temp HOME and TMPDIR, and the fake kata (test/fake-kata.js), all in-process on test/repo-world.js; only the usage
+// refusals run bin/roundhouse, which they reach before any command.
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/project.js";
-import { answer, repoWorld } from "./repo-world.js";
+import { answer, repoWorld, TOOL_DIR } from "./repo-world.js";
 import { concurrent as test } from "./loop-fixture.js";
 
 function fixture() {
@@ -139,4 +140,21 @@ test("setup: the git status deadline stretches with ROUNDHOUSE_DEADLINE_SCALE, s
 	expect(r.json.error).toBe(`${iota} isn't a git checkout.`);
 	r = await project({ ROUNDHOUSE_DEADLINE_SCALE: "3" }, "setup", iota, "--check", "bun test");
 	expect(r.json).toMatchObject({ ok: true, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
+});
+
+// process: through bin/roundhouse, as the plugin calls it. Each refusal comes before any command runs.
+test("usage: setup without a check or with a blank one, and an unknown subcommand, exit 2 with the usage", async () => {
+	const { w, code } = fixture();
+	const cli = async (...args) => {
+		const p = Bun.spawn([process.execPath, join(TOOL_DIR, "bin/roundhouse"), "project", ...args], { cwd: w.base, env: { HOME: w.home, PATH: w.bin }, stdout: "pipe", stderr: "pipe" });
+		const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+		return { code: await p.exited, out, err };
+	};
+	const setupUsage = { ok: false, error: "usage: roundhouse project setup <dir> --check <command>" };
+	for (const args of [["setup", code], ["setup", code, "--check"], ["setup", code, "--check", ""], ["setup", code, "--check", "   "]]) {
+		const r = await cli(...args);
+		expect([args, r.code, JSON.parse(r.out), r.err]).toEqual([args, 2, setupUsage, ""]);
+	}
+	const r = await cli("bogus");
+	expect([r.code, r.out, r.err]).toEqual([2, "", "usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command>\n"]);
 });

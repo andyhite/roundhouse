@@ -57,8 +57,12 @@ describe("the session.compacting handler", () => {
 		expect(r.context.join("\n")).toContain("evaluator for kata issue x1");
 	});
 	test("a kata failure or bad output still returns the ids, not an error", async () => {
-		for (const exec of [async () => { throw new Error("gone"); }, async () => ({ code: 1, stdout: "" }), async () => ({ code: 0, stdout: "not json" })])
-			expect((await run(managed, { cwd: "/w" }, exec)).context.join("\n")).toContain("kata was unavailable");
+		await run(managed, { cwd: "/w" }, ok); // the last successful read, so the test doesn't lean on an earlier one's
+		for (const exec of [async () => { throw new Error("gone"); }, async () => ({ code: 1, stdout: "" }), async () => ({ code: 0, stdout: "not json" })]) {
+			const text = (await run(managed, { cwd: "/w" }, exec)).context.join("\n");
+			expect(text).toContain("kata was unavailable");
+			expect(text).toContain("its acceptance children (a1, a2)");
+		}
 	});
 	test("subagents, unmanaged sessions and sessions without an issue add nothing", async () => {
 		const never = async () => { throw new Error("must not run kata"); };

@@ -63,31 +63,41 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
 export const paneless = `roundhouse no longer runs a loop in a terminal pane. Loops are started from the Roundhouse block in Tern: open it from the palette (Roundhouse), Add project, then Start. With no block, run one headless: roundhouse run --session <name> [--slots N].`;
 export function parseArgs(argv) {
 	const out = { slots: 8, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
+	// Each refusal says what was wrong, then the usage.
+	const refuse = (why) => ({ error: `${why}\n${usage}` });
+	const got = (v) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
 	const headless = argv[0] === "run";
 	for (let i = headless ? 1 : 0; i < argv.length; i++) {
 		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
 		else if (["--stop", "--now", "--pause", "--resume"].includes(argv[i])) out[argv[i].slice(2)] = true;
-		else if (argv[i] === "--session" && headless) {
+		else if (argv[i] === "--session") {
+			if (!headless) return refuse("--session goes with run: roundhouse run --session <name>.");
 			const v = argv[++i];
-			if (!v?.trim() || v.startsWith("-")) return { error: usage };
+			if (!v?.trim() || v.startsWith("-")) return refuse(`--session takes a session name${got(v)}.`);
 			out.session = v;
 		} else if (argv[i] === "--dry-run") out.dryRun = true;
 		else if (argv[i] === "--json") out.json = true;
 		else if (argv[i] === "--slots") {
 			const v = argv[++i];
-			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return { error: `--slots takes a whole number, 1 or more${v === undefined ? "" : `, not ${JSON.stringify(v)}`}.\n${usage}` };
+			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return refuse(`--slots takes a whole number, 1 or more${got(v)}.`);
 			out.slots = Number(v);
 			out.slotsGiven = true;
 		} else if (["--model", "--generator-model", "--evaluator-model", "--judge-model"].includes(argv[i])) {
 			const flag = argv[i], v = argv[++i];
-			if (!v?.trim() || v.startsWith("-")) return { error: usage };
+			if (!v?.trim() || v.startsWith("-")) return refuse(`${flag} takes a model selector${got(v)}.`);
 			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
-		} else return { error: usage };
+		} else if (argv[i] === "run") return refuse("run comes first: roundhouse run --session <name> [--slots N].");
+		else return refuse(`unknown option ${JSON.stringify(argv[i])}.`);
 	}
 	// bare `--slots N` (no run, no --dry-run) is a control like --pause: one control at a time
 	const setSlots = !headless && out.slotsGiven && !out.dryRun;
-	if ((out.now && !out.stop) || out.stop + out.pause + out.resume + setSlots > 1 || (out.json && !out.dryRun)) return { error: usage };
-	if (headless && !out.help && (!out.session || out.stop || out.pause || out.resume || out.dryRun)) return { error: usage };
+	if (out.now && !out.stop) return refuse("--now goes with --stop.");
+	if (out.stop + out.pause + out.resume + setSlots > 1) return refuse("one control at a time: --stop, --pause, --resume or --slots N.");
+	if (out.json && !out.dryRun) return refuse("--json goes with --dry-run.");
+	if (headless && !out.help) {
+		if (out.stop || out.pause || out.resume || out.dryRun) return refuse("run takes no --stop, --pause, --resume or --dry-run.");
+		if (!out.session) return refuse("run needs --session <name>.");
+	}
 	return out;
 }
 
