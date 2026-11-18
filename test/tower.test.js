@@ -350,16 +350,16 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "open-issue"] },
-		{ id: `${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "open-issue"] },
+		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "open-issue"] },
+		{ id: `ask ${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "open-issue"] },
 		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""] },
 	]);
 	// each question's card: its question and who asked, for the reply field
-	expect(v.targets[`${a.dir}#h1`]).toMatchObject({ id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", detail: { meta: "alpha · waiting on you" } });
-	expect(v.targets[`${a.dir}#h2`]).toMatchObject({ question: null, from: "" });
+	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", detail: { meta: "alpha · waiting on you" } });
+	expect(v.targets[`ask ${a.dir}#h2`]).toMatchObject({ question: null, from: "" });
 	expect(err(beta)).toBe("");
 	// a restored block keeps a selection only while its row is in ids: the questions are; the unknown row isn't selectable
-	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual([`${a.dir}#h1`, `${a.dir}#h2`]);
+	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual([`ask ${a.dir}#h1`, `ask ${a.dir}#h2`]);
 	expect(err(br)).toStartWith("Can't list what's waiting on you: ");
 });
 
@@ -379,18 +379,32 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 
 	const v = await tower(a.dir);
 	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "open-issue"] },
-		{ id: `${a.dir}#p1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue p1" }, { t: "  p1", s: "muted" }], { text: "proposes a change to AGENTS.md", title: "proposes a change to AGENTS.md" }, "5m"], menu: ["reply", "open-issue"] },
+		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "open-issue"] },
+		{ id: `ask ${a.dir}#p1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue p1" }, { t: "  p1", s: "muted" }], { text: "proposes a change to AGENTS.md", title: "proposes a change to AGENTS.md" }, "5m"], menu: ["reply", "open-issue"] },
 	]);
-	expect(v.targets[`${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/p1", by: "generator" } });
-	expect(v.targets[`${a.dir}#p1`].detail.facts).toContainEqual(["Proposes", [{ t: "AGENTS.md", s: "mono" }]]);
+	expect(v.targets[`ask ${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/p1", by: "generator" } });
+	expect(v.targets[`ask ${a.dir}#p1`].detail.facts).toContainEqual(["Proposes", [{ t: "AGENTS.md", s: "mono" }]]);
 	// an issue that also asks keeps its question beside the proposal
-	expect(v.targets[`${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], diff: patch } });
+	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], diff: patch } });
 	expect(v.keys.proposal).toEqual([{ key: "Esc", what: "closes" }]);
 	// a question without a proposal has no proposal on its target
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", ["needs-human"], []) } }));
 	rmSync(join(a.dir, ".git/roundhouse/proposals"), { recursive: true });
-	expect((await tower(a.dir)).targets[`${a.dir}#q2`]).not.toHaveProperty("proposal");
+	expect((await tower(a.dir)).targets[`ask ${a.dir}#q2`]).not.toHaveProperty("proposal");
+});
+
+test("a question's row id carries the ask prefix, so a project whose path holds a # gets reply only on its questions", async () => {
+	const r = root(), c = await repo(r, "c#-app");
+	c.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	c.put("loop.lock/board.json", { draining: false, idle: { slots: 1, reason: "nothing ready" }, waits: [], checking: null, waitingOnYou: [], alerts: {} });
+	writeFileSync(join(c.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [] } } }));
+	const v = await tower(c.dir);
+	expect(c.dir).toContain("#");
+	const ids = Object.keys(v.ids);
+	expect(ids.filter((id) => id.startsWith("ask "))).toEqual([`ask ${c.dir}#q1`]);
+	expect(ids).toContain(`project ${c.dir}`); // the project's own row: its id holds the path's #, and no ask prefix
+	const rows = [...v.rows, ...v.needs, ...v.dock, ...v.sections.map((s) => s.row)];
+	expect(rows.filter((x) => x.menu?.includes("reply")).map((x) => x.id)).toEqual([`ask ${c.dir}#q1`]);
 });
 
 test("Needs you lists a question, a blocked run and an alert from three projects; each leaves once resolved, and one condition shows once", async () => {
@@ -988,11 +1002,11 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	expect(menu(v.rows, "run r3")).toEqual(["open-issue", "pause-loop", "stop-loop"]);
 	expect(menu(v.dock, "done f1")).toEqual(["open-evidence", "open-issue"]);
 	// Needs you: reply for a question or an agent waiting for input, show-tab with a tab, open-issue for any issue
-	expect(menu(v.needs, `${b.dir}#q1`)).toEqual(["reply", "open-issue"]);
+	expect(menu(v.needs, `ask ${b.dir}#q1`)).toEqual(["reply", "open-issue"]);
 	expect(menu(v.needs, "run r2")).toEqual(["show-tab", "open-issue"]); // an alert: nothing to reply to
 	expect(menu(v.needs, "run r3")).toEqual(["open-issue"]); // blocked: no tab, nothing to reply to
 	// open-issue runs `kata ui <id>` in the issue's repo: its target names both
-	expect([v.targets["run r3"].dir, v.targets["run r3"].id, v.targets[`${b.dir}#q1`].dir, v.targets[`${b.dir}#q1`].id]).toEqual([a.dir, "a3", b.dir, "q1"]);
+	expect([v.targets["run r3"].dir, v.targets["run r3"].id, v.targets[`ask ${b.dir}#q1`].dir, v.targets[`ask ${b.dir}#q1`].id]).toEqual([a.dir, "a3", b.dir, "q1"]);
 	v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 43: "waiting_input" }));
 	expect(menu(v.needs, "run r2")).toEqual(["reply", "show-tab", "open-issue"]);
 
@@ -1500,7 +1514,7 @@ test("null and non-object entries in active, pending, recent and waiting are dro
 		status: goodStatus({ active: [...junk, run], pending: [...junk, { runId: "r3", id: "a3", role: "generator", state: "blocked", reason: "no" }], recent: [...junk, done], waitingOnYou: junk }) }], now);
 	expect(v.sections[0].rows.map((r) => r.id)).toEqual(["run r1", "run r3"]);
 	expect(v.dock.map((r) => r.id)).toEqual(["done r2"]);
-	expect(v.needs.map((r) => r.id)).toContain("/a#q1");
+	expect(v.needs.map((r) => r.id)).toContain("ask /a#q1");
 	expect(v.sessions["5"].issue).toBe("a1");
 	clean(v);
 });
@@ -1583,7 +1597,7 @@ test("an issue waiting on you twice counts once, in the title, the tab, the stat
 	const now = NOW;
 	const q = (id) => ({ id, title: id, question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } });
 	const v = towerView([{ dir: "/x/alpha", name: "alpha", listed: true, status: goodStatus(), last: null, error: null, waiting: [q("q1"), q("q1"), q("q2"), q("q1")] }], now);
-	expect(v.needs.map((r) => r.id)).toEqual(["/x/alpha#q1", "/x/alpha#q2"]);
+	expect(v.needs.map((r) => r.id)).toEqual(["ask /x/alpha#q1", "ask /x/alpha#q2"]);
 	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, blockedTile: 0, projects: { alpha: 2 }, filtered: { alpha: 2 } });
 });
 

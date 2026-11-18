@@ -107,7 +107,7 @@ function guard(pi) {
 			if (patch !== null) {
 				const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
 				if (!common) throw new Error("can't find this repository's git directory to save the proposal; nothing was written");
-				mkdirSync(proposalsDir(common), { recursive: true });
+				mkdirSync(proposalsDir(common), { recursive: true, mode: 0o700 });
 				atomicWrite(join(proposalsDir(common), `${id}.json`), `${JSON.stringify({ id, branch, commit: head, by: role, at: new Date().toISOString(), files: proposal.files, patch })}\n`);
 			}
 			for (const [i, args] of plan.writes.entries()) {

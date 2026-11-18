@@ -49,6 +49,8 @@ const env = {
 	// machine-scope verification slots (checks.scope "machine") live under it: never the user's
 	XDG_STATE_HOME: join(tmp, "state"),
 	XDG_CONFIG_HOME: join(tmp, "xdg-config"),
+	// omp's session directory: the transcripts the tests write beside their repos are the only costs `status` reads
+	PI_CODING_AGENT_SESSION_DIR: tmp,
 	// the host half's watcher backstop every 1 s, not 10 s, its restarts after 0.1 s, its supervise rounds every 1 s (host.luau)
 	ROUNDHOUSE_TIME_SCALE: "0.1",
 };

@@ -95,7 +95,7 @@ describe("the handoff tool", () => {
 		await fx.run({ commit: fx.tip, evidence: ["bun test", ".evidence/h1/run.txt"] });
 		const [handoff, ...rest] = fx.calls();
 		expect(parseHandoff(JSON.parse(handoff.match(/work\.handoff (.*) --json-value$/)[1]))).toEqual({ commit: fx.tip, acceptance: ["c1"], evidence: ["bun test", ".evidence/h1/run.txt"], blocker: null });
-		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg done", "label rm h1 needs-work", "label add h1 needs-review"]);
+		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg -- done", "label rm h1 needs-work", "label add h1 needs-review"]);
 	});
 
 	test("it refuses a commit that isn't the branch head, a missing evidence path or a foreign acceptance id, and writes nothing", async () => {
@@ -119,7 +119,7 @@ describe("the handoff tool", () => {
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/verdict must be pass or fail/);
 		expect(fx.calls()).toEqual([]);
 		await fx.run({ commit: fx.tip, verdict: "fail", blocker: "criterion c1 fails" });
-		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg done", "label rm h1 needs-review", "label add h1 needs-work"]);
+		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg -- done", "label rm h1 needs-review", "label add h1 needs-work"]);
 	});
 
 	test("a passing evaluator writes the handoff and attention and leaves the labels alone", async () => {
@@ -127,7 +127,7 @@ describe("the handoff tool", () => {
 		await fx.run({ commit: fx.tip, verdict: "pass" });
 		const [handoff, ...rest] = fx.calls();
 		expect(parseHandoff(JSON.parse(handoff.match(/work\.handoff (.*) --json-value$/)[1]))).toEqual({ commit: fx.tip, acceptance: ["c1"], evidence: ["bun test"], blocker: null });
-		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg done"]);
+		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg -- done"]);
 		expect(fx.labelsNow()).toEqual(["generating", "needs-review"]);
 	});
 

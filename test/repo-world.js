@@ -26,8 +26,9 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 	const base = root ? scratchDir(prefix, root) : scratchDir(prefix);
 	const home = join(base, "home"), bin = join(base, "bin"), tmp = join(base, "tmp");
 	for (const d of [home, bin, tmp]) mkdirSync(d);
-	// Only what a command reads: no developer's KATA_*, ROUNDHOUSE_* or XDG_* reaches it.
-	const env = { HOME: home, PATH: bin, TMPDIR: tmp, XDG_CONFIG_HOME: join(home, ".config"), XDG_STATE_HOME: join(home, ".state"), TERN_PLUGIN_DATA: "" };
+	// Only what a command reads: no developer's KATA_*, ROUNDHOUSE_* or XDG_* reaches it. omp's session directory is the
+	// whole world, so a transcript a test writes anywhere in it is one ompUsage reads.
+	const env = { HOME: home, PATH: bin, TMPDIR: tmp, XDG_CONFIG_HOME: join(home, ".config"), XDG_STATE_HOME: join(home, ".state"), TERN_PLUGIN_DATA: "", PI_CODING_AGENT_SESSION_DIR: base };
 	const model = gitModel(), overrides = [];
 	const w = { base, home, bin, tmp, env, repos: model.repos, calls: [], modelRoles: null, tern: { sessions: [] }, toolHead: "70017001".padEnd(40, "0") };
 

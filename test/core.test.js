@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
-import { ago, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, outcomeOf, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
+import { ago, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
 import { kataCall } from "./fake-loop-kata.js";
@@ -1547,10 +1547,34 @@ describe("omp usage", () => {
 		writeFileSync(join(d, "s", "A.jsonl"), said(2));
 		writeFileSync(join(d, "s", "Sub", "B.jsonl"), said(0.01));
 		writeFileSync(stats, JSON.stringify({ id: "abc", file }));
-		expect(ompUsage(stats)).toEqual({ session: "abc", cost: 3.76, turns: 2 });
+		expect(ompUsage(stats, d)).toEqual({ session: "abc", cost: 3.76, turns: 2 });
 		writeFileSync(stats, JSON.stringify({ id: "abc", file: join(d, "gone.jsonl") }));
-		expect(ompUsage(stats)).toEqual({ session: "abc" });
-		expect(ompUsage(join(d, "missing.json"))).toBeNull();
+		expect(ompUsage(stats, d)).toEqual({ session: "abc" });
+		expect(ompUsage(join(d, "missing.json"), d)).toBeNull();
+	});
+	test("a sidecar naming a file outside omp's session directory is neither read nor scanned: its cost is unknown", () => {
+		const d = tmp(), sessions = join(d, "sessions"), stats = join(d, "omp.json");
+		const said = (cost) => JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: cost } } } });
+		mkdirSync(join(d, "out"), { recursive: true });
+		mkdirSync(sessions);
+		writeFileSync(join(d, "out.jsonl"), said(5)); // a transcript beside the session directory, its "subagents" under out/
+		writeFileSync(join(d, "out", "A.jsonl"), said(7));
+		const glob = spyOn(Bun.Glob.prototype, "scanSync");
+		try {
+			for (const file of ["/", "..", `${sessions}/..`, `${sessions}/../out.jsonl`, join(d, "out.jsonl"), `${sessions}x/a.jsonl`]) {
+				writeFileSync(stats, JSON.stringify({ id: "abc", file }));
+				expect(ompUsage(stats, sessions)).toEqual({ session: "abc" });
+			}
+			expect(glob).not.toHaveBeenCalled();
+		} finally { glob.mockRestore(); }
+		writeFileSync(join(sessions, "s.jsonl"), said(1));
+		writeFileSync(stats, JSON.stringify({ id: "abc", file: join(sessions, "s.jsonl") }));
+		expect(ompUsage(stats, sessions)).toEqual({ session: "abc", cost: 1, turns: 1 }); // inside it, read as before
+	});
+	test("omp's session directory: PI_CODING_AGENT_SESSION_DIR, else PI_CODING_AGENT_DIR's sessions, else ~/.omp/agent/sessions", () => {
+		expect(ompSessionsDir({ HOME: "/h" })).toBe("/h/.omp/agent/sessions");
+		expect(ompSessionsDir({ HOME: "/h", PI_CODING_AGENT_DIR: "/a" })).toBe("/a/sessions");
+		expect(ompSessionsDir({ HOME: "/h", PI_CODING_AGENT_DIR: "/a", PI_CODING_AGENT_SESSION_DIR: "/s/" })).toBe("/s");
 	});
 	test("a running session's cost comes from its state file, without opening the transcript; no cost there falls back to the transcript", () => {
 		const d = tmp(), file = join(d, "s.jsonl"), rec = { ompFile: join(d, "omp.json"), stateFile: join(d, "state.json") };
@@ -1564,7 +1588,7 @@ describe("omp usage", () => {
 		writeFileSync(rec.ompFile, JSON.stringify({ id: "abc", file }));
 		for (const state of ["{torn", JSON.stringify({ state: "working", cost: "1" })]) { // torn, or no usable cost: the transcript
 			writeFileSync(rec.stateFile, state);
-			expect(budgetSummary(f, null, { records: [{ runId: "r", id: "x", ...rec }], ids: ["x"] }).issues.x.active.usd).toBe(0.5);
+			expect(budgetSummary(f, null, { records: [{ runId: "r", id: "x", ...rec }], ids: ["x"], sessions: d }).issues.x.active.usd).toBe(0.5);
 		}
 		expect(runUsage({})).toBeNull();
 	});
@@ -1593,7 +1617,7 @@ describe("omp usage", () => {
 		say(sub, 2);
 		say(main, 1.5);
 		expect(runUsage(rec)).toEqual({ session: "abc", cost: 3.97 });
-		expect(runUsage(rec).cost).toBe(ompUsage(rec.ompFile).cost);
+		expect(runUsage(rec).cost).toBe(ompUsage(rec.ompFile, d).cost);
 	});
 });
 
@@ -1939,10 +1963,30 @@ describe("handoffPlan branches", () => {
 		expect(writes).toEqual([
 			["meta", "set", "x1", "work.handoff", JSON.stringify({ commit: sha, acceptance: ["a1"], evidence: ["bun test"], blocker: null }), "--json-value"],
 			["meta", "set", "x1", "work.attention", "ok"],
-			["meta", "set", "x1", "work.attention_msg", "done"],
+			["meta", "set", "x1", "work.attention_msg", "--", "done"],
 		]);
 		expect(handoffPlan("generator", "x1", { ...input, blocker: "main fails" }, env()).writes[1]).toEqual(["meta", "set", "x1", "work.attention", "stuck"]);
 		expect(handoffPlan("generator", "x1", { ...input, blocker: "q", attention: "needs-human" }, env()).writes[1]).toEqual(["meta", "set", "x1", "work.attention", "needs-human"]);
+	});
+	test("a message starting with - is written after --, so kata takes it as the value: every write succeeds and the message is recorded intact", () => {
+		// kata's parser (cobra): an argument before `--` that starts with "-" is a flag, and an unknown one fails the write
+		const flags = new Set(["--json-value"]), meta = {};
+		const kata = ([cmd, sub, id, key, ...rest]) => {
+			const end = rest.indexOf("--"), before = end < 0 ? rest : rest.slice(0, end), after = end < 0 ? [] : rest.slice(end + 1);
+			const bad = before.find((a) => a.startsWith("-") && !flags.has(a));
+			if (bad) throw new Error(`unknown shorthand flag: '${bad[1]}' in ${bad}`);
+			if (cmd === "meta" && sub === "set") meta[key] = [...before.filter((a) => !flags.has(a)), ...after][0];
+		};
+		const { writes } = handoffPlan("generator", "x1", { ...input, message: "-x is why" }, env());
+		for (const w of writes) kata(w);
+		expect(meta["work.attention_msg"]).toBe("-x is why");
+		expect(() => kata(["meta", "set", "x1", "work.attention_msg", "-x is why"])).toThrow("unknown shorthand flag"); // without the --
+	});
+	test("parseNext takes only an id of lowercase letters and digits", () => {
+		expect(parseNext("generator a1b2\n")).toEqual(["generator", "a1b2"]);
+		expect(parseNext("evaluator zeea")).toEqual(["evaluator", "zeea"]);
+		for (const out of ["generator ..", "evaluator a/b", "generator A1", "generator -x", "generator a.b"]) expect(() => parseNext(out)).toThrow(`roundhouse next printed "${out}"`);
+		expect(parseNext("")).toBeNull();
 	});
 	test("label flips: the generator hands over for review, a failing evaluator sends it back, a pass leaves them", () => {
 		const labels = (role, verdict, on) => handoffPlan(role, "x1", { ...input, verdict }, env({ shown: shown(on) })).writes.slice(3);
@@ -2286,27 +2330,30 @@ describe("the block's selection rules", () => {
 		{ dir: "/b", row: { id: "project /b" }, rows: [{ id: "run r2" }], controls: [], buttons: [{ act: "setup", variant: "primary" }] },
 	];
 	const rows = sections.flatMap((s) => s.rows.map((r) => ({ ...r, dir: s.dir })));
-	const needs = [{ id: "/a#a9", dir: "/a" }, { id: "run r2", dir: "/b" }, { id: "unknown /b", dir: "/b", disabled: true }];
+	const needs = [{ id: "ask /a#a9", dir: "/a" }, { id: "run r2", dir: "/b" }, { id: "unknown /b", dir: "/b", disabled: true }];
 	const dock = [{ id: "done f1", dir: "/a" }, { id: "done f2", dir: "/b" }, { id: "done f3", dir: "/a" }];
 	const filters = [{ id: "all" }, { id: "/a" }, { id: "/b" }];
 	const recent = { pages: { all: [[dock[0], dock[2]], [dock[1]]], "/a": [[dock[0], dock[2]]], "/b": [[dock[1]]] } };
 	const feed = { pages: { all: [[{}], [{}]], "/a": [[{}]], "/b": [[]] } };
-	const targets = { "run r1": { pane: 7, asked: null }, "run r2": { pane: 8, asked: "Which one?" }, "/a#a9": { pane: null, asked: null } };
+	const targets = { "run r1": { pane: 7, asked: null }, "run r2": { pane: 8, asked: "Which one?" }, "ask /a#a9": { pane: null, asked: null } };
 	const v = selection({ sections, rows, needs, dock, recent, feed, targets, filters });
 	test("the loop p, s and ⇧S act on: a row's own project's running loop, none while it has none; with nothing selected, the only one", () => {
-		expect(v.loops).toEqual({ "run r1": "/a", "idle /a": "/a", "run r2": false, "/a#a9": "/a", "unknown /b": false, "done f1": "/a", "done f2": false, "done f3": "/a", "project /a": "/a", "project /b": false });
+		expect(v.loops).toEqual({ "run r1": "/a", "idle /a": "/a", "run r2": false, "ask /a#a9": "/a", "unknown /b": false, "done f1": "/a", "done f2": false, "done f3": "/a", "project /a": "/a", "project /b": false });
 		expect(v.only).toBe("/a");
 		expect(selection({ sections: [sections[0], { ...sections[1], controls: [{ act: "pause" }] }], rows, needs, dock, recent, feed, targets, filters }).only).toBeNull(); // two running: none
 	});
 	test("pages: each view's rows ↑/↓ step through per Project filter and page, as drawn, without disabled rows", () => {
 		expect(v.pages.sessions).toEqual({ all: [["run r1", "run r2"]], "/a": [["run r1"]], "/b": [["run r2"]] });
-		expect(v.pages.needs).toEqual({ all: [["/a#a9", "run r2"]], "/a": [["/a#a9"]], "/b": [["run r2"]] });
+		expect(v.pages.needs).toEqual({ all: [["ask /a#a9", "run r2"]], "/a": [["ask /a#a9"]], "/b": [["run r2"]] });
 		expect(v.pages.projects).toEqual({ all: [["project /a", "project /b"]], "/a": [["project /a", "project /b"]], "/b": [["project /a", "project /b"]] });
 		expect(v.pages.recent).toEqual({ all: [["done f1", "done f3"], ["done f2"]], "/a": [["done f1", "done f3"]], "/b": [["done f2"]] });
 		expect(v.pages.feed).toEqual({ all: [[], []], "/a": [[]], "/b": [[]] }); // pages, nothing to select
 		expect(v.pages.queue.all).toEqual([[]]);
 	});
 	test("primary: Send for a question and for a session whose agent waits, a project's card's primary, nothing else", () => {
-		expect(v.primary).toEqual({ "/a#a9": "send", "run r2": "send", "project /b": "setup" });
+		expect(v.primary).toEqual({ "ask /a#a9": "send", "run r2": "send", "project /b": "setup" });
+		// a row that isn't a question gets no Send for a "#" in its project's path
+		const odd = selection({ sections, rows, needs: [...needs, { id: "unknown /c#d", dir: "/c#d" }], dock, recent, feed, targets, filters });
+		expect(odd.primary).toEqual(v.primary);
 	});
 });

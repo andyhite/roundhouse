@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, modelShown, ownerAlive, pidAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 
@@ -93,7 +93,7 @@ async function status(exec, json, env, alive) {
 	};
 	const ownerFile = join(dir, "loop.lock/owner.json"), owner = stateJson(ownerFile);
 	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner);
-	const sessions = records.sort((a, b) => a.start - b.start).map((r) => ({ ...r, omp: runUsage(r), reported: readReported(r.stateFile) }));
+	const sessions = records.sort((a, b) => a.start - b.start).map((r) => ({ ...r, omp: runUsage(r, ompSessionsDir(env)), reported: readReported(r.stateFile) }));
 	const ref = await exec(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
 	if (ref.code && ref.code !== 1) throw new Error(ref.err || "Cannot read main.");
 	const checks = stateJson(join(dir, "checks.json"), {}) ?? {};

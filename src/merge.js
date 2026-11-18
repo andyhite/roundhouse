@@ -68,7 +68,7 @@ const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 // started can't keep a pipe open past its exit or its kill; exited follows git's own exit (onExit: the event can go
 // missing, src/command.js).
 export function pushCommand(cmd, { cwd, env, file }) {
-	mkdirSync(dirname(file), { recursive: true });
+	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 	const fd = openSync(file, "w");
 	let p;
 	const exited = new Promise((resolve) => {
@@ -159,7 +159,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	// Atomic per-SHA write. Main is already published, so a failed save only warns.
 	const save = (s, record) => {
 		try {
-			mkdirSync(pubs, { recursive: true });
+			mkdirSync(pubs, { recursive: true, mode: 0o700 });
 			writeFileSync(join(pubs, `${s}.json.${pid}`), `${JSON.stringify(record)}\n`);
 			renameSync(join(pubs, `${s}.json.${pid}`), join(pubs, `${s}.json`));
 		} catch { stdout(`Warning: couldn't record the push outcome for ${s} in ${pubs}.`); }

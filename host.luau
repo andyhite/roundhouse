@@ -1395,6 +1395,12 @@ local function answering(state: any): any
 	return if rowPrimary(state) == "send" or (state.drafts[key] or "") ~= "" or state.failed[key] then t else nil
 end
 
+-- Whether a row id is an issue waiting on you ("ask <repo dir>#<issue id>"): by its prefix, since a project's dir
+-- (in every other row's id) may itself hold a "#".
+local function isQuestion(key: string?): boolean
+	return key ~= nil and string.sub(key, 1, 4) == "ask "
+end
+
 -- What the one primary button is: "dialog" (an open overlay's own), "confirm", "send" (the selected reply or
 -- answer field's) or "start=<dir>" (the Start panel opened or stepped last); nil leaves it to the selected
 -- project's card (towerView's buttons). An overlay or a strip covers everything under it; the rest is rowPrimary's.
@@ -1473,12 +1479,12 @@ local function answerField(state: any, t: any): { any }
 	return nodes
 end
 
--- key: "<repo dir>#<issue id>", the waiting row's id, or a session's "run <run id>" (answerSend).
+-- key: "ask <repo dir>#<issue id>", the waiting row's id, or a session's "run <run id>" (answerSend).
 local function send(state: any, cx: BlockCx, key: string)
 	if string.sub(key, 1, 4) == "run " then
 		return answerSend(state, cx, key)
 	end
-	local dir, id = string.match(key, "^(.*)#([^#]+)$")
+	local dir, id = string.match(key, "^ask (.*)#([^#]+)$")
 	-- a proposal's row has no reply to send (its Approve and Reject are decide's), unless an issue also asks something
 	local at = state.data and state.data.targets[key]
 	if at and at.proposal and not at.question then
@@ -1510,7 +1516,7 @@ end
 -- in its repo. Its message shows in the card either way: an error keeps the row (and the draft), a success hides it until a
 -- poll started after it answers, as a sent reply does. key: the waiting row's id.
 local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
-	local dir, id = string.match(key, "^(.*)#([^#]+)$")
+	local dir, id = string.match(key, "^ask (.*)#([^#]+)$")
 	local reason = trim(state.drafts[key] or "")
 	if not dir or not id or not state.data or state.sending[key] or (reject and reason == "") then
 		return
@@ -1837,7 +1843,7 @@ local function hint(state: any): any
 	end
 	local sel = state.sel
 	local picked = sel and state.data.targets[sel]
-	local list = if sel and (string.find(sel, "#", 1, true) or answering(state)) then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) else (sel and keys.rows[sel]) or keys.none
+	local list = if sel and (isQuestion(sel) or answering(state)) then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) else (sel and keys.rows[sel]) or keys.none
 	local spans = {}
 	local function add(k: any)
 		table.insert(spans, tern.ui.span(k.key, "key"))
@@ -1905,7 +1911,7 @@ local function detailCard(state: any, asking: any): any
 	if not d then
 		return nil
 	end
-	local question = string.find(state.sel, "#", 1, true) ~= nil
+	local question = isQuestion(state.sel)
 	-- the action row under the head, as in every card: Show tab, then Evidence and Open issue
 	local buttons = {}
 	if t.pane then
@@ -2432,7 +2438,7 @@ tern.block.define("loops", {
 		-- While an issue waiting on you, or a session whose answer field shows, is selected, typing edits
 		-- its draft; keys the draft doesn't take (↑/↓) fall through to the row actions.
 		local sel = state.sel
-		if sel and (string.find(sel, "#", 1, true) or answering(state)) then
+		if sel and (isQuestion(sel) or answering(state)) then
 			if key.name == "escape" then
 				state.sel = nil
 				return true

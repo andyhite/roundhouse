@@ -236,8 +236,8 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	// A precheck's line is the repo's own, one at a time: it never waits behind a full check.
 	const checks = { ...CHECKS, ...policy?.checks, ...(pre && { concurrent: 1, scope: "repo" }) }, repo = repoName(common);
 	const slotDir = pre ? precheckDir(common) : verifyDir(common, checks, env), what = pre ? "the precheck" : "verification";
-	mkdirSync(dir, { recursive: true });
-	mkdirSync(slotDir, { recursive: true });
+	mkdirSync(dir, { recursive: true, mode: 0o700 }); // 0700: its key, holders and tickets are this user's alone
+	mkdirSync(slotDir, { recursive: true, mode: 0o700 });
 	// A waiter killed outright leaves its ticket; readers already skip it, this keeps the folder small. A ticket's name
 	// holds its arrival ms and pid, a pair no later process gets, so a name pruned here is never a live waiter's; nor is
 	// a ticket whose heartbeat went stale (staleTicket: its pid may be another process's now).
@@ -352,7 +352,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 			} catch (e) { die(`roundhouse verify: can't initialize its signing key: ${e.message}; nothing ran.`); }
 			finally { if (keyFd !== undefined) closeSync(keyFd); }
 		}
-		mkdirSync(results, { recursive: true });
+		mkdirSync(results, { recursive: true, mode: 0o700 });
 	}
 	const runId = randomUUID();
 	// From here its end comes from the check's exit (or a signal once that has gone), never from this function returning.

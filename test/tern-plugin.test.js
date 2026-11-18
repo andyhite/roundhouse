@@ -2230,3 +2230,26 @@ test("a feed line written while the block is idle shows within a second with no 
 		await restartTern(); // the file's own scale again
 	}
 }, 120_000);
+
+// A question's row id is "ask <dir>#<id>": a project whose checkout path holds a "#" is still only a project, so
+// selecting its row shows its loop keys, never a reply field.
+test("a project at a path with # in it gets its row's keys when selected, not a reply field", async () => {
+	const c = repo("c#-app");
+	owner(c, 1);
+	board(c, {});
+	writeFileSync(join(c.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
+	setProjects(c.dir);
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await showView("Projects");
+	await until("c#-app's row", () => projectRow("c#-app") !== null, 10_000);
+	click(projectRow("c#-app"));
+	const hints = () => bar().join(" ").replace(/\s+/g, " ").trim();
+	await until("its row's keys", () => hints().includes("pause"), 5_000);
+	expect(hints()).not.toContain("send");
+	ctl("type", '"x"');
+	await takenSoFar();
+	expect(node((n) => /\bsf-editor\b/.test(n.class ?? ""))).toBeFalsy(); // typing opened no draft
+	expect(hints()).not.toContain("send");
+	shot("hash-project");
+}, 60_000);
+

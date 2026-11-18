@@ -265,6 +265,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 
 	const env = noFsmonitor({
 		PATH: `${bin}:${guard}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
+		PI_CODING_AGENT_SESSION_DIR: fake, // omp's session directory: the fake omp writes its transcripts there, the only place ompUsage reads
 		ROUNDHOUSE_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
 		ROUNDHOUSE_ROUNDS: join(fake, "rounds.log"), // fx.rounds() waits on these
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",

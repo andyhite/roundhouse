@@ -3,7 +3,7 @@
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
 
 export const WORKING = ["generating", "evaluating"];
@@ -363,9 +363,10 @@ function tally(rs) {
 // log yet (finalize logs a session before it drops its record, so it moves across exactly once). run: the
 // running loop's run start (owner.json run), else null for no run summary.
 // ids: the issues to summarize. Limits are a launch gate and a drain, not a cap: running sessions keep spending.
-export function budgetSummary(logFile, budget, { run = null, records = [], ids = [] } = {}) {
+// sessions: omp's session directory, for a record whose cost isn't read yet (ompUsage).
+export function budgetSummary(logFile, budget, { run = null, records = [], ids = [], sessions } = {}) {
 	const logged = logRecords(logFile), done = new Set(logged.map((r) => r.runId));
-	const live = records.filter((r) => !done.has(r.runId)).map((r) => ("omp" in r ? r : { ...r, omp: runUsage(r) }));
+	const live = records.filter((r) => !done.has(r.runId)).map((r) => ("omp" in r ? r : { ...r, omp: runUsage(r, sessions) }));
 	const summary = (kind, limit, completed, active) => {
 		const spent = Math.round(((completed.usd ?? 0) + (active.usd ?? 0)) * 100) / 100;
 		const state = limit == null ? "no limit" : (completed.usd ?? 0) > limit ? "over" : (completed.usd ?? 0) >= limit ? "reached" : spent >= limit ? "running past" : "ok";
@@ -887,7 +888,7 @@ export function loadRecords(dir) {
 	return { records, unreadable };
 }
 export function makeRecords(dir) {
-	mkdirSync(dir, { recursive: true });
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const file = (runId) => join(dir, `${runId}.json`);
 	return {
 		dir,
@@ -958,7 +959,7 @@ export const questionOf = (comments, human) => comments.findLast((c) => c.author
 // counters.json's only writer, to clear its retry counters: one empty file per issue in <dir>/replied.
 // The loop applies them before every admission check, so the clear lands before needs-human's removal can count.
 export function requestClear(dir, id) {
-	mkdirSync(join(dir, "replied"), { recursive: true });
+	mkdirSync(join(dir, "replied"), { recursive: true, mode: 0o700 });
 	writeFileSync(join(dir, "replied", encodeURIComponent(id)), "");
 }
 // The ids roundhouse reply asked to clear that no loop has applied yet. Dotfiles and names that aren't an encoded id
@@ -1152,7 +1153,7 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	const writes = [
 		["meta", "set", id, "work.handoff", JSON.stringify({ commit, acceptance, evidence, blocker }), "--json-value"],
 		["meta", "set", id, "work.attention", attention],
-		["meta", "set", id, "work.attention_msg", message],
+		["meta", "set", id, "work.attention_msg", "--", message], // `--`: kata reads a message starting with "-" as flags
 	];
 	// the generator hands over for review; a failing evaluator sends it back; a pass leaves the labels (it closes the issue; finalize then drops the lane labels)
 	const [off, on] = role === "generator" ? ["needs-work", "needs-review"] : verdict === "fail" ? ["needs-review", "needs-work"] : [];
@@ -1176,7 +1177,7 @@ export async function retry(fn, { tries = 3, delay = 1000, sleep = Bun.sleep } =
 // A crash mid-append leaves a partial last line: it doesn't count as written, and the next record
 // starts on a new line instead of gluing onto it.
 export function appendOnce(file, record) {
-	mkdirSync(join(file, ".."), { recursive: true });
+	mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
 	const text = existsSync(file) ? readFileSync(file, "utf8") : "";
 	const complete = text.slice(0, text.lastIndexOf("\n") + 1);
 	if (complete.includes(`"runId":${JSON.stringify(record.runId)}`)) return false;
@@ -1349,7 +1350,7 @@ export async function finalize(ctx, rec) {
 	await once("log", () => {
 		// fallback: the model omp switched to on a provider failure, so what ran isn't only `model`
 		const fallback = rec.fallback ?? readReported(rec.stateFile)?.fallback?.to;
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile, ctx.sessions) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -1363,12 +1364,16 @@ export async function finalize(ctx, rec) {
 // ── omp usage ───────────────────────────────────────────────────────────────────────────────
 // omp/one-shot.js writes {id, file} for the run's omp session. cost (USD) includes its subagents,
 // whose transcripts live under <file minus .jsonl>/; turns are the main agent's. A transcript that
-// can't be read leaves only the session id: an unknown cost, never a low one.
-export function ompUsage(statsFile) {
+// can't be read leaves only the session id: an unknown cost, never a low one. Any session writes the sidecar,
+// so a file outside omp's session directory (ompSessionsDir) isn't read or scanned: an unknown cost too.
+export const ompSessionsDir = (env = process.env) => resolve(env.PI_CODING_AGENT_SESSION_DIR || join(env.PI_CODING_AGENT_DIR || join(env.HOME || homedir(), ".omp/agent"), "sessions"));
+export function ompUsage(statsFile, sessions = ompSessionsDir()) {
 	const s = readJsonSafe(statsFile, null);
 	if (!s?.id) return null;
-	const dir = String(s.file).replace(/\.jsonl$/, "");
-	const files = [s.file, ...(existsSync(dir) ? new Bun.Glob("**/*.jsonl").scanSync({ cwd: dir, absolute: true }) : [])];
+	const file = resolve(String(s.file));
+	if (!file.endsWith(".jsonl") || !file.startsWith(sessions + sep)) return { session: s.id };
+	const dir = file.replace(/\.jsonl$/, "");
+	const files = [file, ...(existsSync(dir) ? new Bun.Glob("**/*.jsonl").scanSync({ cwd: dir, absolute: true }) : [])];
 	let cost = 0, turns = 0;
 	for (const f of files) {
 		let text;
@@ -1379,7 +1384,7 @@ export function ompUsage(statsFile) {
 			try { e = JSON.parse(line); } catch { continue; }
 			if (e.type !== "message" || e.message?.role !== "assistant") continue;
 			cost += e.message.usage?.cost?.total ?? 0;
-			if (f === s.file) turns++;
+			if (f === file) turns++;
 		}
 	}
 	return { session: s.id, cost: Math.round(cost * 100) / 100, turns };
@@ -1389,10 +1394,10 @@ export function ompUsage(statsFile) {
 // subagents'), so a poll never reads transcripts that grow all session. A session without one (an older loop's,
 // a missing or torn file) falls back to its transcripts. Finalize still measures with ompUsage, so log.jsonl
 // holds the transcripts' figure.
-export function runUsage(rec) {
+export function runUsage(rec, sessions) {
 	if (!rec.ompFile) return null;
 	const cost = readReported(rec.stateFile)?.cost;
-	if (typeof cost !== "number") return ompUsage(rec.ompFile);
+	if (typeof cost !== "number") return ompUsage(rec.ompFile, sessions);
 	const s = readJsonSafe(rec.ompFile, null);
 	return s?.id ? { session: s.id, cost: Math.round(cost * 100) / 100 } : null;
 }
@@ -1740,7 +1745,7 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 // - needs: the Needs you view's rows, every condition waiting on you, each project's by rank, under kind (a dot:
 //   question and agent asks pending, alert warning, blocked error, unknown muted), issue (its title, the id
 //   muted after it; the id alone while no read names a title), reason, age:
-//   issues waiting on you (row id "<dir>#<issue>", reason its question; an issue with a pending proposed change to the guarded files,
+//   issues waiting on you (row id "ask <dir>#<issue>", reason its question; an issue with a pending proposed change to the guarded files,
 //   roundhouse waiting's `proposal`, is kind "proposal", reason its question else the files it proposes), agents waiting for input and sessions the
 //   loop's watch alerts about (approval, stuck, provider; their session row's id), blocked runs (theirs), then one disabled
 //   unknown row per project that can't be read (no fresh status: none of its stale rows show; a partial read or
@@ -1861,7 +1866,7 @@ export function selection({ sections, rows, needs, dock, recent, feed, targets, 
 		feed: byFilter((f) => feed.pages[f].map(() => [])),
 	};
 	const primary = {};
-	for (const r of needs) if (r.id.includes("#")) primary[r.id] = "send";
+	for (const r of needs) if (r.id.startsWith("ask ")) primary[r.id] = "send"; // the prefix, not a "#": a project's dir may hold one
 	for (const [id, t] of Object.entries(targets)) if (typeof t.asked === "string" && typeof t.pane === "number") primary[id] = "send";
 	for (const s of sections) if (s.buttons[0]?.variant === "primary") primary[s.row.id] = s.buttons[0].act;
 	return { loops, only: running.length === 1 ? running[0].dir : null, pages, primary };
@@ -1939,7 +1944,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
 		for (const i of waiting) {
 			const from = i.question ? [i.question.author, ago(now, Date.parse(i.question.at))].filter(Boolean).join(" · ") : "";
-			const question = i.question?.body ?? null, id = `${dir}#${i.id}`;
+			const question = i.question?.body ?? null, id = `ask ${dir}#${i.id}`; // the prefix, not the "#": a project's dir may hold one
 			// a pending proposed change to the guarded files (roundhouse waiting's `proposal`): its row, like a question's, carries
 			// the files and the diff, which the card shows beside its Approve and Reject
 			const p = Array.isArray(i.proposal?.files) && typeof i.proposal.diff === "string" ? i.proposal : null;
@@ -2194,7 +2199,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// for a question or an agent waiting for input (its answer field).
 	const needList = byProject([...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => row)).map((row) => {
 		const t = targets[row.id];
-		return withMenu(row, [...(row.id.includes("#") || t?.asked != null ? ["reply"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
+		return withMenu(row, [...(row.id.startsWith("ask ") || t?.asked != null ? ["reply"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
 	});
 	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
 	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
@@ -2390,7 +2395,7 @@ const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuc
 // launched is always released through unreserve.
 export function parseNext(out) {
 	if (!out) return null;
-	const m = /^(generator|evaluator) (\S+)$/.exec(out.trim());
+	const m = /^(generator|evaluator) ([a-z0-9]+)$/.exec(out.trim()); // the id names a worktree dir: never "..", "/" or "-"
 	if (!m) throw new Error(`roundhouse next printed "${out}"`);
 	return [m[1], m[2]];
 }

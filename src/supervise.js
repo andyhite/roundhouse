@@ -50,7 +50,7 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 		}
 		const state = join(r.out, "roundhouse");
 		const d = supervision(p, { alive: ownerAlive(lockOwner(join(state, "loop.lock")), alive), stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
-		if (d.save) { mkdirSync(state, { recursive: true }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }
+		if (d.save) { mkdirSync(state, { recursive: true, mode: 0o700 }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }
 		const { save, ...answer } = d;
 		if (d.act !== "start") return { dir: p.dir, ...answer };
 		const list = await sessions();

@@ -116,6 +116,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		expect(command.at(-1)).toBe("/roundhouse-next generator g1"); // omp's last argument, as the tab's program
 		expect(command[0]).toBe("env");
 		expect(handle.state().running).toMatchObject([{ id: "g1", role: "generator", state: "running", tab: "101" }]);
+		expect(statSync(join(common, "roundhouse")).mode & 0o777).toBe(0o700); // a fresh start: its state is this user's alone
 
 		handle.stop(); // drain: the running session finishes and is finalized, nothing new starts
 		await advance("the drain", () => handle.state().draining);
@@ -2203,6 +2204,26 @@ describe("waiting and reply from another terminal", () => {
 		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
 		expect(h1.comments.map((x) => x.body)).toEqual(["which one?", "the second"]);
 		expect(h1.labels).toEqual([]);
+	}, 60_000);
+
+	test("a reply finishes promptly on a newest comment of 100,000 spaces, comparing both ends trimmed by trimEnd", async () => {
+		const fx = await fixture(), spaces = " ".repeat(100_000);
+		// a run of spaces before a last non-space is what /\s+$/ backtracks over from every start: quadratic
+		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("human", `${spaces}x`, 2)]); s.issues.h2 = asked("h2", [c("human", `${spaces}same${spaces}`, 2)]); });
+		let start = performance.now();
+		const r = await cli(fx, ["reply", "h1", "-m", `${spaces}y${spaces}`]);
+		expect(performance.now() - start).toBeLessThan(1000);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("Posted your reply on h1;");
+		const issues = () => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+		expect(issues().h1.comments.map((x) => x.body)).toEqual([`${spaces}x`, `${spaces}y`]); // trimmed at its end only
+		// the newest comment, trimmed at its end, is this reply trimmed at its end: a retry, posted no second time
+		start = performance.now();
+		const again = await cli(fx, ["reply", "h2", "-m", `${spaces}same\n`]);
+		expect(performance.now() - start).toBeLessThan(1000);
+		expect(again.code).toBe(0);
+		expect(issues().h2.comments).toHaveLength(1);
+		expect(issues().h2.labels).toEqual([]);
 	}, 60_000);
 
 	test("a retried reply whose needs-human removal failed posts nothing, says so, and the next loop launches the issue", async () => {

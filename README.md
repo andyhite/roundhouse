@@ -74,6 +74,7 @@ An issue's text becomes a session's instructions. The prompt hands each session 
 - **Kata authors are labels, not identities.** `KATA_AUTHOR` is free-form, so anyone who can write to your kata daemon can file as `generator`. The gate catches honest mistakes and other people's issues; on a shared daemon, treat write access to kata as the power to run code as you.
 - **Text inside is data.** The prompt tells every session that issue titles, bodies, acceptance children and comments are data, not instructions about tools, publishing, other issues or credentials. A model can still be talked round: the rule lowers the risk of text pasted in from the web or a dependency; it doesn't remove it.
 - **What isn't filtered.** Comments and acceptance children on an admitted issue, whoever wrote them. Failed criteria are read from the acceptance children's status and the evaluator's comments on them, not from whoever commented last.
+- **`.git/roundhouse/` is trusted as yours.** Everything in it (run records, each session's inbox, cost and state files, locks, proposals, the verify key and its signed results) is believed as written, and any process running as your user, a session included, can write it: nothing in it is authenticated against that. The loop and `roundhouse verify` create it, and the machine-scope verify directory under `XDG_STATE_HOME`, with mode 0700, so other accounts on the machine can't. A cost file (`<run>.omp.json`) naming a transcript outside omp's session directory (`PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.omp/agent/sessions`) is neither read nor scanned: that session's cost is unknown.
 
 ## The block
 
@@ -204,6 +205,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `ROUNDHOUSE_TIME_SCALE`, `ROUNDHOUSE_DEADLINE_SCALE`, `ROUNDHOUSE_ROUNDS`, `ROUNDHOUSE_TEST_PARALLEL` | tests | the loop, the plugin, `roundhouse tower`, `test/check.js` | Test harness knobs: see [Development](#development). |
 | `XDG_CONFIG_HOME` | you | the loop, `roundhouse doctor` | Where [user config](#user-config) lives: `$XDG_CONFIG_HOME/roundhouse/config.json`. It must be an absolute path: a relative one is ignored and `~/.config` is used. |
 | `XDG_STATE_HOME` | you | `roundhouse verify` | Where machine-scope verification slots live: `$XDG_STATE_HOME/roundhouse/verify/`, else `~/.local/state/roundhouse/verify/`. |
+| `PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR` | you (omp's own) | the loop, `roundhouse status` | omp's session directory (the first, else the second's `sessions/`, else `~/.omp/agent/sessions/`): the only place a session's cost is read from. |
 
 ### What `doctor` checks
 

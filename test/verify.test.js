@@ -352,6 +352,15 @@ test("machine scope shares the slots across repos, and a wait names the other re
 	await drain(w, r4, [d]);
 });
 
+test("a first check in a fresh repo creates .git/roundhouse and the machine-scope verify directory with mode 0700", async () => {
+	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { scope: "machine", concurrent: 1 } });
+	const mode = (dir) => statSync(dir).mode & 0o777;
+	expect(existsSync(join(r.common, "roundhouse"))).toBe(false);
+	expect(existsSync(w.slots)).toBe(false);
+	await drain(w, r, [await holding(w, r, "a")]);
+	expect([mode(join(r.common, "roundhouse")), mode(r.vdir), mode(w.slots), mode(join(w.slots, ".."))]).toEqual([0o700, 0o700, 0o700, 0o700]);
+});
+
 test("a bad committed checks runs nothing, naming each bad part", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { concurrent: 0, scope: "galaxy" } });
 	const p = w.verify(r, "p");

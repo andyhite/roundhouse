@@ -71,7 +71,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const shown = normalizeShow(await kata("show", id));
 			const short = shown.issue.short_id ?? id;
 			if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
-			const text = (message ?? (await Bun.stdin.text())).replace(/\s+$/, "");
+			const text = (message ?? (await Bun.stdin.text())).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
 			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
 			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
 			const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -80,7 +80,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			// the retry case (reply went out, label removal failed): same author and same text. Author alone isn't
 			// enough: a question filed by the same actor must not swallow the answer.
 			const last = shown.comments.at(-1);
-			const posted = !(last?.author === human && last.body.replace(/\s+$/, "") === text);
+			const posted = !(last?.author === human && last.body.trimEnd() === text);
 			if (posted) {
 				await must(["kata", "comment", short, "-m", text]);
 			}

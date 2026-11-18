@@ -53,7 +53,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
 import { nextRun } from "./next.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
@@ -213,7 +213,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// ── state ───────────────────────────────────────────────────────────────────────────────────
 	const statusDir = join(common, "roundhouse");
 	const lockDir = join(statusDir, "loop.lock");
-	mkdirSync(statusDir, { recursive: true });
+	mkdirSync(statusDir, { recursive: true, mode: 0o700 }); // 0700: session inboxes, cost sidecars and locks are this user's alone
 	const startErrorFile = join(statusDir, "start-error.json");
 	let initializing = true; // startup (recovery) not done: signals wait, exit leaves start-error.json
 
@@ -723,7 +723,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	const occupied = () => running.size;
 	const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
 	const ctx = {
-		run, must, kataDo, escalate, records, counters, logFile, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now,
+		run, must, kataDo, escalate, records, counters, logFile, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now, sessions: ompSessionsDir(env),
 		show: showIssue,
 		// Lane labels and the claim are touched only while work.run still matches this record's token
 		// (claimState): a newer worker, even the same actor, is never disturbed. A failed write is
@@ -1567,7 +1567,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	function overBudget(rec) {
 		const limit = config.budget?.issue;
 		if (limit == null || rec.budgetTold) return;
-		const spent = loggedSpend(logFile, { id: rec.id }) + (runUsage(rec)?.cost ?? 0);
+		const spent = loggedSpend(logFile, { id: rec.id }) + (runUsage(rec, ctx.sessions)?.cost ?? 0);
 		if (spent < limit) return;
 		const why = `${rec.id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
 		const told = tell(rec.inboxFile, `roundhouse: ${why}. Stop here: commit your work, record work.handoff with what remains, and finish.`, time.now());
