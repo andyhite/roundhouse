@@ -1459,8 +1459,10 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	expect(bottom(v.busy)).toBeLessThanOrEqual(v.first[1]);
 	expect(v.inCard).toBe(false);
 	shot("head-stats");
-	ctl("move", String(v.main[0] + v.main[2] / 2), String(v.main[1] + v.main[3] / 2));
-	await until("the last row scrolled into view", () => { ctl("wheel", "0", "400"); return view().cards.includes("many23"); }, 10_000);
+	// A wheel goes where the pointer is: aim at the table's pane (the split's left one; the block's centre can fall on the
+	// inspector's) on every try, so a hover that went stale under load can't leave it scrolling nothing.
+	const aim = () => { const m = view().main; ctl("move", String(m[0] + m[2] / 4), String(m[1] + m[3] / 2)); };
+	await until("the last row scrolled into view", () => { aim(); ctl("wheel", "0", "400"); return view().cards.includes("many23"); }, 10_000);
 	const after = view();
 	expect(after.cards).not.toContain("many00"); // the table's first rows scrolled out
 	for (const t of ["Blocked", "Roundhouse"]) expect(after.cards).toContain(t);
@@ -1475,7 +1477,7 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	expect(asking.bar).toContain("Let them finish");
 	expect(asking.bar.endsWith(hints)).toBe(true); // the key legend under it
 	shot("strip-scrolled");
-	await until("the first rows back in view", () => { ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000)
+	await until("the first rows back in view", () => { aim(); ctl("wheel", "0", "-400"); return view().cards.includes("many00"); }, 10_000)
 		.catch((e) => { throw new Error(`${e.message}; the block shows ${JSON.stringify({ ...view(), asking, before: v, panes: ctl("state").panes.length })}`); });
 	expect([view().dock, view().bar]).toEqual([asking.dock, asking.bar]);
 	shot("strip-top");
