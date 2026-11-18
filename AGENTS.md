@@ -2,10 +2,11 @@
 
 Bun scripts. No build step, no dependencies to install.
 
-- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower, verify, next, merge).
-- `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly.
+- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower, verify, next, merge, reply, dry-run, project, supervise, approve).
+- `src/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. `src/core.js`: pure-ish logic the tests cover directly. `src/command.js`: `runCommand`, the one way `src/` runs an outside command (deadline, owned process group, abort signal).
 - `src/verify.js`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status.js`, `src/tower.js`, `src/reply.js` and `src/dry-run.js` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
 - `src/merge.js`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/next.js`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
+- `src/init.js`, `src/doctor.js`, `src/approve.js`, `src/project.js` and `src/supervise.js`: `roundhouse init` (binds kata, writes `.roundhouse.json`), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot, the generator's `verify` tool).
 - `host.luau`, `window.luau`, `styles.css`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
   toasts for the loops' notices, tab title when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
@@ -21,15 +22,13 @@ time (each plugin file's, the other files'), a failed group's with its failing t
 runs through `roundhouse verify`, which queues it behind this repo's other checks (plus any wait for them). It must pass before
 handoff and is what `roundhouse merge` reruns.
 
-For now the configured `check` in `.roundhouse.json` is `bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'`:
-one `bun test` of every file but the Tern plugin tests (about half a minute), with a failed test tried once more, because under
-load bun sometimes never reports a child's exit and the test waiting on it sits out its timeout. A change to the plugin
-(`host.luau`, `window.luau`, `styles.css`, `plugin.toml`, `src/tower.js`, `towerView`) MUST run the plugin test files that cover
-it itself before handoff (`bun test/check.js test/tern-plugin-polls.test.js`, one file at a time). Setting `check` back to
-`bun test/check.js` brings the plugin tests back into the check.
-
-With `precheck` set in `.roundhouse.json`, the generator's verify tool runs `roundhouse verify --pre` (the precheck, in a line
-of its own) and hands off on that; `roundhouse merge` still runs the full check. This repo sets none yet.
+The configured `precheck` in `.roundhouse.json` is `bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'`:
+one `bun test` of every test file except the four Tern plugin files (recorded runs: about 1 to 2 minutes, longer under load or
+when queued), with a failed test tried once more, because under load bun sometimes never reports a child's exit and the test
+waiting on it sits out its timeout. A generator's verify tool runs it (`roundhouse verify --pre`, in a line of its own) and hands
+off on a pass; the full check (`bun test/check.js`, plugin tests included) runs at merge. A change to the plugin (`host.luau`,
+`window.luau`, `styles.css`, `plugin.toml`, `src/tower.js`, `towerView`) MUST still run the plugin test files that cover it
+itself before handoff (`bun test/check.js test/tern-plugin-polls.test.js`, one file at a time).
 
 ## Verifying behaviour
 
@@ -96,7 +95,9 @@ for v in $(env | sed -n 's/^\(TERN_[A-Z_]*\)=.*/\1/p'); do unset $v; done
 export TERN_CONFIG_DIR=$T/config TERN_DAEMON_SOCKET=$T/daemon.sock TERN_BLOB_DIR=$T/blobs \
   STENCIL_LOG_DIR=$T/logs STENCIL_FIXTURE_ROOT=$W
 tern daemon --socket $TERN_DAEMON_SOCKET &        # the temp daemon `tern plugin` talks to
+D=$!; trap 'kill $D' EXIT                          # by pid: no other job of this shell is touched
 until [ -S $TERN_DAEMON_SOCKET ]; do sleep 0.2; done
+[ "$(tern plugin dir)" = "$T/config/plugins" ] && kill -0 $D || { echo "tern is not on the temp daemon"; exit 1; }  # before `link`: it must write only under $T
 tern plugin link "$PWD" && tern plugin list         # roundhouse … 1 blocks … ready
 (cd $W && tern serve --control $T/ctl.sock --out $T/shots &)
 C="tern ctl --control $T/ctl.sock"
@@ -105,7 +106,7 @@ $C plugins fixtures                                # serve's own session loads t
 $C plugins run plugin.roundhouse.loops             # the Roundhouse command
 $C plugins expect '"No projects yet"'              # waits for the block's text
 $C shot loops                                      # $T/shots/serve/loops.png
-$C quit; kill %1
+$C quit
 ```
 
 `tern serve` always runs an ephemeral in-process session that attaches to no daemon and loads no linked
