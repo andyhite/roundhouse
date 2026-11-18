@@ -411,6 +411,17 @@ test("roundhouse bogus names the unknown command and exits 2; roundhouse --versi
 	expect(fx.count("tern.log", /./)).toBe(0);
 }, 30_000);
 
+// process: bin/roundhouse refuses --dry-run beside a subcommand (exit 2, usage) instead of running dry-run or the subcommand
+test("--dry-run with a subcommand is a usage error", async () => {
+	const fx = await fixture();
+	for (const args of [["merge", "b", "--dry-run"], ["verify", "--dry-run"], ["reply", "--dry-run"], ["bogus", "--dry-run"], ["run", "--dry-run"]]) {
+		const r = await cli(fx, args);
+		expect([args.join(" "), r.code, r.out]).toEqual([args.join(" "), 2, ""]);
+		expect(r.err).toContain("usage: roundhouse");
+	}
+	expect(fx.count("kata.log", /./)).toBe(0);
+}, 30_000);
+
 // ── roundhouse tower's arguments, as the Tern plugin's host passes them ──────────────────────
 // process: bin/roundhouse exits with tower's usage error (2) and prints its usage on stderr, as the host sees them
 test("tower --project, --keep or --wanted with no value is a usage error: exit 2, usage on stderr, nothing drawn", async () => {

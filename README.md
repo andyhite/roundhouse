@@ -18,7 +18,7 @@ The **Roundhouse** block is the control tower for every loop on this Mac. From i
 1. Install the plugin: `tern plugin install github.com/andyhite/roundhouse` (needs the [requirements](#requirements)).
 2. In Tern, open **Roundhouse** from the command palette (⌃⌥⇧R) and choose **Add project**.
 3. Pick the project's checkout, then **Set up**: enter its check command (exits 0 when it builds and its tests pass).
-4. Commit the files `init` wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) and merge them to `main`.
+4. Commit the files `init` and `kata init` wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) and merge them to `main`.
 5. File kata issues, with children labelled `acceptance` for what the evaluator checks.
 6. Pick the number of sessions, then **Start loop**. Watch it in the block's Sessions tab.
 
@@ -53,7 +53,7 @@ ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 Open **Roundhouse** from Tern's command palette, or press ⌃⌥⇧R.
 
 1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`). It opens over the block: type to filter it, ↑↓ and ↵ or a click to choose, Other folder… to type a path, Esc to close. Its field (and Set up's) edits at the caret, which ←→, Home, End and a click move.
-2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.kata.toml`, `.gitignore` and `.roundhouse.json`; Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
+2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.roundhouse.json`, creates the `.evidence` folder, adds the loop's board lanes and keeps the kata link out of git through `.git/info/exclude`; it runs `kata init` for `.kata.toml` and `.gitignore` when they are missing. Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
 3. **File the work** as kata issues:
    - Children labelled `acceptance` are what the evaluator checks.
    - `priority` orders the queue.

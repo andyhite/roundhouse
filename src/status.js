@@ -1,3 +1,7 @@
+// roundhouse status [--json | --watch [--interval SECONDS]] and roundhouse history: read-only views of a project's loop
+// state under <git common dir>/roundhouse, never writing it. status reports the loop (owner, paused, slots), its runs,
+// budget, verification slots and main check; history prints the log's newest records (history() below), and the
+// Tern block's polls reuse both. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";

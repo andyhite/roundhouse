@@ -1,8 +1,8 @@
 // roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]: runs the configured check once,
 // holding one of the verification slots, so the expensive checks that compete for this machine run at most
 // `checks.concurrent` at a time, per repo or across every repo on the machine (`checks.scope`). Every check
-// roundhouse runs or asks for goes through here: a session's check (the session prompt says to run it this way),
-// roundhouse merge's main-owned check (--main: the check committed on main, not HEAD's) and the loop's main check.
+// roundhouse runs or asks for goes through here: a managed generator's check (it calls the `verify` tool, omp/verify.js,
+// which runs this with --pre), roundhouse merge's main-owned check (--main: the check committed on main, not HEAD's) and the loop's main check.
 // It runs that committed .roundhouse.json check (`sh -c`, at the checkout's root) and nothing else: it takes no
 // command, so a hold is exactly one run of the check. Another run (a retry, a benchmark's next sample) is another
 // call, which queues again. The slots are read from main's committed .roundhouse.json (HEAD's when main has none),

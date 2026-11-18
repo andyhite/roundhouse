@@ -1,6 +1,7 @@
-// roundhouse init: sets up the working tree it runs in for the loop. Binds kata (kata init) and
-// writes .roundhouse.json where it's missing. Links .omp/extensions/kata.js (kata's contract in every
-// omp prompt; kept out of git, and the loop links it into each worktree) and the user-level
+// roundhouse init: sets up the working tree it runs in for the loop. Binds kata (kata init, which writes .kata.toml and
+// .gitignore; init itself writes neither) and writes .roundhouse.json and the .evidence folder where missing. Links
+// .omp/extensions/kata.js (kata's contract in every omp prompt; kept out of git through .git/info/exclude, and the loop
+// links it into each worktree) and the user-level
 // /roundhouse-next, the prompt every session starts with (a project's .omp/commands/roundhouse-next.md
 // overrides it), to this tool so every repo runs the current version. Outside the repo it also adds the loop's board
 // lanes for the project to tern-kata's lanes.toml (macOS: ~/Library/Application Support/tern-kata/) when neither kata
