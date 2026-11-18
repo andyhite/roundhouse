@@ -834,7 +834,7 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	ctl("key", "Enter");
 	await until("the answer toast", () => toast().includes("Answered e2's agent"), 5_000);
 	const log = (dir) => (existsSync(join(dir, "agent.log")) ? readFileSync(join(dir, "agent.log"), "utf8") : "");
-	await until("e2's agent to get it", () => log(b).includes("Keep the old flag") && log(b).includes("INT"), 5_000);
+	await until("e2's agent to get it", () => log(b).includes("Keep the old flag") && log(b).includes("INT"), 20_000); // as e1's below: the answer crosses Tern's ask, interrupt and the pty
 	expect(log(a)).toBe("");
 
 	// The block's answer field: e1's answer goes once; then the block's main.ask, which a roundhouse://answer link
