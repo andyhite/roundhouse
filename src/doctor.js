@@ -3,9 +3,10 @@
 // to fix; next is one manual step) or unknown (couldn't be told from here). The human form prints the
 // same findings as --json, failures first; exit 1 when any fails, 2 on a usage error.
 // Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
-// runs the project's check or lock, omp or tern, and never fetches, pushes or tests credentials. Its only outside
-// calls are the read-only `kata projects show` and `kata list --status closed` (the leftovers of closed issues).
-// Recovery steps are printed, never run.
+// runs the project's check or lock or tern, and never fetches, pushes or tests credentials. Its outside
+// calls are read-only: git, `kata projects show`, `kata list --status closed` (the leftovers of closed issues)
+// and `omp config get modelRoles` (readModelRoles in src/core.js, for the models findings; it never starts an
+// omp session). Recovery steps are printed, never run.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH are env's, so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
