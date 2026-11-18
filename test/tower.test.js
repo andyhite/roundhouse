@@ -1406,6 +1406,46 @@ test("--watch answers at once, again on a change in a read repo's state and on e
 	expect(watched.size).toBe(0);
 });
 
+// --seen is the answer before's seen: a notice toasts once it's new since, notices new together sharing one toast
+// at the most severe one's level. Without --seen (the host's first watcher) nothing toasts.
+test("an issue waiting on you and an alert new in the same answer share one toast at the alert's error level, with both texts", async () => {
+	const r = root();
+	const a = await repo(r, "alpha");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	const before = await tower(a.dir);
+	expect(before.toast).toBeNull();
+	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Name it", why: "which name?" }] }); // info
+	a.put("feed.jsonl", JSON.stringify({ time: new Date(NOW).toISOString(), level: "alert", issue: "a1", text: "a1's tab is gone" }) + "\n"); // then an alert
+	const v = await tower(a.dir, "--seen", JSON.stringify(before.seen));
+	expect(v.toast).toEqual({ level: "error", text: "alpha: a1's tab is gone · alpha: Name it needs you", sub: "a9 · which name?" });
+	expect((await tower(a.dir, "--seen", JSON.stringify(v.seen))).toast).toBeNull(); // still true: toasted once
+	expect((await tower(a.dir, "--outage", "down", "--seen", JSON.stringify(before.seen))).toast).toBeNull(); // an outage draws old news
+});
+
+test("--watch carries each answer's seen to its next: a notice new since toasts once, whatever its lines' args say", async () => {
+	const r = root();
+	const a = await repo(r, "alpha");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	const stdin = new PassThrough(), lines = [];
+	let wake = () => {};
+	const answers = (n) => new Promise((res) => { wake = () => lines.length >= n && setImmediate(res); wake(); });
+	const watch = () => ({ close: () => {}, on: () => {} });
+	const done = current.getStore().w.main(towerMain, ["tower", "--watch", "--project", a.dir], {
+		env: { ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW) }, alive, stdin, watch, stdout: (t) => { lines.push(JSON.parse(t)); wake(); },
+	});
+	await answers(1);
+	expect(lines[0].toast).toBeNull(); // the first only learns
+	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Name it", why: "which name?" }] });
+	stdin.write(`${JSON.stringify({ at: 1, args: ["--project", a.dir] })}\n`);
+	await answers(2);
+	expect(lines[1].toast).toEqual({ level: "info", text: "alpha: Name it needs you", sub: "a9 · which name?" });
+	stdin.write(`${JSON.stringify({ at: 2, args: ["--project", a.dir] })}\n`);
+	await answers(3);
+	expect(lines[2].toast).toBeNull(); // still true: no repeat
+	stdin.end();
+	expect((await done).code).toBe(0);
+});
+
 // one repo's misshapen status, feed line or run record costs that repo (or that row), never the whole block
 const goodStatus = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });
 

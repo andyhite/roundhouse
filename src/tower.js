@@ -1,4 +1,4 @@
-// roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
+// roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
 // the Tern plugin shows (the roundhouse.loops block, the status line, the toasts for its notices);
 // host.luau runs it as one long-lived --watch (below), with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
@@ -24,6 +24,9 @@
 // started after something it sent. A read repo's `.git/roundhouse/` (its common dir, until that exists) is watched
 // (fs.watch, recursive): a change answers again 100 ms later, changes meanwhile folded into that one. What no file there
 // shows (kata's labels, a dead pid, the listed projects) comes with the host's next line: it sends its inputs every 10 s.
+// --seen is the answer before's `seen` (towerView's toast is what's new since; without it, as at the host's first watcher,
+// the first answer only learns); a watcher carries each answer's seen to its next, whatever its lines' args say. An outage
+// answer raises no toast: what it draws is old.
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch as fsWatch } from "node:fs";
 import { createInterface } from "node:readline";
 import { basename, dirname, join, resolve } from "node:path";
@@ -45,7 +48,7 @@ const FORGET_MS = 600_000;
 export async function main(deps) {
 	const { argv, stdin = process.stdin, watch = fsWatch } = deps;
 	if (argv[1] !== "--watch") return (await answer(deps, argv.slice(1))).code;
-	let args = argv.slice(2), at = 0, busy = false, again = false, timer = null, stop;
+	let args = argv.slice(2), at = 0, busy = false, again = false, timer = null, stop, seen;
 	const stopped = new Promise((r) => { stop = r; }); // an exit code: stdin ended (0), or an input was refused
 	const watchers = new Map(); // watched path -> its FSWatcher
 	const rewatch = (commons) => {
@@ -69,9 +72,10 @@ export async function main(deps) {
 		try {
 			do {
 				again = false;
-				const r = await answer(deps, args, at);
+				const r = await answer(deps, args, at, seen);
 				if (r.code) return stop(r.code);
 				rewatch(r.watch);
+				seen = r.seen ?? seen;
 			} while (again);
 		} catch (e) { crash(e); } finally { busy = false; }
 	};
@@ -96,8 +100,8 @@ export async function main(deps) {
 }
 
 // One answer for args (the flags after `tower`), printed with `at` when it's given: { code, watch: the git common
-// dirs of the repos it read }.
-async function answer({ env = process.env, run = runCommand, alive = pidAlive, now = Date.now, stdout = console.log, stderr = console.error }, args, at) {
+// dirs of the repos it read, seen: the answer's seen }. carried, when given, is the seen --seen would pass.
+async function answer({ env = process.env, run = runCommand, alive = pidAlive, now = Date.now, stdout = console.log, stderr = console.error }, args, at, carried) {
 	const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
 	const file = env.TERN_PLUGIN_DATA ? join(env.TERN_PLUGIN_DATA, "tower.json") : null;
 	const started = now(); // an entry's `at`: what this run reads is the state as of its start
@@ -131,7 +135,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	const dirFlags = new Map([["--project", listed], ["--keep", keep], ["--wanted", wanted], ["--forget", forget]]);
 	// a torn kv value (bad JSON, or not an { [pane]: … } object) only costs the live states
 	const paneMap = (s) => { try { const v = JSON.parse(s); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } };
-	let agents = {}, asked = {}, outage = null;
+	let agents = {}, asked = {}, outage = null, seen = null;
 	for (let a = args, i = 0; i < a.length; i++) {
 		const dirs = dirFlags.get(a[i]);
 		// a dir flag with no dir is the host's bug: a usage error, not the cwd (norm(undefined))
@@ -139,8 +143,10 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		else if (a[i] === "--outage") outage = a[++i] || "roundhouse tower failed";
 		else if (a[i] === "--agents") agents = paneMap(a[++i]);
 		else if (a[i] === "--asked") asked = paneMap(a[++i]);
-		else { stderr("usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR..."); return { code: 2, watch: [] }; }
+		else if (a[i] === "--seen") seen = paneMap(a[++i]); // unreadable: this answer only learns, as the first does
+		else { stderr("usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR..."); return { code: 2, watch: [] }; }
 	}
+	if (carried !== undefined) seen = carried;
 	if (forget.size) { save({}, forget); return { code: 0, watch: [] }; }
 	// Evidence is offered (and opened by the block) only for a real directory whose real path lies inside .evidence:
 	// a file, an executable or a symlink out of the folder, which every session can write, never qualifies.
@@ -154,7 +160,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	// slow but healthy git or `status --json` read into a missing section. ROUNDHOUSE_NOW (ms) pins the clock the view's
 	// ages are drawn against, so a test's expected ages don't depend on how long it ran.
 	const deadline = (ms) => ms * (Number(env.ROUNDHOUSE_DEADLINE_SCALE) || 1);
-	const print = (rs) => { const view = towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage); stdout(JSON.stringify(at === undefined ? view : { ...view, at })); };
+	const print = (rs) => { const view = towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage, outage === null ? seen : null); stdout(JSON.stringify(at === undefined ? view : { ...view, at })); return view.seen; };
 	// a kept entry as a repo whose read failed: its last clean status, stale, with the error
 	const fromSnapshot = (e, error) => ({
 		dir: e.dir, name: e.name, evidence: evidenceOf(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
@@ -254,6 +260,5 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		return { ...base, dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
 	}));
 	save(next);
-	print([...shown, ...lost]);
-	return { code: 0, watch: [...repos.keys()] };
+	return { code: 0, watch: [...repos.keys()], seen: print([...shown, ...lost]) };
 }

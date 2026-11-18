@@ -2,8 +2,9 @@
 -- Host half (runs in the daemon). It hands the projects the block lists and the window's agent states (tern.kv
 -- `agents`, written by window.luau) to one long-lived `roundhouse tower --watch` (src/tower.js, beside this plugin; see
 -- "the tower watcher" below), which answers at once when Tern reports a change to a loop session (EVENTS below), the
--- window says its agents changed, a block opens, or an action or Start runs; whenever a listed loop's state files change
--- (a feed line, a claim, main's check); and every 10 s, the backstop for what neither shows. What it answers feeds:
+-- window says its agents changed (and they differ from what the watcher last got), a block opens, or an action or Start
+-- runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the backstop for
+-- what neither shows. What it answers feeds:
 -- - the `roundhouse.loops` blocks: a head row (the name, towerView's head meta and freshness, and Add project at its
 --   right), the stats strip under it (towerView's stats, none while no project is listed), then tabs (towerView's
 --   views with their counts; Tab/⇧Tab, [ and ] or a click switch) and only the active view: Sessions, every
@@ -23,10 +24,12 @@
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
 -- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
--- What to show, in what order, what each row's actions act on and what deserves a toast are decided
--- there, where `bun test` covers it. A watcher that exits, or an answer that can't be drawn, runs `roundhouse tower
--- --outage`: its kept snapshot drawn stale (towerView's head, rows and status-line segments) until the watcher,
--- started again, answers. If that fails too the old answer stays with the error card (Retry or `r` starts it at once). With nothing to draw the view's place is a
+-- What to show, in what order, what each row's actions act on, which row ↑/↓ and the loop keys reach, which button is
+-- primary and what deserves a toast are decided there (towerView's select and toast), where `bun test` covers it. A
+-- watcher that exits, or an answer that can't be drawn, runs `roundhouse tower --outage` (not when env found no bun: that
+-- would fail the same way): its kept snapshot drawn stale (towerView's head, rows and status-line segments) until the
+-- watcher, started again, answers. If that fails too the old answer stays with the error card (Retry or `r` starts it at
+-- once); a process killed at its timeout says so (failureText). With nothing to draw the view's place is a
 -- skeleton until the first answer, an empty state with Add project while no project is listed, or that error
 -- card; each view's table says what's missing with no rows (towerView's views' `empty`).
 --
@@ -87,7 +90,8 @@
 --
 -- Selecting a blocked run shows in its card why it's blocked and the steps to clear it (clearSteps in src/core.js);
 -- a session the loop's watch alerts about, what the alert says.
--- A loop's alerts toast once, as error toasts naming the project, like the other notices (notify below).
+-- A loop's alerts toast once, as error toasts naming the project, like the other notices (towerView's toast: notices
+-- new at once share one, at the most severe one's level).
 --
 -- One button on screen is primary (the design guide's rule; primary below): an open overlay's, else an open confirm strip's, else
 -- the selected field's Send, else Start loop on the panel opened or stepped last, else the selected project's
@@ -103,7 +107,7 @@ local BACKSTOP_MS = 10000 * SCALE
 local RESTART_MS = 1000 * SCALE
 local RESTART_MAX_MS = 30000 * SCALE
 -- tern.kv keys: each has one writer, since two VMs setting at once race (kv.json is rewritten whole and the
--- later rename wins). Host (this file): projects, tower, toasted. Window (window.luau): agents, asked.
+-- later rename wins). Host (this file): projects, tower. Window (window.luau): agents, asked.
 local PROJECTS = "projects"
 -- The daemon's environment isn't the login shell's (it takes the PATH of whatever started Tern): every
 -- process here gets bun's usual homes (~/.bun/bin, mise's install), ~/.local/bin and Tern's omp first, then
@@ -176,6 +180,14 @@ local NEEDS_COLS = {
 
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
+end
+-- Why process result r (what, run with a timeout of ms) failed: killed at its timeout, else its stderr, else its exit
+-- status. A killed process has no status: "exited nil" would say nothing.
+local function failureText(r: any, what: string, ms: number): string
+	if r.timed_out then
+		return `{what} timed out after {math.round(ms / 1000)} s`
+	end
+	return trim(if (r.stderr or "") ~= "" then r.stderr else `{what} exited {r.status}`)
 end
 
 -- A raised error's first line, without Luau's `runtime error: ` (not its traceback).
@@ -290,12 +302,15 @@ local ATTEMPT_COLS = {
 	{ id = "outcome", head = "Outcome", grow = 1, priority = 5 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 5 },
 } :: { any }
--- Keys of the notices already toasted, shared by every open block so each toasts once.
-local TOASTED = "toasted"
 
 local latest: any = {} -- { data, error } from the watcher's last answer; every block draws it
 local blocks: { [BlockCx]: any } = {} -- each open block and its state (selection, drafts, replies)
 local gen = 0 -- inputs sent to the watcher (and its starts); a sent reply hides its issue until an answer to a later one
+-- The watcher's last answer's toast (towerView's: what's new since the answer before), shown once by the next publish,
+-- and its seen, which a watcher started again carries on from (--seen), so a restart neither drops nor repeats one.
+-- nil after a load: the first answer only learns.
+local toast: any = nil
+local seen: any = nil
 -- tern.kv `tower` for the window, set only when kv holds something else (a stale answer carries towerView's
 -- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
@@ -310,43 +325,8 @@ end
 -- Repos whose loop was stopped from a block: false until a poll shows it stopped, then true until a poll
 -- shows it running again, when it's dropped. Removing the project drops it too, so its card goes.
 local kept: { [string]: boolean } = {}
-
--- A notice toasts when it's new since this block's last poll, its repo was shown then too, and no other
--- block toasted it. So the first poll after the block opens, or after a repo comes into view, only learns
--- what's already there, and reopening repeats nothing. A toast replaces the one before, so notices new
--- in the same poll share one.
-local function notify(state: any, cx: BlockCx, data: any)
-	local ok, held = pcall(tern.kv.get, TOASTED) -- a torn kv.json or a value that isn't a map reads as none toasted
-	local toasted = if ok and type(held) == "table" then held else {}
-	local now, keep, fresh, dropped = {}, {}, {}, false
-	for _, s in data.sections do
-		now[s.dir] = true
-	end
-	for _, n in data.notices do
-		now[n.key] = true
-		if state.seen and state.seen[n.dir] and not state.seen[n.key] and not toasted[n.key] then
-			table.insert(fresh, n)
-			toasted[n.key] = true
-		end
-		keep[n.key] = toasted[n.key]
-	end
-	for k in toasted do
-		dropped = dropped or not keep[k]
-	end
-	state.seen = now
-	if #fresh == 1 then
-		cx:toast(fresh[1].level, fresh[1].text, if fresh[1].sub ~= "" then fresh[1].sub else nil)
-	elseif #fresh > 1 then
-		local texts = {}
-		for _, n in fresh do
-			table.insert(texts, n.text)
-		end
-		cx:toast(fresh[1].level, table.concat(texts, " · "))
-	end
-	if #fresh > 0 or dropped then
-		pcall(tern.kv.set, TOASTED, keep) -- a torn kv.json: they toast again rather than the publish ending here
-	end
-end
+-- Each running loop's preview, shared by every open block (see refreshLives).
+local lives: { [string]: any } = {}
 
 -- The listed projects' paths, in the order they were added.
 local function listed(): { string }
@@ -481,7 +461,7 @@ function supervise()
 		end
 		local decoded, answer = pcall(tern.json.decode, r.stdout)
 		if r.status ~= 0 or not decoded or type(answer) ~= "table" then
-			tern.log.warn(`roundhouse: supervise exited {r.status}: {r.stderr}`)
+			tern.log.warn(`roundhouse: {failureText(r, "roundhouse supervise", 15000)}`)
 			return
 		end
 		local still = {}
@@ -544,7 +524,7 @@ local function restored(state: any)
 	state.filter = if kept then state.filter else "all"
 end
 
-local refreshLive: (any, BlockCx) -> () -- each running loop's preview (below)
+local refreshLives: (any) -> () -- the running loops' previews (below)
 
 local function section(state: any, dir: string): any
 	for _, s in (if state.data then state.data.sections else {}) do
@@ -567,17 +547,28 @@ local function choice(s: any, act: string): any
 	return nil
 end
 
--- Hands the last poll's answer (latest) to every open block; poll `at` is the one that produced it.
+-- Hands the last poll's answer (latest) to every open block; poll `at` is the one that produced it. Its toast
+-- (towerView's) shows once, through the first block, whatever the number open.
 local function publish(at: number)
 	local panes = {}
 	for _, p in tern.pane.list() do
 		panes[p.pane] = true
 	end
+	local shown = if latest.error == nil then toast else nil
+	toast = nil
+	if next(blocks) ~= nil then -- previews only while a block can draw them
+		refreshLives(latest.data)
+	end
 	for cx, state in blocks do
 		if panes[cx.pane] then
 			state.data, state.error = latest.data, latest.error
 			restored(state)
-			refreshLive(state, cx)
+			-- a running loop's Slots field goes back to following the loop once it runs the count asked for
+			for _, s in (if state.data then state.data.sections else {}) do
+				if s.live and state.liveSlots[s.dir] == s.live.slots and not state.running[s.dir] then
+					state.liveSlots[s.dir] = nil
+				end
+			end
 			if latest.error == nil then
 				-- this poll started after those replies went out: it says whether they're still waiting
 				for key, sent in state.hidden do
@@ -596,7 +587,10 @@ local function publish(at: number)
 				if want and not choice(section(state, want.dir), want.act) then
 					state.confirm = nil
 				end
-				notify(state, cx, latest.data)
+				if shown then
+					cx:toast(shown.level, shown.text, shown.sub)
+					shown = nil
+				end
 			end
 			-- cx:status came in Tern 0.9.24; an older Tern has none, and calling it would end this publish before render
 			if latest.data and cx.status then
@@ -644,8 +638,11 @@ local fresh = 0 -- usable answers drawn: an outage drawing that finishes after o
 local startWatcher: () -> ()
 
 -- The watcher's inputs, as `tower` flags. The project list is what finds loops: no pane's working directory is passed.
+local sent = "" -- the agents and asked these inputs handed it last (see agentsMoved)
 local function towerArgs(): { string }
-	local args = { "--agents", tern.json.encode(livePanes("agents")), "--asked", tern.json.encode(livePanes("asked")) }
+	local agents, asked = tern.json.encode(livePanes("agents")), tern.json.encode(livePanes("asked"))
+	sent = agents .. "\n" .. asked
+	local args = { "--agents", agents, "--asked", asked }
 	for _, path in listed() do
 		table.insert(args, "--project")
 		table.insert(args, path)
@@ -659,6 +656,12 @@ local function towerArgs(): { string }
 		table.insert(args, dir)
 	end
 	return args
+end
+
+-- Whether kv agents or asked differ from what the watcher last got: the window's `agents` action asks for an answer only
+-- then, so busy agents' events that change nothing it reads (and every block but the first told of one change) cost none.
+local function agentsMoved(): boolean
+	return tern.json.encode(livePanes("agents")) .. "\n" .. tern.json.encode(livePanes("asked")) ~= sent
 end
 
 -- Fresh data now (a block opened, an event, an action, Start): the watcher gets the inputs as they are, and answers.
@@ -684,8 +687,9 @@ end
 
 -- The watcher failed (exited, couldn't start, or an answer that can't be drawn): ask for the kept snapshot drawn stale
 -- (--outage, with none of the inputs: they may be what failed). If that fails too, the old answer stays with the error;
--- head.error is the error of a projection that worked. A usable answer drawn meanwhile wins over it.
-local function failed(why: string)
+-- head.error is the error of a projection that worked. A usable answer drawn meanwhile wins over it. missing: env found
+-- no bun (127), which --outage would only meet again: the old answer stays with the error at once.
+local function failed(why: string, missing: boolean?)
 	local since = fresh
 	local function keep(data: any)
 		if fresh ~= since then
@@ -700,6 +704,9 @@ local function failed(why: string)
 			end
 		end)
 		publish(gen)
+	end
+	if missing then
+		return keep(nil)
 	end
 	local asked, _ = pcall(roundhouse, { "tower", "--outage", string.sub(why, 1, 2000) }, tern.plugin.dir, 10000, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
@@ -739,6 +746,7 @@ local function answer(line: string)
 			end
 			writeTower(data)
 			latest = { data = data }
+			toast, seen = data.toast, data.seen
 		end)
 	end
 	if worked then
@@ -763,6 +771,10 @@ function startWatcher()
 	for _, a in towerArgs() do
 		table.insert(argv, a)
 	end
+	if seen ~= nil then
+		table.insert(argv, "--seen")
+		table.insert(argv, tern.json.encode(seen))
+	end
 	local said = "" -- the tail of its stderr: why it exited
 	local ok, child = pcall(tern.process.spawn, argv, {
 		cwd = tern.plugin.dir,
@@ -774,7 +786,7 @@ function startWatcher()
 		exit = function(r: any)
 			watcher = nil
 			local why = trim(said)
-			failed(if why ~= "" then why else `roundhouse tower --watch exited {r.status}`)
+			failed(if why ~= "" then why else `roundhouse tower --watch exited {r.status}`, r.status == 127)
 			restartLater()
 		end,
 	})
@@ -827,7 +839,7 @@ local function project(args: { string }, timeout: number, done: (any, string?) -
 	roundhouse({ "project", table.unpack(args) }, tern.plugin.dir, timeout, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if not ok or type(data) ~= "table" then
-			return done(nil, trim(if r.stderr ~= "" then r.stderr else `roundhouse project exited {r.status}`))
+			return done(nil, failureText(r, `roundhouse project {args[1]}`, timeout))
 		end
 		done(data, if r.status ~= 0 then data.error or `roundhouse project exited {r.status}` else nil)
 	end)
@@ -969,9 +981,9 @@ local function remove(cx: BlockCx, dir: string)
 		cx:toast("error", "Can't remove that project", errorLine(why))
 		return
 	end
-	exits[dir], due[dir], backoff[dir], retrying[dir], kept[dir] = nil, nil, nil, nil, nil
+	exits[dir], due[dir], backoff[dir], retrying[dir], kept[dir], lives[dir] = nil, nil, nil, nil, nil, nil
 	for _, st in blocks do
-		st.setups[dir], st.starts[dir], st.lives[dir], st.liveSlots[dir], st.ctlFailed[dir] = nil, nil, nil, nil, nil
+		st.setups[dir], st.starts[dir], st.liveSlots[dir], st.ctlFailed[dir] = nil, nil, nil, nil
 		if st.startDir == dir then
 			st.startDir = nil
 		end
@@ -1151,8 +1163,9 @@ local function slotsOf(dir: string): number
 end
 
 -- Runs `roundhouse --dry-run --json` (then args) in dir for st, a Start panel's or a running loop's preview
--- ({ seq, busy, plan, error }). Only the answer to st's latest run is kept, and only while current() says st shows.
-local function dryRun(cx: BlockCx, st: any, dir: string, args: { string }, current: () -> boolean)
+-- ({ seq, busy, plan, error }), then render(). Only the answer to st's latest run is kept, and only while current()
+-- says st shows.
+local function dryRun(st: any, dir: string, args: { string }, current: () -> boolean, render: () -> ())
 	st.seq += 1
 	local seq = st.seq
 	st.busy = true
@@ -1166,11 +1179,9 @@ local function dryRun(cx: BlockCx, st: any, dir: string, args: { string }, curre
 			st.plan, st.error = data, nil
 		else
 			st.plan = nil
-			st.error = if ok and type(data) == "table" and data.error then data.error else trim(if r.stderr ~= "" then r.stderr else `roundhouse --dry-run exited {r.status}`)
+			st.error = if ok and type(data) == "table" and data.error then data.error else failureText(r, "roundhouse --dry-run", 30000)
 		end
-		if blocks[cx] then
-			cx:render()
-		end
+		render()
 	end)
 end
 
@@ -1180,8 +1191,12 @@ local function preview(state: any, cx: BlockCx, dir: string)
 	if not st or not state.data then
 		return
 	end
-	dryRun(cx, st, dir, { "--slots", tostring(st.slots) }, function()
+	dryRun(st, dir, { "--slots", tostring(st.slots) }, function()
 		return state.starts[dir] == st
+	end, function()
+		if blocks[cx] then
+			cx:render()
+		end
 	end)
 end
 
@@ -1201,35 +1216,37 @@ local function previewSoon(state: any, cx: BlockCx, dir: string)
 	end)
 end
 
--- Each running loop's preview (towerView's live): its dry run at the loop's own slots (the dry run reads them from
--- its lock), rerun whenever live.key changes: a slot change, Pause or Resume, a session starting or ending. It
--- only replaces state.lives[dir]: the selection, drafts and the rest of the screen stay as they are.
-function refreshLive(state: any, cx: BlockCx)
-	local seen = {}
-	for _, s in (if state.data then state.data.sections else {}) do
+-- Each running loop's preview (towerView's live), one per loop for every open block: its dry run at the loop's own
+-- slots (the dry run reads them from its lock), rerun whenever live.key changes: a slot change, Pause or Resume, a
+-- session starting or ending. publish runs it only while a block is open. An answer only replaces lives[dir] and
+-- redraws the blocks: the selection, drafts and the rest of the screen stay as they are.
+function refreshLives(data: any)
+	local shown = {}
+	for _, s in (if data then data.sections else {}) do
 		if s.live then
-			local dir, lv = s.dir, state.lives[s.dir] or { seq = 0 }
-			seen[dir], state.lives[dir] = true, lv
-			if state.liveSlots[dir] == s.live.slots and not state.running[dir] then
-				state.liveSlots[dir] = nil -- the loop runs the count its stepper asked for
-			end
+			local dir, lv = s.dir, lives[s.dir] or { seq = 0 }
+			shown[dir], lives[dir] = true, lv
 			if lv.key ~= s.live.key then
 				lv.key = s.live.key
-				dryRun(cx, lv, dir, {}, function()
-					return state.lives[dir] == lv
+				dryRun(lv, dir, {}, function()
+					return lives[dir] == lv
+				end, function()
+					for cx in blocks do
+						cx:render()
+					end
 				end)
 			end
 		end
 	end
-	for dir in state.lives do
-		if not seen[dir] then
-			state.lives[dir] = nil
+	for dir in lives do
+		if not shown[dir] then
+			lives[dir] = nil
 		end
 	end
 end
 
 -- The running loop's Slots Apply: `roundhouse --slots N` in dir with the field's count, one control at a time per
--- loop. The field keeps the count until the loop runs it (refreshLive), so a failure leaves it to retry.
+-- loop. The field keeps the count until the loop runs it (publish), so a failure leaves it to retry.
 local function setSlots(state: any, cx: BlockCx, dir: string)
 	local n = state.liveSlots[dir]
 	if not n or state.running[dir] then
@@ -1240,7 +1257,7 @@ local function setSlots(state: any, cx: BlockCx, dir: string)
 		state.running[dir] = nil
 		pollNow()
 		if r.status ~= 0 then
-			state.ctlFailed[dir] = trim(if r.stderr ~= "" then r.stderr else `roundhouse --slots {n} exited {r.status}`)
+			state.ctlFailed[dir] = failureText(r, `roundhouse --slots {n}`, 15000)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -1344,7 +1361,7 @@ local function livePanel(state: any, s: any): { any }
 		table.insert(row, tern.ui.button("Revert", { key = "live-revert", size = "sm", variant = "quiet", keys = { "Esc" }, actions = { click = "live-revert=" .. dir } }))
 	end
 	local nodes = { tern.ui.row(row) }
-	for _, n in planNodes(state.lives[dir] or {}) do
+	for _, n in planNodes(lives[dir] or {}) do
 		table.insert(nodes, n)
 	end
 	return nodes
@@ -1360,26 +1377,33 @@ local function picked(state: any): any
 	return nil
 end
 
--- The target of the selected session row while its answer field shows: its agent waits for input, or
--- there's a draft or a failed answer to keep. Nil otherwise, and while a sent answer awaits the next poll.
+-- The selected row's own primary button (towerView's select.primary: Send, Start or Set up), else nil, and nil while
+-- a sent reply or answer hides its row until a later poll.
+local function rowPrimary(state: any): string?
+	local sel = state.sel
+	return if sel and state.data and not state.hidden[sel] then state.data.select.primary[sel] else nil
+end
+
+-- The target of the selected session row while its answer field shows: its agent waits for input (its Send is its
+-- primary), or there's a draft or a failed answer to keep. Nil otherwise, and while a sent answer awaits the next poll.
 local function answering(state: any): any
 	local key = state.sel
 	local t = key and string.sub(key, 1, 4) == "run " and state.data and state.data.targets[key]
 	if not t or type(t.pane) ~= "number" or state.hidden[key] then
 		return nil
 	end
-	return if type(t.asked) == "string" or (state.drafts[key] or "") ~= "" or state.failed[key] then t else nil
+	return if rowPrimary(state) == "send" or (state.drafts[key] or "") ~= "" or state.failed[key] then t else nil
 end
 
 -- What the one primary button is: "dialog" (an open overlay's own), "confirm", "send" (the selected reply or
--- answer field's) or "start=<dir>".
+-- answer field's) or "start=<dir>" (the Start panel opened or stepped last); nil leaves it to the selected
+-- project's card (towerView's buttons). An overlay or a strip covers everything under it; the rest is rowPrimary's.
 local function primary(state: any): string?
-	local sel = state.sel
 	if state.dialog then
 		return "dialog"
 	elseif state.confirm then
 		return "confirm"
-	elseif sel and ((string.find(sel, "#", 1, true) and not state.hidden[sel]) or answering(state)) then
+	elseif rowPrimary(state) == "send" or answering(state) then
 		return "send"
 	elseif state.startDir and state.starts[state.startDir] then
 		return "start=" .. state.startDir
@@ -1474,7 +1498,7 @@ local function send(state: any, cx: BlockCx, key: string)
 				state.sel = nil
 			end
 		else
-			state.failed[key] = trim(if r.stderr ~= "" then r.stderr else `roundhouse reply exited {r.status}`)
+			state.failed[key] = failureText(r, "roundhouse reply", 30000)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -1499,7 +1523,7 @@ local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
 			state.drafts[key], state.cursors[key], state.hidden[key] = nil, nil, gen
 			state.notes[key] = trim(r.stdout)
 		else
-			state.failed[key] = trim(if r.stderr ~= "" then r.stderr else if r.stdout ~= "" then r.stdout else `roundhouse approve exited {r.status}`)
+			state.failed[key] = if not r.timed_out and r.stderr == "" and r.stdout ~= "" then trim(r.stdout) else failureText(r, "roundhouse approve", 60000)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -1523,7 +1547,7 @@ local function control(state: any, cx: BlockCx, dir: string, act: string)
 				setEntry(dir, { run = false }) -- asked to stop: not started again
 			end
 		else
-			state.ctlFailed[dir] = trim(if r.stderr ~= "" then r.stderr else `roundhouse {table.concat(c.args, " ")} exited {r.status}`)
+			state.ctlFailed[dir] = failureText(r, `roundhouse {table.concat(c.args, " ")}`, 15000)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -1569,40 +1593,18 @@ local function confirmStrip(state: any): any?
 	return nil
 end
 
--- The loop p, s and ⇧S act on: the selected row's own project's, and nothing when that project has no running loop.
--- Only with no selection (or one no list shows) is it the only running loop.
+-- The loop p, s and ⇧S act on (towerView's select.loops and only): the selected row's own project's, and nothing
+-- when that project has no running loop; with no selection, or one no list shows, the only running loop.
 local function selectedLoop(state: any): string?
-	local data = state.data
-	if not data then
+	local select = state.data and state.data.select
+	if not select then
 		return nil
 	end
-	local dir, only, count = nil, nil, 0
-	for _, s in data.sections do
-		if s.row.id == state.sel then
-			dir = s.dir
-		end
-		for _, r in s.rows do
-			if r.id == state.sel then
-				dir = s.dir
-			end
-		end
-		if #s.controls > 0 then
-			only, count = s.dir, count + 1
-		end
+	local dir = select.loops[state.sel or ""]
+	if dir == nil then
+		return select.only
 	end
-	-- Needs you and Recent rows aren't in a section's rows; each names its project
-	for _, list in { data.needs, data.dock } do
-		for _, r in list do
-			if r.id == state.sel then
-				dir = r.dir
-			end
-		end
-	end
-	if dir then
-		local s = section(state, dir)
-		return if s and #s.controls > 0 then dir else nil
-	end
-	return if count == 1 then only else nil
+	return dir or nil
 end
 
 -- An issue waiting on you, in its Needs you card: its question, then the reply editor. A pending proposal adds the files it
@@ -1686,33 +1688,23 @@ local function viewCount(state: any, id: string): number
 	return 0
 end
 
--- The pages of the Recent or Feed view (towerView's recent and feed pages under the Project filter), else nil,
--- and the page shown: the view's own, clamped into them.
-local function pagesOf(state: any): ({ any }?, number)
-	local id = projectFilter(state).id
-	local pages = if state.view == "recent" then state.data.recent.pages[id] elseif state.view == "feed" then state.data.feed.pages[id] else nil
-	return pages, if pages then math.clamp(state.pages[state.view] or 1, 1, #pages) else 1
+-- The active view's pages under the Project filter (towerView's select.pages: each page the row ids ↑/↓ step
+-- through, as drawn), and the page shown: the view's own, clamped into them.
+local function pagesOf(state: any): ({ { string } }, number)
+	local pages = state.data.select.pages[state.view][projectFilter(state).id]
+	return pages, math.clamp(state.pages[state.view] or 1, 1, #pages)
 end
 
--- The active view's row ids ↑/↓ step through, in the order they're drawn: Sessions', Needs you's, Projects' or
--- Recent's page (Queue's and Feed's rows aren't selectable). Disabled rows (idle slots, waits, unknown projects)
--- are skipped: nothing acts on them.
+-- The row ids ↑/↓ step through on the page shown, less Needs you rows a sent reply or answer hides (needRows).
 local function order(state: any): { string }
 	local ids = {}
-	local data = state.data
-	if not data or state.view == "feed" or state.view == "queue" then
-		return ids
-	end
-	if state.view == "projects" then
-		for _, s in data.sections do
-			table.insert(ids, s.row.id)
-		end
+	if not state.data then
 		return ids
 	end
 	local pages, p = pagesOf(state)
-	for _, r in (if pages then pages[p] elseif state.view == "needs" then inProject(state, needRows(state)) else inProject(state, data.rows)) do
-		if not r.disabled then
-			table.insert(ids, r.id)
+	for _, id in pages[p] do
+		if not (state.view == "needs" and state.hidden[id]) then
+			table.insert(ids, id)
 		end
 	end
 	return ids
@@ -1776,7 +1768,7 @@ local function openIssue(state: any, cx: BlockCx): boolean
 		if r.status == 0 then
 			cx:toast("success", `Opened {t.id} in kata's web UI`)
 		else
-			cx:toast("error", `Can't open {t.id}`, trim(if r.stderr ~= "" then r.stderr else `kata ui exited {r.status}`))
+			cx:toast("error", `Can't open {t.id}`, failureText(r, "kata ui", 30000))
 		end
 	end)
 	if not ok then
@@ -1786,19 +1778,19 @@ local function openIssue(state: any, cx: BlockCx): boolean
 end
 
 -- ↵ on a project's row in Projects presses its card's primary button as projectsView draws it: Start loop on its
--- open Start panel, else Start or Set up. Nothing while another button is primary (a confirm strip, a field's Send).
+-- open Start panel, else its own (rowPrimary: Start or Set up). Nothing while another button is primary (a confirm
+-- strip, a field's Send).
 local function pressPrimary(state: any, cx: BlockCx): boolean
 	local s = state.view == "projects" and picked(state)
-	local b = s and s.buttons[1]
-	if not b then
+	if not s then
 		return false
 	end
-	local p = primary(state)
-	if p == "start=" .. s.dir and b.act == "start" and state.starts[s.dir] then
+	local p, own = primary(state), rowPrimary(state)
+	if p == "start=" .. s.dir and own == "start" then
 		start(state, cx, s.dir)
-	elseif p == nil and b.variant == "primary" and b.act == "start" then
+	elseif p == nil and own == "start" then
 		openStart(state, cx, s.dir)
-	elseif p == nil and b.variant == "primary" and b.act == "setup" then
+	elseif p == nil and own == "setup" then
 		openSetup(state, cx, s)
 	else
 		return false
@@ -1854,8 +1846,7 @@ local function hint(state: any): any
 	for _, k in list do
 		add(k)
 	end
-	local pages = pagesOf(state)
-	if pages and #pages > 1 then
+	if #pagesOf(state) > 1 then
 		add(keys.pages)
 	end
 	return if #spans > 0 then tern.ui.text(spans) else nil
@@ -1989,9 +1980,10 @@ end
 -- (towerView): each project's run of rows is a table of its own under a rule naming it, so the headers are no rows
 -- and nothing selects them, while ↑/↓ (order) walks the rows across the tables as drawn. No rows: one empty table.
 local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
-	local pages, p = pagesOf(state)
-	if pages then
-		rows = pages[p]
+	local _, p = pagesOf(state)
+	local recent = key == "recent"
+	if recent then
+		rows = state.data.recent.pages[projectFilter(state).id][p]
 	end
 	local names = {}
 	for _, f in state.data.filters do
@@ -2014,7 +2006,7 @@ local function tableView(state: any, key: string, cols: { any }, rows: { any }, 
 	if #list == 0 then
 		table.insert(list, tern.ui.table(cols, {}, { empty = emptyLine(state, key) }))
 	end
-	if pages then
+	if recent then
 		table.insert(list, pager(p, viewCount(state, key), state.data.recent.size, "sessions"))
 	end
 	return beside(state, key, tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
@@ -2026,12 +2018,12 @@ end
 -- The Feed view: the Project filter's toolbar (how many entries, muted, at the left; the filter at the right)
 -- over its page of entries and their pager, which scroll under it (styles.css).
 local function feedView(state: any): any
-	local pages, p = pagesOf(state)
+	local _, p = pagesOf(state)
 	local n = viewCount(state, "feed")
 	return tern.ui.node("col", { key = "feed" }, {
 		filterBar(state, "feed", `{n} {if n == 1 then "entry" else "entries"}, newest first`),
 		tern.ui.node("scroll", { key = "entries" }, {
-			tern.ui.table(FEED_COLS, pages[p], { empty = emptyLine(state, "feed") }),
+			tern.ui.table(FEED_COLS, state.data.feed.pages[projectFilter(state).id][p], { empty = emptyLine(state, "feed") }),
 			pager(p, n, state.data.feed.size, "entries"),
 		}),
 	})
@@ -2126,8 +2118,8 @@ tern.block.define("loops", {
 	font = "sans",
 	features = { "edit" },
 	init = function(cx, args, saved)
-		-- the latest poll's answer until the next; that one only learns the notices already there
-		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, notes = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, lives = {}, liveSlots = {}, adding = false, data = latest.data, error = latest.error }
+		-- the watcher's latest answer until the next
+		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, notes = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the Project filter (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -2318,7 +2310,9 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "retry" then
 			retry()
 		elseif ev.ev == "action" and ev.act == "agents" then -- window.luau's agents changed
-			pollNow()
+			if agentsMoved() then
+				pollNow()
+			end
 		elseif ev.ev == "action" and ev.act == "add-project" then
 			addProject(state, cx)
 		elseif ev.ev == "action" and ev.act == "remove" and type(ev.value) == "string" then
@@ -2471,10 +2465,10 @@ tern.block.define("loops", {
 		end
 		-- ←/→ page Recent and Feed
 		if (key.name == "left" or key.name == "right") and state.data then
-			local pages, p = pagesOf(state)
-			if not pages then
+			if state.view ~= "recent" and state.view ~= "feed" then
 				return false
 			end
+			local pages, p = pagesOf(state)
 			state.pages[state.view] = math.clamp(p + (if key.name == "right" then 1 else -1), 1, #pages)
 			dropHidden(state)
 			return true

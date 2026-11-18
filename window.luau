@@ -6,8 +6,8 @@
 --   prompt, or show its tab, cycling through the waiting ones;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
---   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written on
---   every agent_state and agent_finished event and every 10 s (a backstop), when they changed, and then
+--   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written as the
+--   window loads, on every agent_state and agent_finished event and every 10 s (a backstop), when they changed, and then
 --   the Roundhouse blocks in the window's session told (an `agents` action), so the watcher answers at once;
 -- - no toast when an agent starts waiting for input or fails: Tern's own banners and Needs you inbox report
 --   both (Tern 0.9.16's notification banners; notify_needs_attention also posts a system notification);
@@ -95,9 +95,14 @@ local function syncTick(cx: WindowCx?)
 		sync(cx)
 	end
 end
--- From load, not window_start: that runs once per window, and not again when the plugin reloads.
+-- The first sync as the window loads: window_start for a window that opens with the plugin loaded (it runs once per
+-- window, not again on a reload), the load timer's for a reload (no cx while no window has opened yet). The
+-- ticks themselves start from load either way.
 tern.timer(0, tick)
 tern.timer(0, syncTick)
+tern.on("window_start", function(cx: WindowCx)
+	sync(cx)
+end)
 
 -- Only kv `agents` follows agents here; Tern itself announces one waiting or failing (see the header).
 tern.on("agent_state", function(_ev: AgentStateEvent, cx: WindowCx)

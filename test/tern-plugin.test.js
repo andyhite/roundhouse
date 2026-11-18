@@ -743,6 +743,9 @@ test("with 60 finished sessions Recent shows 20 and its pager moves through all 
 	await until("page 2 with nothing selected", () => issues() === page(20) && cardWith("o57") === null && shown().includes("No session selected"), 5_000);
 	ctl("key", "ArrowDown");
 	await until("page 2's first row selected", () => cardWith("o39") !== null, 5_000);
+	// roundhouse#1eaf (q6dg): the block steps through towerView's select.pages (the order the rows draw in), not rules of its own
+	ctl("key", "ArrowDown");
+	await until("page 2's second row selected", () => cardWith("o38") !== null && cardWith("o39") === null, 5_000);
 }, 60_000);
 
 // Eta runs two sessions, e1 and e2, each in a tab of the Tern session "agents" where a fake omp (a shell

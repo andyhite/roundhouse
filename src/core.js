@@ -48,7 +48,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse status [--json | --watch [--interval SECONDS]]   read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, at least 0.5, default 2; not with --json)
        roundhouse history [--limit N] [--json]   read-only: finished sessions from the log
        roundhouse doctor [--json]   read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)
-       roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends
+       roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --seen is the previous answer's seen (its toast is what's new since); --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends
        roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
        roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
        roundhouse waiting       JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff
@@ -1792,6 +1792,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   whose push failed and is still unpushed, an installed update a running loop waits on (once per loop), an issue
 //   waiting on you (named by its title, its id and why below).
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
+// - toast and seen: toastOf's, given the seen of the answer before (seen: null, the first answer, learns only).
+// - select: selection's: what the block's selection, paging and primary-button rules give each row.
 // - sessions: { [pane]: { project, issue, role, title, tab } } names each session for the window's waiting-agent picks, and
 //   tab is the name the loop gave its tab (tabName), which the window's tab_title formatter recognizes it by.
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
@@ -1819,7 +1821,52 @@ export const statusShapeError = (s) => {
 // A list of run records or issues as towerView draws them: what isn't a list is none, and an element that isn't an object with
 // an id is dropped, so one bad row costs only itself.
 const rowsOf = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object" && r.id != null) : []);
-export function towerView(repos, now = Date.now(), agents, asked, outage = null) {
+// The toast this answer raises (toast), and what it shows for the next one to compare (seen: { [notice key or
+// section dir]: true }). A notice toasts when the answer before (seen; null for none: the first only learns) showed
+// its repo but not it, so a repo coming into view, or a reload, repeats nothing. Notices new together share one
+// toast (a toast replaces the one before): at the most severe one's level (TOAST_RANK), their texts most severe
+// first, their sub lines likewise. null when nothing is new.
+const TOAST_RANK = { error: 0, warning: 1, info: 2, success: 3 };
+export function toastOf(notices, sections, seen) {
+	const now = Object.fromEntries([...sections.map((s) => [s.dir, true]), ...notices.map((n) => [n.key, true])]);
+	const fresh = (seen ? notices.filter((n) => seen[n.dir] && !seen[n.key]) : []).toSorted((a, b) => (TOAST_RANK[a.level] ?? 2) - (TOAST_RANK[b.level] ?? 2));
+	if (!fresh.length) return { toast: null, seen: now };
+	const subs = fresh.map((n) => n.sub).filter(Boolean);
+	return { toast: { level: fresh[0].level, text: fresh.map((n) => n.text).join(" · "), sub: subs.length ? subs.join(" · ") : null }, seen: now };
+}
+// What the block's selection rules give each row, looked up by host.luau (Luau can't call into here, and a process per
+// key would lag): from towerView's lists.
+// - loops: { [row id]: the dir of the running loop p, s and ⇧S act on with that row selected, false for none }: its own
+//   project's (a session's, a Needs you or Recent row's, a project's row), none while that project's loop isn't running.
+//   only: the loop they act on with nothing selected (or a row no list shows): the one running loop, else null.
+// - pages: { [view]: { [filter id]: [[row id]] } }: each view's pages under each Project filter, each page the row ids
+//   ↑/↓ step through, in the order they're drawn and without disabled rows: Sessions and Needs you one page, Projects
+//   one (every filter: it has none), Recent its pages; Feed its pages and Queue one, with nothing to select.
+// - primary: { [row id]: "send" | "start" | "setup" }: the one primary button while that row is selected and no overlay,
+//   confirm strip or Start panel takes it: Send for an issue waiting on you and a session whose agent waits for input
+//   (their fields), else a project's card's primary (Start or Set up).
+export function selection({ sections, rows, needs, dock, recent, feed, targets, filters }) {
+	const running = sections.filter((s) => s.controls.length);
+	const loopOf = (dir) => (running.some((s) => s.dir === dir) ? dir : false);
+	const loops = Object.fromEntries([...rows, ...needs, ...dock, ...sections.map((s) => ({ ...s.row, dir: s.dir }))].map((r) => [r.id, loopOf(r.dir)]));
+	const ids = (list) => list.filter((r) => !r.disabled).map((r) => r.id);
+	const byFilter = (pagesOf) => Object.fromEntries(filters.map((f) => [f.id, pagesOf(f.id)]));
+	const inFilter = (list, id) => (id === "all" ? list : list.filter((r) => r.dir === id));
+	const pages = {
+		sessions: byFilter((f) => [ids(inFilter(rows, f))]),
+		needs: byFilter((f) => [ids(inFilter(needs, f))]),
+		queue: byFilter(() => [[]]),
+		projects: byFilter(() => [sections.map((s) => s.row.id)]),
+		recent: byFilter((f) => recent.pages[f].map(ids)),
+		feed: byFilter((f) => feed.pages[f].map(() => [])),
+	};
+	const primary = {};
+	for (const r of needs) if (r.id.includes("#")) primary[r.id] = "send";
+	for (const [id, t] of Object.entries(targets)) if (typeof t.asked === "string" && typeof t.pane === "number") primary[id] = "send";
+	for (const s of sections) if (s.buttons[0]?.variant === "primary") primary[s.row.id] = s.buttons[0].act;
+	return { loops, only: running.length === 1 ? running[0].dir : null, pages, primary };
+}
+export function towerView(repos, now = Date.now(), agents, asked, outage = null, seen = null) {
 	agents ??= {}; asked ??= {}; // null from a caller is no map, as undefined is
 	let busy = 0, slots = 0, loops = 0, oldest = null;
 	const partial = [], unavailable = [];
@@ -2177,7 +2224,9 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 	const views = [{ id: "sessions", label: "Sessions", count: selectable.length, counts: countsBy(selectable), empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: neededRows.length, counts: countsBy(neededRows), empty: "Nothing needs you" },
 		{ id: "queue", label: "Queue", count: queue.rows.length, counts: countsBy(queue.rows), empty: loops ? "Nothing is ready" : "No loop is running" },
 		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
-	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], sessions, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
+	const shown = toastOf([...alerted, ...notices], sections, seen);
+	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen,
+		select: selection({ sections, rows, needs: needList, dock, recent, feed, targets, filters }), sessions, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.

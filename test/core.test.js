@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
 import { ago, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, outcomeOf, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
+import { selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { gateway as harnessGateway } from "./loop-harness.js";
@@ -2253,5 +2254,59 @@ describe("toolHash", () => {
 		expect(src.slice(0, src.indexOf("export function toolHash"))).toMatch(/plugin's files \(host\.luau, window\.luau, plugin\.toml, styles\.css\) aren't hashed[^]*shows no update notice/);
 		fs.appendFileSync(join(dir, "src/core.js"), "\n// edited\n");
 		expect(toolHash(dir)).not.toBe(before);
+	});
+});
+
+describe("the block's toast", () => {
+	const sections = [{ dir: "/a" }, { dir: "/b" }];
+	const info = { key: "human /a a9", dir: "/a", level: "info", text: "alpha: Pick a name needs you", sub: "a9 · which name?" };
+	const alert = { key: "alert /a t1", dir: "/a", level: "error", text: "alpha: a1 is blocked", sub: "" };
+	const merged = { key: "main /b f1", dir: "/b", level: "success", text: "beta: b2 reached main, pushed", sub: "Title b2" };
+	test("notices new together share one toast at the most severe level, its texts and subs most severe first", () => {
+		const seen = toastOf([], sections, null).seen; // the first answer: only learns
+		expect(toastOf([merged, info, alert], sections, seen).toast).toEqual({ level: "error", text: "alpha: a1 is blocked · alpha: Pick a name needs you · beta: b2 reached main, pushed", sub: "a9 · which name? · Title b2" });
+		expect(toastOf([info, alert], sections, seen).toast.level).toBe("error"); // an info, then an alert: the alert's level
+		expect(toastOf([info], sections, seen).toast).toEqual({ level: "info", text: info.text, sub: info.sub });
+		expect(toastOf([alert], sections, seen).toast).toEqual({ level: "error", text: alert.text, sub: null });
+	});
+	test("only what's new since the answer before toasts: never on the first, a repo coming into view or a repeat", () => {
+		expect(toastOf([info], sections, null).toast).toBeNull();
+		const first = toastOf([info], sections, toastOf([], sections, null).seen);
+		expect(first.toast.text).toBe(info.text);
+		expect(toastOf([info], sections, first.seen).toast).toBeNull(); // still true: no repeat
+		expect(toastOf([info], sections, toastOf([], [{ dir: "/b" }], null).seen).toast).toBeNull(); // alpha wasn't shown before
+		expect(toastOf([info], sections, toastOf([], sections, null).seen).toast).not.toBeNull(); // gone, then back: new again
+	});
+});
+
+describe("the block's selection rules", () => {
+	// alpha's loop runs (one session, an idle slot, a question, a finished session); beta's is stopped and not set up
+	const sections = [
+		{ dir: "/a", row: { id: "project /a" }, rows: [{ id: "run r1" }, { id: "idle /a", disabled: true }], controls: [{ act: "pause" }], buttons: [{ act: "pause", variant: "default" }] },
+		{ dir: "/b", row: { id: "project /b" }, rows: [{ id: "run r2" }], controls: [], buttons: [{ act: "setup", variant: "primary" }] },
+	];
+	const rows = sections.flatMap((s) => s.rows.map((r) => ({ ...r, dir: s.dir })));
+	const needs = [{ id: "/a#a9", dir: "/a" }, { id: "run r2", dir: "/b" }, { id: "unknown /b", dir: "/b", disabled: true }];
+	const dock = [{ id: "done f1", dir: "/a" }, { id: "done f2", dir: "/b" }, { id: "done f3", dir: "/a" }];
+	const filters = [{ id: "all" }, { id: "/a" }, { id: "/b" }];
+	const recent = { pages: { all: [[dock[0], dock[2]], [dock[1]]], "/a": [[dock[0], dock[2]]], "/b": [[dock[1]]] } };
+	const feed = { pages: { all: [[{}], [{}]], "/a": [[{}]], "/b": [[]] } };
+	const targets = { "run r1": { pane: 7, asked: null }, "run r2": { pane: 8, asked: "Which one?" }, "/a#a9": { pane: null, asked: null } };
+	const v = selection({ sections, rows, needs, dock, recent, feed, targets, filters });
+	test("the loop p, s and ⇧S act on: a row's own project's running loop, none while it has none; with nothing selected, the only one", () => {
+		expect(v.loops).toEqual({ "run r1": "/a", "idle /a": "/a", "run r2": false, "/a#a9": "/a", "unknown /b": false, "done f1": "/a", "done f2": false, "done f3": "/a", "project /a": "/a", "project /b": false });
+		expect(v.only).toBe("/a");
+		expect(selection({ sections: [sections[0], { ...sections[1], controls: [{ act: "pause" }] }], rows, needs, dock, recent, feed, targets, filters }).only).toBeNull(); // two running: none
+	});
+	test("pages: each view's rows ↑/↓ step through per Project filter and page, as drawn, without disabled rows", () => {
+		expect(v.pages.sessions).toEqual({ all: [["run r1", "run r2"]], "/a": [["run r1"]], "/b": [["run r2"]] });
+		expect(v.pages.needs).toEqual({ all: [["/a#a9", "run r2"]], "/a": [["/a#a9"]], "/b": [["run r2"]] });
+		expect(v.pages.projects).toEqual({ all: [["project /a", "project /b"]], "/a": [["project /a", "project /b"]], "/b": [["project /a", "project /b"]] });
+		expect(v.pages.recent).toEqual({ all: [["done f1", "done f3"], ["done f2"]], "/a": [["done f1", "done f3"]], "/b": [["done f2"]] });
+		expect(v.pages.feed).toEqual({ all: [[], []], "/a": [[]], "/b": [[]] }); // pages, nothing to select
+		expect(v.pages.queue.all).toEqual([[]]);
+	});
+	test("primary: Send for a question and for a session whose agent waits, a project's card's primary, nothing else", () => {
+		expect(v.primary).toEqual({ "/a#a9": "send", "run r2": "send", "project /b": "setup" });
 	});
 });
