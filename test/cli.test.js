@@ -85,7 +85,7 @@ describe("graceful shutdown", () => {
 	test("--stop --now stops a running main check and leaves the session running", async () => {
 		const fx = await fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
 		const loop = startLoop(fx);
-		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check.pid")));
+		await waitFor(fx, "the main check to start", () => existsSync(fx.f("check.pid")) && readFileSync(fx.f("check.pid"), "utf8").endsWith("\n")); // the shell creates it before echo writes
 		const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const agent = Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]);
@@ -106,7 +106,7 @@ describe("graceful shutdown", () => {
 		const first = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "run", "--session", "pane", "--slots", "1"], { cwd: fx.repo, env: fx.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
 		fx.procs.push(first);
 		try {
-			await waitFor(fx, "the first loop's main check to start", () => existsSync(fx.f("check.pid")));
+			await waitFor(fx, "the first loop's main check to start", () => existsSync(fx.f("check.pid")) && readFileSync(fx.f("check.pid"), "utf8").endsWith("\n"));
 			const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
 			process.kill(fx.loopPid(), "SIGKILL");
 			first.kill("SIGKILL");
