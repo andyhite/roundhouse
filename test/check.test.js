@@ -1,13 +1,14 @@
 // Exercise the real check runner against scratch suites: overlap, serial fallback, each runner's failure and times,
 // the ROUNDHOUSE_TEST_PARALLEL setting, signals and the git config it gives its runners.
+// Each suite has its own copy of test/check.js, started from / (outside the suite): the runner finds its tests by
+// its own location, not the caller's directory.
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pidAlive } from "../src/core.js";
 import { runCommand } from "../src/command.js";
 import { concurrent as test, onCleanup, patient } from "./loop-fixture.js";
 
-const check = join(import.meta.dir, "check.js");
 const PLUGINS = ["plugin", "plugin2"];
 // Scratch tests: tern-plugin.test.js ("plugin"), tern-plugin-2.test.js ("plugin2"), other.test.js ("other") and one
 // more file per name in `more` (a path under test/). Each logs "<name> start"/"<name> end" to events and
@@ -22,6 +23,9 @@ async function suite({ overlap = false, fail = null, hang = false, git = false, 
 	const env = { ...parent, HOME: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...extra };
 	const init = await runCommand(["git", "init", "-q"], { cwd, env });
 	if (init.code) throw new Error(init.err);
+	mkdirSync(join(cwd, "test"));
+	const check = join(cwd, "test", "check.js");
+	copyFileSync(join(import.meta.dir, "check.js"), check);
 	const base = { plugin: "tern-plugin.test.js", plugin2: "tern-plugin-2.test.js", other: "other.test.js" };
 	const files = { ...base, ...Object.fromEntries(more.map((name) => [name, `${name}.test.js`])) };
 	for (const [name, file] of Object.entries(files)) {
@@ -47,9 +51,9 @@ test(${JSON.stringify(name)}, async () => {
 	const read = (name) => (existsSync(join(cwd, name)) ? readFileSync(join(cwd, name), "utf8").trim().split("\n") : []);
 	const runEnv = (workers) => ({ ...env, ROUNDHOUSE_TEST_PARALLEL: String(workers) });
 	return {
-		run: (workers, ...args) => runCommand([process.execPath, check, ...args], { cwd, env: runEnv(workers) }),
+		run: (workers, ...args) => runCommand([process.execPath, check, ...args], { cwd: "/", env: runEnv(workers) }),
 		spawn: (workers) => {
-			const p = Bun.spawn([process.execPath, check], { cwd, env: runEnv(workers), stdout: "ignore", stderr: "pipe" });
+			const p = Bun.spawn([process.execPath, check], { cwd: "/", env: runEnv(workers), stdout: "ignore", stderr: "pipe" });
 			onCleanup(() => { try { p.kill("SIGKILL"); } catch {} });
 			return p;
 		},
@@ -72,6 +76,10 @@ test("parallel check runs each plugin file in its own runner beside the worker s
 	expect(events.slice(3).sort()).toEqual(["other end", "plugin end", "plugin2 end"]);
 	const times = result.err.split("\n").filter((l) => l.startsWith("check: ")).map((l) => l.replace(/^check: \d+\.\d s, /, ""));
 	expect(times).toEqual(["tern-plugin-2.test.js", "tern-plugin.test.js", "the other files on 2 workers", "2 plugin test files beside 2 workers"]);
+	// every other line names the runner that printed it
+	const lines = result.err.split("\n").filter((l) => l && !l.startsWith("check: "));
+	expect(lines.filter((l) => !/^\[(tern-plugin\.test\.js|tern-plugin-2\.test\.js|workers)\] /.test(l))).toEqual([]);
+	expect(new Set(lines.map((l) => l.slice(0, l.indexOf("]") + 1)))).toEqual(new Set(["[tern-plugin.test.js]", "[tern-plugin-2.test.js]", "[workers]"]));
 });
 
 test("serial fallback finishes one file before starting the next", async () => {
@@ -96,6 +104,8 @@ for (const fail of ["plugin", "other"]) test(`${fail} failure fails the check af
 	expect(result.err).toContain("intentional failure");
 	const why = 'expect\\(received\\)\\.toBe\\(expected\\) Expected: "pass" Received: "intentional failure"';
 	expect(result.err).toMatch(new RegExp(`check: \\d+\\.\\d s, ${fail === "plugin" ? "tern-plugin\\.test\\.js" : "the other files on 2 workers"} \\(failed: ${fail}: ${why}\\)`));
+	expect(result.err).toMatch(new RegExp(`^\\[${fail === "plugin" ? "tern-plugin\\.test\\.js" : "workers"}\\] \\(fail\\) ${fail}\\b`, "m"));
+	expect(result.err).toMatch(new RegExp(`^\\[${fail === "plugin" ? "tern-plugin\\.test\\.js" : "workers"}\\] .*intentional failure`, "m"));
 	expect(fx.events().sort()).toEqual(["other end", "other start", "plugin end", "plugin start", "plugin2 end", "plugin2 start"]);
 });
 

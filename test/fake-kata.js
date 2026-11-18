@@ -2,13 +2,17 @@
 // A fake kata for the tower and plugin tests, enough for `roundhouse waiting`, `reply`, `project`, `init`,
 // `--dry-run` and a loop with nothing to launch: its state is fake-kata.json in the nearest folder up from
 // the working directory holding one (none: no issues), and every call is logged to fake-kata.log beside
-// it. `ready` is the open issues with no `blocked` field. While fail-label-rm exists there, `label rm` fails; while
-// fail-kata exists there, every call fails as kata does when its daemon can't be reached.
-// `projects list|show` read $HOME/fake-kata-projects.json, { name: [aliases] }:
-// a path is a local:// alias, anything else (github.com/o/r) a git one. `init --project <name>` writes .kata.toml
-// (and appends to .gitignore while $HOME/kata-init-gitignore exists), and fails while $HOME/fail-kata-init exists.
+// it. `ready` is the open issues with no `blocked` field.
+// Control files are plain files whose presence alone turns a behaviour on (only fake-kata-projects.json is also read):
+// - fail-kata, beside fake-kata.json: every call fails (exit 1), as kata does when its daemon can't be reached.
+// - fail-label-rm, beside fake-kata.json: `label rm` fails (exit 1).
+// - $HOME/fake-kata-projects.json: `projects list|show` list its { name: [aliases] }, a path
+//   as a local:// alias, anything else (github.com/o/r) a git one; without it there are no projects.
+// - $HOME/kata-init-gitignore: `init --project <name>`, which writes .kata.toml, also appends .kata/ to .gitignore.
+// - $HOME/fail-kata-init: `init` fails (exit 1) and writes nothing.
 // `ui <ref>` prints the web UI address it would open. Its argv, filters, output and not-found failure are
-// test/fake-loop-kata.js's (kataArgs): a flag kata refuses exits 2, an unknown issue 4, JSON only with --json.
+// test/fake-loop-kata.js's (kataArgs): a flag kata refuses exits 2, an unknown issue 4 (`show`, `comment` or
+// `label rm` of an id fake-kata.json lacks: kata's not_found), JSON only with --json. A subcommand it doesn't fake exits 2.
 // Run as a program (the plugin tests put a symlink to it on PATH: it imports that module beside it), or in-process:
 // fakeKata(argv, { cwd, home }) answers one call as runCommand would ({ code, out, err }, out trimmed).
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";

@@ -5,12 +5,15 @@
 // fails (exit 4, not found: no in-call retries; its stderr the file's text, if any). hold-comment-<id> blocks a comment on <id> the same way (writing
 // comment-started first); fail-comment-<id> and fail-meta-<id> fail a comment or meta write on <id> (exit 1); fail-projects fails `projects show`. Calls run one at a time under
 // kata.json.lock (taken after the holds): the loop and a test's own `kata` call write concurrently, and an
-// unlocked load → save would drop the other's change. kataCall(argv, env) → { code, out, err }.
+// unlocked load → save would drop the other's change. While hold-lock exists a call that holds the lock blocks
+// between its load and its save (and writes lock-held first), so a test can keep the lock held. The lock is a
+// directory holding its holder's pid, taken from that holder only once it is dead (a killed `kata`), never by age:
+// a holder starved on a loaded machine outlives any wall-clock window. kataCall(argv, env) → { code, out, err }.
 // withKata(dir, fn) is the same lock and save for a test's own synchronous edit (setKata): fn(state) mutates it.
 // Both fakes (this and test/fake-kata.js) parse their argv with kataArgs, which refuses what the real kata refuses:
 // a flag its subcommand doesn't take exits 2, an unknown issue exits 4 (kata's not_found JSON on stderr with --json),
 // and output is JSON only with --json (kataOut: text otherwise, which a caller's JSON.parse rejects as kata's would).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 // kata's own flags (`kata <subcommand> --help`): true takes a value, false is a switch. GLOBAL go with every subcommand.
 const GLOBAL = { "--json": false, "--as": true, "--agent": false, "--format": true, "--project": true, "--workspace": true, "--teammate": true, "--daemon": true, "--quiet": false, "-q": false };
@@ -94,11 +97,23 @@ const kataSave = (file, s) => {
 	renameSync(tmp, file);
 };
 
+// One try at the lock: a temp directory holding this process's pid, renamed into place (a rename fails while the
+// lock exists), so the lock never exists without its holder's pid. Throws once the fixture is gone.
+// ponytail: two waiters that both find the holder dead can both remove the lock, the second removing the first's
+// fresh one; holders only die when a test kills a `kata`, so a pid check per steal is all this does.
+function tryLock(lock) {
+	const tmp = `${lock}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+	mkdirSync(tmp);
+	writeFileSync(`${tmp}/pid`, String(process.pid));
+	try { renameSync(tmp, lock); return true; } catch { rmSync(tmp, { recursive: true, force: true }); }
+	try { process.kill(Number(readFileSync(`${lock}/pid`, "utf8")), 0); } catch (e) { if (e.code === "ESRCH") rmSync(lock, { recursive: true, force: true }); }
+	return false;
+}
+
 export function withKata(dir, fn) {
 	const file = `${dir}/kata.json`, lock = `${file}.lock`;
 	for (;;) {
-		try { mkdirSync(lock); break; } catch { if (!existsSync(dir)) throw new Error(`${dir} is gone`); } // held, unless cleanup removed the fixture
-		try { if (Date.now() - statSync(lock).mtimeMs > 5000) rmSync(lock, { recursive: true, force: true }); } catch {} // a killed holder
+		try { if (tryLock(lock)) break; } catch { if (!existsSync(dir)) throw new Error(`${dir} is gone`); } // held, unless cleanup removed the fixture
 		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
 	}
 	try { const s = JSON.parse(readFileSync(file, "utf8")); fn(s); kataSave(file, s); } finally { rmSync(lock, { recursive: true, force: true }); }
@@ -127,12 +142,15 @@ export async function kataCall(argv, env) {
 	}
 	const lock = `${file}.lock`;
 	for (;;) {
-		try { mkdirSync(lock); break; } catch { if (!existsSync(dir)) return { code: 1, out, err }; } // cleanup removed the fixture: never spin on it
-		try { if (Date.now() - statSync(lock).mtimeMs > 5000) rmSync(lock, { recursive: true, force: true }); } catch {} // a killed holder
+		try { if (tryLock(lock)) break; } catch { if (!existsSync(dir)) return { code: 1, out, err }; } // cleanup removed the fixture: never spin on it
 		await Bun.sleep(5);
 	}
 	try {
 		const s = load(), i = s.issues[id], all = Object.values(s.issues);
+		if (existsSync(`${dir}/hold-lock`)) {
+			appendFileSync(`${dir}/lock-held`, `${argv.join(" ")}\n`);
+			while (existsSync(`${dir}/hold-lock`)) await Bun.sleep(50);
+		}
 		if (ON_ISSUE.has(cmd) && !i) return notFound(json);
 		const author = role ?? env.KATA_AUTHOR ?? "human";
 		switch (cmd) {

@@ -263,8 +263,9 @@ function ternEvents(fx, cmd) {
 // `omp auth-gateway stdio` as test/fake-gateway.js answers it, in this process: a child with Bun.spawn's shape
 // (pid, stdin.write/flush, stdout and stderr streams, exited, kill) for core.js's makeGateway. Each answer is a
 // command in flight (track), so no time passes on the clock while the judge is asked, as for the other fakes.
+// test/core.test.js holds it to the spawned fake: the same request script gets the same lines and exit code.
 let gatewayPids = 4_000_000; // above any real pid: nothing signals them
-function gateway(fx, env, track) {
+export function gateway(fx, env, track) {
 	const enc = new TextEncoder();
 	let out, err, done, code = null;
 	const exited = new Promise((r) => { done = r; });

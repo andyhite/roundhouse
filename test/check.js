@@ -4,14 +4,19 @@
 // machine badly with others in one worker pool), all beside one `bun test --parallel=N` of every other file: N
 // workers, min(4, half the cores), each file in one; any group failing fails the check, and each group's own run
 // time prints beside the total. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every file
-// serially in one bun test, as before. Arguments (files, filters) pass through to a single bun test.
+// serially in one bun test, as before. Arguments (files, filters) pass through to a single bun test; one naming an
+// existing path is resolved from the caller's directory. Every runner runs in this file's repo (the folder above
+// it), whatever directory the check starts in; with more than one, each line a runner prints starts with its label
+// ([tern-plugin.test.js], [workers]).
 // It takes no lock of its own: every check of this repo queues through `roundhouse verify` (sessions,
 // `roundhouse merge` and the loop's main check run it that way), so there is one queue. Tests without a
 // timeout get 60 s (see patient() in test/loop-fixture.js).
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import { join, resolve } from "node:path";
 
-const args = process.argv.slice(2);
+const args = process.argv.slice(2).map((a) => (existsSync(a) ? resolve(a) : a));
+const root = join(import.meta.dir, "..");
 const setting = process.env.ROUNDHOUSE_TEST_PARALLEL;
 const parallel = setting === undefined ? Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))) : Number(setting);
 if (setting !== undefined && (!/^\d+$/.test(setting) || !Number.isSafeInteger(parallel) || parallel < 1)) {
@@ -20,10 +25,10 @@ if (setting !== undefined && (!/^\d+$/.test(setting) || !Number.isSafeInteger(pa
 }
 
 // Let Bun own argument parsing, filtering and shared output files; only split an unfiltered full check.
-const plugin = readdirSync("test").filter((f) => /^tern-plugin.*\.test\.js$/.test(f)).sort();
+const plugin = readdirSync(import.meta.dir).filter((f) => /^tern-plugin.*\.test\.js$/.test(f)).sort();
 const groups = parallel === 1 || args.length ? [{ name: "one bun test", args }] : [
-	...plugin.map((f) => ({ name: f, args: [`./test/${f}`] })),
-	{ name: `the other files on ${parallel} workers`, args: [`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin*.test.js"] },
+	...plugin.map((f) => ({ name: f, label: f, args: [join(import.meta.dir, f)] })),
+	{ name: `the other files on ${parallel} workers`, label: "workers", args: [`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin*.test.js"] },
 ];
 
 // core.fsmonitor off for every git the tests and what they start run, whatever the user's ~/.gitconfig says:
@@ -37,31 +42,36 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
 });
 const started = Date.now();
 const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
-// Each runner's stderr (where bun test reports) passes through by whole lines, so runners' lines don't break into each
-// other's. Each "(fail) <name>" line is kept with the error bun printed above it (its message, and the expected and
-// received values of a failed expect) so the closing lines name both: a group that finishes early prints its failure
-// summary far above the output's tail.
+// Each runner's stdout and stderr (where bun test reports) pass through by whole lines, so runners' lines don't break
+// into each other's, each with its runner's label when there are several. Each "(fail) <name>" line is kept with the
+// error bun printed above it (its message, and the expected and received values of a failed expect) so the closing
+// lines name both: a group that finishes early prints its failure summary far above the output's tail.
+async function pass(stream, out, label, each = () => {}) {
+	const decoder = new TextDecoder(), prefix = label ? `[${label}] ` : "";
+	let rest = "";
+	const write = (lines) => { for (const line of lines) each(line); out.write(lines.map((l) => `${prefix}${l}\n`).join("")); };
+	for await (const chunk of stream) {
+		const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");
+		rest = lines.pop();
+		write(lines);
+	}
+	if (rest) write([rest]);
+}
 for (const group of groups) {
-	const runner = Bun.spawn([process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group.args], { env, stdio: ["inherit", "inherit", "pipe"] });
+	const runner = Bun.spawn([process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group.args], { cwd: root, env, stdio: ["inherit", "pipe", "pipe"] });
 	runners.push(runner);
 	group.done = (async () => {
-		const failed = new Map(), decoder = new TextDecoder();
-		let rest = "", error = null;
-		for await (const chunk of runner.stderr) {
-			const text = rest + decoder.decode(chunk, { stream: true }), end = text.lastIndexOf("\n") + 1;
-			process.stderr.write(text.slice(0, end));
-			rest = text.slice(end);
-			for (const line of text.slice(0, end).split("\n")) {
-				if (line.startsWith("(fail) ")) {
-					const name = line.slice(7).replace(/ \[[\d.]+m?s\]$/, "");
-					if (!failed.get(name)) failed.set(name, error?.join(" ") ?? "");
-					error = null;
-				} else if (line.startsWith("error: ")) error = [line.slice(7)];
-				else if (error && /^\s+at /.test(line)) error.done = true;
-				else if (error && !error.done && line.trim() && error.length < 4) error.push(line.trim());
-			}
-		}
-		process.stderr.write(rest);
+		const failed = new Map();
+		let error = null;
+		await Promise.all([pass(runner.stdout, process.stdout, group.label), pass(runner.stderr, process.stderr, group.label, (line) => {
+			if (line.startsWith("(fail) ")) {
+				const name = line.slice(7).replace(/ \[[\d.]+m?s\]$/, "");
+				if (!failed.get(name)) failed.set(name, error?.join(" ") ?? "");
+				error = null;
+			} else if (line.startsWith("error: ")) error = [line.slice(7)];
+			else if (error && /^\s+at /.test(line)) error.done = true;
+			else if (error && !error.done && line.trim() && error.length < 4) error.push(line.trim());
+		})]);
 		return { code: await runner.exited, took: Date.now() - started, failed: [...failed].map(([name, why]) => (why ? `${name}: ${why}` : name)) };
 	})();
 }

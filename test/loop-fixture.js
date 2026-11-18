@@ -378,6 +378,22 @@ async function killTrees(roots) {
 	}
 	for (const q = [...roots]; q.length; ) { const pid = q.shift(); try { process.kill(pid, "SIGKILL"); } catch {} q.push(...(kids.get(pid) ?? [])); }
 }
+// What the fixture's live spawns' trees no longer reach (a session's sh that the fake tern's start detached, a check's
+// `sleep 600 &`, a loop whose wrapper is gone): the pids its files record (omp-*.started, check.pid, loop.lock's owner)
+// and the processes whose argv names the fixture. Each is only a candidate, SIGKILLed while its working directory is
+// inside the fixture, as lsof reads it: a recorded pid may since belong to another process, and an argv can name the
+// fixture's path without the process being the fixture's.
+async function killLeft(fx) {
+	const recorded = existsSync(fx.f(".")) ? readdirSync(fx.f(".")).filter((n) => /^(omp-.*\.started|check\.pid)$/.test(n)).map((n) => { try { return readFileSync(fx.f(n), "utf8").split(" ")[0]; } catch { return ""; } }) : [];
+	const named = (await runCommand(["/usr/bin/pgrep", "-f", `${fx.dir}/`], { timeout: 10_000 })).out.split("\n");
+	const pids = [...new Set([...recorded, String(fx.loopPid()), ...named].map((p) => p.trim()))].filter((p) => /^\d+$/.test(p) && Number(p) !== process.pid);
+	if (!pids.length) return;
+	let pid = null;
+	for (const line of (await runCommand(["/usr/sbin/lsof", "-w", "-a", "-d", "cwd", "-Fn", "-p", pids.join(",")], { timeout: 10_000 })).out.split("\n")) {
+		if (line[0] === "p") pid = Number(line.slice(1));
+		else if (line[0] === "n" && (line === `n${fx.dir}` || line.startsWith(`n${fx.dir}/`))) { try { process.kill(pid, "SIGKILL"); } catch {} }
+	}
+}
 // An in-process fixture (made in a git model) that spawned nothing has no process to sweep: nothing is run to look.
 export async function cleanup(list = fixtures) {
 	for (const fx of list.splice(0)) {
@@ -385,11 +401,8 @@ export async function cleanup(list = fixtures) {
 		if (fixtures.includes(fx)) fixtures.splice(fixtures.indexOf(fx), 1);
 		const spawned = !fx.model || fx.procs.length > 0;
 		if (spawned) await killTrees(fx.procs.filter((p) => p.exitCode === null && p.signalCode === null).map((p) => p.pid));
-		fx.kill9({ p: { kill() {} } }); // a loop the tree missed: its wrapper is gone, or it was never a spawn's
 		for (const p of fx.procs) { try { process.kill(-p.pid, "SIGKILL"); } catch {} } // what left the tree but kept the spawn's group
-		if (existsSync(fx.f(".")))
-			for (const n of readdirSync(fx.f(".")).filter((n) => /^(omp-.*\.started|check\.pid)$/.test(n))) { try { process.kill(Number(readFileSync(fx.f(n), "utf8").split(" ")[0]), "SIGKILL"); } catch {} }
-		if (spawned) await runCommand(["pkill", "-9", "-f", `${fx.dir}/`], { timeout: 10_000 }); // detached ones that name the fixture: a session's sh, a test's sh -c
+		if (spawned) await killLeft(fx);
 		rmSync(fx.dir, { recursive: true, force: true });
 	}
 }

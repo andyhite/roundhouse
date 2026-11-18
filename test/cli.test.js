@@ -11,7 +11,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive } from "../src/core.js";
-import { checksFile, cleanup, cli, concurrent as test, exited, fixture, gitIn, patient, readRecord, scratchDir, setKata, startLoop, status, waitFor } from "./loop-fixture.js";
+import { checksFile, cleanup, cli, concurrent as test, exited, fixture, gitIn, patient, readRecord, scratchDir, setKata, startLoop, status, waitFor, within } from "./loop-fixture.js";
 import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;
@@ -121,6 +121,22 @@ describe("graceful shutdown", () => {
 	}, 60_000);
 });
 
+// ── cleanup(): what it kills ─────────────────────────────────────────────────────────────────
+// process: real processes and the kernel's view of their working directories (lsof), which a recycled pid can't fake
+test("cleanup kills the fixture's own leftover, not a process that got a recorded pid or names the fixture in its argv", async () => {
+	const fx = await fixture();
+	const sh = (cwd, ...args) => Bun.spawn(["/bin/sh", "-c", "sleep 60; :", ...args], { cwd, stdin: "ignore", stdout: "ignore", stderr: "ignore" }); // `; :`: sh stays, its argv with it
+	const own = sh(fx.repo); // detached from any spawn of the fixture's, as a session's sh is
+	const reused = sh("/"); // an unrelated process that now has a pid the fixture recorded
+	const naming = sh("/", `${fx.dir}/`); // an unrelated process whose argv names the fixture
+	try {
+		writeFileSync(fx.f("omp-x.started"), `${reused.pid} x`);
+		writeFileSync(fx.f("check.pid"), String(own.pid));
+		await cleanup([fx]);
+		expect(await within(own.exited, 5_000, "the fixture's own process to die")).toBe(137);
+		expect([pidAlive(reused.pid), pidAlive(naming.pid)]).toEqual([true, true]);
+	} finally { reused.kill("SIGKILL"); naming.kill("SIGKILL"); own.kill("SIGKILL"); }
+});
 
 // ── what a headless loop's files and fixtures do when real processes share them ─────────────
 describe("roundhouse run (no terminal)", () => {
