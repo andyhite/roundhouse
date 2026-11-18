@@ -1,7 +1,8 @@
 // roundhouse merge <branch> --verified <full-sha>: publishes a VERIFIED branch candidate to main by fast-forward only;
 // never creates merge commits. <full-sha> is the caller's attestation that it checked/walked exactly that commit. If
 // main already contains <full-sha>, it says so and exits 0 at once: nothing to check or publish, no verification wait
-// (checked first, and again whenever main is reread). Otherwise refuses (main untouched, exit 1) unless: sha == branch
+// (checked first, and again whenever main is reread); it records that as push "already" when <full-sha> has no record
+// yet. Otherwise refuses (main untouched, exit 1) unless: sha == branch
 // HEAD, branch worktree clean, main is an ancestor of sha (stale/divergent: rebase the branch onto main, then recheck
 // and re-walk affected slices).
 // Then takes the publish lock (one merge at a time per repo) and holds it through the check, the fast-forward and the
@@ -19,10 +20,12 @@
 // lock, so no publication overwrites another's): {sha, branch, at, remote, push} with push "pending" until the push
 // returns (an interrupted push stays pending, never success), then "pushed", "failed" (plus error and retry) or
 // "disabled". A successful push also marks pushed every earlier failed or pending record for the same remote whose
-// SHA it contains.
+// SHA it contains. An already-published SHA with no record gets {sha, branch, at, push: "already"} (no lock: nothing
+// is published, and a real record is never replaced).
 // The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) on a descriptor only this
 // process keeps (the check and the push never inherit it), so the kernel frees it the moment this merge dies, however
-// it dies: no stale lock, nothing to remove by hand. The file holds the holder's line, which a waiting merge prints.
+// it dies: no stale lock, nothing to remove by hand. The file holds the holder's line, which a waiting merge prints;
+// the holder empties it before letting the lock go, so a finished merge is never named.
 // SIGINT, SIGTERM or SIGHUP end a wait at once and a check once verify has stopped it (the check is sent SIGTERM),
 // and publish nothing: exit 130.
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator and `kata list` shows an
@@ -46,7 +49,7 @@
 // The handle: exited (a promise of that code), code (once it ended), signal(name) and cleanup() (what an exit
 // releases: the publish lock, its timers, verify's files).
 import { spawn as nodeSpawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
@@ -148,10 +151,21 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const echo = (r) => { if (r.out) stdout(r.out); if (r.err) stderr(r.err); };
 
 	// A commit already on main was published (by an earlier merge, or carried by a later one): checking it again would
-	// only spend the verification lock on code main has.
+	// only spend the verification lock on code main has. Its record says so (push "already") unless it has one, so
+	// status shows it on main rather than as a push nobody recorded; a real publication's record is never replaced.
+	const pubs = join(common, "roundhouse/published");
+	// Atomic per-SHA write. Main is already published, so a failed save only warns.
+	const save = (s, record) => {
+		try {
+			mkdirSync(pubs, { recursive: true });
+			writeFileSync(join(pubs, `${s}.json.${pid}`), `${JSON.stringify(record)}\n`);
+			renameSync(join(pubs, `${s}.json.${pid}`), join(pubs, `${s}.json`));
+		} catch { stdout(`Warning: couldn't record the push outcome for ${s} in ${pubs}.`); }
+	};
 	const already = async () => {
 		if ((await git(root, "merge-base", "--is-ancestor", sha, "refs/heads/main")).code) return;
 		stdout(`Already published: main (${(await git(root, "rev-parse", "--short", "refs/heads/main")).out}) contains ${sha}. Nothing to check or merge.`);
+		if (!existsSync(join(pubs, `${sha}.json`))) save(sha, { sha, branch, at: stamp(clock.now()), push: "already" });
 		quit(0);
 	};
 	await already();
@@ -239,7 +253,8 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (hold.code === 75) fail(`timed out after ${timeout}s waiting for the publish lock, held by ${holder()}; main untouched. Retry once it has landed or given up.`);
 	}
 	if (hold.code !== 0) fail(`couldn't take the publish lock ${lock} (lockf exit ${hold.code}); main untouched.`);
-	handle.cleanups.push(() => hold.release());
+	// Emptied while still ours, so a finished merge is never named as holder; a SIGKILLed one's line stays until the next takes it.
+	handle.cleanups.push(() => { try { writeFileSync(lock, ""); } catch {} hold.release(); });
 	writeFileSync(lock, `merge ${branch} at ${sha} (pid ${pid}, since ${stamp(clock.now())})\n`);
 	// Pin main again: a landing while this merge waited is fine if the candidate already contains it (its check then
 	// runs against the main it publishes onto); otherwise this stops before any check.
@@ -284,15 +299,6 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 
 	const named = await git(root, "config", "branch.main.remote");
 	const remote = named.code ? "origin" : named.out, rname = clean(remote);
-	const pubs = join(common, "roundhouse/published");
-	// Atomic per-SHA write. Main is already published, so a failed save only warns.
-	const save = (s, record) => {
-		try {
-			mkdirSync(pubs, { recursive: true });
-			writeFileSync(join(pubs, `${s}.json.${pid}`), `${JSON.stringify(record)}\n`);
-			renameSync(join(pubs, `${s}.json.${pid}`), join(pubs, `${s}.json`));
-		} catch { stdout(`Warning: couldn't record the push outcome for ${s} in ${pubs}.`); }
-	};
 	const rec = { sha, branch, at: stamp(clock.now()), remote: rname };
 	if (policy.push === false) {
 		save(sha, { ...rec, push: "disabled" });

@@ -326,6 +326,24 @@ describe("files and lock", () => {
 		wait(5, now - 3 * min, { for: "main check", repair: true });
 		expect(line()).toEqual(["merge feat", "main check", "s1", "s2", "main check"]); // main recorded failing: with the merges, by arrival
 	});
+	test("the queue: a session check 3 merges started ahead of takes its arrival place among the merges; a stale heartbeat is dead whatever its pid", () => {
+		const dir = tmp(), now = 10_000_000, s = 1_000;
+		const wait = (n, since, rec) => writeFileSync(join(dir, `wait-${since}-${n}.json`), JSON.stringify({ pid: n, since, ...rec }));
+		const line = () => verifyState(dir, { alive: () => true }, now).waiting.map((w) => [w.for, w.position]);
+		wait(1, now - 60 * s, { for: "s1", seen: now - 5 * s, bumped: 2 });
+		wait(2, now - 50 * s, { for: "merge a", merge: true, seen: now });
+		wait(3, now - 40 * s, { for: "merge b", merge: true, seen: now });
+		expect(line()).toEqual([["merge a", 1], ["merge b", 2], ["s1", 3]]); // two merges started ahead of it: merges still first
+		wait(1, now - 60 * s, { for: "s1", seen: now, bumped: 3 });
+		expect(line()).toEqual([["s1", 1], ["merge a", 2], ["merge b", 3]]); // the third: it asked first, so it goes first
+		wait(4, now - 70 * s, { for: "merge c", merge: true, seen: now });
+		expect(line()).toEqual([["merge c", 1], ["s1", 2], ["merge a", 3], ["merge b", 4]]); // a merge that asked before it still leads
+		// a waiter killed outright whose pid now belongs to a live process: its heartbeat stopped, so it holds no place
+		wait(5, now - 80 * s, { for: "dead", seen: now - 61 * s });
+		wait(6, now - 75 * s, { for: "beating", seen: now - 60 * s });
+		wait(7, now - 74 * s, { for: "no heartbeat" }); // a ticket without seen is judged by its pid alone
+		expect(line()).toEqual([["merge c", 1], ["s1", 2], ["merge a", 3], ["merge b", 4], ["beating", 5], ["no heartbeat", 6]]);
+	});
 });
 
 describe("degraded Tern and omp", () => {

@@ -100,6 +100,38 @@ test("merges keep arrival order among themselves, both ahead of waiting session 
 	expect(r.order).toEqual(bothWays(["h", "merge-one", "merge-two", "s1"]));
 });
 
+test("back-to-back merges start ahead of a waiting session check at most 3 times; then it runs before later merges", async () => {
+	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
+	const ws = await w.queue(r, ["s1"]), all = { h, s1: ws.s1 };
+	const bumped = () => r.waiting().find((x) => x.for === "s1")?.bumped ?? 0;
+	for (let i = 1; i <= 5; i++) {
+		all[`merge-m${i}`] = mergeCheck(w, r, `m${i}`);
+		await w.until(`merge m${i} to queue`, () => r.waiting().some((x) => x.for === `merge m${i}`));
+		// a merge arrives while each check runs: end whichever runs, and let the next one start
+		const run = r.order.filter((e) => e.startsWith("enter-")).map((e) => e.slice(6)).find((n) => !r.order.includes(`exit-${n}`));
+		const entered = r.order.length;
+		all[run].exit();
+		await w.until("the next check to start", () => r.order.slice(entered).some((e) => e.startsWith("enter-")));
+		if (i <= 3) await w.until(`s1 to count merge m${i}`, () => bumped() === i);
+	}
+	await drain(w, r, [all["merge-m4"], all["merge-m5"]]);
+	expect(await w.ended(ws.s1)).toBe(0);
+	expect(r.order).toEqual(bothWays(["h", "merge-m1", "merge-m2", "merge-m3", "s1", "merge-m4", "merge-m5"]));
+});
+
+test("a ticket whose heartbeat stopped holds no place even while its pid lives again; the next verify prunes it", async () => {
+	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
+	const ws = await w.queue(r, ["w1"]);
+	// a waiter killed outright, its pid since reused by a live process: only its stale heartbeat tells
+	const reused = w.pid(), at = w.clock.now() - 120_000;
+	writeFileSync(join(r.vdir, `wait-${at}-${reused}.json`), JSON.stringify({ pid: reused, for: "dead", since: at, seen: at }));
+	expect((await w.status(r)).verify.waiting.map((x) => x.for)).toEqual(["w1"]);
+	await drain(w, r, [h, ws.w1]);
+	expect(ticket(r, reused)).toBe(true);
+	await drain(w, r, [w.verify(r, "next")]);
+	expect(ticket(r, reused)).toBe(false);
+});
+
 // The loop's main check (--for "main check"): after every waiting merge and session check, unless it has waited
 // MAIN_CHECK_PATIENCE (core.test.js) or main is recorded failing (checks.json has a repair).
 const mainCheck = (w, r) => w.verify(r, "mc", { args: ["--for", "main check"] });

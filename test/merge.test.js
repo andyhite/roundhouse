@@ -167,6 +167,21 @@ test("a commit main already contains is reported published at once: no check, no
 	expect([m.code, m.stdout, m.stderr]).toEqual([0, `Already published: main (${main.slice(0, 7)}) contains ${w.sha}. Nothing to check or merge.\n`, ""]);
 	expect(w.checks.length).toBe(1);
 	expect(w.refs.get("main")).toBe(main);
+	expect(w.pub(w.sha).push).toBe("disabled"); // its own publication's record stands
+});
+
+test("a no-op merge of a commit published some other way records it already published: history and status show it on main with no push warning", async () => {
+	const w = mergeWorld(), origin = w.addRemote("origin");
+	w.refs.set("main", w.sha); // carried to main without a record of its own
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, w.checks.length, w.pushes.length, origin.main]).toEqual([0, 0, 0, null]);
+	expect(w.pub(w.sha)).toEqual({ sha: w.sha, branch: "feat", at: stamp(w), push: "already" });
+	w.landed([w.sha]);
+	expect((await w.json("history"))[0].publish.push).toBe("already");
+	const text = (await w.cli("history")).out;
+	expect(text).toContain("on main, already published");
+	expect(text).not.toContain("push unknown");
+	expect((await w.json("status")).unpushed).toEqual([]);
 });
 
 test("a branch that merged advanced main in publishes at the merge commit, after its own check", async () => {
@@ -304,6 +319,7 @@ test("a merge based on main, started while another checks, waits for the lock na
 	await w.ended(b);
 	expect([a.code, b.code, b.checks.length]).toEqual([0, 0, 1]);
 	expect(w.refs.get("main")).toBe(sha2);
+	expect(readFileSync(lockOf(w), "utf8")).toBe(""); // both finished: the lock file names neither
 });
 
 test("a merge not based on the main another merge lands while it waits stops without running its check", async () => {

@@ -105,11 +105,11 @@ test("status --watch redraws until interrupted, picks up new state and writes no
 		}
 		if (waits.length === 3) throw stop;
 	};
-	const r = await f.w.main(main, ["status", "--watch", "--interval", "0.1"], { cwd: f.dir, sleep });
+	const r = await f.w.main(main, ["status", "--watch", "--interval", "0.5"], { cwd: f.dir, sleep });
 	const draws = r.out.split("\x1b[H\x1b[2J").slice(1);
 	expect(r.code).toBe(1);
 	expect(r.err).toContain("interrupted");
-	expect(waits).toEqual([100, 100, 100]);
+	expect(waits).toEqual([500, 500, 500]);
 	expect(draws).toHaveLength(3);
 	expect(draws[0]).toContain("Saved sessions: 0 active");
 	expect(draws[0]).not.toContain("Appeared");
@@ -118,12 +118,15 @@ test("status --watch redraws until interrupted, picks up new state and writes no
 	expect(readdirSync(f.state, { recursive: true })).toEqual(["runs", "runs/a.json"]);
 });
 
-test("status --watch refuses --json, and --interval needs --watch and a positive number", async () => {
+test("status --watch refuses --json, and --interval needs --watch and at least 0.5 seconds", async () => {
 	const f = fixture();
 	const r = (await f.cli("status", "--watch", "--json"));
 	expect(r.code).toBe(2);
 	expect(r.err).toContain("can't be combined with --json");
-	for (const args of [["--interval", "1"], ["--watch", "--interval", "0"], ["--watch", "--interval", "x"], ["--watch", "--interval"]]) expect((await f.cli("status", ...args)).code).toBe(2);
+	for (const args of [["--interval", "1"], ["--watch", "--interval", "0"], ["--watch", "--interval", "x"], ["--watch", "--interval"], ["--watch", "--interval", "0.49"]]) expect((await f.cli("status", ...args)).code).toBe(2);
+	// a sub-second floor: a redraw every millisecond is a hot loop, not a watch
+	const fast = await f.cli("status", "--watch", "--interval", "0.001");
+	expect([fast.code, fast.err.trim()]).toEqual([2, "usage: roundhouse status [--json | --watch [--interval SECONDS]]"]);
 	expect((await f.cli("history", "--watch")).code).toBe(2);
 });
 

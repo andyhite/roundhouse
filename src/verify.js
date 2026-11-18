@@ -24,8 +24,10 @@
 // Every check queues: it takes a ticket, wait-<arrival ms>-<pid>.json beside the slots, and asks for a slot only
 // while fewer live tickets are ahead of it than its slots have no live holder, so checks get them in the order
 // they asked (flock alone would let a newcomer, such as a holder's own next call, take one first; a dead waiter's
-// ticket is skipped), except as follows (queueRank in src/core.js). A waiting merge's check (--main, or --for
-// "merge <branch>": roundhouse merge's) goes ahead of waiting session checks, merges among themselves in arrival order.
+// ticket is skipped, and so is one whose heartbeat, rewritten every 10 s while it waits, is over 60 s old, whatever
+// its reused pid says), except as follows (queueRank in src/core.js). A waiting merge's check (--main, or --for
+// "merge <branch>": roundhouse merge's) goes ahead of waiting session checks, merges among themselves in arrival order,
+// but only 3 merges may start ahead of a session check after it asked: then it takes its arrival place among the merges.
 // The loop's main check (--for "main check") goes after every waiting merge and session check, however each arrived, so with
 // the line busy it runs once, on main's tip, when the line empties; it can't be starved: once it has waited 15 min it takes
 // its arrival place among the session checks (under the 1800 s wait, so the loop's retry never restarts it). While main is
@@ -77,7 +79,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -236,10 +238,11 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	mkdirSync(dir, { recursive: true });
 	mkdirSync(slotDir, { recursive: true });
 	// A waiter killed outright leaves its ticket; readers already skip it, this keeps the folder small. A ticket's name
-	// holds its arrival ms and pid, a pair no later process gets, so a name pruned here is never a live waiter's.
+	// holds its arrival ms and pid, a pair no later process gets, so a name pruned here is never a live waiter's; nor is
+	// a ticket whose heartbeat went stale (staleTicket: its pid may be another process's now).
 	for (const n of readdirSync(slotDir)) {
 		const owner = Number(/^wait-(?:\d+-)?(\d+)\.json$/.exec(n)?.[1]);
-		if (owner && !alive(owner)) rmSync(join(slotDir, n), { force: true });
+		if (owner && (!alive(owner) || staleTicket(readJsonSafe(join(slotDir, n), null), clock.now()))) rmSync(join(slotDir, n), { force: true });
 	}
 	const since = clock.now();
 	const lockFile = (k) => join(slotDir, `lock.${k}`), waitFile = join(slotDir, `wait-${since}-${pid}.json`);
@@ -268,8 +271,13 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	// The queue: the ticket is taken before anything else, so checks reach the slots in the order they arrived. A waiter
 	// asks the kernel for a slot (lockf, which wakes its waiters in no particular order) only while fewer waiters are
 	// ahead of it than its slots have no live holder; the rest watch their place. A ticket never grants a slot: it only
-	// decides who may ask for one.
-	atomicWrite(waitFile, me(since));
+	// decides who may ask for one. The ticket is rewritten with seen (its heartbeat, every TICKET_BEAT) and bumped: how
+	// many merges have started a check since it asked (each holder file a merge wrote after its arrival, counted once),
+	// which queueRank caps at MERGE_BUMPS.
+	const bumps = new Set();
+	let beat = since;
+	const ticket = () => { beat = clock.now(); atomicWrite(waitFile, me(since, { seen: beat, ...(bumps.size ? { bumped: bumps.size } : {}) })); };
+	ticket();
 	const deadline = since + Number(timeout) * 1000;
 	const state = () => verifyState(slotDir, { ...checks, repo, alive }, clock.now());
 	const position = (s = state()) => s.waiting.find((w) => w.pid === pid)?.position;
@@ -300,8 +308,11 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		return null;
 	};
 	while (got === null) {
-		const place = position();
-		if (!place) { atomicWrite(waitFile, me(since)); continue; } // someone deleted our ticket: it keeps its place
+		const s = state(), place = position(s);
+		if (!place) { ticket(); continue; } // someone deleted our ticket: it keeps its place
+		const merged = s.holders.filter((h) => h.merge === true && h.since >= since && !bumps.has(`${h.pid}-${h.since}`));
+		for (const h of merged) bumps.add(`${h.pid}-${h.since}`);
+		if (merged.length || clock.now() - beat >= TICKET_BEAT) ticket();
 		if (said === null && (got = await take()) !== null) break; // nobody ahead and a slot free: taken silently
 		const now = position() ?? place;
 		if (now !== said) { // every new place is said before a slot is asked for in it

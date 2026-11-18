@@ -44,7 +44,7 @@ const model = (r) => { const s = modelShown(r, { bare: false }); return s ? `  m
 const retrying = (r) => (r.reported?.state === "retrying" ? `  retrying ${retryLabel(r.reported.retry)} since ${r.reported.since}` : "");
 const retryOf = (p) => p.retry ?? `git push ${p.remote} main`;
 const pushText = (p) => !p ? "" : `  on main, ${{
-	pushed: `pushed to ${p.remote}`, disabled: "push disabled",
+	pushed: `pushed to ${p.remote}`, disabled: "push disabled", already: "already published",
 	failed: `push to ${p.remote} failed: ${p.error}. Retry: ${retryOf(p)}`,
 	pending: `push to ${p.remote} unknown (interrupted or still running). Retry: ${retryOf(p)}`,
 }[p.push] ?? "push unknown (no push recorded)"}`;
@@ -169,7 +169,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			else if (arg === "--watch" && command === "status") watch = true;
 			else if (arg === "--interval" && command === "status") {
 				const value = Number(argv[++i]);
-				if (!(value > 0) || !Number.isFinite(value)) throw new Error(usage);
+				if (!(value >= 0.5) || !Number.isFinite(value)) throw new Error(usage); // under 0.5 s a redraw is a hot loop
 				interval = value;
 			} else if (arg === "--limit" && command === "history") {
 				const value = argv[++i];

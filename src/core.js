@@ -32,6 +32,10 @@ export function toolFindings({ version, path }, which = Bun.which) {
 	return out;
 }
 
+// roundhouse's version, plugin.toml's (the package Tern installs; tool is its root), null when unreadable: doctor and
+// `roundhouse --version` print it.
+export const toolVersion = (tool) => { try { return Bun.TOML.parse(readFileSync(join(tool, "plugin.toml"), "utf8")).version ?? null; } catch { return null; } };
+
 // ── args ────────────────────────────────────────────────────────────────────────────────────
 export const usage = `usage: roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl
        roundhouse --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop
@@ -41,7 +45,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse --dry-run [--slots N] [--json]   read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 8; --json: as one object, for the block)
        roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]   bind kata and write the loop's files in this repo
        roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]   the role and issue the next session takes
-       roundhouse status [--json | --watch [--interval SECONDS]]   read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, default 2; not with --json)
+       roundhouse status [--json | --watch [--interval SECONDS]]   read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, at least 0.5, default 2; not with --json)
        roundhouse history [--limit N] [--json]   read-only: finished sessions from the log
        roundhouse doctor [--json]   read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)
        roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends
@@ -53,6 +57,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
        roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out
        --model, --generator-model, --evaluator-model, --judge-model <selector>   the argument parser takes them in any of the forms above, but only \`run\` uses them: the model for new sessions (--model: both roles) and for the judge
+       roundhouse --version     the version of this roundhouse (plugin.toml's, as doctor reports it)
        roundhouse --help`;
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
 export const paneless = `roundhouse no longer runs a loop in a terminal pane. Loops are started from the Roundhouse block in Tern: open it from the palette (Roundhouse), Add project, then Start. With no block, run one headless: roundhouse run --session <name> [--slots N].`;
@@ -170,8 +175,17 @@ export const repoName = (common) => basename(dirname(common));
 // minute it waits is idle slots); then session checks, with a main check that has waited MAIN_CHECK_PATIENCE, which takes
 // its arrival place among them (bounded under verify's own 1800 s wait, after which the loop would start a new wait);
 // last, a main check that hasn't, since it only confirms what already landed and only the newest tip matters.
-export const MAIN_CHECK_PATIENCE = 15 * 60_000;
-const queueRank = (w, now) => w.merge === true || (w.for === MAIN_CHECK && w.repair === true) ? 0 : w.for === MAIN_CHECK && now - w.since < MAIN_CHECK_PATIENCE ? 2 : 1;
+// A rank-1 waiter that MERGE_BUMPS merges have started ahead of since it asked (its ticket's bumped, which its verify
+// counts) takes its arrival place among the merges, so back-to-back merges can't starve it.
+export const MAIN_CHECK_PATIENCE = 15 * 60_000, MERGE_BUMPS = 3;
+const queueRank = (w, now) => {
+	const rank = w.merge === true || (w.for === MAIN_CHECK && w.repair === true) ? 0 : w.for === MAIN_CHECK && now - w.since < MAIN_CHECK_PATIENCE ? 2 : 1;
+	return rank === 1 && w.bumped >= MERGE_BUMPS ? 0 : rank;
+};
+// A waiting verify rewrites its ticket's seen every TICKET_BEAT; one not rewritten for TICKET_STALE is dead whatever
+// its pid says (a dead waiter's pid can be reused by a live process). A ticket without seen is judged by its pid alone.
+export const TICKET_BEAT = 10_000, TICKET_STALE = 60_000;
+export const staleTicket = (r, now) => Number.isFinite(r?.seen) && now - r.seen > TICKET_STALE;
 // The verification slots as `roundhouse verify` (src/verify.js) leaves them in dir (verifyDir):
 // { scope, concurrent, repo, holders: who runs a check now, one per held slot, waiting: the queue }, each
 // { pid, for, session, issue, repo, since, cwd, elapsedMs } (holders also slot), and only live processes: a killed
@@ -180,8 +194,9 @@ const queueRank = (w, now) => w.merge === true || (w.for === MAIN_CHECK && w.rep
 // wait-<arrival ms>-<pid>.json: the queue is the live tickets in queueRank order, arrival order (pid breaks a tie) within each rank, each with
 // its 1-based position. A holder is never in the queue, so a running check is never overtaken. A holder also
 // names its guard, which keeps the lock while the command of a killed verify still runs: it counts as live while either does.
-// ponytail: liveness is kill(pid, 0), so a reused pid shows a stale record (and holds a dead waiter's place) until
-// the next verify prunes it or the waits behind time out; record process start times if that ever misleads.
+// A ticket is live while its pid is and its heartbeat isn't stale (staleTicket).
+// ponytail: a holder's liveness is kill(pid, 0) alone, so a reused pid shows a stale holder record (it never wedges
+// the line: the first in line asks the kernel whatever the holder files say); record process start times if that misleads.
 // alive(pid) is that liveness test: pidAlive, or the stand-in of a test whose verifies run in its own process.
 export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null, alive = pidAlive } = {}, now = Date.now()) {
 	const live = (r) => (r && Number.isInteger(r.pid) && (alive(r.pid) || (Number.isInteger(r.guard) && alive(r.guard))) ? { ...r, elapsedMs: Math.max(0, now - r.since) } : null);
@@ -189,7 +204,7 @@ export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null, 
 	try { names = readdirSync(dir); } catch {}
 	const waiting = names.map((n) => /^wait-(\d+)-(\d+)\.json$/.exec(n)).filter(Boolean)
 		.sort((a, b) => a[1] - b[1] || a[2] - b[2])
-		.map((m) => live(readJsonSafe(join(dir, m[0]), null))).filter(Boolean)
+		.map((m) => { const r = readJsonSafe(join(dir, m[0]), null); return staleTicket(r, now) ? null : live(r); }).filter(Boolean)
 		.sort((a, b) => queueRank(a, now) - queueRank(b, now)) // stable: arrival order stays within each rank
 		.map((w, i) => ({ ...w, position: i + 1 }));
 	const holders = names.map((n) => /^holder\.(\d+)\.json$/.exec(n)).filter(Boolean)
@@ -1570,8 +1585,10 @@ const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back":
 // Records logged before `landed` was name it only in their notes.
 export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWith(" is in main")));
 // A landed record's push outcome (status --json's publish.push; roundhouse merge's published/<sha>.json),
-// as the block and notices name it. unknown: no record (legacy, or published some other way).
-const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], unknown: ["push unknown", "warning"] };
+// as the block and notices name it (13 characters at most: the dock's commit column). unknown: no record (legacy, or
+// published some other way). already: the merge was a no-op, main already had it (whatever carried it there pushed
+// it, or will).
+const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], already: ["already there", "muted"], unknown: ["push unknown", "warning"] };
 const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
 // Recent keeps the latest DOCK finished sessions and shows DOCK_PAGE at a time, Feed FEED_PAGE entries at a time;
 // a loop's alerts toast from its latest ALERTS feed entries.

@@ -375,6 +375,19 @@ test("bare roundhouse and its pane-era flags start no loop: they point at the Ro
 	expect(existsSync(join(fx.repo, ".git/roundhouse"))).toBe(false);
 }, 30_000);
 
+// process: bin/roundhouse names a command it doesn't know (exit 2, usage) and prints doctor's version for --version
+test("roundhouse bogus names the unknown command and exits 2; roundhouse --version prints doctor's version", async () => {
+	const fx = await fixture();
+	const bogus = await cli(fx, ["bogus"]);
+	expect([bogus.code, bogus.out]).toEqual([2, ""]);
+	expect(bogus.err).toStartWith('roundhouse: unknown command "bogus".\nusage: roundhouse ');
+	const doctor = JSON.parse((await cli(fx, ["doctor", "--json"])).out).findings.find((f) => f.area === "tool" && f.data?.version !== undefined).data.version;
+	expect(doctor).toMatch(/^\d+\.\d+\.\d+/);
+	const v = await cli(fx, ["--version"]);
+	expect([v.code, v.out.trim(), v.err]).toEqual([0, doctor, ""]);
+	expect(fx.count("tern.log", /./)).toBe(0);
+}, 30_000);
+
 // ── roundhouse tower's arguments, as the Tern plugin's host passes them ──────────────────────
 // process: bin/roundhouse exits with tower's usage error (2) and prints its usage on stderr, as the host sees them
 test("tower --project, --keep or --wanted with no value is a usage error: exit 2, usage on stderr, nothing drawn", async () => {

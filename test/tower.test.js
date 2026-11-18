@@ -759,6 +759,20 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	]);
 });
 
+test("a session whose merge found its commit already on main shows on main, already published, with no push warning", async () => {
+	const r = root(), a = await repo(r, "alpha"), sha = "f".repeat(40);
+	a.put("log.jsonl", JSON.stringify(logged("f1", "a1", 5, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: sha, acceptance: { closed: 1, total: 1 } } })) + "\n");
+	// roundhouse merge's record of a no-op merge (src/merge.js: push "already")
+	a.put(`published/${sha}.json`, { sha, branch: "roundhouse/a1", at: "2026-01-01T00:00:00Z", push: "already" });
+	const v = await tower(a.dir), row = v.dock[0];
+	const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t ?? s).join("") : c.badge ? c.badge.text : cell(c.text)).trim();
+	expect(cell(row.cells[7])).toBe("ffffffff already there");
+	expect(row.cells[7].dot).toBe("muted");
+	expect(v.notices.map((n) => n.text)).toEqual(["alpha: a1 reached main, already there"]);
+	expect(JSON.stringify(v)).not.toContain("push unknown");
+	expect(facts(v.sections[0])).not.toContain("Unpushed");
+});
+
 test("a session's evidence is offered only for a real directory inside .evidence: not a file, an executable or a link out of it", async () => {
 	const r = root();
 	const a = await repo(r, "alpha"), out = join(r, "elsewhere");

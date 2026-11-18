@@ -12,7 +12,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, pidAlive, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
@@ -304,8 +304,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	}
 
 	await check("tool", async () => {
-		let version = null;
-		try { version = Bun.TOML.parse(readFileSync(join(tool, "plugin.toml"), "utf8")).version ?? null; } catch {}
+		const version = toolVersion(tool);
 		const sha = (await git(tool, "rev-parse", "--verify", "--quiet", "HEAD")).out || null;
 		add("tool", "ok", `roundhouse ${version ?? "version unknown"} at ${tool}${sha ? ` (git ${sha.slice(0, 12)})` : ""}`, null, { path: tool, version, sha });
 		const onPath = which("roundhouse");
