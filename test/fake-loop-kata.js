@@ -98,7 +98,7 @@ const kataSave = (file, s) => {
 };
 
 // One try at the lock: a temp directory holding this process's pid, renamed into place (a rename fails while the
-// lock exists), so the lock never exists without its holder's pid. Throws once the fixture is gone.
+// lock exists and holds its pid), so the lock never exists without its holder's pid. Throws once the fixture is gone.
 // ponytail: two waiters that both find the holder dead can both remove the lock, the second removing the first's
 // fresh one; holders only die when a test kills a `kata`, so a pid check per steal is all this does.
 function tryLock(lock) {
@@ -106,8 +106,15 @@ function tryLock(lock) {
 	mkdirSync(tmp);
 	writeFileSync(`${tmp}/pid`, String(process.pid));
 	try { renameSync(tmp, lock); return true; } catch { rmSync(tmp, { recursive: true, force: true }); }
-	try { process.kill(Number(readFileSync(`${lock}/pid`, "utf8")), 0); } catch (e) { if (e.code === "ESRCH") rmSync(lock, { recursive: true, force: true }); }
+	try { process.kill(Number(readFileSync(`${lock}/pid`, "utf8")), 0); } catch (e) { if (e.code === "ESRCH") unlock(lock); }
 	return false;
+}
+// Renamed away before it is emptied: a rename replaces an empty directory, so a lock removed in place (its pid
+// first, then the directory) could be taken by a waiter in between and then removed with the waiter's pid inside.
+function unlock(lock) {
+	const gone = `${lock}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+	try { renameSync(lock, gone); } catch { return; }
+	rmSync(gone, { recursive: true, force: true });
 }
 
 export function withKata(dir, fn) {
@@ -116,7 +123,7 @@ export function withKata(dir, fn) {
 		try { if (tryLock(lock)) break; } catch { if (!existsSync(dir)) throw new Error(`${dir} is gone`); } // held, unless cleanup removed the fixture
 		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
 	}
-	try { const s = JSON.parse(readFileSync(file, "utf8")); fn(s); kataSave(file, s); } finally { rmSync(lock, { recursive: true, force: true }); }
+	try { const s = JSON.parse(readFileSync(file, "utf8")); fn(s); kataSave(file, s); } finally { unlock(lock); }
 }
 export async function kataCall(argv, env) {
 	const dir = env.FAKE_DIR, file = `${dir}/kata.json`;
@@ -210,5 +217,5 @@ export async function kataCall(argv, env) {
 			default: return { code: 2, out, err: `fake kata: ${cmd} is not faked\n` };
 		}
 		return { code: 0, out, err };
-	} finally { rmSync(lock, { recursive: true, force: true }); }
+	} finally { unlock(lock); }
 }
