@@ -3,13 +3,13 @@
    view takes the height left under the head, stats and tabs, its table (a `scroll` node) or its split of table
    and inspector (host.luau's beside) fills it, each scrolling on its own, and the block's own page never scrolls. */
 .sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.queue'], [data-id='main.projects'], [data-id='main.recent'], [data-id='main.feed']) {
-	flex: 1 1 0px !important;
+	flex: 1 1 0px;
 	min-height: 0;
 	overflow: hidden;
 }
 /* the Feed's entries and the Queue's tables under their toolbar */
 .sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.feed'], [data-id='main.queue']) > .sf-scroll {
-	flex: 1 1 0px !important;
+	flex: 1 1 0px;
 	overflow: hidden;
 }
 /* a table view's column: the Project filter's toolbar, the table scrolling under it; alone in the view, or the first
@@ -22,11 +22,12 @@
 	height: 100%;
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll {
-	flex: 1 1 0px !important;
+	flex: 1 1 0px;
 	overflow: hidden;
 }
 /* each project's heading over its table in Sessions, Needs you and Recent (host.luau's tableView, its name a strong
-   span): left, not centred on the rule, a step larger, with room above it to set the groups apart */
+   span): left, not centred on the rule, a step larger than the rule's own text, at Tern's text size (--sf-fs, which
+   follows its font size setting), with room above it to set the groups apart */
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule {
 	margin: 24px 0 4px;
 }
@@ -38,7 +39,7 @@
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule > .sf-rule-label {
 	padding-left: 0;
-	font-size: 13px;
+	font-size: var(--sf-fs, 13px);
 	font-weight: 600;
 }
 /* six view tabs in a narrow block: each gives up width (clipping its end) rather than the last ones falling off

@@ -178,6 +178,11 @@ local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
 end
 
+-- A raised error's first line, without Luau's `runtime error: ` (not its traceback).
+local function errorLine(e: any): string
+	return (string.gsub(string.match(tostring(e), "^[^\n]*") or "", "^runtime error: ", ""))
+end
+
 -- The editor's offsets (cursor, edit events) are in UTF-16 units; drafts are Luau byte strings.
 local function u16(s: string): number
 	local n = 0
@@ -311,7 +316,8 @@ local kept: { [string]: boolean } = {}
 -- what's already there, and reopening repeats nothing. A toast replaces the one before, so notices new
 -- in the same poll share one.
 local function notify(state: any, cx: BlockCx, data: any)
-	local toasted = tern.kv.get(TOASTED) or {}
+	local ok, held = pcall(tern.kv.get, TOASTED) -- a torn kv.json or a value that isn't a map reads as none toasted
+	local toasted = if ok and type(held) == "table" then held else {}
 	local now, keep, fresh, dropped = {}, {}, {}, false
 	for _, s in data.sections do
 		now[s.dir] = true
@@ -338,7 +344,7 @@ local function notify(state: any, cx: BlockCx, data: any)
 		cx:toast(fresh[1].level, table.concat(texts, " · "))
 	end
 	if #fresh > 0 or dropped then
-		tern.kv.set(TOASTED, keep)
+		pcall(tern.kv.set, TOASTED, keep) -- a torn kv.json: they toast again rather than the publish ending here
 	end
 end
 
@@ -776,7 +782,7 @@ function startWatcher()
 		watcher = child
 	else
 		-- raised at the call (the program couldn't start, an argument list too long): no exit comes
-		local why = string.gsub(string.match(tostring(child), "^[^\n]*") or "", "^runtime error: ", "") -- not its traceback
+		local why = errorLine(child) -- not its traceback
 		failed(`roundhouse tower couldn't start: {why}`)
 		restartLater()
 	end
@@ -891,15 +897,24 @@ local function add(state: any, cx: BlockCx, path: string)
 			cx:toast("error", "Can't add that project", err)
 			return
 		end
-		local list = tern.kv.get(PROJECTS) or {}
+		-- a torn kv.json raises on get (and on set): the list it can't read is never written over
+		local read, held = pcall(tern.kv.get, PROJECTS)
+		local list = if read and type(held) == "table" then held else {}
 		for _, p in list do
-			if p.path == data.path then
+			if type(p) == "table" and p.path == data.path then
 				cx:toast("info", `{data.name} is listed already`)
 				return
 			end
 		end
 		table.insert(list, { path = data.path })
-		tern.kv.set(PROJECTS, list)
+		local wrote, why = false, held
+		if read then
+			wrote, why = pcall(tern.kv.set, PROJECTS, list)
+		end
+		if not wrote then
+			cx:toast("error", "Can't add that project", errorLine(why))
+			return
+		end
 		pollNow()
 		cx:toast("success", `Added {data.name}`, data.path)
 	end)
@@ -933,18 +948,38 @@ local function choose(state: any, cx: BlockCx, i: number)
 	end
 end
 
-local function remove(state: any, cx: BlockCx, dir: string)
+-- Remove: the project's kv entry goes, and with it what this VM keeps for it: the supervisor's (a project listed
+-- again starts afresh, no restart of the old one due) and every open block's (its Start panel, Stop's strip, a
+-- running loop's preview and Slots field; the others redraw on the poll that follows). A loop this VM started runs
+-- on (procs), untouched.
+local function remove(cx: BlockCx, dir: string)
+	-- as add: a torn kv.json raises, and the list it can't read is never written over
+	local read, held = pcall(tern.kv.get, PROJECTS)
 	local keep = {}
-	for _, p in tern.kv.get(PROJECTS) or {} do
-		if p.path ~= dir then
+	for _, p in (if read and type(held) == "table" then held else {}) do
+		if not (type(p) == "table" and p.path == dir) then
 			table.insert(keep, p)
 		end
 	end
-	tern.kv.set(PROJECTS, keep)
-	state.setups[dir], state.starts[dir], kept[dir] = nil, nil, nil
-	if state.confirm and state.confirm.dir == dir then
-		state.confirm = nil
+	local wrote, why = false, held
+	if read then
+		wrote, why = pcall(tern.kv.set, PROJECTS, keep)
 	end
+	if not wrote then
+		cx:toast("error", "Can't remove that project", errorLine(why))
+		return
+	end
+	exits[dir], due[dir], backoff[dir], retrying[dir], kept[dir] = nil, nil, nil, nil, nil
+	for _, st in blocks do
+		st.setups[dir], st.starts[dir], st.lives[dir], st.liveSlots[dir], st.ctlFailed[dir] = nil, nil, nil, nil, nil
+		if st.startDir == dir then
+			st.startDir = nil
+		end
+		if st.confirm and st.confirm.dir == dir then
+			st.confirm = nil
+		end
+	end
+	cx:render()
 	-- its snapshot entry goes too (tower.json keeps repos a poll didn't read), or an outage would draw it again; the poll follows
 	local asked = pcall(roundhouse, { "tower", "--forget", dir }, tern.plugin.dir, 10000, function(_)
 		pollNow()
@@ -952,7 +987,6 @@ local function remove(state: any, cx: BlockCx, dir: string)
 	if not asked then
 		pollNow()
 	end
-	cx:render()
 end
 
 local function setup(state: any, cx: BlockCx, dir: string, check: string)
@@ -1108,8 +1142,8 @@ end
 
 -- The project's last slot count (Start's, or the one its running loop ran last: see poll), else 8.
 local function slotsOf(dir: string): number
-	for _, p in tern.kv.get(PROJECTS) or {} do
-		if p.path == dir and type(p.slots) == "number" then
+	for _, p in entries() do
+		if type(p) == "table" and p.path == dir and type(p.slots) == "number" then
 			return p.slots
 		end
 	end
@@ -1148,6 +1182,22 @@ local function preview(state: any, cx: BlockCx, dir: string)
 	end
 	dryRun(cx, st, dir, { "--slots", tostring(st.slots) }, function()
 		return state.starts[dir] == st
+	end)
+end
+
+-- The Start panel's stepper: a click shows its count at once, Updating…, and its dry run waits STEP_MS, each later click
+-- starting the wait again and dropping any answer still to come, so a run of quick clicks starts one dry run, for
+-- the count the last left. (tern.process.run gives no handle to stop a run already started.)
+local STEP_MS = 150
+local function previewSoon(state: any, cx: BlockCx, dir: string)
+	local st = state.starts[dir]
+	st.seq += 1
+	st.busy = true
+	local seq = st.seq
+	tern.timer(STEP_MS, function()
+		if blocks[cx] and state.starts[dir] == st and st.seq == seq then
+			preview(state, cx, dir)
+		end
 	end)
 end
 
@@ -2272,7 +2322,7 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "add-project" then
 			addProject(state, cx)
 		elseif ev.ev == "action" and ev.act == "remove" and type(ev.value) == "string" then
-			remove(state, cx, ev.value)
+			remove(cx, ev.value)
 		elseif ev.ev == "action" and ev.act == "setup" and type(ev.value) == "string" then
 			for _, s in (if state.data then state.data.sections else {}) do
 				if s.dir == ev.value and s.setup then
@@ -2320,7 +2370,7 @@ tern.block.define("loops", {
 			local n = st and math.max(1, st.slots + (if ev.act == "inc" then 1 else -1))
 			if st and n ~= st.slots then
 				st.slots, state.startDir = n, dir
-				preview(state, cx, dir :: string)
+				previewSoon(state, cx, dir :: string)
 				cx:render()
 			end
 		elseif ev.ev == "action" and ev.act == "start-loop" and type(ev.value) == "string" then

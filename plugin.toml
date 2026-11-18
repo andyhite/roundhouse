@@ -1,3 +1,6 @@
+# Tern's manifest schema 1 takes only the keys below: an unknown one (author, license, repository or a minimum Tern
+# version among them) fails the whole manifest, so none of those is here. version is the plugin's one version, the
+# one `roundhouse doctor` reports.
 schema = 1
 id = "roundhouse"
 name = "Roundhouse"

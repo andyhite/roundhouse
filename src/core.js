@@ -1725,7 +1725,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   disabled unknown ones), Queue (queue rows), Projects (sections), Recent (dock rows), Feed (feed entries). counts,
 //   on every view but Projects: { [filter id]: rows the Project filter leaves }, count being All's.
 // - filters: the Project filter the Sessions, Needs you, Queue, Recent and Feed views share, [{ id, label }]: All (id
-//   "all"), then each section (id its dir, label its name). Every row in those views carries `dir`, its project's.
+//   "all"), then each section (id its dir, label its name, with its parent folder while another section has that name,
+//   its whole path with ~ while even that is shared; the label heads its group too). Every row in those views carries `dir`, its project's.
 // - queue: the Queue view, every running loop's (status queue: roundhouse next --queue, which the loop writes on each
 //   admission) in section order; a loop that isn't running shows none. rows, in pick order per loop, under #, project,
 //   issue (title, then its id muted), role, priority (P0-P4) and status: a dot, `next` for the first not held back,
@@ -2154,8 +2155,14 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 	// the Feed view: newest first (an entry with a bad date last)
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
 	const feedRows = fed.map((f) => f.row);
-	// the Project filter every list view shares: All, then each project; a row belongs to the one its dir names
-	const filters = [{ id: "all", label: "All" }, ...sections.map((s) => ({ id: s.dir, label: s.name }))];
+	// the Project filter every list view shares: All, then each project; a row belongs to the one its dir names. The
+	// label (also each group's heading) is the project's name, with its parent folder when another project has
+	// the same name, and its whole path (~ for HOME) when even that is shared
+	const tally = (key) => sections.reduce((m, s) => m.set(key(s), (m.get(key(s)) ?? 0) + 1), new Map());
+	const parented = (s) => `${basename(dirname(s.dir))}/${s.name}`;
+	const names = tally((s) => s.name), parents = tally(parented);
+	const labelOf = (s) => (names.get(s.name) === 1 ? s.name : parents.get(parented(s)) === 1 ? parented(s) : homePath(s.dir));
+	const filters = [{ id: "all", label: "All" }, ...sections.map((s) => ({ id: s.dir, label: labelOf(s) }))];
 	const inFilter = (list, id) => (id === "all" ? list : list.filter((r) => r.dir === id));
 	const countsBy = (list) => Object.fromEntries(filters.map((f) => [f.id, inFilter(list, f.id).length]));
 	const pagesBy = (list, size) => Object.fromEntries(filters.map((f) => [f.id, paged(inFilter(list, f.id), size)]));

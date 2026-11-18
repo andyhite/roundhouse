@@ -254,7 +254,9 @@ const startPanel = async (name, slots) => {
 const sessions = () => ctl("state").sessions.map((s) => `${s.name}:${s.tabs}${s.current ? "*" : ""}`);
 
 // xi has three ready issues, one needing you and one blocked: the preview names what each slot count launches.
-test("Start's panel shows what the loop would launch with the chosen slots and why the rest is skipped, and follows the slot count", async () => {
+// Three quick + clicks start one dry run (its `kata ready --limit 0`, which nothing else here asks fake kata), for
+// the last click's count.
+test("Start's panel shows what the loop would launch with the chosen slots and why the rest is skipped, and follows the slot count; quick stepper clicks start one dry run, for the last click's count", async () => {
 	loopTools();
 	const issue = (id, more = {}) => ({ short_id: id, title: `Xi ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${id.slice(1)}T00:00:00Z`, metadata: { "intake.done": "done" }, comments: [], ...more });
 	const xi = project("xi", {}, { x1: issue("x1"), x2: issue("x2"), x3: issue("x3"), x4: issue("x4", { labels: ["needs-human"] }), x5: issue("x5", { blocked: true }) });
@@ -284,6 +286,14 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	await startPanel("xi", 3);
 	expect(cardText("xi")).not.toContain("no free slot");
 	expect(existsSync(xi.state("loop.lock"))).toBe(false); // a preview starts nothing
+	const kataLog = join(xi.dir, "fake-kata.log");
+	const dryRuns = () => (existsSync(kataLog) ? readFileSync(kataLog, "utf8").split("\n").filter((l) => l === "ready --limit 0").length : 0);
+	const ran = dryRuns();
+	for (let i = 0; i < 3; i++) step("xi", "inc");
+	await until("xi's preview at 6 slots", () => settled("xi", 6), 30_000);
+	await Bun.sleep(1_000); // a dry run any earlier click started would have asked kata by now
+	expect(dryRuns() - ran).toBe(1);
+	shot("start-preview-quick-6");
 	// the stepper never goes below one slot
 	await startPanel("xi", 1);
 	step("xi", "dec");
@@ -471,6 +481,39 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 	await until("nu's card gone", () => cardOf("nu") === null, 10_000);
 	await polls(2);
 	expect(cardOf("nu")).toBe(null);
+}, 120_000);
+
+// omi's loop, started from the block, is removed while Stop's strip asks about it, then killed: the strip goes with
+// the card, and nothing of omi is left for the supervisor to restart (its kv entry and the host half's own state for it
+// are gone), though a killed loop it keeps running is started again within a second or so (nu's test).
+test("removing a project clears its supervisor and per-block state: Stop's strip goes, and its loop, killed, isn't started again", async () => {
+	loopTools();
+	const omi = project("omi");
+	await reopenBlock();
+	await addTyped(omi.dir);
+	await until("omi listed with Start", () => button("Start", "omi"), 10_000);
+	const asks = () => bar().includes("Stop omi's loop?");
+	try {
+		await startPanel("omi", 1);
+		press("Start loop", "omi");
+		await until("omi running at 0/1 busy", () => cardText("omi").includes("0/1 busy"), 15_000);
+		const first = ownerOf(omi);
+		press("Stop", "omi");
+		await until("Stop's strip", asks, 5_000);
+		press("Remove", "omi");
+		await until("omi gone, the strip with it", () => cardOf("omi") === null && !asks(), 10_000);
+		expect(keptRunning(omi.dir)).toBe(false);
+		process.kill(first.pid, "SIGKILL");
+		await until("its loop gone", () => !pidAlive(first.pid), 5_000);
+		await Bun.sleep(5_000); // several supervise rounds, past any restart's delay
+		await polls(1);
+		const now = ownerOf(omi);
+		expect(now === null || !pidAlive(now.pid)).toBe(true);
+		expect([asks(), cardOf("omi")]).toEqual([false, null]);
+		shot("removed-not-restarted");
+	} finally {
+		stopLoop(omi.dir);
+	}
 }, 120_000);
 
 // pi's .roundhouse.json names a model the probe refuses.

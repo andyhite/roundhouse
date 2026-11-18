@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { fitCell, mins, toolHash, towerView } from "../src/core.js";
+import { fitCell, homePath, mins, toolHash, towerView } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
 import { concurrent } from "./loop-fixture.js";
 import { repoWorld } from "./repo-world.js";
@@ -1266,6 +1266,24 @@ test("the Project filter lists All then each project; every row of Sessions, Nee
 	expect(w.feed.pages.all.map((p) => p.length)).toEqual([50, 50, 22]);
 	expect(w.feed.pages[a.dir].map((p) => p.length)).toEqual([50, 50, 20]);
 	expect(w.feed.pages[b.dir].map((p) => p.length)).toEqual([2]);
+});
+
+// Two checkouts named app: each label (the filter's option and its group's heading) adds its parent folder; two whose
+// parent folders share a name too are told apart by their whole paths.
+test("projects with the same folder name have distinct labels in the Project filter and the group headings", async () => {
+	const r = root();
+	const work = await repo(r, "work/app"), side = await repo(r, "side/app"), far = await repo(r, "far/work/app"), solo = await repo(r, "solo");
+	for (const [x, id] of [[work, "w1"], [side, "s1"]]) {
+		x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+		x.put(`runs/${id}.json`, { runId: id, id, role: "generator", title: `${id} work`, state: "running", start: NOW - 60_000 });
+	}
+	const v = await tower(work.dir, side.dir, far.dir, solo.dir);
+	expect(Object.fromEntries(v.filters.map((f) => [f.id, f.label]))).toEqual({ all: "All", [work.dir]: homePath(work.dir), [side.dir]: "side/app", [far.dir]: homePath(far.dir), [solo.dir]: "solo" });
+	expect(new Set(v.filters.map((f) => f.label)).size).toBe(5);
+	expect(grouped(v, v.rows).map((t) => t.split(":")[0]).toSorted()).toEqual([homePath(work.dir), "side/app"].toSorted());
+	// without the third app, the parent folder alone tells them apart
+	const w = await tower(work.dir, side.dir);
+	expect(w.filters.map((f) => f.label).toSorted()).toEqual(["All", "side/app", "work/app"]);
 });
 
 // Recent keeps up to 100 finished sessions, newest first, 20 a page.
