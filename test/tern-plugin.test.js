@@ -129,7 +129,6 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	for (const r of [alpha, beta, gamma, delta]) await shellIn(r.dir);
 	ctl("resize", "5200", "900"); // the block opens beside, at half the width, its table in the split's first pane: room for every column, the model's too
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	const block = () => texts(MAIN), shown = () => block().join("\n");
 	// the block opens on Sessions: a table per project under a rule naming it, no Project column, and no card
 	// beside it (none selected yet), and the tabs counting each view
 	await until("the sessions", () => activeView() === "Sessions" && ["alpha", "beta"].every((n) => block().includes(n)), 10_000);
@@ -233,6 +232,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	// Carly: the context line under Plugins and the loops export, from the same state
 	ctl("carly", "open");
 	ctl("carly", "context");
+	// carly last <text>: ctl throws unless the last Lua answer contains <text>, so each one below checks what the plugin returned
 	ctl("carly", "last", JSON.stringify("- Roundhouse: 2 loops running; 1 needs you: alpha a2; exports: loops"));
 	ctl("shot", "carly-context");
 	ctl("carly", "lua", JSON.stringify(`local out = {}
@@ -274,9 +274,9 @@ return table.concat(out, "; ")`));
 	// deadline. It stretches only by the CPU share (slack()) when other work oversubscribes the machine.
 	const within5s = async (what, change, ok) => {
 		change();
-		const start = Date.now();
+		const began = Date.now();
 		await poll(what, ok, 5_000 * slack());
-		return Date.now() - start;
+		return Date.now() - began;
 	};
 	const took = { slack: slack() };
 	const count = (label) => tabOf(label)?.children?.map((c) => c.text).join("");
@@ -457,7 +457,6 @@ test("rows act: selecting a session shows its card beside the table with its act
 	await shellIn(zeta.dir, ["state"]);
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 
-	const block = () => texts(MAIN), shown = () => block().join("\n");
 	await until("zeta's session", () => activeView() === "Sessions" && shown().includes("Zeta at work"), 10_000);
 	for (const t of ["Model", "claude-sonnet-5-5:low"]) expect(shown()).toContain(t); // the Sessions table's model column
 	expect(shown()).not.toContain("· light"); // the routing tier stays out of it
@@ -790,11 +789,11 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 		ctl("key", "Escape");
 		return rows;
 	};
-	const listed = (rows, title) => rows.some((r) => r.includes(title));
+	const offers = (rows, title) => rows.some((r) => r.includes(title));
 	let rows = paletteRows();
-	expect(listed(rows, "Add project…")).toBe(true);
-	expect(listed(rows, "Answer waiting agent…")).toBe(false);
-	expect(listed(rows, "Next waiting agent")).toBe(false);
+	expect(offers(rows, "Add project…")).toBe(true);
+	expect(offers(rows, "Answer waiting agent…")).toBe(false);
+	expect(offers(rows, "Next waiting agent")).toBe(false);
 
 	for (const [dir, pane] of [[a, paneA], [b, paneB]]) {
 		ctl("session", "switch", "agents");
@@ -802,12 +801,12 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 		await until(`the shell in ${dir}`, () => ctl("state").focused.id === pane, 5_000);
 		ctl("type", JSON.stringify(`PATH=${bin}:$PATH; omp`));
 		ctl("key", "Enter");
-		await until(`omp running in ${dir}`, () => /omp/.test(JSON.stringify(ctl("state").focused.running ?? "")), 10_000);
+		await until(`omp running in ${dir}`, () => /\bomp\b/.test(JSON.stringify(ctl("state").focused.running ?? "")), 10_000);
 	}
 	ctl("session", "switch", "Default");
 	await until("both agents waiting, as the palette shows", () => {
 		rows = paletteRows();
-		return listed(rows, "Answer waiting agent…") && listed(rows, "Next waiting agent");
+		return offers(rows, "Answer waiting agent…") && offers(rows, "Next waiting agent");
 	}, 20_000);
 	ctl("plugins", "run", "palette");
 	ctl("type", '"Roundhouse"');
@@ -890,7 +889,6 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		setProjects(eps.dir);
 		await shellIn(eps.dir);
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		const block = () => texts(MAIN), shown = () => block().join("\n");
 		await showView("Projects"); // the project's card holds no Waiting on you table; its row counts them
 		await until("epsilon's card", () => cardOf("epsilon") !== null && textsIn(projectRow("epsilon")).includes("2"), 10_000);
 		expect(shown()).not.toContain("Waiting on you");
@@ -944,9 +942,9 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		expect(sends()).toEqual({ all: 1, inEditor: 1 });
 		expect(primaries()).toEqual([expect.stringContaining("Send")]);
 		click(node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === "Send"));
-		let start = Date.now();
+		let began = Date.now();
 		await until("h1 to leave the list", () => !row("h1"), 5_000);
-		const took = { replyLeavesList: Date.now() - start };
+		const took = { replyLeavesList: Date.now() - began };
 		expect(kata().h1.comments.at(-1)).toMatchObject({ author: "human", body: "Use the shortest name" });
 		expect(kata().h1.labels).toEqual([]);
 		expect(existsSync(eps.state("replied/h1"))).toBe(true); // the loop clears its counters from this
@@ -970,9 +968,9 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		shot("failed");
 		unlinkSync(join(eps.dir, "fail-label-rm"));
 		ctl("key", "Meta+Enter");
-		start = Date.now();
+		began = Date.now();
 		await until("h2 to leave the list", () => !row("h2"), 5_000);
-		took.retryLeavesList = Date.now() - start;
+		took.retryLeavesList = Date.now() - began;
 		expect(calls(/^comment h2 /)).toBe(1);
 		expect(kata().h2.comments.filter((c) => c.author === "human").map((c) => c.body)).toEqual(["Drop it"]);
 		expect(kata().h2.labels).toEqual([]);
@@ -1265,7 +1263,7 @@ test("Add project offers this machine's kata checkouts and takes a typed path; a
 	expect(overlay().map((n) => n.text)).toContain("kata projects"); // its group's heading
 	expect(offered).not.toContain(".worktrees/w");
 	expect(offered).not.toContain("bl-smoke-gone");
-	expect(offered).not.toContain("rho");
+	expect(picker().filter((t) => t === "rho" || t.startsWith("rho · "))).toEqual([]); // by its label: the temp dirs' random suffixes can hold "rho"
 	expect(texts().some((t) => /^Add project…$/.test(t))).toBe(false); // no window picker: it's the block's
 	shot("add-picker");
 	// typing filters the rows (Other folder… always stays); ↵ adds the first
@@ -1338,20 +1336,20 @@ test("a check waiting for the verification lock shows in the block with its hold
 		setProjects(om.dir);
 		ctl("resize", "9600", "900"); // earlier tests' block and shell share the window: room for the heading and every column beside the inspector
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n"); // this block only: earlier tests' stay open beside it
+		const paneBlock = () => region(MAIN).map((n) => n.text), paneShown = () => paneBlock().join("\n"); // this block only: earlier tests' stay open beside it
 		const held = "held by check by hand (4 min)";
 		// The project card's Check fact (in Projects) keeps the durations when a narrow block hides the title cells,
 		// which give each wait's place in line (in the Sessions table).
 		const pick = () => pickProject(basename(om.dir));
-		const waits = () => block().filter((t) => t === "waiting for verification").length;
-		const placed = () => shown().includes(`waits for the check, 1st in line · 12 min · ${held}`) && shown().includes(`o2 · waits for the check, 2nd in line · 18 min · ${held}`);
+		const waits = () => paneBlock().filter((t) => t === "waiting for verification").length;
+		const placed = () => paneShown().includes(`waits for the check, 1st in line · 12 min · ${held}`) && paneShown().includes(`o2 · waits for the check, 2nd in line · 18 min · ${held}`);
 		await showView("Sessions");
-		await until("the waits, places and holder durations", () => waits() === 2 && shown().includes("runs the check · 4 min") && placed(), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
-		expect(block()).toContain("o1");
+		await until("the waits, places and holder durations", () => waits() === 2 && paneShown().includes("runs the check · 4 min") && placed(), 10_000).catch((e) => { throw new Error(`${e.message}\n${paneShown()}`); });
+		expect(paneBlock()).toContain("o1");
 		shot("verification-waits");
 		await showView("Projects");
-		const flat = () => block().join(" ").replace(/\s+/g, " "); // a kv value wraps over several text nodes
-		await until("the card's durations", () => flat().includes("check by hand 4 min · 2 waiting, longest 18 min") || pick(), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		const flat = () => paneBlock().join(" ").replace(/\s+/g, " "); // a kv value wraps over several text nodes
+		await until("the card's durations", () => flat().includes("check by hand 4 min · 2 waiting, longest 18 min") || pick(), 10_000).catch((e) => { throw new Error(`${e.message}\n${paneShown()}`); });
 		shot("verification-heading");
 		other.kill("SIGTERM"); // cancelled: its row goes
 		await other.exited;
@@ -1360,7 +1358,7 @@ test("a check waiting for the verification lock shows in the block with its hold
 		await until("the cancelled wait's row to go", () => waits() === 1, 10_000);
 		writeFileSync(go, ""); // the holder finishes: the merge's session row now says checking
 		await holder.exited;
-		await until("the merge's check to start", () => !shown().includes("waiting for verification") && block().includes("checking") && shown().includes("runs the check · 0 min") && block().includes("o1"), 10_000);
+		await until("the merge's check to start", () => !paneShown().includes("waiting for verification") && paneBlock().includes("checking") && paneShown().includes("runs the check · 0 min") && paneBlock().includes("o1"), 10_000);
 		expect(JSON.parse(readFileSync(om.state("verify/holder.0.json"), "utf8"))).toMatchObject({ pid: merge.pid, session: "o1-run" });
 		shot("verification-started");
 	} finally {
@@ -1403,13 +1401,13 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 		setProjects(chi.dir);
 		ctl("resize", "9600", "900"); // room for the heading and every column beside the inspector
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		const block = () => region(/\bsf-(main|dock)\b/).map((n) => n.text), shown = () => block().join("\n");
+		const paneBlock = () => region(MAIN).map((n) => n.text), paneShown = () => paneBlock().join("\n");
 		await showView("Sessions");
-		await until("the wait naming both holders", () => shown().includes("waits for the check, 1st in line · 0 min · 2 of 2 slots held: psi t7 (0 min), check by hand (0 min)")
-			&& shown().includes("psi t7 · runs the check · 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		await until("the wait naming both holders", () => paneShown().includes("waits for the check, 1st in line · 0 min · 2 of 2 slots held: psi t7 (0 min), check by hand (0 min)")
+			&& paneShown().includes("psi t7 · runs the check · 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${paneShown()}`); });
 		shot("verification-machine-scope");
 		await showView("Projects");
-		await until("the card naming both holders", () => block().join(" ").replace(/\s+/g, " ").includes("psi t7 0 min, check by hand 0 min · 1 waiting, longest 0 min") || pickProject(basename(chi.dir)), 10_000).catch((e) => { throw new Error(`${e.message}\n${shown()}`); });
+		await until("the card naming both holders", () => paneBlock().join(" ").replace(/\s+/g, " ").includes("psi t7 0 min, check by hand 0 min · 1 waiting, longest 0 min") || pickProject(basename(chi.dir)), 10_000).catch((e) => { throw new Error(`${e.message}\n${paneShown()}`); });
 		shot("verification-machine-scope-heading");
 	} finally {
 		writeFileSync(go, "");
@@ -1622,15 +1620,15 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 	expect(before.shown).not.toContain("Inspect 29");
 	ctl("move", String(before.list[0] + before.list[2] / 2), String(before.list[1] + before.list[3] / 2));
 	await until("the table's last rows", () => { ctl("wheel", "0", "400"); return box().shown.includes("Inspect 29"); }, 10_000);
-	const listed = box();
-	expect(listed.shown).not.toContain("Inspect 01");
-	expect(head(listed)).toBe(head(before)); // the card stayed
-	expect(still(listed)).toEqual(still(before));
+	const scrolled = box();
+	expect(scrolled.shown).not.toContain("Inspect 01");
+	expect(head(scrolled)).toBe(head(before)); // the card stayed
+	expect(still(scrolled)).toEqual(still(before));
 	shot("inspector-table-scrolled");
 	ctl("move", String(before.side[0] + before.side[2] / 2), String(before.side[1] + before.side[3] / 2));
 	await until("the card scrolled", () => { ctl("wheel", "0", "400"); return head(box()) < before.side[1]; }, 10_000);
 	const carded = box();
-	expect(carded.at("Inspect 29")).toEqual(listed.at("Inspect 29")); // the table stayed
+	expect(carded.at("Inspect 29")).toEqual(scrolled.at("Inspect 29")); // the table stayed
 	expect(still(carded)).toEqual(still(before));
 	shot("inspector-card-scrolled");
 	// a sideways wheel over the card moves nothing: the inspector never scrolls sideways
@@ -1692,7 +1690,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 		const tbl = focusedNodes().find((n) => classed(n, "sf-tbl") && !classed(n, "sf-tbl-probe"));
 		return tbl ? within(tbl, "sf-tbl-h").filter((n) => n.rect[2] > 0).map((n) => [n.text?.trim() || within(n, "sf-tbl-t")[0]?.text?.trim() || "", Math.round(n.rect[2])]) : [];
 	};
-	const heads = () => columns().map(([h]) => h);
+	const colHeads = () => columns().map(([h]) => h);
 	// a read that holds across two reads 300 ms apart: the view drawn after a poll or a resize
 	const settled = async (what, read) => {
 		const end = Date.now() + patient(10_000);
@@ -1731,7 +1729,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 	ctl("plugins", "fixtures");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the block", () => ctl("state").focused.label.startsWith("Roundhouse"), 10_000);
-	// s1b2: texts of 5, 90, 5 and 40 characters, the same columns at the same widths every poll
+	// roundhouse#s1b2: texts of 5, 90, 5 and 40 characters, the same columns at the same widths every poll
 	const first = await read("p0");
 	expect(first.Sessions.length).toBeLessThan(8); // a width that hides some: one where they could flap
 	shot("columns-short");
@@ -1742,7 +1740,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 		if (tag === "p1") shot("columns-long");
 	}
 
-	// yed9: narrowing hides Sessions' columns in priority order (host.luau's COLS: the lowest first, the later of a
+	// roundhouse#yed9: narrowing hides Sessions' columns in priority order (host.luau's COLS: the lowest first, the later of a
 	// tie first), widening brings them back as they went
 	await showView("Sessions");
 	const order = ["Role", "Activity", "Model", "Cost", "Time", "Issue", "State", "Title"];
@@ -1752,7 +1750,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 		const was = mainWidth();
 		ctl("resize", String(w), "900");
 		await until(`the block at ${w}`, () => mainWidth() !== was, 5_000);
-		const seen = await settled(`Sessions at ${w}`, heads);
+		const seen = await settled(`Sessions at ${w}`, colHeads);
 		const hidden = all.filter((h) => !seen.includes(h));
 		expect([w, hidden.sort()]).toEqual([w, order.slice(0, hidden.length).sort()]);
 		return seen;
@@ -1768,6 +1766,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 		// their whole text on hover
 		for (const whole of [texts40.model, texts40.event]) {
 			const cut = nodes(MAIN).find((n) => n.role === "cell" && n.title?.endsWith(whole));
+			if (!cut) throw new Error(`no cell titled to end with ${JSON.stringify(whole)}: the block's cells end ${JSON.stringify(nodes(MAIN).filter((n) => n.role === "cell" && n.title).map((n) => n.title.slice(-24)))}`);
 			expect([whole, textsIn(cut).some((t) => t.trim().endsWith("…"))]).toEqual([whole, true]);
 		}
 		shot("columns-wide");
@@ -1778,7 +1777,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 	for (const w of [2900, 3900, 5800, 9700]) up.push(await at(w));
 	expect(up).toEqual(down.slice(0, -1).reverse());
 
-	// yed9: the inspector's pane is there whether a row is selected or not, so selecting one changes no column and
+	// roundhouse#yed9: the inspector's pane is there whether a row is selected or not, so selecting one changes no column and
 	// clearing it none; while its card shows, polls with longer and shorter texts leave them as they are
 	await at(3900);
 	const open = await settled("Sessions at 3900", columns);
@@ -1820,7 +1819,6 @@ test("the Project filter: one select in Sessions, Needs you, Queue, Recent and F
 	setProjects(pa.dir, pb.dir);
 	ctl("resize", "5800", "800"); // room for the tables' fixed-width columns in their pane beside the inspector's: earlier tests' blocks stay open beside this one
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	const block = () => texts(MAIN), shown = () => block().join("\n");
 	const tags = () => projectTags(["pfa", "pfb"]);
 	const count = (view) => `${tabOf(view).text.trim()} ${tabOf(view).children.map((c) => c.text).join("")}`;
 	await until("both sessions", () => activeView() === "Sessions" && shown().includes("pa session") && shown().includes("pb session"), 10_000);
@@ -1881,7 +1879,6 @@ test("p, s and ⇧S act only on the selected row's own project's loop: a stopped
 	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
 	ctl("resize", "5800", "800");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	const block = () => texts(MAIN), shown = () => block().join("\n");
 	const at = (text) => { const n = nodes(MAIN).find((n) => n.text === text); if (!n) throw new Error(`no "${text}" in the block`); return n; };
 	const asks = (name) => bar().includes(`Stop ${name}'s loop?`);
 	await until("both projects' rows", () => activeView() === "Sessions" && shown().includes("pga session"), 10_000);
@@ -1964,18 +1961,18 @@ test("Sessions, Needs you and Recent group rows under each project's heading; a 
 	ctl("resize", "5800", "800");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	// all in this, the focused, block: earlier tests' blocks may stay open beside it, listing the same projects
-	const shown = () => region(MAIN).map((n) => n.text).join("\n");
+	const paneShown = () => region(MAIN).map((n) => n.text).join("\n");
 	const selected = () => focusedNodes().filter((n) => n.role === "row" && n["aria-selected"] === "true").map((n) => n.children.find((c) => c.title)?.title ?? "?");
 	const ungrouped = () => [focusedNodes().filter((n) => classed(n, "sf-badge") && ["gra", "grb", "grc"].includes(textOf(n))).length, heads().includes("Project")];
-	await until("both projects' sessions", () => activeView() === "Sessions" && ["ga1 work", "gb2 work"].every((t) => shown().includes(t)), 10_000);
+	await until("both projects' sessions", () => activeView() === "Sessions" && ["ga1 work", "gb2 work"].every((t) => paneShown().includes(t)), 10_000);
 	expect([groupHeads(), tablesIn(/\bsf-main\b/), ungrouped()]).toEqual([["gra", "grb"], 2, [0, false]]);
-	expect(shown().indexOf("ga2 work")).toBeLessThan(shown().indexOf("gb1 work"));
+	expect(paneShown().indexOf("ga2 work")).toBeLessThan(paneShown().indexOf("gb1 work"));
 	shot("grouped-sessions");
 
 	// a click on a heading selects nothing: the inspector still says so
 	click(focusedNodes().find((n) => classed(n, "sf-rule") && textOf(n) === "grb"));
 	await takenSoFar(true);
-	expect([selected(), shown().includes("No session selected")]).toEqual([[], true]);
+	expect([selected(), paneShown().includes("No session selected")]).toEqual([[], true]);
 	// ↓ from nothing: gra's rows, then on into grb's table; ↑ back across
 	const moves = [];
 	for (const k of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp"]) {
@@ -1988,14 +1985,14 @@ test("Sessions, Needs you and Recent group rows under each project's heading; a 
 	shot("grouped-arrows");
 
 	await showView("Needs you");
-	await until("both alerts", () => shown().includes("ga1 work") && shown().includes("gb1 work"), 5_000);
+	await until("both alerts", () => paneShown().includes("ga1 work") && paneShown().includes("gb1 work"), 5_000);
 	expect([groupHeads(), ungrouped()]).toEqual([["gra", "grb"], [0, false]]);
 	shot("grouped-needs");
 	// Recent: gra's two then grb's, each newest first, though grb's ended between gra's
 	await showView("Recent");
-	await until("the finished sessions", () => ["ga3", "ga4", "gb3", "gb4"].every((t) => shown().includes(`${t} finished`)), 5_000);
+	await until("the finished sessions", () => ["ga3", "ga4", "gb3", "gb4"].every((t) => paneShown().includes(`${t} finished`)), 5_000);
 	expect([groupHeads(), ungrouped()]).toEqual([["gra", "grb"], [0, false]]);
-	const at = ["ga3", "ga4", "gb3", "gb4"].map((t) => shown().indexOf(`${t} finished`));
+	const at = ["ga3", "ga4", "gb3", "gb4"].map((t) => paneShown().indexOf(`${t} finished`));
 	expect(at).toEqual(at.toSorted((x, y) => x - y));
 	shot("grouped-recent");
 
@@ -2003,12 +2000,12 @@ test("Sessions, Needs you and Recent group rows under each project's heading; a 
 	await chooseProject("grb");
 	for (const [view, t] of [["Recent", "gb3 finished"], ["Needs you", "gb1 work"], ["Sessions", "gb2 work"]]) {
 		await showView(view);
-		await until(`only grb in ${view}`, () => shown().includes(t) && !/\bga\d/.test(shown()), 5_000);
+		await until(`only grb in ${view}`, () => paneShown().includes(t) && !/\bga\d/.test(paneShown()), 5_000);
 		expect([view, groupHeads()]).toEqual([view, ["grb"]]);
 	}
 	shot("grouped-filter-one");
 	await chooseProject("grc");
-	await until("grc's empty Sessions", () => shown().includes("Nothing is running"), 5_000);
+	await until("grc's empty Sessions", () => paneShown().includes("Nothing is running"), 5_000);
 	expect(groupHeads()).toEqual([]);
 	shot("grouped-filter-none");
 	await chooseProject("All");

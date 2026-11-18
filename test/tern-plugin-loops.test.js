@@ -21,14 +21,16 @@ afterAll(stop);
 // as `roundhouse --pause/--resume/--stop [--now]` would.
 test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm strip in the dock, then drains or exits it; a session row's right-click menu offers what can run there and does what s and p do", async () => {
 	ctl("plugins", "fixtures"); // loads the plugin: this file's first test
-	const block = () => texts(MAIN);
-	const button = (label) => node((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label);
 	const row = cellOf;
 	// what one project shows in the Projects view: its row and its card, selected
 	const section = (name) => cardText(name).split("\n");
 	const took = {};
 	const lf = await fixture({}, { name: "aardvark" }), lf2 = await fixture({}, { name: "aardvark2" });
-	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l)).map((l) => /roundhouse-next (\w+ \w+)/.exec(l)[1]);
+	const launches = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l)).map((l) => {
+		const m = /roundhouse-next (\w+ \w+)/.exec(l);
+		if (!m) throw new Error(`a tern new line that names no "roundhouse-next <role> <id>": ${l}`);
+		return m[1];
+	});
 	const kata = (fx, change) => { const s = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")); change(s); writeFileSync(fx.f("kata.json"), JSON.stringify(s)); };
 	try {
 		const loop = startLoop(lf, ["--slots", "2"]);
@@ -60,10 +62,10 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		shot("paused");
 
 		// Resume: the loop launches again and the section stops saying paused
-		let start = Date.now();
+		let began = Date.now();
 		click(button("Resume"));
 		await until("aardvark resumed", () => !A().includes("paused") && A().includes("Pause") && launches(lf).length === 3, 10_000);
-		took.resumeLaunches = Date.now() - start;
+		took.resumeLaunches = Date.now() - began;
 		expect(launches(lf).slice(1).sort()).toEqual(["evaluator g1", "generator g2"]);
 		await until("both sessions shown", () => A().includes("2/2 busy"), 5_000);
 
@@ -182,10 +184,10 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		await until("the strip gone", () => !asks("aardvark2"), 5_000);
 		ctl("type", '"S"');
 		await until("⇧S's strip again", () => asks("aardvark2"), 5_000);
-		start = Date.now();
+		began = Date.now();
 		click(button("Stop now"));
 		expect(await exited(lf2, loop2, "the loop to exit now", 5_000)).toBe(0);
-		took.stopNowExits = Date.now() - start;
+		took.stopNowExits = Date.now() - began;
 		expect(took.stopNowExits).toBeLessThan(5_000 * slack()); // the 5 s contract, as within5s
 		await showView("Projects");
 		await until("aardvark2's session running without a loop", () => B().includes("Without a loop") && B().includes("stopped"), 5_000);
@@ -447,18 +449,18 @@ test("Start runs the loop under the plugin with no pane, even when Tern's PATH l
 		await until("status --json: nu's loop running", () => statusOf(nu.dir).running === true, 5_000);
 		const took = Date.now() - clicked;
 		if (process.env.TERN_SHOTS) writeFileSync(join(shots, "start-took.json"), JSON.stringify({ nuRunningMsAfterStartLoop: took }, null, 2));
-		const owner = ownerOf(nu);
-		expect(owner).toMatchObject({ slots: 2, session: "nu-work" }); // headless, its sessions in nu-work
-		expect(Bun.spawnSync(["lsof", "-a", "-p", String(owner.pid), "-d", "cwd", "-Fn"]).stdout.toString()).toContain(`n${nu.dir}\n`);
+		const lock = ownerOf(nu);
+		expect(lock).toMatchObject({ slots: 2, session: "nu-work" }); // headless, its sessions in nu-work
+		expect(Bun.spawnSync(["lsof", "-a", "-p", String(lock.pid), "-d", "cwd", "-Fn"]).stdout.toString()).toContain(`n${nu.dir}\n`);
 		// bin/roundhouse (the loop's parent) runs under the Tern that runs the plugin, not a shell in a pane
 		const ppid = (pid) => Bun.spawnSync(["ps", "-o", "ppid=", "-p", String(pid)]).stdout.toString().trim();
-		expect(Bun.spawnSync(["ps", "-o", "comm=", "-p", ppid(ppid(owner.pid))]).stdout.toString()).toMatch(/tern\s*$/);
+		expect(Bun.spawnSync(["ps", "-o", "comm=", "-p", ppid(ppid(lock.pid))]).stdout.toString()).toMatch(/tern\s*$/);
 		expect({ focused: ctl("state").focused.id, sessions: sessions() }).toEqual(before); // no tab or pane of its own
 		await until("nu running at 0/2 busy", () => cardText("nu").includes("0/2 busy"), 10_000);
 		shot("started");
 
-		process.kill(owner.pid, "SIGKILL");
-		await until("nu's loop started again", () => { const o = ownerOf(nu); return o && o.pid !== owner.pid && pidAlive(o.pid); }, 15_000);
+		process.kill(lock.pid, "SIGKILL");
+		await until("nu's loop started again", () => { const o = ownerOf(nu); return o && o.pid !== lock.pid && pidAlive(o.pid); }, 15_000);
 		await until("nu running again", () => cardText("nu").includes("0/2 busy"), 10_000);
 
 		press("Stop", "nu");
@@ -560,7 +562,7 @@ test("a loop that exits after a plugin reload reaches supervise with its status 
 		writeFileSync(bun, `#!/bin/sh\nexec 3<&0\n"${process.execPath}" "$@" <&3 &\nc=$!\ntrap 'pkill -9 -P $c; kill -9 $c; echo "${line}" >&2; exit 3' USR1\nwait $c\nexit $?\n`, { mode: 0o755 });
 		press("Start loop", "omega");
 		await until("omega's loop running", () => statusOf(omega.dir).running === true, 15_000);
-		const owner = ownerOf(omega);
+		const lock = ownerOf(omega);
 		const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8")).projects.find((p) => p.path === omega.dir);
 		const pid = kv().pid;
 		expect(typeof pid).toBe("number");
@@ -570,7 +572,7 @@ test("a loop that exits after a plugin reload reaches supervise with its status 
 		ctl("plugins", "fixtures"); // a plugin reload: the VM that started the loop is gone
 		await until("the reloaded block", () => ctl("state").focused.id === before && button("Add project"), 10_000);
 		await polls(2);
-		expect(ownerOf(omega)).toEqual(owner); // adopted, not started again
+		expect(ownerOf(omega)).toEqual(lock); // adopted, not started again
 		expect(pidAlive(pid)).toBe(true);
 		expect(keptRunning(omega.dir)).toBe(true);
 
@@ -581,7 +583,7 @@ test("a loop that exits after a plugin reload reaches supervise with its status 
 		expect(JSON.parse(readFileSync(omega.state("start-error.json"), "utf8")).error).toBe(line);
 		await until("omega no longer kept running", () => !keptRunning(omega.dir), 5_000);
 		await polls(2);
-		expect(pidAlive(owner.pid)).toBe(false); // not started again
+		expect(pidAlive(lock.pid)).toBe(false); // not started again
 		expect(statusOf(omega.dir).running).toBe(false);
 		shot("exit-after-reload");
 	} finally {

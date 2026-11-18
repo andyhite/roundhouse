@@ -349,8 +349,7 @@ const shellIn = async (dir, open = ["plugins", "run", "new_tab"]) => {
 	return ctl("state").focused.id;
 };
 
-// The projects the block lists (its tern.kv). Buttons are found by label, in the focused block's card headed by a
-// project's name when one is given; the open blocks pile up, and any of them acts on the same list.
+// Whether n (a node, or an array of them) or any node under it satisfies ok.
 const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n && typeof n === "object" && (ok(n) || has(n.children, ok))));
 // The texts under root that show: inside root's box and the box of every scroll view or split pane they sit in
 // (a scrolled table's rows above or below its view don't, though they're still inside the block's).
@@ -387,6 +386,8 @@ const cardOf = (name) => {
 	for (let i = 0; i < 40 && !(card = headed(name)); i++) ctl("wait", "50");
 	return card;
 };
+// The first button labelled label in the focused block, or in the card headed by card's name when one is given (the open
+// blocks pile up, and any of them acts on the same list); null when there is none.
 const button = (label, card = null) => {
 	let found = null;
 	has(card === null ? node(isButton(label)) : cardOf(card), (n) => isButton(label)(n) && (found = n));

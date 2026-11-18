@@ -198,7 +198,7 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 	};
 	// the last three tabs are this test's; the others (the Roundhouse block's among them) have titles of their own
 	const ours3 = () => titles().slice(-3);
-	await titled("the three tabs' titles", () => { const [a, b, c] = ours3(); return a === "Name the thing · generator" && b === "my tab" && c.includes("omp "); });
+	await titled("the three tabs' titles", () => { const [a, b, c] = ours3(); return a === "Name the thing · generator" && b === "my tab" && /\bomp\s/.test(c); });
 	const [, mine, others] = ours3();
 	ours.set("4");
 	await titled("ours needing you", () => ours3()[0] === "Name the thing · generator · needs you");
