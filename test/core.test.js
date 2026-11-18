@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
-import { ago, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
+import { ago, appendFeed, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { kataCall } from "./fake-loop-kata.js";
@@ -2151,6 +2151,27 @@ describe("readFeed", () => {
 		expect([read[0], read.at(-1)]).toEqual(["last", "e0"]);
 		expect(read).not.toContain("partial");
 		expect(read).not.toContain("before the window");
+	});
+	test("an entry appended after a torn last line is read, and the torn line isn't", () => {
+		const f = join(tmp(), "feed.jsonl");
+		writeFileSync(f, `${entry("1")}\n{"time":0,"level":"info","text":"cut sh`); // a writer killed mid-append
+		appendFeed(f, { time: 0, level: "info", issue: null, text: "2" });
+		expect(readFeed(f).map((e) => e.text)).toEqual(["2", "1"]);
+		appendFeed(f, { time: 0, level: "info", issue: null, text: "3" });
+		expect(readFeed(f).map((e) => e.text)).toEqual(["3", "2", "1"]);
+	});
+	test("an append past the cap cuts the file to its newest whole lines, the new entry last", () => {
+		const f = join(tmp(), "feed.jsonl"), cap = 4096;
+		writeFileSync(f, Array.from({ length: 100 }, (_, i) => entry(`old ${i}`)).join("\n") + "\n");
+		expect(fs.statSync(f).size).toBeGreaterThan(cap);
+		appendFeed(f, { time: 0, level: "info", issue: null, text: "new" }, cap);
+		const lines = readFileSync(f, "utf8").split("\n");
+		expect(fs.statSync(f).size).toBeLessThanOrEqual(cap);
+		expect(lines.at(-1)).toBe("");
+		expect(lines.slice(0, -1).map((l) => JSON.parse(l).text)).toEqual([...Array.from({ length: lines.length - 2 }, (_, i) => `old ${100 - (lines.length - 2) + i}`), "new"]);
+		for (let i = 0; i < 200; i++) appendFeed(f, { time: 0, level: "info", issue: null, text: `more ${i}` }, cap);
+		expect(fs.statSync(f).size).toBeLessThanOrEqual(cap);
+		expect(readFeed(f, 1)[0].text).toBe("more 199");
 	});
 });
 

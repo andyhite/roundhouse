@@ -53,7 +53,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, publishedWork, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 import { nextRun } from "./next.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
@@ -148,7 +148,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waiting].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
 		// Capped: a reader skips a feed line over 64 KiB, and a command's error can be any size.
 		const entry = { time: new Date(time.now()).toISOString(), level: level ?? ({ 31: "error", 33: "warn", 32: "ok" }[colour] ?? "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: clip(plain.trim(), 8000) };
-		try { appendFileSync(feedFile, `${JSON.stringify(entry)}\n`); } catch {} // ponytail: feed.jsonl only grows; rotate it if long runs make it large
+		try { appendFeed(feedFile, entry); } catch {} // bounded, and readable after a torn line (core appendFeed)
 		if (started) saveBoard();
 	}
 	const say = (...lines) => void (lines.length && feed(lines));
@@ -188,16 +188,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// Short controls have a deadline (runCommand's default); project checks and cache copies pass timeout: 0.
 	// Once the loop has exited a command never settles: what was waiting on it ends with the loop.
 	const run = (cmd, opts = {}) => (gone() ? new Promise(() => {}) : exec(cmd, { cwd: root, env, ...opts }));
-	// A failure's text is its last 2000 characters (where a command says what went wrong): it goes on into the feed,
-	// run records and the notify hook's argv.
-	async function must(cmd, opts) { return ok(cmd, await run(cmd, opts)); }
-	function ok(cmd, r) {
-		if (r.code) throw Object.assign(new Error(`${cmd.slice(0, 3).join(" ")}: ${clip(r.err || r.out || `status ${r.code}`, 2000, true)}`), { status: r.code, timedOut: r.timedOut });
-		return r.out;
-	}
+	// A failure's text (core commandOut) is its last 2000 characters (where a command says what went wrong): it goes on into
+	// the feed, run records and the notify hook's argv, worded as roundhouse reply and --dry-run word it.
+	const { must, kata } = commands(run);
 	// roundhouse next (src/next.js) in this process, its kata calls through run, failing as must does.
-	const next = async (...a) => ok(["roundhouse", "next", ...a], await nextRun(a, { cwd: root, env, run }));
-	const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
+	const next = async (...a) => commandOut(["roundhouse", "next", ...a], await nextRun(a, { cwd: root, env, run }));
 	const showIssue = async (id) => normalizeShow(await kata("show", id));
 	// The human's own writes and the loop's, whatever the starting environment's KATA_* says.
 	const as = (author) => {
@@ -1057,17 +1052,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// code on main. It's finalized here instead: closed when every acceptance entry is, else needs-human naming
 	// the open ones. Returns whether it was settled (the claim then goes back through unreserve).
 	async function settlePublished(id) {
-		const shown = await showIssue(id), branch = shown.issue.metadata?.["work.branch"];
-		if (!validBranch(branch)) return false;
-		const head = (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
-		if (!head || (await run(["git", "merge-base", "--is-ancestor", head, "main"])).code !== 0) return false;
-		const dir = join(statusDir, "published");
-		const pub = (existsSync(dir) ? readdirSync(dir) : []).filter((n) => n.endsWith(".json"))
-			.map((n) => { try { return readJson(join(dir, n)); } catch { return null; } })
-			.filter((p) => p?.branch === branch).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
+		const shown = await showIssue(id);
+		const pub = await publishedWork(statusDir, shown.issue.metadata?.["work.branch"], run);
 		if (!pub) return false;
 		const open = shown.children.filter((c) => c.status !== "closed").map((c) => c.short_id);
-		const was = `${branch} is in main, published at ${pub.sha.slice(0, 8)} (${pub.at})`;
+		const { was } = pub;
 		if (open.length) {
 			const why = `${was}, but acceptance ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open`;
 			await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or label it needs-work with what is missing, then reply.`);
@@ -1101,11 +1090,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	async function allowed(role, id) {
 		if (role === "evaluator" && (await settlePublished(id))) return false;
 		if (role === "evaluator" && !(await guardEvaluator(id))) return false;
-		const limit = config.budget?.issue, spent = limit == null ? 0 : loggedSpend(logFile, { id });
-		if (limit != null && spent >= limit) {
-			const why = `${id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
-			await escalate(id, `roundhouse: ${why}, so it isn't launched again. To let it continue, raise budget.issue in ${CONFIG} and restart the loop, then reply.`);
-			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+		const over = budgetReason(config.budget, logFile, id);
+		if (over) {
+			await escalate(id, `roundhouse: ${over}, so it isn't launched again. To let it continue, raise budget.issue in ${CONFIG} and restart the loop, then reply.`);
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${over}: needs you`);
 			return false;
 		}
 		applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
@@ -1387,9 +1375,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	}
 
 	// ── waiting on you ──────────────────────────────────────────────────────────────────────────
-	let waiting = [], seen = new Set(), waitingBusy = false;
+	// seen: what the last list held, null until one is read. The first list only learns it: a restarted loop doesn't
+	// announce or judge again what was already waiting. retriage: those whose triage failed, judged again on each check
+	// while they wait (announced once, when they came).
+	let waiting = [], seen = null, retriage = new Set(), waitingBusy = false;
 	// Runs beside admission, never in front of it: the model can be slow. A "waiting" round (fx.rounds): one done has
-	// triaged every issue its list read fresh.
+	// triaged every issue its list read fresh and every one whose triage failed before.
 	async function checkWaiting() {
 		if (waitingBusy) return;
 		waitingBusy = true;
@@ -1397,12 +1388,18 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		try {
 			const list = await kata("list", "--label", "needs-human", "--status", "open");
 			const all = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
-			const fresh = all.filter((i) => !seen.has(i.short_id));
+			const fresh = seen ? all.filter((i) => !seen.has(i.short_id)) : [];
 			seen = new Set(all.map((i) => i.short_id));
+			retriage = new Set([...retriage].filter((id) => seen.has(id))); // gone from the list: its next arrival is fresh
+			const again = all.filter((i) => retriage.has(i.short_id));
 			waiting = all;
 			const bounced = new Set();
-			for (const i of fresh) {
-				try { if (await triage(i)) bounced.add(i.short_id); } catch (e) { say(red(`${clock()}  triage ${i.short_id}: ${e.message}`)); }
+			for (const i of [...again, ...fresh]) {
+				let sent = null;
+				try { sent = await triage(i); } catch (e) { if (!retriage.has(i.short_id)) say(red(`${clock()}  triage ${i.short_id}: ${e.message}`)); } // said once, not on every retry
+				if (sent === null) retriage.add(i.short_id);
+				else retriage.delete(i.short_id);
+				if (sent) bounced.add(i.short_id);
 			}
 			waiting = all.filter((i) => !bounced.has(i.short_id));
 			const news = fresh.filter((i) => !bounced.has(i.short_id));
@@ -1437,7 +1434,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (!question || since.some((c) => c.author === "roundhouse")) return false;
 		const questions = { technical: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?", ...humanKinds };
 		const a = await judge({ "question from a coding agent": question.body.slice(-8000) }, questions);
-		if (!a) return false;
+		if (!a) return null; // the judge didn't answer: a failed triage, which checkWaiting runs again
 		const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
 		if (a.technical < 0.8 || yours >= 0.5) return false;
 		await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",

@@ -501,6 +501,23 @@ describe("a session across restarts", () => {
 	}, 60_000);
 });
 
+// ── reply on a terminal ─────────────────────────────────────────────────────────────────────
+describe("reply", () => {
+	// process: the real bin/roundhouse with a real terminal (a pty) on its stdin, which a reply without -m would sit reading
+	test("reply without -m on a terminal exits with the usage line instead of waiting for input, posting nothing", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });
+		let out = "";
+		const dec = new TextDecoder();
+		const p = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "reply", "g1"], { cwd: fx.repo, env: fx.env, terminal: { cols: 200, rows: 24, data(_, d) { out += dec.decode(d, { stream: true }); } } });
+		fx.procs.push(p);
+		expect(await within(p.exited, 10_000, "roundhouse reply g1 on a terminal")).toBe(2);
+		await waitFor(fx, "its output", () => out.includes("usage: roundhouse reply <id> [-m <text>]")); // the pty's output can trail the exit
+		expect(fx.count("kata.log", /^(comment|label)/)).toBe(0);
+		expect(fx.issue().labels).toEqual(["needs-human"]);
+	}, 30_000);
+});
+
 // fixture() proves its init commit with rev-parse HEAD, so a git that returns exit 0 and no output (roundhouse#3rn5) fails loudly in setup.
 // process: fixture() runs a real git, here a shim on PATH that exits 0 printing nothing for commit and rev-parse
 test("fixture names the step when git leaves it without a HEAD", async () => {

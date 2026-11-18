@@ -1,6 +1,6 @@
 // Testable core of roundhouse: config, durable state, locking, admission, completion. Everything
 // that touches kata, git, tern or the project's lock arrives through injected functions.
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -355,6 +355,14 @@ function askProblem(a) {
 // ponytail: rereads the whole log per call; index it if the log grows past a few MB.
 export function loggedSpend(logFile, scope = {}) {
 	return tally(logRecords(logFile).filter((r) => inScope(r, scope))).usd ?? 0;
+}
+// Why an issue isn't launched again for its budget (budget.issue, against what its logged sessions spent), or null:
+// the loop's admission and --dry-run say it in the same words.
+export function budgetReason(budget, logFile, id) {
+	const cap = budget?.issue;
+	if (cap == null) return null;
+	const spent = loggedSpend(logFile, { id });
+	return spent >= cap ? `${id}'s sessions spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} budget (budget.issue)` : null;
 }
 function logRecords(logFile) {
 	let text;
@@ -1173,6 +1181,50 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	return { writes };
 }
 
+// ── commands ────────────────────────────────────────────────────────────────────────────────
+// A failed command reads the same in the loop, roundhouse reply and waiting, and --dry-run: its words up to the first
+// flag (at most three: "kata list", "kata label rm"), then the last 2000 characters of its stderr, else its stdout,
+// else its status (where a command says what went wrong; the loop's feed, run records and notify hook carry it).
+// Throws that, with status and timedOut, for a failure; else returns its output.
+export function commandOut(cmd, r) {
+	if (!r.code) return r.out;
+	const flag = cmd.findIndex((w) => w.startsWith("-")), name = cmd.slice(0, Math.min(3, flag < 0 ? cmd.length : flag)).join(" ");
+	const said = r.err || r.out || `status ${r.code}`;
+	throw Object.assign(new Error(`${name}: ${said.length > 2000 ? `…${said.slice(-2000)}` : said}`), { status: r.code, timedOut: r.timedOut });
+}
+// must(cmd, opts) runs cmd through run with opts over base and fails as commandOut; kata(...args) is kata's --json output, parsed.
+export function commands(run, base = {}) {
+	const must = async (cmd, opts) => commandOut(cmd, await run(cmd, { ...base, ...opts }));
+	return { must, kata: async (...args) => JSON.parse(await must(["kata", ...args, "--json"])) };
+}
+// fn, with at most n of its calls running at once; the rest wait their turn, first come first served.
+export function bounded(n, fn) {
+	let active = 0;
+	const queue = [];
+	return async (...args) => {
+		if (active >= n) await new Promise((go) => queue.push(go)); // a finishing call hands its place straight over
+		else active++;
+		try { return await fn(...args); } finally { const go = queue.shift(); if (go) go(); else active--; }
+	};
+}
+
+// ── published work ──────────────────────────────────────────────────────────────────────────
+// What roundhouse merge last published from branch (statusDir/published/<sha>.json) once main contains the branch's head,
+// as { sha, at, was: the words saying so }, else null: an evaluator for its issue would only re-verify code main has.
+// The loop settles such an issue instead of launching one (src/loop.js settlePublished); --dry-run lists it as skipped.
+// git(cmd) runs a git command in the project: { code, out }.
+export async function publishedWork(statusDir, branch, git) {
+	if (!validBranch(branch)) return null;
+	const dir = join(statusDir, "published");
+	const pub = (existsSync(dir) ? readdirSync(dir) : []).filter((n) => n.endsWith(".json"))
+		.map((n) => { try { return readJson(join(dir, n)); } catch { return null; } })
+		.filter((p) => p?.branch === branch).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
+	if (!pub) return null;
+	const head = (await git(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
+	if (!head || (await git(["git", "merge-base", "--is-ancestor", head, "main"])).code !== 0) return null;
+	return { sha: pub.sha, at: pub.at, was: `${branch} is in main, published at ${pub.sha.slice(0, 8)} (${pub.at})` };
+}
+
 // ── retry ───────────────────────────────────────────────────────────────────────────────────
 // usage/validation/not-found/conflict exits (2-5) won't change by asking again.
 export async function retry(fn, { tries = 3, delay = 1000, sleep = Bun.sleep } = {}) {
@@ -1194,6 +1246,22 @@ export function appendOnce(file, record) {
 	if (complete.includes(`"runId":${JSON.stringify(record.runId)}`)) return false;
 	appendFileSync(file, (complete === text ? "" : "\n") + JSON.stringify(record) + "\n");
 	return true;
+}
+// The loop's and roundhouse verify's feed.jsonl. An entry after a torn last line (a writer killed mid-append) starts on a
+// line of its own, so readFeed still reads it. Past cap bytes the file is cut to its newest quarter, whole lines, first:
+// readFeed reads only the last 64 KiB anyway.
+// ponytail: the cut is a rewrite, so an append from the other writer during it is lost; a lock if that ever matters.
+export const FEED_CAP = 1 << 20;
+export function appendFeed(file, entry, cap = FEED_CAP) {
+	let size = 0, torn = false;
+	try {
+		const fd = openSync(file, "r"), last = Buffer.alloc(1);
+		try { size = fstatSync(fd).size; torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10; } finally { closeSync(fd); }
+	} catch {} // none yet
+	const line = `${torn ? "\n" : ""}${JSON.stringify(entry)}\n`;
+	if (size + Buffer.byteLength(line) <= cap) return appendFileSync(file, line);
+	const tail = readFileSync(file).subarray(-(cap >> 2)).toString("utf8");
+	atomicWrite(file, tail.slice(tail.indexOf("\n") + 1) + line); // the tail ends where the file does: line knows if that's torn
 }
 
 // ── completion ──────────────────────────────────────────────────────────────────────────────

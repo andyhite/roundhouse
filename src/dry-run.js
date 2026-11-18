@@ -4,7 +4,9 @@
 // changed in .git/roundhouse, no lock, no model calls, no Tern. Pending replies (replied/) are applied to
 // the counters in memory only, as a loop applies them before admitting; a running loop that --pause paused
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
-// still wait for a running one. With a route, neither is each launch's model tier: that needs its judge.
+// still wait for a running one. With a route, neither is each launch's model tier: that needs its judge. An issue for
+// review whose branch main already has, published by roundhouse merge, is skipped: the loop settles it without an
+// evaluator (core publishedWork).
 // With no loop running, leftover run records count as the next loop's startup recovery will leave them
 // (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
@@ -12,7 +14,7 @@
 // main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked },
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it).
 import { join, resolve } from "node:path";
-import { claimState, homeText, loadConfig, loadRecords, loggedSpend, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, readJson, skipReason, usage, WORKING } from "./core.js";
+import { budgetReason, claimState, commandOut, commands, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, skipReason, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 
@@ -32,12 +34,7 @@ async function report({ args, cwd, env, run, stdout }) {
 	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
 	if (common.code) throw new Error("Run roundhouse inside the project's git repository.");
 	const root = resolve(common.out, ".."), dir = join(common.out, "roundhouse");
-	const ok = (cmd, r) => {
-		if (r.code) throw new Error(`${cmd.slice(0, 2).join(" ")} failed (${r.code}): ${r.err}`);
-		return r.out;
-	};
-	const must = async (cmd) => ok(cmd, await run(cmd, { cwd: root, env }));
-	const kata = async (...a) => JSON.parse(await must(["kata", ...a, "--json"]));
+	const { kata } = commands(run, { cwd: root, env });
 	const list = (v) => (Array.isArray(v) ? v : v?.issues ?? []);
 
 	const config = loadConfig(root, env);
@@ -64,9 +61,16 @@ async function report({ args, cwd, env, run, stdout }) {
 		i.labels = (i.labels ?? []).filter((l) => !WORKING.includes(l));
 		return r.id;
 	});
+	// The loop settles these before an evaluator is planned (settlePublished): closed, or asked about their open acceptance.
+	const settled = new Map();
+	for (const i of open.filter((i) => i.labels?.includes("needs-review"))) {
+		const p = await publishedWork(dir, i.metadata?.["work.branch"], (cmd) => run(cmd, { cwd: root, env }));
+		if (p) settled.set(i.short_id, `${p.was}: the loop settles it without another evaluator`);
+	}
 	const limit = (role, id) => {
-		const cap = config.budget?.issue, spent = cap == null ? 0 : loggedSpend(join(dir, "log.jsonl"), { id });
-		if (cap != null && spent >= cap) return `${id}'s sessions spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} budget (budget.issue)`;
+		if (role === "evaluator" && settled.has(id)) return settled.get(id);
+		const spent = budgetReason(config.budget, join(dir, "log.jsonl"), id);
+		if (spent) return spent;
 		return counters.state.escalated[id] ? null : counters.blockedReason(role, id); // escalated and back in ready: answered, the loop clears it
 	};
 
@@ -79,7 +83,7 @@ async function report({ args, cwd, env, run, stdout }) {
 		gate: () => checks.gate(),
 		nextIssue: async ({ exclude, only }) => {
 			const a = [...exclude.flatMap((id) => ["--exclude", id]), ...released.flatMap((id) => ["--released", id]), ...(only ? ["--only", only] : [])];
-			return ok(["roundhouse", "next"], await nextRun(a, { cwd: root, env, run }));
+			return commandOut(["roundhouse", "next"], await nextRun(a, { cwd: root, env, run }));
 		},
 		reserve: (role, id) => ({ role, id }),
 		unreserve() {},

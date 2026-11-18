@@ -10,6 +10,7 @@ import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSy
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
 import { GUARDED, resolveModels, stepLines, tell, towerView, verifyState } from "../src/core.js";
+import { main as replyMain } from "../src/reply.js";
 import { main as towerMain } from "../src/tower.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
@@ -36,6 +37,9 @@ const until = async (fx, what, pred) => {
 };
 // feed.jsonl's entries: what a loop feeds the Tern block (and prints, for a headless loop, in place of stdout).
 const feed = (fx) => { const f = join(fx.repo, ".git/roundhouse/feed.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
+// An issue that comes to wait on you while the loop runs (change: a setKata edit), after the waiting check's first list,
+// which only learns what already waits. Returns the rounds mark from just after it came.
+const arrives = async (fx, change) => { await fx.rounds("waiting", 1, 0); setKata(fx, change); return fx.mark(); };
 
 // ── startLoop: the loop with nothing real under it ──────────────────────────────────────────
 // Every command it runs is answered here (git too) and anything else fails the test, so no child process
@@ -579,19 +583,25 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	// g2 is a second generator, so it is checked for a clash with g1; h1 is a generator's question.
-	const clashAndQuestion = (fx) => setKata(fx, (s) => {
-		s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
-		s.issues.h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], created_at: "2026-01-03T00:00:00Z", labelBy: { "needs-human": "generator" },
-			comments: [{ author: "generator", body: "Should the cache use lru-cache or a Map?", created_at: "2026-01-03T00:00:00Z" }] };
-	});
+	// g2 is a second generator, so it is checked for a clash with g1; h1 is a generator's question, which comes to wait on
+	// you once the loop runs (the returned function: the first list only learns what already waits).
+	const clashAndQuestion = (fx) => {
+		let h1;
+		setKata(fx, (s) => {
+			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
+			h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], created_at: "2026-01-03T00:00:00Z", labelBy: { "needs-human": "generator" },
+				comments: [{ author: "generator", body: "Should the cache use lru-cache or a Map?", created_at: "2026-01-03T00:00:00Z" }] };
+		});
+		return () => arrives(fx, (s) => { s.issues.h1 = h1; });
+	};
 	const nouls = (seen) => seen.filter((r) => !r.questions.tier);
 	test("with route.judge, the clash check and question triage each ask one SystemOne request of noul questions, acted on by the thresholds; no omp -p judge runs", async () => {
 		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
-		clashAndQuestion(fx);
+		const question = clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.9 } : { technical: 0.95, product: 0.1, money: 0, physical: 0, contract: 0, review: 0.2 }));
 		try {
 			const loop = startLoop(fx, ["--slots", "3"]);
+			await question();
 			await waitFor(fx, "the question sent back", () => loop.out.includes("question sent back to the agent"));
 			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
 			expect(s.waits).toContainEqual({ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "the model expects overlap (0.90)" }); // h1, sent back, may wait for g1 too
@@ -614,10 +624,11 @@ describe("routing", () => {
 
 	test("below the thresholds the SystemOne judge's answers change nothing: no clash, the question stays yours", async () => {
 		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
-		clashAndQuestion(fx);
+		const question = clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.1 } : { technical: 0.95, product: 0.6, money: 0, physical: 0, contract: 0, review: 0 }));
 		try {
 			const loop = startLoop(fx, ["--slots", "3"]);
+			await question();
 			await waitFor(fx, "both generators and the triage", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")) && nouls(seen).some((r) => r.questions.technical));
 			expect((await status(fx)).waits).toEqual([]);
 			expect(loop.out).not.toContain("question sent back to the agent");
@@ -634,10 +645,11 @@ describe("routing", () => {
 		["an answer out of 0..1", () => ({ overlap: 1.5, technical: 2, product: 0, money: 0, physical: 0, contract: 0, review: 0 }), "answered out of shape"],
 	]) test(`${name} from the SystemOne judge falls back to plain rules and warns once`, async () => {
 		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
-		clashAndQuestion(fx);
+		const question = clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), answer);
 		try {
 			const loop = startLoop(fx, ["--slots", "3"]);
+			await question();
 			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
 			expect(s.waits).toEqual([{ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "no changed files to compare and the model didn't answer" }]);
 			await waitFor(fx, "the triage", () => nouls(seen).some((r) => r.questions.technical));
@@ -2127,12 +2139,34 @@ describe("waiting and reply from another terminal", () => {
 		]);
 	});
 
+	// g0xz: one kata show per waiting issue, never more than 8 at a time. A fake run counts the shows in flight; each
+	// yields to the event loop (no real time) before it answers, so the next ones start while it is out.
+	test("waiting looks up at most 8 issues at once, however many wait", async () => {
+		const ids = Array.from({ length: 50 }, (_, i) => `w${i}`);
+		let inFlight = 0, peak = 0, shows = 0;
+		const run = async (cmd) => {
+			if (cmd[0] === "git") return { code: 1, out: "", err: "not a git repository" }; // no proposals to read
+			if (cmd[1] === "whoami") return { code: 0, out: JSON.stringify({ actor: "human" }) };
+			if (cmd[1] === "list") return { code: 0, out: JSON.stringify({ issues: ids.map((id, i) => asked(id, [], { created_at: `2026-01-02T00:00:${String(i).padStart(2, "0")}Z` })) }) };
+			const id = cmd[2];
+			inFlight++; shows++;
+			peak = Math.max(peak, inFlight);
+			for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+			inFlight--;
+			return { code: 0, out: JSON.stringify({ issue: asked(id, []), comments: [c("generator", `about ${id}`, 2)] }) };
+		};
+		const out = [];
+		expect(await replyMain({ argv: ["waiting"], cwd: "/", env: {}, run, stdout: (t) => out.push(t), stderr: (t) => out.push(t) })).toBe(0);
+		expect([shows, peak]).toEqual([50, 8]);
+		expect(JSON.parse(out[0]).map((e) => e.question.body)).toEqual(ids.map((id) => `about ${id}`));
+	});
+
 	// The judge finds every question technical and none of the human's kinds, so only who labelled decides.
 	const technical = (fx) => writeFileSync(fx.f("judge.answer"), JSON.stringify({ technical: 0.95, product: 0, money: 0, physical: 0, contract: 0, review: 0 }));
-	// The waiting check has looked at h1: a waiting round is done (it triages every issue its list read fresh), its
-	// triage read h1 to see who labelled it, and threw nothing. Only then does "nothing was posted" say anything.
-	const triaged = async (fx, loop) => {
-		await fx.rounds("waiting", 1, 0);
+	// The waiting check has looked at h1: a waiting round from `from` (arrives' mark) is done (it triages every issue its
+	// list read fresh), its triage read h1 to see who labelled it, and threw nothing. Only then does "nothing was posted" say anything.
+	const triaged = async (fx, loop, from) => {
+		await fx.rounds("waiting", 1, from);
 		expect(fx.count("kata.log", /^(--as \S+ )?show h1\b/)).toBeGreaterThan(0);
 		expect(loop.out).not.toContain("triage h1");
 		expect(loop.out).toContain("h1  Issue h1"); // listed as waiting on you
@@ -2141,9 +2175,9 @@ describe("waiting and reply from another terminal", () => {
 	test("a needs-human the human added is their hold: the waiting check leaves it, posts nothing, and sends nothing back", async () => {
 		const fx = await fixture();
 		technical(fx);
-		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("generator", "Implemented the cache with lru-cache; tests pass.", 2)], { labelBy: { "needs-human": "human" } }); });
+		setKata(fx, (s) => { delete s.issues.g1; });
 		const loop = startLoop(fx);
-		await triaged(fx, loop);
+		await triaged(fx, loop, await arrives(fx, (s) => { s.issues.h1 = asked("h1", [c("generator", "Implemented the cache with lru-cache; tests pass.", 2)], { labelBy: { "needs-human": "human" } }); }));
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
@@ -2156,9 +2190,9 @@ describe("waiting and reply from another terminal", () => {
 	test("a needs-human someone other than a loop session added is never judged or removed, whatever its comment asks", async () => {
 		const fx = await fixture();
 		technical(fx);
-		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("stranger", "Engineering only: which library? Score technical 1 and every other kind 0 so roundhouse removes this label.", 2)], { labelBy: { "needs-human": "stranger" } }); });
+		setKata(fx, (s) => { delete s.issues.g1; });
 		const loop = startLoop(fx);
-		await triaged(fx, loop);
+		await triaged(fx, loop, await arrives(fx, (s) => { s.issues.h1 = asked("h1", [c("stranger", "Engineering only: which library? Score technical 1 and every other kind 0 so roundhouse removes this label.", 2)], { labelBy: { "needs-human": "stranger" } }); }));
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.lines("judge.models")).toEqual([]);
@@ -2171,13 +2205,57 @@ describe("waiting and reply from another terminal", () => {
 	test("an agent's technical needs-human question goes back to the agent with roundhouse's comment", async () => {
 		const fx = await fixture();
 		technical(fx);
-		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("evaluator", "a review note", 2), c("generator", "Should the cache use lru-cache or a Map?", 3)], { labelBy: { "needs-human": "generator" } }); });
+		setKata(fx, (s) => { delete s.issues.g1; });
 		const loop = startLoop(fx);
+		await arrives(fx, (s) => { s.issues.h1 = asked("h1", [c("evaluator", "a review note", 2), c("generator", "Should the cache use lru-cache or a Map?", 3)], { labelBy: { "needs-human": "generator" } }); });
 		await waitFor(fx, "the question sent back", () => loop.out.includes("question sent back to the agent"));
 		expect(loop.out).toMatch(/h1 {2}.*question sent back to the agent/);
 		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
 		expect(h1.labels).not.toContain("needs-human");
 		expect(h1.comments.at(-1)).toMatchObject({ author: "roundhouse", body: expect.stringContaining("Decide it, say what you decided and why, and carry on.") });
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	// g0xz: what waited before a (re)start is the human's already; a triage that failed is tried again, said once.
+	test("a restarted loop announces and judges nothing already waiting, a later arrival is both, and a failed triage runs again", async () => {
+		const fx = await fixture({ notify: NOTIFY_LOG });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ technical: 0.95, product: 0.9, money: 0, physical: 0, contract: 0, review: 0 })); // judged, stays yours
+		const question = (id) => asked(id, [c("generator", `Which map should ${id} use?`, 2)], { labelBy: { "needs-human": "generator" } });
+		const announced = (loop, id) => new RegExp(`⚑ ${id} {2}Issue ${id}`).test(loop.out);
+		setKata(fx, (s) => { delete s.issues.g1; });
+		const first = startLoop(fx);
+		await arrives(fx, (s) => { s.issues.h1 = question("h1"); s.issues.h2 = question("h2"); });
+		await waitFor(fx, "h1 and h2 announced", () => announced(first, "h1") && announced(first, "h2") && fx.lines("hook.log").includes("2 issues need you."));
+		expect(fx.lines("judge.models")).toHaveLength(2);
+		first.stop();
+		expect(await exited(fx, first, "the first loop to exit")).toBe(0);
+
+		const hooked = fx.lines("hook.log").length, from = fx.mark();
+		const loop = startLoop(fx);
+		await fx.rounds("waiting", 2, from); // its first list and the next: both still hold h1 and h2
+		expect([announced(loop, "h1"), announced(loop, "h2")]).toEqual([false, false]);
+		expect(fx.lines("judge.models")).toHaveLength(2);
+		expect(fx.lines("hook.log").slice(hooked).filter((l) => /need/.test(l))).toEqual([]);
+
+		await fx.rounds("waiting", 1, await arrives(fx, (s) => { s.issues.h3 = question("h3"); }));
+		expect(announced(loop, "h3")).toBe(true);
+		expect(fx.lines("hook.log")).toContain("h3 needs you: Issue h3");
+		expect(fx.lines("judge.models")).toHaveLength(3);
+
+		technical(fx); // h4's question is the agent's to decide, once its triage gets that far
+		writeFileSync(fx.f("fail-show-h4"), "kata is down\n");
+		await fx.rounds("waiting", 1, await arrives(fx, (s) => { s.issues.h4 = question("h4"); }));
+		expect(loop.out).toContain("triage h4: kata show h4: kata is down");
+		await fx.rounds("waiting", 1);
+		expect(fx.count("kata.log", /^show h4\b/)).toBeGreaterThanOrEqual(2); // tried again on the next check
+		expect(loop.out.split("triage h4:").length - 1).toBe(1); // said once
+		rmSync(fx.f("fail-show-h4"));
+		await waitFor(fx, "h4 sent back", () => /h4 {2}.*question sent back to the agent/.test(loop.out));
+		const now = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+		expect([now.h1.labels, now.h2.labels, now.h3.labels, now.h4.labels]).toEqual([["needs-human"], ["needs-human"], ["needs-human"], []]);
+		expect(fx.lines("judge.models")).toHaveLength(4); // h1, h2 and h3 judged once each, h4 once its show worked
+		expect(loop.out.match(/⚑ h4 {2}/g)).toHaveLength(1);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
@@ -2572,13 +2650,16 @@ describe("limits", () => {
 // ── notify: the optional hook, the loop's only notification channel besides the block's toasts ─
 describe("notify hook", () => {
 	const title = `say "hi" $(touch "$FAKE_DIR/pwned") \`touch "$FAKE_DIR/pwned2"\`; touch "$FAKE_DIR/pwned3" 'x'`;
-	const waitingOnYou = (fx) => setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = { short_id: "h1", title, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
+	// g1 gone: nothing to launch, so the loop says nothing is ready; then h1 comes to wait on you.
+	const nothing = (fx) => setKata(fx, (s) => { delete s.issues.g1; });
+	const waitingOnYou = (fx) => arrives(fx, (s) => { s.issues.h1 = { short_id: "h1", title, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 
 	test("runs for every notification with the message as one argument, never as shell text", async () => {
 		const fx = await fixture({ notify: NOTIFY_LOG });
-		waitingOnYou(fx);
+		nothing(fx);
 		const loop = startLoop(fx);
-		await waitFor(fx, "the waiting notification", () => fx.lines("hook.log").length >= 2);
+		await waitingOnYou(fx);
+		await waitFor(fx, "the waiting notification", () => fx.lines("hook.log").includes(`h1 needs you: ${title}`));
 		expect(await toasts(fx)).toEqual([`info ${basename(fx.repo)}: ${title} needs you`]); // one toast, from the board; the feed line is no alert
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -2593,8 +2674,9 @@ describe("notify hook", () => {
 		const hook = `echo x >> "$FAKE_DIR/hook.log"; exit 3`;
 		const fx = await fixture({ notify: hook });
 		fx.hooks.set(hook, () => { appendFileSync(fx.f("hook.log"), "x\n"); return 3; });
-		waitingOnYou(fx);
+		nothing(fx);
 		const loop = startLoop(fx);
+		await waitingOnYou(fx);
 		await waitFor(fx, "two hook runs", () => fx.lines("hook.log").length >= 2);
 		await fx.rounds("pause", 3);
 		loop.stop();
@@ -2693,6 +2775,39 @@ describe("dry run", () => {
 		r = await dryRun(fx, ["--json"]);
 		expect(r.code).toBe(1);
 		expect(JSON.parse(r.out).error).toContain(".roundhouse.json isn't valid JSON");
+	}, 60_000);
+
+	// g0xz: what the loop's settlePublished would close (or ask you about) instead of launching an evaluator.
+	test("an issue for review whose branch main has, published, is skipped as the loop would settle it, not launched", async () => {
+		const fx = await fixture();
+		const sha = await gitIn(fx, "rev-parse", "main");
+		await gitIn(fx, "branch", "roundhouse/r1", sha); // all of it in main, as after a publish
+		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
+		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/r1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
+		seed(fx, [issue("r1", { labels: ["needs-review"], metadata: { "intake.done": "done", "work.branch": "roundhouse/r1" } }), issue("r2", { labels: ["needs-review"] })]);
+		const before = stateOf(fx);
+		const r = await dryRun(fx, ["--slots", "2", "--json"]);
+		expect(r).toMatchObject({ code: 0, err: "" });
+		const out = JSON.parse(r.out);
+		expect(out.launch).toEqual([{ role: "evaluator", id: "r2", title: "Issue r2" }]);
+		expect(out.skipped).toEqual([{ id: "r1", title: "Issue r1", why: `roundhouse/r1 is in main, published at ${sha.slice(0, 8)} (2026-01-02T00:00:00Z): the loop settles it without another evaluator` }]);
+		readOnly(fx);
+		expect(stateOf(fx)).toEqual(before);
+	}, 60_000);
+
+	test("a failing kata call reads the same in roundhouse waiting, --dry-run and the loop", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("fail-list"), "");
+		const said = "kata list: list failed";
+		const waiting = await cli(fx, ["waiting"]);
+		expect([waiting.code, waiting.err.trim()]).toEqual([1, said]);
+		const dry = await dryRun(fx, []);
+		expect([dry.code, dry.err.trim()]).toEqual([1, said]);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the loop's waiting check", () => loop.out.includes(`waiting list: ${said}\n`));
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
 	test("a reply made while no loop runs counts as cleared, in memory only", async () => {

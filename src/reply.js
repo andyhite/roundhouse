@@ -3,7 +3,7 @@
 //   first, as JSON: [{ id, title, why, question: { author, at, body } | null, proposal? }], why being work.attention_msg
 //   (for an issue waiting only on its proposal, what to run) and question the newest comment that isn't yours (core
 //   questionOf); proposal, only when one is pending: { files, diff, branch, by, at }.
-// roundhouse reply <id> [-m <text>]: posts the reply (stdin without -m) as your comment, then takes
+// roundhouse reply <id> [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required) as your comment, then takes
 //   needs-human off. When your comment with this same text is already the newest (an earlier reply went out but the label
 //   stayed) it posts nothing and only takes the label off; its output says which. Before the label
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
@@ -12,25 +12,22 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear } from "./core.js";
+import { bounded, commands, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear } from "./core.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
 
 // argv as after `roundhouse` (waiting | reply <id> [-m <text>]); returns the exit code. Commands run in cwd through
-// run, so tests run it in-process (test/loop-harness.js); stdin (reply without -m) is the process's.
-export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+// run, so tests run it in-process (test/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's.
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error }) {
 	const [command, ...rest] = argv;
 	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [-m <text>]";
 	// Your own reads and writes, whatever this terminal's KATA_* says.
 	const env = { ...processEnv };
 	delete env.KATA_TEAMMATE;
 	delete env.KATA_AUTHOR;
-	async function must(cmd) {
-		const r = await run(cmd, { cwd, env });
-		if (r.code) throw new Error(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
-		return r.out;
-	}
-	const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
+	const { must, kata } = commands(run, { cwd, env });
+	// waiting's shows, at most 8 at once: one process each, and a long waiting list would start them all together
+	const show = bounded(8, async (id) => normalizeShow(await kata("show", id)));
 	let code = 0;
 	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
 
@@ -38,6 +35,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	try {
 		if (command === "waiting" ? rest.length : rest.length !== 1 && !(rest.length === 3 && rest[1] === "-m")) fail(usage, 2);
 		if (command === "reply") [id, , message = null] = rest;
+		if (command === "reply" && message === null && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
 		// waiting's kata calls run side by side: the block gives it 5 s (src/tower.js), and one after another
 		// they took longer under load, one process per waiting issue (roundhouse#7as2)
 		const [{ actor: human }, list, common] = await Promise.all([
@@ -56,13 +54,13 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			}
 			const withProposal = (e) => (proposals.has(e.id) ? { ...e, proposal: proposals.get(e.id) } : e);
 			const asked = issues.map(async (i) => {
-				const q = questionOf(normalizeShow(await kata("show", i.short_id)).comments, human);
+				const q = questionOf((await show(i.short_id)).comments, human);
 				return [i.created_at, withProposal({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null, question: q && { author: q.author, at: q.created_at, body: q.body } })];
 			});
 			// An issue waiting only on its proposal (its session handed off; it may be closed, landed): no question to answer.
 			const proposed = [...proposals.keys()].filter((id) => !issues.some((i) => i.short_id === id)).map(async (id) => {
 				let issue = {};
-				try { issue = normalizeShow(await kata("show", id)).issue; } catch {} // gone from kata: still listed, to approve or reject
+				try { issue = (await show(id)).issue; } catch {} // gone from kata: still listed, to approve or reject
 				return [issue.created_at ?? "", withProposal({ id, title: issue.title ?? null, why: `proposes a change to ${proposals.get(id).files.join(", ")}: roundhouse approve ${id} applies it to main, --reject -m <why> drops it`, question: null })];
 			});
 			const out = (await Promise.all([...asked, ...proposed])).sort(([a], [b]) => a.localeCompare(b)).map(([, e]) => e);
@@ -71,7 +69,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const shown = normalizeShow(await kata("show", id));
 			const short = shown.issue.short_id ?? id;
 			if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
-			const text = (message ?? (await Bun.stdin.text())).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
+			const text = (message ?? (await stdin.text())).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
 			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
 			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
 			const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])

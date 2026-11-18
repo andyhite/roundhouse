@@ -74,12 +74,12 @@
 // above; before it handles them, and for any other, it ends with 128+n) and cleanup() (what an exit releases: its
 // ticket and holder file, its guard, a slot it still holds).
 import { spawn as nodeSpawn } from "node:child_process";
-import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { appendFeed, atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -252,7 +252,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	// While main is recorded failing (checks.json has a repair issue) the loop's main check is what reopens admission: its ticket says so, read once.
 	const repair = label === MAIN_CHECK && !!readJsonSafe(join(common, "roundhouse/checks.json"), null)?.repair?.issue;
 	const me = (since, extra) => JSON.stringify({ pid, for: label, session, issue, repo, since, cwd, ...(merge ? { merge } : {}), ...(repair ? { repair } : {}), ...extra });
-	const feed = (level, text) => { try { appendFileSync(join(common, "roundhouse/feed.jsonl"), `${JSON.stringify({ time: new Date(clock.now()).toISOString(), level, issue, text })}\n`); } catch {} };
+	const feed = (level, text) => { try { appendFeed(join(common, "roundhouse/feed.jsonl"), { time: new Date(clock.now()).toISOString(), level, issue, text }); } catch {} };
 	const dropHolder = () => { try { if (holderFile && readJson(holderFile)?.pid === pid) rmSync(holderFile, { force: true }); } catch {} };
 	// What the process's exit releases: its ticket, its holder file, and (the kernel's part) a slot it still holds.
 	handle.cleanups.push(() => {
