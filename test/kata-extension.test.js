@@ -4,12 +4,9 @@ import { expect, test } from "bun:test";
 import kata from "../omp/kata.js";
 
 function setup(exec) {
-	const saved = process.env.KATA_REF;
-	delete process.env.KATA_REF; // attention tracking is a launcher's; not under test
 	const handlers = {}, notices = [];
 	let calls = 0;
-	try { kata({ on: (name, fn) => (handlers[name] ??= []).push(fn), exec: async (...a) => { calls++; return exec(...a); } }); }
-	finally { if (saved !== undefined) process.env.KATA_REF = saved; }
+	kata({ on: (name, fn) => (handlers[name] ??= []).push(fn), exec: async (...a) => { calls++; return exec(...a); } });
 	const prompt = (systemPrompt) => handlers.before_agent_start[0]({ reason: "prompt", systemPrompt }, { cwd: "/", ui: { notify: (text) => notices.push(text) } });
 	return { prompt, notices, calls: () => calls };
 }

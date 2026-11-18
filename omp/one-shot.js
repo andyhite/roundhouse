@@ -34,10 +34,15 @@ import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRe
 
 function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
-	pi.on("tool_call", (event, ctx) => {
+	// The check is main's committed one (as verify and merge run it), read from git so a branch's own copy of the file
+	// can't change what's refused and a session in a subdirectory still finds it.
+	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "bash" || typeof event.input?.command !== "string") return;
 		let config = {};
-		try { config = JSON.parse(readFileSync(join(ctx.cwd, ".roundhouse.json"), "utf8")) ?? {}; } catch {} // none: no check to refuse
+		try {
+			const r = await pi.exec("git", ["show", "refs/heads/main:.roundhouse.json"], { cwd: ctx.cwd, timeout: 10_000 });
+			if (r.code === 0) config = JSON.parse(r.stdout) ?? {};
+		} catch {} // none: no check to refuse
 		const reason = bashRefusal(event.input.command, { role, check: config.check, precheck: config.precheck, id });
 		if (reason) return { block: true, reason };
 	});

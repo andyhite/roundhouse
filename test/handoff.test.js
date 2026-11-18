@@ -13,7 +13,7 @@ afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: tr
 
 // change: files committed on the branch after main's tip; loose: untracked files; ignored: files git ignores (info/exclude).
 // handoff: the work.handoff kata shows (store replaces it, resetting the labels).
-function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff }) {
+function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff, config = "main\n" }) {
 	const dir = mkdtempSync("/tmp/roundhouse-handoff-");
 	scratch.push(dir);
 	const repo = join(dir, "repo");
@@ -48,7 +48,8 @@ jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show
 	chmodSync(join(dir, "bin/kata"), 0o755);
 	const git = (...a) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo }).stdout.toString().trim();
 	git("init", "-q", "-b", "feat");
-	for (const f of ["AGENTS.md", ".roundhouse.json"]) writeFileSync(join(repo, f), "main\n");
+	writeFileSync(join(repo, "AGENTS.md"), "main\n");
+	writeFileSync(join(repo, ".roundhouse.json"), config);
 	git("add", "AGENTS.md", ".roundhouse.json");
 	git("commit", "-q", "-m", "one");
 	const head = git("rev-parse", "HEAD");
@@ -84,7 +85,8 @@ jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show
 	// the guard's own handler: it registers first (ROUNDHOUSE_OMP's session_start writer reads the env when it fires)
 	const fire = (name) => handlers[name][0]({}, { cwd: repo });
 	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
-	return { run, calls, labelsNow, head, tip, repo, git, fire, failShow, store };
+	const bash = (command, cwd = repo) => handlers.tool_call[0]({ toolName: "bash", input: { command } }, { cwd });
+	return { run, calls, labelsNow, head, tip, repo, git, fire, failShow, store, bash };
 }
 
 describe("the handoff tool", () => {
@@ -219,6 +221,18 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 		expect(saved(fx)).toBeNull();
 		expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
+	});
+});
+
+describe("the bash guard's check", () => {
+	const check = "bun test/check.js --all";
+	test("main's committed check is refused as typed from the root or a subdirectory, whatever the branch's copy says; the branch's own command is not", async () => {
+		const fx = fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse.json": `${JSON.stringify({ check: "make ci" })}\n`, "src/deep/a.js": "a\n" } });
+		for (const cwd of [fx.repo, join(fx.repo, "src/deep")]) {
+			expect((await fx.bash(check, cwd))?.block).toBe(true);
+			expect((await fx.bash(check, cwd)).reason).toContain(`the full check (\`${check}\`)`);
+			expect(await fx.bash("make ci", cwd)).toBeUndefined();
+		}
 	});
 });
 
