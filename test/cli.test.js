@@ -13,14 +13,19 @@ import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive } from "../src/core.js";
-import { checksFile, cleanup, cli, concurrent as test, exited, fixture, gitIn, patient, readRecord, scratchDir, setKata, startLoop, status, waitFor, within } from "./loop-fixture.js";
+import { checksFile, cleanup, cli, concurrent as test, exited, fixture, gitIn, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "./loop-fixture.js";
 import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;
 
 afterAll(() => cleanup()); // what a timed-out test left behind
 
-const until = async (fx, what, pred) => { const end = Date.now() + patient(20_000); let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); await Bun.sleep(100); } return s; };
+// status --json polled until pred holds; its last read is in the timeout's message.
+const until = async (fx, what, pred) => {
+	let s;
+	await poll(what, async () => pred(s = await status(fx)), 20_000, { every: 100, why: () => `: ${JSON.stringify(s)}${fx.dump()}` });
+	return s;
+};
 
 // ── drain: the loop outlives the running agent, then finalizes it and exits ─────────────────
 describe("graceful shutdown", () => {

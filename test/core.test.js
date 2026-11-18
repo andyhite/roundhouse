@@ -5,16 +5,12 @@ import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
 import { ago, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { selection, toastOf } from "../src/core.js";
-import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
+import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { gateway as harnessGateway } from "./loop-harness.js";
 // Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
 // global patched across an await: the fs/Date/Math/env patches below restore before their test next yields.
 const tmp = () => scratchDir("roundhouse-core-");
-// A positive poll: waits (up to a load-scaled deadline) for the thing the test then asserts on, so a path that never runs fails here.
-const until = async (what, pred, ms = 5000) => {
-	for (const end = Date.now() + patient(ms); !(await pred()); await Bun.sleep(10)) if (Date.now() > end) throw new Error(`never saw ${what}`);
-};
 const sha = "a".repeat(40);
 
 describe("args", () => {
@@ -373,7 +369,7 @@ describe("files and lock", () => {
 		const root = tmp(), dir = join(root, "loop.lock");
 		mkdirSync(dir);
 		expect(acquireLock(dir, { pid: 5, alive: () => false, now: () => Date.now() + 3_600_000 }).ok).toBe(false);
-		rmSyncDir(dir);
+		rmSync(dir, { recursive: true });
 		expect(acquireLock(dir, { pid: 1, alive: () => true }).ok).toBe(true);
 		mkdirSync(`${dir}.takeover`);
 		expect(acquireLock(dir, { pid: 2, alive: () => false }).ok).toBe(false);
@@ -518,7 +514,6 @@ describe("supervision", () => {
 		expect(delay(ran(5_000, { timedOut: true, stderr: "x" }), 60_000)).toBe(1_000); // its week ran out
 	});
 });
-const rmSyncDir = (d) => Bun.spawnSync(["rm", "-r", d]);
 
 describe("counters", () => {
 	test("a corrupt or non-object counters.json and .roundhouse.json fail naming the file", () => {

@@ -18,7 +18,6 @@ import { fakeClock } from "./loop-harness.js";
 import { scratchDir } from "./loop-fixture.js";
 
 const answer = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
-const settle = () => new Promise((r) => setImmediate(r)); // every promise chain that waits on no timer has run by then
 const text = (config) => (config === null ? null : typeof config === "string" ? config : JSON.stringify(config));
 
 // One repo: main at a commit whose .roundhouse.json is config (an object, a string for a file that isn't JSON, null
@@ -166,14 +165,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		return m;
 	};
 
-	w.until = async (what, ok) => {
-		for (let steps = 0; steps < 50_000; steps++) {
-			await settle();
-			if (await ok()) return;
-			if (!clock.next()) throw new Error(`waiting for ${what}: no timer is left that could bring it`);
-		}
-		throw new Error(`waiting for ${what}: not after 50000 steps of the clock`);
-	};
+	w.until = clock.until;
 	w.ended = async (m) => { await w.until(`the merge (pid ${m.pid}) to end`, () => m.code !== undefined); return m; };
 	// roundhouse merge <args>, to its end.
 	w.publish = (args, opts) => w.ended(w.merge(args, opts));

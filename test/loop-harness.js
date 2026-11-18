@@ -12,8 +12,9 @@
 // so a wait for a slot is time on that clock: its check runs fx.checks' effect for its command (`exit N` and `true`
 // need none; see fx.runCheck). A project's lock and other programs are fx.programs' (path -> fn(args) -> result), a
 // notify hook fx.hooks' (command -> fn(text) -> exit code; NOTIFY_LOG's appends to hook.log), `cp` copies in-process
-// unless fx.programs has one; anything else fails the test. No real time passes for the loop: waitFor and exited move
-// the clock to its next timer whenever the loop isn't waiting on a command, until what they wait for is true.
+// unless fx.programs has one; anything else fails the test. No real time passes for the loop: waitFor and exited
+// (test/loop-fixture.js) move the clock (fx.step) to its next timer whenever the loop isn't waiting on a command, until
+// what they wait for is true; fx.check fails them at once on a fake's failure or a loop that exited unasked.
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
@@ -29,7 +30,7 @@ import { main as towerMain } from "../src/tower.js";
 import { fakeGateway } from "./fake-gateway.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { answer, gitModel } from "./git-model.js";
-import { cli as processCli, fixture as base, patient, within } from "./loop-fixture.js";
+import { cli as processCli, fixture as base, patient, waitFor, within } from "./loop-fixture.js";
 import { verifyWorld } from "./verify-harness.js";
 
 // A notify hook fx.hooks answers (as sh would run it): its message, $1, goes on a line of hook.log.
@@ -58,6 +59,16 @@ export function fakeClock(now = Date.now()) {
 			if (t.every) Object.assign(t, { at: now + t.every, seq: ++seq }); else timers.delete(id);
 			t.fn();
 			return true;
+		},
+		// ok, looked at once every promise chain that waits on no timer has run (a turn of the event loop), else the
+		// clock moves to its next timer, until it holds: no real time passes, and with no timer left it fails at once.
+		async until(what, ok) {
+			for (let steps = 0; steps < 50_000; steps++) {
+				await new Promise((r) => setImmediate(r));
+				if (await ok()) return;
+				if (!clock.next()) throw new Error(`waiting for ${what}: no timer is left that could bring it`);
+			}
+			throw new Error(`waiting for ${what}: not after 50000 steps of the clock`);
 		},
 	};
 	return clock;
@@ -389,11 +400,12 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 	// before it removes the fixture, so none outlives it). A test that kills a loop has asked for its end, as for stop().
 	fx.kill9 = () => { for (const l of fx.inproc) { l.asked = true; l.handle.end(137); } live.delete(fx); };
 	live.add(fx);
-	fx.rounds = (name, n = 1, from = fx.mark()) => waitFor(fx, `${n} ${name} round(s) of the loop`, () => {
-		let started = 0, done = 0;
-		for (const l of fx.lines("rounds.log").slice(from)) if (l === name) started++; else if (l === `${name} done` && done < started) done++;
-		return done >= n;
-	});
+	// What no wait will fix (waitFor runs it between looks): a fake's failure no wait saw, or a loop that exited unasked.
+	fx.check = (what) => {
+		if (fx.errors.length) throw fx.errors[0];
+		const dead = fx.inproc.find((l) => l.handle.code !== undefined && !l.asked);
+		if (dead) throw new Error(`${what}: the loop exited (${dead.handle.code}) though nothing stopped it${fx.dump()}`);
+	};
 	// A negative wait: `minutes` of the loop's fake time pass (fx.step, as waitFor moves it), quiet() holding at every
 	// step (it fails the test with `what` the moment it doesn't), and the clock must have moved by then. waitFor alone
 	// returns at once on a predicate that already holds, so "nothing happens" asserted through it can pass with no time passing.
@@ -442,24 +454,6 @@ export function startLoop(fx, args = ["--slots", "1"]) {
 	fx.inproc.push(loop);
 	fx.loops.push(loop);
 	return loop;
-}
-
-export async function waitFor(fx, what, pred, ms = 20_000) {
-	const end = Date.now() + patient(ms);
-	while (!(await pred())) {
-		if (fx.errors.length) throw fx.errors[0];
-		const dead = fx.inproc.find((l) => l.handle.code !== undefined && !l.asked);
-		if (dead) throw new Error(`${what}: the loop exited (${dead.handle.code}) though nothing stopped it${fx.dump()}`);
-		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${fx.dump()}`);
-		await fx.step();
-	}
-}
-export async function exited(fx, loop, what, ms = 25_000) {
-	let code;
-	loop.asked = true;
-	loop.p.exited.then((c) => { code = c; });
-	await waitFor(fx, what, () => code !== undefined, ms);
-	return code;
 }
 
 // ── roundhouse's own commands, in-process ───────────────────────────────────────────────────

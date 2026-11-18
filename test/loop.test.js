@@ -12,8 +12,8 @@ import { startLoop as start } from "../src/loop.js";
 import { GUARDED, resolveModels, stepLines, tell, towerView, verifyState } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
 import { kataCall } from "./fake-loop-kata.js";
-import { cli, exited, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status, waitFor } from "./loop-harness.js";
-import { checksFile, claimRecord, cleanup, concurrent as test, onCleanup, owned, patient, readRecord, runsDir, scratchDir, setKata } from "./loop-fixture.js";
+import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
+import { checksFile, claimRecord, cleanup, exited, concurrent as test, onCleanup, owned, patient, readRecord, runsDir, scratchDir, setKata, until as poll, waitFor } from "./loop-fixture.js";
 
 afterAll(() => cleanup());
 const harnessFixture = fixture; // the main check tests' fixture adds their checks' effects to it
@@ -29,7 +29,11 @@ const probedOnce = (fx, selectors) => {
 };
 
 // status --json polled until pred holds, the loop's clock moving between reads as a spawned loop's time would.
-const until = async (fx, what, pred) => { const end = Date.now() + patient(20_000); let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); for (let i = 0; i < 20; i++) await fx.step(); } return s; };
+const until = async (fx, what, pred) => {
+	let s;
+	await poll(what, async () => pred(s = await status(fx)), 20_000, { step: async () => { for (let i = 0; i < 20; i++) await fx.step(); }, why: () => `: ${JSON.stringify(s)}${fx.dump()}` });
+	return s;
+};
 // feed.jsonl's entries: what a loop feeds the Tern block (and prints, for a headless loop, in place of stdout).
 const feed = (fx) => { const f = join(fx.repo, ".git/roundhouse/feed.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
 

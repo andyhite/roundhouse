@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { startMerge } from "../src/merge.js";
 import { fakeClock } from "./loop-harness.js";
-import { concurrent as test, isolatedEnv, onCleanup, patient, scratchDir } from "./loop-fixture.js";
+import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";
 import { mergeWorld } from "./merge-harness.js";
 
 // 1. What merge decides: startMerge in-process on a fake git, lock, verify, push and clock (test/merge-harness.js).
@@ -564,10 +564,6 @@ test("a later successful push resolves the earlier failures it carries, and only
 // ── 2. what only a process shows ────────────────────────────────────────────────────────────
 // Each test owns its scratch dir and processes (scratchDir / spawnTracked clean up per test). Spawned processes run
 // detached; their whole groups go even when a test fails first. Their output is drained into p.log from the start.
-const until = async (what, ok, ms = 10_000) => {
-	for (const end = Date.now() + patient(ms); Date.now() < end; await Bun.sleep(20)) if (await ok()) return;
-	throw new Error(`timed out waiting for ${what}`);
-};
 const spawnTracked = (cmd, opts) => {
 	const p = Bun.spawn(cmd, { ...opts, detached: true });
 	onCleanup(() => { try { process.kill(-p.pid, "SIGKILL"); } catch {} });
@@ -596,6 +592,7 @@ const hook = (dir, name, body) => { const h = join(dir, "hooks", name); writeFil
 
 // A real repo: main with scripts/check as its check, feat one commit ahead in its own worktree.
 async function fixture(checkBody = "exit 0", config = {}) {
+	needs("lockf"); // the publish lock, and lockFree's look at it
 	const base = scratchDir("gate-"), root = join(base, "repo"), wt = join(base, "wt");
 	mkdirSync(join(root, "scripts"), { recursive: true });
 	await git(root, "init", "-q", "-b", "main");

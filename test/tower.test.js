@@ -726,7 +726,6 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	a.put(`published/${a2}.json`, { sha: a2, branch: "roundhouse/a2", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" });
 
 	const v = await tower(a.dir, b.dir);
-	const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t ?? s).join("") : c.badge ? c.badge.text : cell(c.text)).trim();
 	const project = (row) => v.filters.find((f) => f.id === row.dir).label;
 	expect(v.dock.map((row) => `${project(row)}: ${row.cells.map(cell).join(" ")}`)).toEqual([
 		"alpha: 5m ago a3 Title a3 generator @default needs-human   ?",
@@ -779,7 +778,6 @@ test("a session whose merge found its commit already on main shows on main, alre
 	// roundhouse merge's record of a no-op merge (src/merge.js: push "already")
 	a.put(`published/${sha}.json`, { sha, branch: "roundhouse/a1", at: "2026-01-01T00:00:00Z", push: "already" });
 	const v = await tower(a.dir), row = v.dock[0];
-	const cell = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((s) => s.t ?? s).join("") : c.badge ? c.badge.text : cell(c.text)).trim();
 	expect(cell(row.cells[7])).toBe("ffffffff already there");
 	expect(row.cells[7].dot).toBe("muted");
 	expect(v.notices.map((n) => n.text)).toEqual(["alpha: a1 reached main, already there"]);

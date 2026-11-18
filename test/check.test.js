@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { dirname, join } from "node:path";
 import { pidAlive } from "../src/core.js";
 import { runCommand } from "../src/command.js";
-import { concurrent as test, onCleanup, patient } from "./loop-fixture.js";
+import { concurrent as test, onCleanup, patient, until } from "./loop-fixture.js";
 
 const PLUGINS = ["plugin", "plugin2"];
 // Scratch tests: tern-plugin.test.js ("plugin"), tern-plugin-2.test.js ("plugin2"), other.test.js ("other") and one
@@ -63,9 +63,6 @@ test(${JSON.stringify(name)}, async () => {
 		git: (name) => readFileSync(join(cwd, `${name}.git`), "utf8"),
 	};
 }
-const until = async (what, ok, ms = 10_000) => {
-	for (const end = Date.now() + patient(ms); !ok(); await Bun.sleep(25)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-};
 
 test("parallel check runs each plugin file in its own runner beside the worker suite, and prints each one's run time", async () => {
 	const fx = await suite({ overlap: true });

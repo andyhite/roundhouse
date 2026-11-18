@@ -349,16 +349,39 @@ export async function cli(fx, args, ms = 15_000, cwd) {
 	await r.pumped;
 	return { code, out: r.out, err: r.err };
 }
-export async function waitFor(fx, what, pred, ms = 20_000) {
+// A tool a process test needs on this host's PATH (roundhouse verify and merge take their locks with lockf, which macOS
+// ships; README: Requirements): without it the test stops here, naming it, rather than fail somewhere inside.
+export const needs = (name) => { if (!Bun.which(name)) throw new Error(`this test needs ${name} on PATH (macOS ships it; see the README's requirements), and there is none`); };
+// The tests' one poll: ok() (may be async) looked at until it holds; past a load-scaled deadline (patient) it throws
+// naming `what` and, through why(), what the test waited on. Between looks step() runs: `every` ms of real time unless
+// given (a fake clock's move). A throw from ok() fails at once (fx.assertQuiet relies on it); with retry, an ok() that
+// throws (a read that came back empty under load) is looked at again, its last error in the timeout's message.
+export async function until(what, ok, ms = 10_000, { every = 25, step = () => Bun.sleep(every), retry = false, why = () => "" } = {}) {
 	const end = Date.now() + patient(ms);
-	while (!(await pred())) {
-		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${fx.dump()}`);
-		await Bun.sleep(50);
+	let last;
+	for (;;) {
+		try { if (await ok()) return; } catch (e) { if (!retry) throw e; last = e; }
+		if (Date.now() > end) throw new Error(`timed out waiting for ${what}${last ? `: ${last.message}` : ""}${why()}`);
+		await step();
 	}
 }
-export const exited = async (fx, loop, what, ms = 25_000) => {
-	try { return await within(loop.p.exited, ms, what); } catch (e) { throw new Error(`${e.message}${fx.dump()}`); } finally { await Promise.race([loop.pumped, Bun.sleep(500)]); }
-};
+// until, for a fixture: a timeout dumps the fixture (fx.dump). Between looks fx.check(what) throws on what no wait
+// will fix and fx.step() moves the fake clock (test/loop-harness.js: a fake's failure, a loop that exited unasked);
+// a fixture with neither waits 50 ms of real time.
+export const waitFor = (fx, what, pred, ms = 20_000) =>
+	until(what, pred, ms, { step: async () => { fx.check?.(what); await (fx.step ? fx.step() : Bun.sleep(50)); }, why: () => fx.dump() });
+// A loop's exit code, once it ends. asked: the test awaited its exit (loop-harness.js's fx.check lets it end).
+export async function exited(fx, loop, what, ms = 25_000) {
+	let code;
+	loop.asked = true;
+	loop.p.exited.then((c) => { code = c; });
+	try {
+		await waitFor(fx, what, () => code !== undefined, ms);
+		return code;
+	} finally {
+		if (loop.pumped) await Promise.race([loop.pumped, Bun.sleep(500)]); // a spawned loop's last output
+	}
+}
 
 // ── what the loop tests read and set (test/cli.test.js, test/loop.test.js) ──────────────────
 export const status = async (fx) => { const r = await cli(fx, ["status", "--json"]); if (r.code) throw new Error(`status --json exit ${r.code}: ${r.err}`); return JSON.parse(r.out); };

@@ -16,7 +16,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from "node:path";
 import { pidAlive, verifyState } from "../src/core.js";
 import { runCommand } from "../src/command.js";
-import { concurrent as test, isolatedEnv, onCleanup, patient, scratchDir } from "./loop-fixture.js";
+import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until as poll } from "./loop-fixture.js";
 import { verifyWorld } from "./verify-harness.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
@@ -719,6 +719,7 @@ async function realGit(r, ...args) {
 const bodyCheck = 'eval "$VERIFY_BODY"';
 // A real git repo with config committed; verify reads its check from HEAD.
 async function repo(config = { check: bodyCheck }) {
+	needs("lockf"); // a real verify's slot lock
 	const dir = scratchDir("roundhouse-verify-");
 	const procs = [];
 	onCleanup(() => { for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} } }); // before the dir goes
@@ -737,13 +738,7 @@ async function repo(config = { check: bodyCheck }) {
 }
 
 // ok may be async and may throw (a status read that came back empty under load): both just retry until the deadline.
-const until = async (what, ok, ms = 10_000) => {
-	let last;
-	for (const end = Date.now() + patient(ms); Date.now() < end; await Bun.sleep(25)) {
-		try { if (await ok()) return; } catch (e) { last = e; }
-	}
-	throw new Error(`timed out waiting for ${what}${last ? `: ${last.message}` : ""}`);
-};
+const until = (what, ok, ms) => poll(what, ok, ms, { retry: true });
 // A verify whose check (bodyCheck) logs enter/exit around a wait for the test's go-<name> file. detached: its own
 // process group, so a test can kill just the verify process (pid) or the whole group (-pid).
 function verify(r, name, { env = {}, args = ["--for", name], body } = {}) {

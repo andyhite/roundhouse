@@ -19,6 +19,7 @@ function fixture({ commit = false } = {}) {
 		return undefined; // init: the world's fake kata writes .kata.toml
 	});
 	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo }); return { code: o.code, out: o.out + o.err }; };
+	// tern-kata's lanes file as src/init.js finds it, under the world's HOME: the path is macOS's, but the test reads no host file, so it runs anywhere.
 	const lanes = join(home, "Library/Application Support/tern-kata/lanes.toml");
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
 	return { w, r, repo, init, lanes, seed, bin: w.bin, metadata: (json) => { metadata = json; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };

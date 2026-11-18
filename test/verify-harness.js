@@ -134,14 +134,7 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel() } = {}) {
 		return args.includes("--json") ? JSON.parse(out) : out;
 	};
 
-	world.until = async (what, ok) => {
-		for (let steps = 0; steps < 50_000; steps++) {
-			await settle();
-			if (await ok()) return;
-			if (!clock.next()) throw new Error(`waiting for ${what}: no timer is left that could bring it`);
-		}
-		throw new Error(`waiting for ${what}: not after 50000 steps of the clock`);
-	};
+	world.until = clock.until;
 	// The verify's exit code, once it has ended.
 	world.ended = async (v) => { await world.until(`${v.name} to end`, () => v.code !== undefined); return v.code; };
 	// One verify run to its end: { code, out, err }, trimmed.
