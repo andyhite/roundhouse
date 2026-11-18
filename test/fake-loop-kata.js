@@ -193,7 +193,14 @@ export async function kataCall(argv, env) {
 				print({ issue: i, labels: i.labels.map((label) => ({ label, author: i.labelBy?.[label] ?? null })), children: i.children ?? all.filter((o) => o.parent === id), links, comments: i.comments ?? [] }); break;
 			}
 			case "comment": i.comments = [...(i.comments ?? []), { author: env.KATA_AUTHOR ?? "human", body: opt("-m") ?? opt("--body"), created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
-			case "create": print({ issue: { short_id: "fix1" } }); break;
+			// create: real kata refuses a title like an existing issue's, closed ones included, unless --force-new; here
+			// "like" is the same words but the last (the repair issues' SHA)
+			case "create": {
+				const stem = (t) => t.split(" ").slice(0, -1).join(" ");
+				const dup = !("--force-new" in flags) && all.find((x) => stem(x.title) === stem(id));
+				if (dup) return { code: 5, out, err: JSON.stringify({ error: { kind: "conflict", code: "duplicate_candidates", data: { candidates: [{ short_id: dup.short_id, title: dup.title }] } } }) };
+				print({ issue: { short_id: "fix1" } }); break;
+			}
 			case "reopen": i.status = "open"; save(s); break;
 			case "close": i.status = "closed"; save(s); break;
 			case "claim": // another's claim always refuses; --if-unowned refuses one's own too

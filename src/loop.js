@@ -462,8 +462,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			checks.setRepair(b.sha, prev);
 			return;
 		}
+		// --force-new: kata refuses a title like a closed earlier repair issue's ("Fix main: the check fails at <other sha>");
+		// the idempotency key is what keeps one issue per failing SHA.
 		const key = `main-fail-${b.sha}${status === "deleted" ? `-after-${prev}` : ""}`; // the old key may still name the deleted issue
-		const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", key, "--json"], as("roundhouse")));
+		const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", key, "--force-new", "--json"], as("roundhouse")));
 		checks.setRepair(b.sha, created.issue.short_id);
 		alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
 	}

@@ -1602,6 +1602,15 @@ describe("main check", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a repair issue is filed though an earlier one for another SHA, closed, has a title like it", async () => {
+		const fx = await fixture({ check: "exit 1" });
+		setKata(fx, (s) => { s.issues.old1 = { short_id: "old1", title: "Fix main: the check fails at dcd31880", status: "closed", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: {} }; });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	// A closed repair issue on main's unchanged SHA: the check reruns there rather than admission staying
 	// narrowed to an issue kata ready never lists.
 	const closedRepair = async (check) => {
