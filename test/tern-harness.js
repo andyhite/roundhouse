@@ -21,7 +21,7 @@
 import { expect, test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homePath, pidAlive } from "../src/core.js";
-import { backstop, patient } from "./loop-fixture.js";
+import { backstop, until as fixtureUntil } from "./loop-fixture.js";
 import { join, resolve } from "node:path";
 
 // Under /var/tmp, not tmpdir(): bun lists every folder above its script and working directory as it starts, and
@@ -100,13 +100,11 @@ const sends = () => ({
 	all: texts(MAIN).filter((t) => t === "Send").length,
 	inEditor: ctl("tree", ".sf-editor .sf-button").nodes.filter((n) => /\bSend\b/.test(n.text ?? "")).length,
 });
-// Polls ok every 50 ms for ms (each look is a `tern ctl` or a file read: cheap). until is a harness deadline
-// (patient, test/loop-fixture.js); a test's own timeout is a backstop.
-const poll = async (what, ok, ms) => {
-	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (ok()) return;
-	throw new Error(`timed out waiting for ${what}`);
-};
-const until = (what, ok, ms = 30_000) => poll(what, ok, patient(ms));
+// Looks at ok every 50 ms (each look is a `tern ctl` or a file read: cheap) unless o says otherwise, on
+// test/loop-fixture.js's until. until's deadline is the harness's (patient); poll's is the ms a contract gives, as the
+// caller scales it (slack). A test's own timeout is a backstop.
+const poll = (what, ok, ms) => fixtureUntil(what, ok, ms, { every: 50, scale: (t) => t });
+const until = (what, ok, ms = 30_000, o = {}) => fixtureUntil(what, ok, ms, { every: 50, ...o });
 // A test closes its block and empties the project list at its end. One that fails first would leave them to the next,
 // whose block then opens beside it at half the width, and whose clicks can land in the leftover block: so a failure
 // closes the focused block (the failing test's, while it ran) if it is a Roundhouse one, and empties the list.
@@ -143,7 +141,7 @@ const polls = async (n = 1) => {
 	const file = join(tmp, "config/plugin-data/roundhouse/tower.json");
 	const stamp = () => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}`; } catch { return null; } };
 	let last = stamp(), seen = 0;
-	await poll(`${n} poll(s) of the host half`, () => { const s = stamp(); if (s !== last) [last, seen] = [s, seen + 1]; return seen >= n; }, patient(5_000 * n));
+	await until(`${n} poll(s) of the host half`, () => { const s = stamp(); if (s !== last) [last, seen] = [s, seen + 1]; return seen >= n; }, 5_000 * n);
 };
 // The pids of this Tern's `roundhouse tower --watch` (the host half's watcher; its argv names this test's package).
 const watcherPids = () => Bun.spawnSync(["pgrep", "-f", `bun [^ ]*${tmp.replace(/^\/private/, "")}/[^ ]*bin/roundhouse tower --watch`]).stdout.toString().split("\n").filter(Boolean).map(Number);
@@ -416,8 +414,7 @@ const picker = () => overlay().filter((n) => /\bsf-item-(label|detail)\b/.test(n
 // lands where the button was. A toast (Added …) shows over the bar at the window's bottom, and serve's clock runs
 // only while something draws: the click lets app time pass until it goes.
 const pressAdd = async () => {
-	const end = Date.now() + patient(20_000);
-	for (;;) {
+	await until("Add project to stay put", async () => {
 		await until("Add project, uncovered", () => {
 			const toast = has(ctl("tree").tree, (n) => /\btoast\b/.test(n.class ?? ""));
 			if (toast) ctl("wait", "500");
@@ -425,9 +422,8 @@ const pressAdd = async () => {
 		}, 20_000);
 		const at = JSON.stringify(button("Add project").rect);
 		await polls(1);
-		if (JSON.stringify(button("Add project")?.rect) === at) break;
-		if (Date.now() > end) throw new Error("timed out waiting for Add project to stay put");
-	}
+		return JSON.stringify(button("Add project")?.rect) === at;
+	}, 20_000, { every: 0 });
 	press("Add project");
 	await until("the Add project overlay", () => picker().includes("Other folder…"), 10_000);
 };

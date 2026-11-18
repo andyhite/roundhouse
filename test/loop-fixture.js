@@ -168,7 +168,7 @@ const fakeOmp = `#!/bin/sh
 [ "$1 $2" = "auth-gateway stdio" ] && exec ${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-gateway.js"))}
 if [ "$1 $2 $3" = "config get modelRoles" ]; then
 	[ -e "$FAKE_DIR/model-roles.json" ] || { echo "omp config is down" >&2; exit 1; }
-	roles=$(while IFS= read -r l || [ -n "$l" ]; do printf %s "$l"; done < "$FAKE_DIR/model-roles.json") # no cat: doctor's tests leave only git and jq on PATH
+	roles=$(while IFS= read -r l || [ -n "$l" ]; do printf %s "$l"; done < "$FAKE_DIR/model-roles.json") # sh builtins only: no host tool but sh
 	printf '{"key":"modelRoles","value":%s,"type":"record"}\\n' "$roles"; exit 0
 fi
 if [ "$1" = -p ]; then
@@ -352,12 +352,14 @@ export async function cli(fx, args, ms = 15_000, cwd) {
 // A tool a process test needs on this host's PATH (roundhouse verify and merge take their locks with lockf, which macOS
 // ships; README: Requirements): without it the test stops here, naming it, rather than fail somewhere inside.
 export const needs = (name) => { if (!Bun.which(name)) throw new Error(`this test needs ${name} on PATH (macOS ships it; see the README's requirements), and there is none`); };
-// The tests' one poll: ok() (may be async) looked at until it holds; past a load-scaled deadline (patient) it throws
-// naming `what` and, through why(), what the test waited on. Between looks step() runs: `every` ms of real time unless
-// given (a fake clock's move). A throw from ok() fails at once (fx.assertQuiet relies on it); with retry, an ok() that
-// throws (a read that came back empty under load) is looked at again, its last error in the timeout's message.
-export async function until(what, ok, ms = 10_000, { every = 25, step = () => Bun.sleep(every), retry = false, why = () => "" } = {}) {
-	const end = Date.now() + patient(ms);
+// The tests' one poll: ok() (may be async) looked at until it holds; past a deadline it throws naming `what` and,
+// through why(), what the test waited on. The deadline is ms scaled by the harness's patience (patient) unless the
+// test gives its own scale (a contract's own time: (ms) => ms * slack()). Between looks step() runs: `every` ms of
+// real time unless given (a fake clock's move). A throw from ok() fails at once (fx.assertQuiet relies on it); with
+// retry, an ok() that throws (a read that came back empty under load) is looked at again, its last error in the
+// timeout's message.
+export async function until(what, ok, ms = 10_000, { every = 25, step = () => Bun.sleep(every), retry = false, why = () => "", scale = patient } = {}) {
+	const end = Date.now() + scale(ms);
 	let last;
 	for (;;) {
 		try { if (await ok()) return; } catch (e) { if (!retry) throw e; last = e; }

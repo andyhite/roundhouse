@@ -39,11 +39,11 @@ n=$(($(cat "$d/kata.log" 2>/dev/null | wc -l) + 1))
 if [ -e "$d/fail-at" ] && [ "$n" = "$(cat "$d/fail-at")" ]; then rm "$d/fail-at"; echo "kata: daemon unavailable" >&2; exit 1; fi
 printf '%s\\n' "$*" >> "$d/kata.log"
 case "$1 $2" in
-"label add") f='.labels += [{label: $l}]' ;;
-"label rm") f='.labels |= map(select(.label != $l))' ;;
+"label add"|"label rm") ;;
 *) exit 0 ;;
 esac
-jq --arg l "$4" "$f" "$d/show.json" > "$d/show.tmp" && mv "$d/show.tmp" "$d/show.json"
+# the label change as kata applies it, made by the bun running this test: nothing on the host's PATH (no jq)
+exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const [f, op, l] = process.argv.slice(-3); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.labels = op === "add" ? [...s.labels, { label: l }] : s.labels.filter((x) => x.label !== l); fs.writeFileSync(f, JSON.stringify(s));' "$d/show.json" "$2" "$4"
 `);
 	chmodSync(join(dir, "bin/kata"), 0o755);
 	const git = (...a) => Bun.spawnSync(["git", ...a], { cwd: repo, env: isolatedEnv() }).stdout.toString().trim();

@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { onExit, runCommand } from "../src/command.js";
+import { until } from "./loop-fixture.js";
+// The kill's own 2 s, not the harness's patience: the test's 5 s timeout bounds it.
+const gone = (child) => until(`pid ${child} killed`, () => { try { process.kill(child, 0); return false; } catch { return true; } }, 2000, { every: 20, scale: (t) => t });
 
 test("a deadline kills a shell and its child instead of waiting on inherited pipes", async () => {
 	const r = await runCommand(["sh", "-c", "trap '' TERM; sleep 30 & echo $!; wait"], { timeout: 300 });
@@ -10,10 +13,7 @@ test("a deadline kills a shell and its child instead of waiting on inherited pip
 	expect(r.err).toContain("timed out");
 	const child = Number(r.out);
 	expect(Number.isInteger(child) && child > 0).toBe(true);
-	const alive = () => { try { process.kill(child, 0); return true; } catch { return false; } };
-	const end = Date.now() + 2000;
-	while (alive() && Date.now() < end) await Bun.sleep(20);
-	expect(alive()).toBe(false);
+	await gone(child);
 }, 5000);
 
 test("unbounded project commands preserve output and real exit status", async () => {
@@ -61,10 +61,7 @@ test("an abort stops an unbounded command and its child, and resolves with the k
 	const r = await run;
 	expect(r).toMatchObject({ code: 137, signal: "SIGKILL", timedOut: false });
 	const child = Number(r.out);
-	const alive = () => { try { process.kill(child, 0); return true; } catch { return false; } };
-	const end = Date.now() + 2000;
-	while (alive() && Date.now() < end) await Bun.sleep(20);
-	expect(alive()).toBe(false);
+	await gone(child);
 }, 5000);
 
 test("a signal aborted before the start runs the command no further than its kill", async () => {

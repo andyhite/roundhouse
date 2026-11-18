@@ -104,14 +104,14 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		handle.exited.then((c) => { code = c; });
 		// Settle what's due, then move the clock to the next timer: no real time passes for the loop, but each round
 		// yields to real I/O (the fake kata's file writes) and a real-time deadline catches a loop that never gets there.
-		const advance = async (what, pred) => {
-			for (const end = Date.now() + patient(20_000); !pred(); ) {
-				if (Date.now() > end) throw new Error(`never happened: ${what}; unknown commands: ${unknown.join(" | ")}`);
+		const advance = (what, pred) => poll(what, pred, 20_000, {
+			step: async () => {
 				for (let j = 0; j < 20; j++) await null;
 				if (!pred()) clock.next();
 				await new Promise((r) => setImmediate(r));
-			}
-		};
+			},
+			why: () => `; unknown commands: ${unknown.join(" | ")}`,
+		});
 		const issue = () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1;
 		const started = clock.now();
 

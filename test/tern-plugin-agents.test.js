@@ -3,7 +3,6 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { patient } from "./loop-fixture.js";
 import { board, ctl, ends, onEnd, owner, repo, running, setProjects, shellIn, start, stop, test, tmp, until } from "./tern-harness.js";
 
 beforeAll(start);
@@ -187,15 +186,10 @@ test("a loop session's tab title says when its agent needs you; renamed and othe
 	};
 	// serve's window runs its timers only while it draws: wait advances its clock. A harness deadline (patient), as
 	// until's: the title follows a `roundhouse tower` poll, which a loaded machine slows far past its quiet 2-3 s.
-	const titled = async (what, ok) => {
-		const end = Date.now() + patient(30_000);
-		do {
-			if (ok(titles())) return;
-			ctl("wait", "500");
-			await Bun.sleep(300);
-		} while (Date.now() < end);
-		throw new Error(`${what}: the tabs read ${JSON.stringify(titles())}`);
-	};
+	const titled = (what, ok) => until(what, () => ok(titles()), 30_000, {
+		step: async () => { ctl("wait", "500"); await Bun.sleep(300); },
+		why: () => `: the tabs read ${JSON.stringify(titles())}`,
+	});
 	// the last three tabs are this test's; the others (the Roundhouse block's among them) have titles of their own
 	const ours3 = () => titles().slice(-3);
 	await titled("the three tabs' titles", () => { const [a, b, c] = ours3(); return a === "Name the thing · generator" && b === "my tab" && /\bomp\s/.test(c); });

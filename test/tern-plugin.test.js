@@ -3,7 +3,7 @@
 // project's on they share one window, whose earlier tests' blocks stay open beside theirs.
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { patient, slack } from "./loop-fixture.js";
+import { slack } from "./loop-fixture.js";
 import { basename, dirname, join } from "node:path";
 import {
 	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
@@ -1212,16 +1212,12 @@ test("panes in a looped repo or its worktrees show that loop in the status line;
 	if (!ctl("state").widgets?.shown) ctl("widgets", "classic");
 	expect(ctl("state").widgets.shown).toBe(true);
 	const line = () => texts(/\bwg-status-text\b/).join(" | ");
-	const shows = async (dir, want) => {
-		const end = Date.now() + patient(5_000);
-		do {
-			ctl("type", JSON.stringify(`cd ${dir}`));
-			ctl("key", "Enter");
-			await Bun.sleep(200);
-			if (ctl("state").focused.cwd === dir && (want instanceof RegExp ? want.test(line()) : line() === want)) return;
-		} while (Date.now() < end);
-		throw new Error(`the status line in ${dir} reads "${line()}", not "${want}"`);
-	};
+	const shows = (dir, want) => until(`the status line in ${dir} to read "${want}"`, async () => {
+		ctl("type", JSON.stringify(`cd ${dir}`));
+		ctl("key", "Enter");
+		await Bun.sleep(200);
+		return ctl("state").focused.cwd === dir && (want instanceof RegExp ? want.test(line()) : line() === want);
+	}, 5_000, { every: 0, why: () => `: it reads "${line()}"` });
 	const alphaLine = "alpha 2/3 busy | main ✓ ok | 1 needs you | updated just now";
 	await shows(alpha.dir, alphaLine);
 	await shows(outside, "");
@@ -1693,14 +1689,15 @@ test("columns stay put while the data changes: each table keeps its columns at o
 	const colHeads = () => columns().map(([h]) => h);
 	// a read that holds across two reads 300 ms apart: the view drawn after a poll or a resize
 	const settled = async (what, read) => {
-		const end = Date.now() + patient(10_000);
-		for (let last = JSON.stringify(read()); ;) {
+		let last = JSON.stringify(read());
+		await until(what, async () => {
 			await Bun.sleep(300);
 			const next = JSON.stringify(read());
-			if (next === last && next !== "[]") return JSON.parse(next);
-			if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+			const held = next === last && next !== "[]";
 			last = next;
-		}
+			return held;
+		}, 10_000, { every: 0 });
+		return JSON.parse(last);
 	};
 	const shows = (tag) => shown().split("\n").some((t) => t.trim().startsWith(`${tag} `));
 	const VIEWS = ["Sessions", "Needs you", "Recent", "Feed"];
