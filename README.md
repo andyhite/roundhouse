@@ -29,7 +29,8 @@ Stuck? See [Troubleshooting](#troubleshooting).
 - macOS
 - Tern
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
-- git and `lockf` (ships with macOS)
+- git
+- Tools that ship with macOS: `lockf`, `uuidgen`, `caffeinate`, `pgrep`, and `cp -c` (APFS clones, so the project's checkout must be on APFS)
 - kata
 - omp
 
@@ -88,7 +89,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `precheck` | | none | Optional command, run like `check`, meant to be the check's fast part (types, lint, the tests that need no slow fixture). With it set, a generator's `verify` tool runs the precheck (`roundhouse verify --pre`) instead of the check, and the generator hands off on a precheck pass; the full check still runs at merge. Prechecks have a line of their own, one at a time per repo, never behind a full check. A precheck pass is never recorded, so it never lets `roundhouse verify` or `roundhouse merge` skip the full check. Verify reads the version committed at HEAD. A blank or non-string value is a config error. |
 | `worktrees` | | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
 | `shared` | | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. Globs are matched at each launch, so a match created after the loop started is linked into the next worktree. Relative, without a `..` segment (refused at startup). A missing path is left for whoever creates it; until then its links dangle. The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link. |
-| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders, through `<path>.partial` renamed once whole; a `.partial` an interrupted copy left is removed and copied again on the next launch. Relative, without a `..` segment. |
+| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders, through `<path>.partial` renamed once whole; a `.partial` an interrupted copy left is removed and copied again on the next launch. Relative, without a `..` segment. The source is the loop's main-check folder once it exists and isn't running; the main checkout is used only when `busy` is set and nothing matching it runs, so the first worktrees, before a main check has run, build from scratch unless `busy` is set. |
 | `busy` | | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
 | `lock` | | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
 | `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
@@ -188,7 +189,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | Variable | Set by | Read by | Meaning |
 |---|---|---|---|
 | `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge`, `roundhouse approve` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator and only a branch that `kata list` shows as an evaluating issue's `work.branch`; `approve` refuses. |
-| `KATA_AUTHOR` | the loop: the session's role (`generator` or `evaluator`) | kata, `omp/one-shot.js`, `omp/verify.js`, `roundhouse merge` | The author kata records for the session's writes, and which role's rules apply. `roundhouse reply` and the loop's own writes clear it. |
+| `KATA_AUTHOR` | the loop: the session's role (`generator` or `evaluator`) | kata, `omp/one-shot.js`, `omp/verify.js`, `roundhouse merge` | The author kata records for the session's writes, and which role's rules apply. The loop loads `omp/verify.js` into every session; the extension opts the evaluator out itself when this is `evaluator`. `roundhouse reply` and the loop's own writes clear it. |
 | `ROUNDHOUSE_SESSION` | the loop: `<issue>-<run uuid>` | `roundhouse verify` (the label it queues under), the project's `lock` command, the plugin | Names the session. A session's own shell must keep it when it runs `lock`. |
 | `ROUNDHOUSE_ISSUE` | the loop | `omp/one-shot.js` | The issue the session works. |
 | `ROUNDHOUSE_OMP` | the loop: `.git/roundhouse/runs/<run>.omp.json` | written by `omp/one-shot.js`, read by the loop | `{id, file}` of the session's omp transcript, so the loop logs its id and cost. |
