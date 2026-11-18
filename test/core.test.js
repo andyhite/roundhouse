@@ -109,6 +109,7 @@ describe("the model a session ran", () => {
 		expect(resolveModel(null, roles)).toEqual({ modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" });
 		expect(resolveModel("pi/smol", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" });
 		expect(resolveModel("@smol", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" });
+		expect(resolveModel("pi/smol:high", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:high" });
 		expect(resolveModel("openai/gpt-6:high", roles)).toEqual({ modelRole: null, resolved: "openai/gpt-6:high" });
 		expect(resolveModel("@judge", roles)).toEqual({ modelRole: "judge", resolved: null }); // no such role in omp's map
 		expect(resolveModel(null, null)).toEqual({ modelRole: "default", resolved: null });
@@ -165,6 +166,7 @@ describe("routing", () => {
 		expect([0, 1, 2, 3].map((n) => raiseTier("light", n))).toEqual(["light", "standard", "heavy", "heavy"]);
 		expect([0, 1].map((n) => raiseTier("standard", n))).toEqual(["standard", "heavy"]);
 		expect([0, 4].map((n) => raiseTier("heavy", n))).toEqual(["heavy", "heavy"]);
+		expect([raiseTier("light"), raiseTier("heavy", -1), raiseTier("nope", 1)]).toEqual(["light", "heavy", "standard"]);
 	});
 
 	const tier = (choice, p = 0.9) => Response.json({ answers: { tier: { type: "choice", choice, confidence: p, probabilities: { [choice]: p } } } });
@@ -344,6 +346,22 @@ describe("degraded Tern and omp", () => {
 		expect(killed).toEqual([0]);
 		await until("the second tern inspect", () => view.known(), 1000);
 		expect(view.hasSession("s")).toBe(true);
+	});
+	test("a failing tern inspect is one message, and still starts another child", async () => {
+		const broke = [];
+		let n = 0;
+		const view = makeTernView({
+			spawn: () => {
+				let end; n++;
+				return { stdout: quiet(), stderr: new ReadableStream({ start(c) { c.close(); } }), exited: new Promise((r) => { end = r; }), kill: () => end(1) };
+			},
+			inspect: async () => { throw new Error("daemon down"); }, after: (fn) => setTimeout(fn, 5), broke: (w) => broke.push(w),
+		});
+		await view.ready;
+		await until("a second child", () => n >= 2, 1000);
+		expect(broke[0]).toBe("tern inspect: daemon down");
+		expect(broke.filter((w) => w.startsWith("tern events exited"))).toEqual([]);
+		view.close();
 	});
 	test("an omp gateway that never says ready is killed and started again", async () => {
 		const killed = [];

@@ -404,12 +404,14 @@ export async function readModelRoles(exec, cwd) {
 	} catch { return null; }
 }
 // The omp role a selector names: none passed is the `default` role, `pi/smol` and `@smol` name smol; null for a concrete model.
-export const selectorRole = (selector) => selector == null ? "default" : /^(?:pi\/|@)([\w-]+)$/.exec(selector)?.[1] ?? null;
+export const selectorRole = (selector) => selector == null ? "default" : /^(?:pi\/|@)([\w-]+)(?::[\w-]+)?$/.exec(selector)?.[1] ?? null;
 // What a launch records beside its requested selector: { modelRole, resolved }, the role it ran as (null: a concrete
 // selector) and the concrete model:effort (null: roles unreadable, or the role unmapped).
 export function resolveModel(selector, roles) {
 	const role = selectorRole(selector);
-	return { modelRole: role, resolved: role === null ? selector : roles?.[role] ?? null };
+	if (role === null) return { modelRole: null, resolved: selector };
+	const effort = selector?.split(":")[1], mapped = roles?.[role] ?? null; // an explicit :effort overrides the role's own
+	return { modelRole: role, resolved: effort && mapped ? mapped.replace(/(:[\w-]+)?$/, `:${effort}`) : mapped };
 }
 // The model a person reads for a run or log record: the resolved model:effort, else the role name (@default, @smol),
 // never "omp default". Records from before roles were logged (model null, no modelRole) read as @default; absent
@@ -463,7 +465,7 @@ function routeProblem(r) {
 	return null;
 }
 // Each evaluation that sent the issue back raises the judge's tier one step, up to heavy.
-export const raiseTier = (tier, rounds) => TIERS[Math.min(TIERS.length - 1, TIERS.indexOf(tier) + rounds)];
+export const raiseTier = (tier, rounds) => TIERS[Math.min(TIERS.length - 1, Math.max(0, TIERS.indexOf(tier)) + Math.max(0, rounds | 0))];
 const ROUTE_QUESTION = { tier: { type: "choice", instructions: "How capable a coding agent does this issue need?", criteria: {
 	light: "Mechanical: the fix is given, one file",
 	standard: "An ordinary feature or bug fix",
@@ -561,7 +563,7 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 	function start() {
 		if (closed) return;
 		known = false;
-		let p, early = []; // lines read before inspect answered: applied over it
+		let p, early = [], inspectFailed = false; // early: lines read before inspect answered, applied over it
 		try { p = child = spawn(["tern", "events", "--filter", TERN_EVENTS], { cwd, env, stdout: "pipe", stderr: "pipe" }); }
 		catch (e) { child = null; broke(`tern events didn't start: ${e.message}`); first(); return retry(); }
 		const stderr = new Response(p.stderr).text().catch(() => "");
@@ -595,6 +597,7 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 		}).catch((e) => {
 			if (child !== p) return;
 			known = false;
+			inspectFailed = true; // the kill below ends the child: its exit handler retries without a second message
 			broke(`tern inspect: ${e?.message ?? e}`);
 			p.kill();
 		}).finally(first);
@@ -604,7 +607,7 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 			known = false;
 			if (closed) return;
 			const said = (await stderr).split("\n").map((l) => l.trim()).find(Boolean);
-			broke(`tern events exited ${code}${said ? `: ${said}` : ""}`);
+			if (!inspectFailed) broke(`tern events exited ${code}${said ? `: ${said}` : ""}`);
 			retry();
 		});
 	}
@@ -1568,7 +1571,7 @@ const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back":
 export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWith(" is in main")));
 // A landed record's push outcome (status --json's publish.push; roundhouse merge's published/<sha>.json),
 // as the block and notices name it. unknown: no record (legacy, or published some other way).
-const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], pending: ["push unknown", "warning"], unknown: ["push unknown", "warning"] };
+const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], unknown: ["push unknown", "warning"] };
 const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
 // Recent keeps the latest DOCK finished sessions and shows DOCK_PAGE at a time, Feed FEED_PAGE entries at a time;
 // a loop's alerts toast from its latest ALERTS feed entries.
@@ -1817,7 +1820,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 	// detail: what the selected row's card shows ({ head: spans, meta, facts: [[label, spans]], agent: agent node props | null })
 	const target = (row, repo, r, pane = null, detail = null) => {
 		const evidence = `${repo.dir}/.evidence/${r.id}`;
-		targets[row] = { name: repo.name, dir: repo.dir, id: r.id, pane: pane ?? null, evidence, evidenceShown: homePath(evidence), hasEvidence: Boolean(repo.evidence?.(r.id)),
+		targets[row] = { dir: repo.dir, id: r.id, pane: pane ?? null, evidence, evidenceShown: homePath(evidence), hasEvidence: Boolean(repo.evidence?.(r.id)),
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, alert: ALERT_WHY[r.alert] ?? null, reason: r.reason ?? null, clear: r.clear ?? null, question: null, detail };
 	};
 	const unknown = [{ t: "unknown", s: "muted" }];
@@ -1880,7 +1883,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null)
 			if (!unreadAll && !needed.has(key)) {
 				questions++;
 				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, issueCell(i.id, i.title), question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), Date.parse(i.question?.at ?? p?.at));
-				targets[id] = { name, dir, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
+				targets[id] = { dir, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
 					asked: null, alert: null, reason: null, clear: null, question, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null } } : {}),
 					detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
