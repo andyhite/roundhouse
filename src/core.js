@@ -4,6 +4,7 @@ import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, 
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
+import { runCommand } from "./command.js";
 
 export const WORKING = ["generating", "evaluating"];
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
@@ -374,7 +375,8 @@ function budgetText(kind, s) {
 function budgetLimit(kind, s) {
 	if (s.limit == null) return `no ${kind} limit configured`;
 	const of = `${usd(s.limit)} ${kind} limit`;
-	const left = s.headroom > 0 ? `${s.incomplete ? "at most " : ""}${usd(s.headroom)} left${s.incomplete ? " (incomplete: unknown costs not counted)" : ""}` : null;
+	// state "ok" means spent < limit, so headroom rounds to $0.00 only when less than a cent is left
+	const left = `${s.incomplete ? "at most " : ""}${s.headroom > 0 ? `${usd(s.headroom)} left` : "less than $0.01 left"}${s.incomplete ? " (incomplete: unknown costs not counted)" : ""}`;
 	const keeps = kind === "run" ? "running sessions continue and can spend more" : "a running session continues and can spend more";
 	if (s.state === "ok") return `${of}; ${left}`;
 	if (s.state === "running past") return `${of}; active sessions are past it: ${kind === "run" ? "the loop drains once a finished session's cost is logged" : "the issue isn't launched again once its cost is logged"}; ${keeps}`;
@@ -836,13 +838,18 @@ export function releaseLock(dir, token) {
 
 // ── own source ──────────────────────────────────────────────────────────────────────────────
 // One digest of the tool's own files (names and contents): a loop records the one it started with (owner.json
-// hash), and `roundhouse tower` tells an installed update from it.
+// hash), and `roundhouse tower` tells an installed update from it. Only what the loop runs counts: dotfiles (Finder's
+// .DS_Store, vim's .x.swp) and editor leftovers (x.swp, x~) are skipped, so they never read as an update. The Tern
+// plugin's files (host.luau, window.luau, plugin.toml, styles.css) aren't hashed: Tern reloads the plugin itself and
+// the loop doesn't run them, so a plugin-only update needs no Stop and Start and shows no update notice.
 const TOOL_DIRS = ["bin", "src", "omp", "prompts"];
+const EDITOR_LEFTOVER = /(\.sw[a-p]|~)$/;
 export function toolHash(dir) {
 	const h = new Bun.CryptoHasher("sha1");
 	for (const d of TOOL_DIRS) {
 		if (!existsSync(join(dir, d))) continue;
-		for (const f of [...new Bun.Glob("**").scanSync({ cwd: join(dir, d), dot: true })].sort()) h.update(`${d}/${f}\0`).update(readFileSync(join(dir, d, f))).update("\0");
+		const files = [...new Bun.Glob("**").scanSync({ cwd: join(dir, d) })].filter((f) => !EDITOR_LEFTOVER.test(f)).sort();
+		for (const f of files) h.update(`${d}/${f}\0`).update(readFileSync(join(dir, d, f))).update("\0");
 	}
 	return h.digest("hex");
 }
@@ -936,11 +943,12 @@ export function requestClear(dir, id) {
 	mkdirSync(join(dir, "replied"), { recursive: true });
 	writeFileSync(join(dir, "replied", encodeURIComponent(id)), "");
 }
-// The ids roundhouse reply asked to clear that no loop has applied yet.
+// The ids roundhouse reply asked to clear that no loop has applied yet. Dotfiles and names that aren't an encoded id
+// (a stray `%zz`) are skipped, so one stray file can't stop every admission pass (applyClears runs before each).
 export function pendingClears(dir) {
 	let names;
 	try { names = readdirSync(join(dir, "replied")); } catch (e) { if (e.code === "ENOENT") return []; throw e; }
-	return names.filter((n) => !n.startsWith(".")).map(decodeURIComponent);
+	return names.filter((n) => !n.startsWith(".")).flatMap((n) => { try { return [decodeURIComponent(n)]; } catch { return []; } });
 }
 export function applyClears(dir, counters) {
 	for (const id of pendingClears(dir)) {
@@ -2446,14 +2454,15 @@ export function makeJudge(model, warn, exec, systemOne) {
 	};
 	return (state, questions) => askModel(state, questions, { model, exec, systemOne, onExec });
 }
-async function ompPrint(prompt, timeoutMs, model) {
-	// cwd: a temp dir, so the project's agent context isn't loaded into every call
-	const p = Bun.spawn(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", model, prompt],
-		{ cwd: tmpdir(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
-	const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-	const code = await p.exited;
-	if (code) throw new Error(err.split("\n").map((l) => l.trim()).find(Boolean) ?? `omp exited ${p.signalCode ?? code}`);
-	return out;
+// One `omp -p` call through run (runCommand, or src/loop.js's): the judge's, the startup probe's and the loop's landing
+// request. A call past its deadline reads as the timeout (the error's timedOut set) even when omp printed a warning
+// first or caught the kill; else a failure reads as its first output line (stderr, then stdout). cwd: a temp dir, so
+// the project's agent context isn't loaded into every call. model null: omp's default.
+export async function ompPrint(prompt, timeoutMs, model, run = runCommand) {
+	const r = await run(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", ...(model ? ["--model", model] : []), prompt], { cwd: tmpdir(), timeout: timeoutMs });
+	if (r.timedOut) throw Object.assign(new Error(`no answer within ${timeoutMs / 1000} s`), { timedOut: true });
+	if (r.code) throw new Error(`${r.err}\n${r.out}`.split("\n").map((l) => l.trim()).find(Boolean) ?? `omp exited ${r.code}`);
+	return r.out;
 }
 
 // ── model probe ─────────────────────────────────────────────────────────────────────────────
@@ -2468,14 +2477,7 @@ export async function probeModels(roles, { exec = ompProbe } = {}) {
 	}));
 	return failed.filter(Boolean);
 }
-async function ompProbe(model, timeoutMs = 60_000) {
-	const p = Bun.spawn(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", "--model", model, "Reply with OK."],
-		{ cwd: tmpdir(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
-	const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-	const code = await p.exited;
-	if (p.signalCode) throw new Error(`no answer within ${timeoutMs / 1000} s`);
-	if (code) throw new Error(`${err}\n${out}`.split("\n").find((l) => l.trim())?.trim() ?? `omp exited ${code}`);
-}
+export const ompProbe = async (model, timeoutMs = 60_000, run = runCommand) => { await ompPrint("Reply with OK.", timeoutMs, model, run); };
 
 // ── main checks, by SHA ─────────────────────────────────────────────────────────────────────
 // results[sha] = { status: ok | fail | unknown, at }. A failing main restricts admission to its

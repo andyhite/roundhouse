@@ -53,7 +53,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, applyClears, atomicWrite, checkJudges, claimState, clashReason, clearSteps as clearPlan, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, validBranch, verifyDir, verifyState, WORKING } from "./core.js";
 import { nextRun } from "./next.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
@@ -245,15 +245,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 
 	const config = (() => { try { return loadConfig(root, env); } catch (e) { return fail(e.message); } })();
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
-	// The small model: the startup probe, and every judge call unless route.judge answers them. omp runs in a temp dir,
-	// so the project's agent context isn't loaded into each call. The errors read as core.js's ompPrint and ompProbe say them.
-	const firstLine = (text) => text.split("\n").map((l) => l.trim()).find(Boolean);
-	const omp = (model, prompt, timeoutMs) => run(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", ...(model ? ["--model", model] : []), prompt], { cwd: tmpdir(), timeout: timeoutMs });
-	const probe = async (model, timeoutMs = 60_000) => {
-		const r = await omp(model, "Reply with OK.", timeoutMs);
-		if (r.timedOut) throw new Error(`no answer within ${timeoutMs / 1000} s`);
-		if (r.code) throw new Error(firstLine(`${r.err}\n${r.out}`) ?? `omp exited ${r.code}`);
-	};
+	// The small model: the startup probe, and every judge call unless route.judge answers them, through core.js's
+	// ompPrint on this loop's run.
+	const probe = (model) => ompProbe(model, 60_000, run);
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
 	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/one-shot.js)
 	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
@@ -321,11 +315,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`Routing judge ${config.route.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")
 			+ "\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.");
-		judge = makeJudge(models.judge, warn, async (prompt, timeoutMs, model) => {
-			const r = await omp(model, prompt, timeoutMs);
-			if (r.code) throw new Error(firstLine(r.err) ?? `omp exited ${r.signal ?? r.code}`);
-			return r.out;
-		}, s1);
+		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model) => ompPrint(prompt, timeoutMs, model, run), s1);
 	}
 	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
 
@@ -1393,10 +1383,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		// ponytail: one request per landing, its argv kept well under ARG_MAX; batch the tied issues if this is ever hit
 		if (prompt.length > 400_000) throw new Error(`its ${dependents.length} tied issues are too long for one model request (${prompt.length} characters)`);
 		const who = `the model ${models.evaluator ?? "omp's default"}`;
-		const r = await omp(models.evaluator, prompt, 600_000);
-		if (r.timedOut) throw new Error(`${who} gave no answer within 10 minutes`);
-		if (r.code) throw new Error(`${who} failed: ${firstLine(`${r.err}\n${r.out}`) ?? `omp exited ${r.code}`}`);
-		return r.out;
+		try { return await ompPrint(prompt, 600_000, models.evaluator, run); } catch (e) { throw new Error(e.timedOut ? `${who} gave no answer within 10 minutes` : `${who} failed: ${e.message}`); }
 	}
 
 	// ── waiting on you ──────────────────────────────────────────────────────────────────────────

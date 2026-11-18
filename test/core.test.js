@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, usage } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
 import { ago, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, outcomeOf, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack } from "./loop-fixture.js";
 // Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
@@ -1293,6 +1293,20 @@ describe("askModel", () => {
 		await askModel({}, q, { exec, model: "x/judge" });
 		expect(seen).toEqual(["pi/smol", "x/judge"]);
 	});
+	test("A timed-out `omp -p` judge call is reported as a timeout even when omp printed a warning first", async () => {
+		const bin = tmp();
+		const ask = async (script, timeoutMs) => {
+			writeFileSync(join(bin, "omp"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+			const seen = [], old = process.env.PATH;
+			// Bun.spawn finds omp on PATH as it starts, before askModel first yields: PATH is restored before any await
+			let pending;
+			try { process.env.PATH = `${bin}:${old}`; pending = askModel({}, q, { timeoutMs, onExec: (e) => seen.push(e?.message ?? null) }); } finally { process.env.PATH = old; }
+			expect(await pending).toBeNull();
+			return seen;
+		};
+		expect(await ask("echo 'warning: config is old' >&2; exec sleep 30", 300)).toEqual(["no answer within 0.3 s"]);
+		expect(await ask("echo 'Model pi/smol not found' >&2; exit 1", 10_000)).toEqual(["Model pi/smol not found"]);
+	});
 	test("a failing judge warns once with the failure, and again only after a success in between", async () => {
 		let fail = true;
 		const exec = async () => { if (fail) throw new Error("Model x/judge not found"); return '{"a": 0.5}'; };
@@ -2069,11 +2083,14 @@ describe("reply clears", () => {
 		expect(pendingClears(dir)).toEqual([]);
 		expect(fs.readdirSync(join(dir, "replied"))).toEqual([".DS_Store"]);
 	});
-	bunTest.failing("A stray file named `%zz` in `replied/` is skipped and `pendingClears` still returns the valid ids", () => {
-		const dir = tmp();
+	test("A stray file named `%zz` in `replied/` is skipped and `pendingClears` still returns the valid ids", () => {
+		const dir = tmp(), cleared = [];
 		requestClear(dir, "x1");
 		writeFileSync(join(dir, "replied", "%zz"), "");
 		expect(pendingClears(dir)).toEqual(["x1"]);
+		applyClears(dir, { clearIssue: (id) => cleared.push(id) });
+		expect(cleared).toEqual(["x1"]);
+		expect(pendingClears(dir)).toEqual([]);
 	});
 });
 
@@ -2103,9 +2120,30 @@ describe("budgetSummary states", () => {
 		}
 		expect(budgetSummary(f, null, { run: runStart }).issues).toEqual({});
 	});
-	bunTest.failing("A sub-cent budget limit reads as a sentence with no `null` in it", () => {
+	test("A sub-cent budget limit reads as a sentence with no `null` in it", () => {
 		const empty = join(tmp(), "log.jsonl");
 		writeFileSync(empty, "");
-		for (const b of [budgetSummary(empty, { run: 0.004 }, { run: 0 }).run, budgetSummary(empty, { issue: 0.004 }, { ids: ["x"] }).issues.x]) expect(b.text).not.toContain("null");
+		for (const [kind, b] of [["run", budgetSummary(empty, { run: 0.004 }, { run: 0 }).run], ["issue", budgetSummary(empty, { issue: 0.004 }, { ids: ["x"] }).issues.x]]) {
+			expect([b.state, b.headroom]).toEqual(["ok", 0]);
+			expect(b.text).toBe(`$0.00 completed, $0.00 active of the $0.00 ${kind} limit; less than $0.01 left`);
+		}
+	});
+});
+
+describe("toolHash", () => {
+	test("`toolHash` is unchanged by a `.DS_Store` or swap file and changes when the plugin's files change, or the header states the plugin isn't covered", () => {
+		const dir = tmp(), root = join(import.meta.dir, "..");
+		for (const d of ["bin", "src", "omp", "prompts"]) fs.cpSync(join(root, d), join(dir, d), { recursive: true });
+		fs.cpSync(join(root, "host.luau"), join(dir, "host.luau"));
+		const before = toolHash(dir);
+		for (const f of ["src/.DS_Store", "bin/.DS_Store", "src/x.swp", "src/.core.js.swp", "src/core.js~"]) writeFileSync(join(dir, f), "junk");
+		expect(toolHash(dir)).toBe(before);
+		// the plugin isn't covered (Tern reloads it; the loop doesn't run it), and the header says so
+		fs.appendFileSync(join(dir, "host.luau"), "\n-- edited\n");
+		expect(toolHash(dir)).toBe(before);
+		const src = readFileSync(join(root, "src/core.js"), "utf8");
+		expect(src.slice(0, src.indexOf("export function toolHash"))).toMatch(/plugin's files \(host\.luau, window\.luau, plugin\.toml, styles\.css\) aren't hashed[^]*shows no update notice/);
+		fs.appendFileSync(join(dir, "src/core.js"), "\n// edited\n");
+		expect(toolHash(dir)).not.toBe(before);
 	});
 });
