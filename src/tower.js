@@ -232,8 +232,11 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		// a bare or separate-git-dir repo's common dir isn't `<checkout>/.git`: its main worktree is the first one git lists
 		const dir = basename(common) === ".git" ? dirname(common) : ((await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) })).out.match(/^worktree (.+)$/m)?.[1] ?? dirname(common)), name = basename(dir);
 		const setup = !listed || existsSync(join(dir, ".roundhouse.json")) ? null : { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "" };
-		const base = { dir, name, evidence: evidenceOf(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)), feed: readFeed(join(common, "roundhouse/feed.jsonl"), 200) };
-		if (!existsSync(join(common, "roundhouse"))) return { ...base, status: null, error: null, waiting: [] }; // listed, never run
+		// The feed is read after the status, never before: a notice in the feed that a status change goes with (a caller writing the
+		// feed, then the board) then shows no later than the status does, and not an answer apart from it.
+		const feedOf = () => readFeed(join(common, "roundhouse/feed.jsonl"), 200);
+		const base = { dir, name, evidence: evidenceOf(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)) };
+		if (!existsSync(join(common, "roundhouse"))) return { ...base, feed: feedOf(), status: null, error: null, waiting: [] }; // listed, never run
 		// Both reads are independent; don't add the waiting-list latency to every status refresh.
 		const [r, w] = await Promise.all([
 			script(status, ["status", "--json"], cwd, deadline(3_000)),
@@ -248,8 +251,8 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		const shape = s && !s.error ? statusShapeError(s) : null;
 		if (!s || s.error || shape || partial) {
 			const error = s?.unreadable?.length ? s.unreadable.map((f) => `Unreadable state: ${f}`).join("\n") : s?.error || shape || r.err || `roundhouse status --json exited ${r.code}`;
-			if (old) { next[dir] = old; return { ...fromSnapshot(old, error), ...base, ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }; }
-			if (!partial) return { ...base, status: null, error, ...w };
+			if (old) { next[dir] = old; return { ...fromSnapshot(old, error), ...base, feed: feedOf(), ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }; }
+			if (!partial) return { ...base, feed: feedOf(), status: null, error, ...w };
 		}
 		// a running loop's status line shows in its repo and every worktree of it wherever those are, in the spellings panes report
 		const wt = s.running ? await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) }) : { out: "" };
@@ -257,7 +260,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		const dirs = s.running ? [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])] : [];
 		if (!partial) next[dir] = { at: started, common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
 		const update = Boolean(s.running && s.hash && installed && s.hash !== installed);
-		return { ...base, dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
+		return { ...base, feed: feedOf(), dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
 	}));
 	save(next);
 	return { code: 0, watch: [...repos.keys()], seen: print([...shown, ...lost]) };
