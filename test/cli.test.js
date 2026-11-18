@@ -1,7 +1,9 @@
 // Child-process tests of roundhouse's shutdown glue: the real bin, loop, core and one-shot
-// run in a scratch git repo against fake kata, tern, omp and caffeinate.
-// The fake agent is a finite shell that runs the loop's own typed command, so the real status
-// file is written when it exits. Nothing here touches the live loop, kata, tern or defaults.
+// run in a scratch git repo against fake kata, tern, omp and caffeinate (test/loop-fixture.js).
+// A session is a tab: the loop runs `tern new … -- env … omp …`, the fake tern (a shell script) starts that command as a
+// child in the tab's directory, and the fake omp records itself, waits for release-<id>, labels the issue needs-review
+// and exits; its status lands in exited-<block>, which `tern wait` reports. Nothing is typed into a tab.
+// Nothing here touches the live loop, kata, tern or defaults.
 // Only what a process shows is tested here, and each test says what in a `// process: ` line directly above it
 // (above the loop, for a test a loop generates): a real signal reaching a real process, --stop and --stop --now
 // delivered to another process by the lock's pid, a hard kill and the kernel's view of it, a change to the tool's own
@@ -138,8 +140,8 @@ test("cleanup kills the fixture's own leftover, not a process that got a recorde
 	} finally { reused.kill("SIGKILL"); naming.kill("SIGKILL"); own.kill("SIGKILL"); }
 });
 
-// ── what a headless loop's files and fixtures do when real processes share them ─────────────
-describe("roundhouse run (no terminal)", () => {
+// ── files that real processes write at once: tower.json by concurrent towers, kata.json by concurrent kata calls ──
+describe("files shared between processes", () => {
 	// process: separate `roundhouse tower` processes racing to write tower.json (85a5): whole JSON each time, no temp file left
 	test("tower.json survives concurrent towers", async () => {
 		const fx = await fixture({}, { name: "alpha" });
@@ -418,7 +420,7 @@ test("tower --project, --keep or --wanted with no value is a usage error: exit 2
 }, 30_000);
 
 
-// ── a session across restarts: of Tern ──────────────────────────────────────────────────────
+// ── a session across restarts of Tern ───────────────────────────────────────────────────────
 // A Tern restart runs a live tab's command again, env and all, in the same block (the fake tern's relaunch): the session
 // goes on there, managed, and the run's status is what that omp exits with. (A restarted loop adopting a session's tab
 // is in-process: test/loop.test.js.)

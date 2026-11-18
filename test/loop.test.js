@@ -27,7 +27,10 @@ const feed = (fx) => { const f = join(fx.repo, ".git/roundhouse/feed.jsonl"); re
 
 // ── startLoop: the loop with nothing real under it ──────────────────────────────────────────
 // Every command it runs is answered here (git too) and anything else fails the test, so no child process
-// runs; time is the fake clock's, moved only by next(), so nothing waits for real time.
+// runs; time is the fake clock's, moved only by next(), so nothing waits for real time. Its git, kata, tern and
+// spawn fakes below are deliberately its own, not test/loop-harness.js's: it is the one test that holds every command
+// and spawn the loop makes in plain sight (`calls`, `spawned`, `unknown`) to assert the exact sequence, which the
+// harness's model, fake tern and agent hide behind their own state.
 test("startLoop admits an issue, launches it, finalizes it and drains, all in-process on a fake clock", async () => {
 	const dir = scratchDir("roundhouse-startloop-");
 	{
@@ -61,7 +64,6 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify") return ok("check passed");
 			if (name === "omp" && cmd.at(-1) === "Reply with OK.") return ok("OK");
 			if (name === "omp" && cmd.slice(1).join(" ") === "config get modelRoles --json") return ok(JSON.stringify({ key: "modelRoles", value: { default: "anthropic/claude-opus-5-5:medium" } }));
-			if (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify") return ok("check passed");
 			if (name === "tern") {
 				const a = cmd.slice(1);
 				if (a[0] === "inspect") return ok(JSON.stringify({ sessions: [{ id: "7", name: "pane", tabs: [{ blocks: tab ? [{ id: Number(tab), exited: null, cwd: join(repo, ".worktrees/g1"), program: "/bin/zsh" }] : [] }] }], clients: [{ kind: "window" }] }));
@@ -90,7 +92,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		handle.exited.then((c) => { code = c; });
 		// Settle what's due, then move the clock to the next timer: no real time passes for the loop, but each round
 		// yields to real I/O (the fake kata's file writes) and a real-time deadline catches a loop that never gets there.
-		const until = async (what, pred) => {
+		const advance = async (what, pred) => {
 			for (const end = Date.now() + patient(20_000); !pred(); ) {
 				if (Date.now() > end) throw new Error(`never happened: ${what}; unknown commands: ${unknown.join(" | ")}`);
 				for (let j = 0; j < 20; j++) await null;
@@ -101,19 +103,19 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		const issue = () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1;
 		const started = clock.now();
 
-		await until("g1's launch", () => command !== null && finish !== null);
+		await advance("g1's launch", () => command !== null && finish !== null);
 		expect(issue()).toMatchObject({ owner: "generator", labels: ["generating"] });
 		expect(command.at(-1)).toBe("/roundhouse-next generator g1"); // omp's last argument, as the tab's program
 		expect(command[0]).toBe("env");
 		expect(handle.state().running).toMatchObject([{ id: "g1", role: "generator", state: "running", tab: "101" }]);
 
 		handle.stop(); // drain: the running session finishes and is finalized, nothing new starts
-		await until("the drain", () => handle.state().draining);
+		await advance("the drain", () => handle.state().draining);
 		// The session ends: it hands g1 to review and its omp exits 0, as tern wait reports.
 		await kataCall(["label", "add", "g1", "needs-review"], { ...env, KATA_AUTHOR: "generator" });
 		finish(0);
 
-		await until("the loop to exit", () => code !== undefined);
+		await advance("the loop to exit", () => code !== undefined);
 		expect(code).toBe(0);
 		expect(issue()).toMatchObject({ owner: null, labels: ["needs-review"] }); // finalized: claim and lane label released
 		const log = readFileSync(join(common, "roundhouse/log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -1732,8 +1734,11 @@ describe("launch failures", () => {
 		writeFileSync(fx.f("fail-new"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the failed launch", () => loop.out.includes("can't start generator g1"));
-		await waitFor(fx, "the stray tab to close", () => existsSync(fx.f("closed-102")));
+		// the stray tab's id is the fake tern's own record (tabs/<block>), not a number counted from how many tabs were there
+		const strays = () => readdirSync(fx.f("tabs")).filter((t) => t !== "50");
+		await waitFor(fx, "the stray tab to close", () => strays().length > 0 && strays().every((t) => existsSync(fx.f(`closed-${t}`))));
 		expect(existsSync(fx.f("closed-50"))).toBe(false);
+		expect(existsSync(fx.f("omp-g1.started"))).toBe(false); // a failed tern new starts no program
 	}, 30_000);
 
 	test("a tab that won't close while abandoning a launch is reported with its id and the error", async () => {

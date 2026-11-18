@@ -115,8 +115,11 @@ async function agent(fx, block, cwd, command) {
 		writeFileSync(t, `{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":${readFileSync(join(dir, `cost-${id}`), "utf8").trim()}}}}}\n`);
 	}
 	writeFileSync(env.ROUNDHOUSE_OMP, JSON.stringify({ id: `s-${id}`, file: t }));
+	// A closed tab ends its program (as tern's close does): once closed-<block> exists, or the fixture is gone, the agent
+	// does nothing more, so it never labels the issue, writes exited-<block> or sends pane_exited for a tab nobody has.
+	const open = () => existsSync(dir) && !existsSync(join(dir, `closed-${block}`));
 	const exit = (code) => {
-		if (!existsSync(dir)) return;
+		if (!open()) return;
 		writeFileSync(join(dir, `exited-${block}`), `${code}\n`);
 		fx.event({ event: "pane_exited", pane: Number(block), status: code });
 	};
@@ -131,9 +134,10 @@ async function agent(fx, block, cwd, command) {
 			};
 			const end = fx.clock.now() + JSON.parse(readFileSync(argv[argv.indexOf("--config") + 1], "utf8")).ask.timeout * 1000;
 			report("waiting_input");
-			while (!(answered = existsSync(answer)) && fx.clock.now() < end && existsSync(dir)) await fx.clock.sleep(Math.min(10_000, end - fx.clock.now()));
+			while (!(answered = existsSync(answer)) && fx.clock.now() < end && open()) await fx.clock.sleep(Math.min(10_000, end - fx.clock.now()));
 			report("working");
 		}
+		if (!open()) return;
 		if (answered) writeFileSync(join(dir, `omp-${id}.answer`), readFileSync(answer));
 		else {
 			await kataCall(["comment", id, "-m", readFileSync(join(dir, `ask-${id}`), "utf8")], env);
@@ -142,7 +146,8 @@ async function agent(fx, block, cwd, command) {
 		}
 	}
 	const linger = existsSync(join(dir, `linger-${id}`));
-	for (let n = 0; !existsSync(join(dir, `release-${id}`)) && existsSync(dir) && (linger || n < 600); n++) await fx.clock.sleep(linger ? 60_000 : 100);
+	for (let n = 0; !existsSync(join(dir, `release-${id}`)) && open() && (linger || n < 600); n++) await fx.clock.sleep(linger ? 60_000 : 100);
+	if (!open()) return;
 	if (!existsSync(join(dir, `release-${id}`))) return exit(99);
 	// evaluate-<id> (back or close): the send-back path. Its sessions consume release-<id> (one release lets one
 	// session through), so a test steps the issue through generator, evaluator, generator… as the real handoff tool
@@ -197,8 +202,8 @@ function tern(fx, argv) {
 			writeFileSync(f(`tabs/${n}`), cwd);
 			mkdirSync(f("where"), { recursive: true });
 			writeFileSync(f(`where/${n}`), argv[2]);
+			if (existsSync(f("fail-new"))) return result(1, "", "timed out"); // the tab exists (a stray one), but tern starts no program for a failed new
 			if (dash >= 0) void agent(fx, n, cwd, argv.slice(dash + 1)).catch((e) => fx.errors.push(e));
-			if (existsSync(f("fail-new"))) return result(1, "", "timed out");
 			fx.event({ event: "pane_spawned", pane: n, by: 3 });
 			return result(0, JSON.stringify({ block: n }));
 		}

@@ -39,7 +39,12 @@ export const patient = (ms) => ms * 3 * slack();
 // Tests naming none get the check's --timeout (60 s), not bun's 5 s.
 export const backstop = (ms) => ms * 4 * slack();
 export const concurrent = (name, fn, timeout = 30_000) =>
-	test.concurrent(name, () => mine.run([], async () => { try { return await fn(); } finally { await cleanup(mine.getStore()); } }), backstop(timeout));
+	test.concurrent(name, () => mine.run([], async () => {
+		let passed = false;
+		try { const r = await fn(); passed = true; return r; } finally {
+			try { await cleanup(mine.getStore()); } catch (e) { if (passed) throw e; } // a failed test keeps its own error
+		}
+	}), backstop(timeout));
 // Register any fixture's synchronous or asynchronous teardown with the active concurrent test.
 export const onCleanup = (fn) => mine.getStore().push(fn);
 
@@ -121,9 +126,9 @@ new)
 	n=$(( $(ls "$FAKE_DIR/tabs" | wc -l) + 101 )); printf '%s' "$dir" > "$FAKE_DIR/tabs/$n"
 	mkdir -p "$FAKE_DIR/where" && printf '%s' "$name" > "$FAKE_DIR/where/$n"
 	printf '%s\\n' "$@" > "$FAKE_DIR/cmd-$n"
-	[ $# -gt 0 ] && start $n "$dir" "$@"
-	# fail-new: tern makes the tab, then fails before answering (as a timeout would)
+	# fail-new: tern makes the tab, then fails before answering (as a timeout would), starting no program
 	[ -e "$FAKE_DIR/fail-new" ] && { echo "timed out" >&2; exit 1; }
+	[ $# -gt 0 ] && start $n "$dir" "$@"
 	echo "{\\"block\\":$n}" ;;
 wait)
 	b=$2
@@ -395,9 +400,12 @@ async function killLeft(fx) {
 	}
 }
 // An in-process fixture (made in a git model) that spawned nothing has no process to sweep: nothing is run to look.
+// fx.errors (test/loop-harness.js: a fake agent's or command's failure no wait saw) fail the test that made the fixture, once everything is cleaned up.
 export async function cleanup(list = fixtures) {
+	const failed = [];
 	for (const fx of list.splice(0)) {
 		if (typeof fx === "function") { await fx(); continue; }
+		if (fx.errors?.length) failed.push(fx.errors[0]);
 		if (fixtures.includes(fx)) fixtures.splice(fixtures.indexOf(fx), 1);
 		const spawned = !fx.model || fx.procs.length > 0;
 		if (spawned) await killTrees(fx.procs.filter((p) => p.exitCode === null && p.signalCode === null).map((p) => p.pid));
@@ -405,4 +413,5 @@ export async function cleanup(list = fixtures) {
 		if (spawned) await killLeft(fx);
 		rmSync(fx.dir, { recursive: true, force: true });
 	}
+	if (failed.length) throw failed[0];
 }
