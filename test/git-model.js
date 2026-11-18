@@ -9,7 +9,8 @@
 // - refs: branches (r.refs), HEAD per checkout (a branch, or detached at a sha), refs/remotes/* read from the real files
 //   under .git, first-parent history (merge-base, A...B diffs, log: each commit's -m message and --stat). Checking out,
 //   resetting, switching and stashing rewrite the working tree's tracked files and leave untracked ones, as git does.
-// - git config (r.config: branch.main.remote, remote.<name>.url ...), worktrees (r.worktree(), `worktree add`).
+// - git config (r.config: branch.main.remote, remote.<name>.url ...), worktrees (r.worktree(), `worktree add`), and
+//   check-ignore [-q] <path>... (the ignore patterns above, a tracked path never ignored).
 // What isn't modelled throws, naming the command, so a test never gets a made-up answer.
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -139,6 +140,13 @@ export function gitModel() {
 			if (!(dash >= 0 ? a.slice(0, dash) : a).every((f) => ["--porcelain", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"].includes(f))) break;
 			const entries = status(c, r, { all: a.includes("--untracked-files=all"), ignored: a.includes("--ignored"), paths });
 			return a.includes("-z") ? answer(0, entries.map((e) => `${e}\0`).join("")) : answer(0, entries.join("\n"));
+		}
+		case "check-ignore": { // exit 0 printing the ignored paths, 1 when none is
+			const { flags, rest } = opts(a);
+			if (!rest.length || [...flags].some((f) => f !== "-q")) break;
+			const skip = ignored(c.dir, r.common), tracked = r.files(r.headOf(c));
+			const hits = rest.filter((p) => { const rel = relative(c.dir, resolve(cwd, p)); return skip(rel) && !tracked.has(rel); });
+			return answer(hits.length ? 0 : 1, flags.has("-q") ? "" : hits.join("\n"));
 		}
 		case "show": {
 			if (a.length !== 1 || !a[0].includes(":")) break;

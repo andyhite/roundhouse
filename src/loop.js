@@ -1388,10 +1388,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 
 	// ── waiting on you ──────────────────────────────────────────────────────────────────────────
 	let waiting = [], seen = new Set(), waitingBusy = false;
-	// Runs beside admission, never in front of it: the model can be slow.
+	// Runs beside admission, never in front of it: the model can be slow. A "waiting" round (fx.rounds): one done has
+	// triaged every issue its list read fresh.
 	async function checkWaiting() {
 		if (waitingBusy) return;
 		waitingBusy = true;
+		round("waiting");
 		try {
 			const list = await kata("list", "--label", "needs-human", "--status", "open");
 			const all = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -1411,7 +1413,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			}
 		} catch (e) {
 			say(red(`${clock()}  waiting list: ${e.message}`));
-		} finally { waitingBusy = false; }
+		} finally { waitingBusy = false; round("waiting done"); }
 	}
 
 	// A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model

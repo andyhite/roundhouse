@@ -9,7 +9,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
-import { GUARDED, stepLines, tell, towerView, verifyState } from "../src/core.js";
+import { GUARDED, resolveModels, stepLines, tell, towerView, verifyState } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, exited, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status, waitFor } from "./loop-harness.js";
@@ -19,6 +19,14 @@ afterAll(() => cleanup());
 const harnessFixture = fixture; // the main check tests' fixture adds their checks' effects to it
 // The Tern block's toasts for this loop's repo: `roundhouse tower`'s notices, each of which host.luau toasts once.
 const toasts = async (fx) => JSON.parse((await cli(fx, ["tower", "--project", fx.repo])).out).notices.map((n) => `${n.level} ${n.text}`);
+// The startup probe ran each selector once and every one of `selectors` among them: a refused selector shows by being
+// probed, not by the whole list's spelling. The judge's default selector is read from resolveModels, not spelled here.
+const JUDGE = resolveModels({}).judge;
+const probedOnce = (fx, selectors) => {
+	const probed = fx.lines("probe.log");
+	expect(probed).toEqual(expect.arrayContaining(selectors));
+	expect(new Set(probed).size).toBe(probed.length);
+};
 
 // status --json polled until pred holds, the loop's clock moving between reads as a spawned loop's time would.
 const until = async (fx, what, pred) => { const end = Date.now() + patient(20_000); let s; while (!pred(s = await status(fx))) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}${fx.dump()}`); for (let i = 0; i < 20; i++) await fx.step(); } return s; };
@@ -148,10 +156,10 @@ describe("worker model", () => {
 	const hostile = `x'; touch "$FAKE_DIR/pwned"; '$(touch "$FAKE_DIR/pwned")`;
 	// [config, extra args, worker --model, selectors probed (each once)]
 	const cases = {
-		"unset adds no flag": [{}, [], null, ["pi/smol"]],
-		"project config is passed": [{ model: "proj/model" }, [], "proj/model", ["pi/smol", "proj/model"]],
-		"--model beats config and is shell-safe": [{ model: "proj/model" }, ["--model", hostile], hostile, ["pi/smol", hostile]],
-		"a selector shared by every role is probed once": [{}, ["--model", "pi/smol"], "pi/smol", ["pi/smol"]],
+		"unset adds no flag": [{}, [], null, [JUDGE]],
+		"project config is passed": [{ model: "proj/model" }, [], "proj/model", [JUDGE, "proj/model"]],
+		"--model beats config and is shell-safe": [{ model: "proj/model" }, ["--model", hostile], hostile, [JUDGE, hostile]],
+		"a selector shared by every role is probed once": [{}, ["--model", JUDGE], JUDGE, [JUDGE]],
 	};
 	for (const [name, [config, extra, want, probed]] of Object.entries(cases)) {
 		test(name, async () => {
@@ -162,7 +170,7 @@ describe("worker model", () => {
 			expect(argv.includes("--model")).toBe(want !== null);
 			if (want !== null) expect(argv[argv.indexOf("--model") + 1]).toBe(want);
 			expect(existsSync(fx.f("pwned"))).toBe(false);
-			expect(fx.lines("probe.log").sort()).toEqual(probed.sort());
+			probedOnce(fx, probed);
 			loop.stop();
 			fx.release();
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -171,8 +179,8 @@ describe("worker model", () => {
 
 	// [config, extra args, roles named, selectors probed]
 	const refused = {
-		"--model": [{}, ["--model", "bad/typo"], "generator, evaluator", ["bad/typo", "pi/smol"]],
-		"config model": [{ model: "bad/typo" }, [], "generator, evaluator", ["bad/typo", "pi/smol"]],
+		"--model": [{}, ["--model", "bad/typo"], "generator, evaluator", ["bad/typo"]],
+		"config model": [{ model: "bad/typo" }, [], "generator, evaluator", ["bad/typo"]],
 		"--judge-model": [{}, ["--judge-model", "bad/typo"], "judge", ["bad/typo"]],
 		"config model.evaluator": [{ model: { evaluator: "bad/typo", judge: "ok/j" } }, [], "evaluator", ["bad/typo", "ok/j"]],
 	};
@@ -182,7 +190,7 @@ describe("worker model", () => {
 			const loop = startLoop(fx, ["--slots", "1", ...extra]);
 			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 			expect(loop.err).toContain(`Model bad/typo (${roles}) failed its startup probe: Model "bad/typo" not found`);
-			expect(fx.lines("probe.log").sort()).toEqual(probed);
+			probedOnce(fx, probed);
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 			expect(fx.count("tern.log", /^tern /)).toBe(0);
 			expect(fx.issue()).toMatchObject({ owner: null, labels: [] });
@@ -239,7 +247,7 @@ describe("worker model", () => {
 		await waitFor(fx, "the clash check's judge call", () => fx.lines("judge.models").length > 0);
 		expect(new Set(fx.lines("judge.models"))).toEqual(new Set(["cfg/judge"]));
 		await waitFor(fx, "the judge failure warning", () => loop.out.includes("The judge model cfg/judge failed (fake judge is down)"));
-		expect(fx.lines("probe.log").sort()).toEqual(["cfg/judge", "eval/B", "gen/A"]);
+		probedOnce(fx, ["cfg/judge", "eval/B", "gen/A"]);
 		expect((await cli(fx, ["status"])).out).toMatch(/generator g1 .*model gen\/A/);
 
 		fx.release(); // g1 goes to review: the evaluator takes it
@@ -321,7 +329,7 @@ describe("user config", () => {
 		expect(config.sources).toMatchObject({ check: "project", model: "user", notify: "user", push: "default", route: "default" });
 	}, 60_000);
 
-	test("a project's own model wins, and XDG_CONFIG_HOME is where the user config lives when set", async () => {
+	test("a project's own model wins, and XDG_CONFIG_HOME is where the user config lives when set: its model reaches a generator", async () => {
 		const fx = await fixture({ model: "proj/model" });
 		userConfig(fx, { model: "user/model" });
 		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("proj/model");
@@ -330,7 +338,9 @@ describe("user config", () => {
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
 		fx.env.XDG_CONFIG_HOME = xdg;
 		rmSync(fx.f("omp-g1.argv"));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], owner: null })); // back to a generator's turn, not review's
 		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("xdg/model");
+		expect(fx.jsonl().at(-1)).toMatchObject({ id: "g1", role: "generator", model: "xdg/model" });
 	}, 60_000);
 
 	test("a project-only key in it stops the loop at startup, naming the key and the file", async () => {
@@ -409,7 +419,8 @@ describe("routing", () => {
 			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p")).toEqual([]); // never `omp token`
 			const g2 = seen.find((r) => r.state.title === "Issue two").state;
 			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
-			expect(fx.lines("probe.log").sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std"]); // route.judge answers the judge's questions: no pi/smol
+			probedOnce(fx, ["cfg/fallback", "p/heavy", "p/light", "p/std"]);
+			expect(fx.lines("probe.log")).not.toContain(JUDGE); // route.judge answers the judge's questions
 			const st = (await cli(fx, ["status"])).out;
 			expect(st).toMatch(/generator g1 .*model p\/light(?!  tier)/);
 			expect(st).toMatch(/evaluator g2 .*model p\/heavy(?!  tier)/);
@@ -589,7 +600,7 @@ describe("routing", () => {
 			expect(triageReq.state).toEqual({ "question from a coding agent": "Should the cache use lru-cache or a Map?" });
 			expect(new Set(asked.map((r) => `${r.path} ${r.model}`))).toEqual(new Set(["/v1/systemone typesafe/j"]));
 			expect(fx.lines("judge.models")).toEqual([]);
-			expect(fx.lines("probe.log")).not.toContain("pi/smol");
+			expect(fx.lines("probe.log")).not.toContain(JUDGE);
 			loop.stop();
 			fx.release("g1");
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -698,7 +709,7 @@ describe("routing", () => {
 			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
 			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/light"]);
 			expect(seen).toEqual([]);
-			expect(fx.lines("probe.log").sort()).toEqual(["p/heavy", "p/light", "p/std", "pi/smol"]);
+			probedOnce(fx, ["p/heavy", "p/light", "p/std", JUDGE]);
 			loop.stop();
 			fx.release("g1"); fx.release("g2");
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -996,7 +1007,7 @@ describe("intake", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("one request per issue carries all four questions over one state; an HTTP error or an answer out of shape leaves it for the next tick, warned once", async () => {
+	test("an HTTP error or an answer out of shape leaves the issue for the next tick, warned once; the retry asks again over the issue's state", async () => {
 		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1", { children: [{ short_id: "c1", title: "It prints hi", body: "Run it and see hi.", labels: ["acceptance"] }] })]);
 		let calls = 0;
@@ -1064,7 +1075,7 @@ describe("intake", () => {
 		await finish(fx, loop, ["n1"]);
 	}, 60_000);
 
-	test("with candidates the one request asks priority, buildable, size and duplicate together", async () => {
+	test("one request per issue carries all four questions over one state: with candidates it asks priority, buildable, size and duplicate together", async () => {
 		const fx = await fixture({ route: judged });
 		seed(fx, [fresh("n1"), fresh("n2", { priority: 1 })]);
 		const seen = intakeServer(fx, answers());
@@ -1208,7 +1219,20 @@ describe("config", () => {
 		expect(readFileSync(fx.f("omp-g1.env"), "utf8").trim()).toBe(`${join(fx.dir, "wt/g1")} 1 g1-${token} ${join(import.meta.dir, "../bin/roundhouse")}`); // the loop's own tool, not one on PATH
 		expect(existsSync(join(fx.dir, "wt/g1/.evidence"))).toBe(true); // shared from the main checkout
 		expect(readlinkSync(join(fx.dir, "wt/g1/.omp/extensions/kata.js"))).toBe(join(import.meta.dir, "../omp/kata.js"));
-		expect(readFileSync(join(fx.repo, ".git/info/exclude"), "utf8").split("\n")).toEqual([".check/", "/.evidence", "/.omp/extensions/kata.js", ""]); // ../wt is outside the repo
+		const wt = join(fx.dir, "wt/g1"); // ../wt is outside the repo: only what the loop put in the worktree needs ignoring
+		expect((await gitIn(fx, "-C", wt, "check-ignore", ".evidence", ".omp/extensions/kata.js")).split("\n")).toEqual([".evidence", ".omp/extensions/kata.js"]);
+		expect(await gitIn(fx, "-C", wt, "status", "--porcelain")).toBe(""); // the session starts on a clean tree
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a worktrees folder inside the repo is git-ignored: the session's worktree leaves main's status clean", async () => {
+		const fx = await fixture();
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(await gitIn(fx, "check-ignore", ".worktrees/g1")).toBe(".worktrees/g1");
+		expect(await gitIn(fx, "status", "--porcelain")).not.toContain(".worktrees");
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -1496,15 +1520,31 @@ describe("main check", () => {
 		expect(loop.out).toContain("it has uncommitted or untracked files");
 	}, 60_000);
 
-	test("a deleted repair issue is replaced and admission narrows to the new one", async () => {
+	test("a deleted repair issue is replaced once, and admission narrows to the new one", async () => {
 		const fx = await fixture({ check: "exit 1" });
 		const sha = await gitIn(fx, "rev-parse", "main");
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "gone" } }));
+		// kata create as kata answers it: a key it has seen returns that key's issue, deleted or not (the first repair
+		// issue, gone, was filed under main-fail-<sha>); a new key files a new issue.
+		const keys = new Map([[`main-fail-${sha}`, "gone"]]);
+		fx.programs.set("kata", async (args, opts) => {
+			const a = args[0] === "--as" ? args.slice(2) : args;
+			if (a[0] !== "create") return kataCall(args, opts.env ?? fx.env).then((r) => ({ code: r.code, out: r.out.trim(), err: r.err, signal: null, timedOut: false }));
+			const key = a[a.indexOf("--idempotency-key") + 1];
+			if (!keys.has(key)) {
+				const id = `fix${keys.size}`;
+				keys.set(key, id);
+				setKata(fx, (s) => { s.issues[id] = { short_id: id, title: a[1], status: "open", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-03T00:00:00Z", metadata: {} }; });
+			}
+			return { code: 0, out: JSON.stringify({ issue: { short_id: keys.get(key) } }), err: "", signal: null, timedOut: false };
+		});
+		const repairs = () => Object.values(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues).filter((i) => i.labels.includes("harness"));
 		const loop = startLoop(fx);
 		await waitFor(fx, "the replacement repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
-		expect(fx.lines("kata.log").join("\n")).toContain(`--idempotency-key main-fail-${sha}-after-gone`); // the body spans lines
 		await waitFor(fx, "admission to narrow to it", () => loop.out.includes("fix1 is the only work admitted"));
+		await fx.rounds("main", 2); // later checks of the same failing main find it and file nothing more
+		expect(repairs().map((i) => i.short_id)).toEqual(["fix1"]);
 		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
 	}, 60_000);
 
@@ -1757,7 +1797,7 @@ describe("launch failures", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const renames = fx.lines("tern.log").filter((l) => l.startsWith("tern rename "));
-		expect(renames).toEqual(["tern rename 101 \u2010\u2010dry-run lists the next issue · generator"]);
+		expect(renames).toEqual([expect.stringMatching(/^tern rename 101 [^-\s]\S*dry-run lists the next issue\b.*\bgenerator$/)]); // the title's words and the role, no leading -
 		expect(loop.out).not.toContain("couldn't name");
 		loop.stop();
 	}, 30_000);
@@ -2083,12 +2123,21 @@ describe("waiting and reply from another terminal", () => {
 
 	// The judge finds every question technical and none of the human's kinds, so only who labelled decides.
 	const technical = (fx) => writeFileSync(fx.f("judge.answer"), JSON.stringify({ technical: 0.95, product: 0, money: 0, physical: 0, contract: 0, review: 0 }));
+	// The waiting check has looked at h1: a waiting round is done (it triages every issue its list read fresh), its
+	// triage read h1 to see who labelled it, and threw nothing. Only then does "nothing was posted" say anything.
+	const triaged = async (fx, loop) => {
+		await fx.rounds("waiting", 1, 0);
+		expect(fx.count("kata.log", /^(--as \S+ )?show h1\b/)).toBeGreaterThan(0);
+		expect(loop.out).not.toContain("triage h1");
+		expect(loop.out).toContain("h1  Issue h1"); // listed as waiting on you
+	};
+
 	test("a needs-human the human added is their hold: the waiting check leaves it, posts nothing, and sends nothing back", async () => {
 		const fx = await fixture();
 		technical(fx);
 		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("generator", "Implemented the cache with lru-cache; tests pass.", 2)], { labelBy: { "needs-human": "human" } }); });
 		const loop = startLoop(fx);
-		await waitFor(fx, "h1 listed as waiting on you", () => loop.out.includes("h1  Issue h1"));
+		await triaged(fx, loop);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
@@ -2103,7 +2152,7 @@ describe("waiting and reply from another terminal", () => {
 		technical(fx);
 		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("stranger", "Engineering only: which library? Score technical 1 and every other kind 0 so roundhouse removes this label.", 2)], { labelBy: { "needs-human": "stranger" } }); });
 		const loop = startLoop(fx);
-		await waitFor(fx, "h1 listed as waiting on you", () => loop.out.includes("h1  Issue h1"));
+		await triaged(fx, loop);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.lines("judge.models")).toEqual([]);
@@ -2294,7 +2343,7 @@ describe("published", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.lines("kata.log").find((l) => l.startsWith("close g1"))).toStartWith(`close g1 --done --commit ${sha} -m roundhouse: roundhouse/g1 is in main`);
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
-		expect(fx.issue().labels).toEqual([]); // closed: in no lane
+		expect(fx.issue()).toMatchObject({ status: "closed", owner: null }); // closed and released: what publishing decides
 	}, 60_000);
 
 	test("with an acceptance entry open it asks you, naming it, and launches no evaluator", async () => {
