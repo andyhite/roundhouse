@@ -33,7 +33,7 @@ test("the Overview lists each project once with its counts and controls; a proje
 	const cells = (n) => textsIn(projectRow(n));
 	const cellsOf = (n) => projectRow(n).children.filter((c) => c.role === "cell").map((c) => textsIn(c).join("").trim());
 	const [a, b, c] = ["pma", "pmb", "pmc"].map(cellsOf);
-	for (const [row, name] of [[a, "pma"], [b, "pmb"], [c, "pmc"]]) expect([row.length, row[0]]).toEqual([6, name]);
+	for (const [row, name] of [[a, "pma"], [b, "pmb"], [c, "pmc"]]) expect([row.length, row[0]]).toEqual([7, name]); // with Check (dn5z)
 	expect([a[1], b[1], c[1]]).toEqual(["running", "running", "stopped"]);
 	expect([a[2], a[3]]).toEqual(["2", "1"]); // Sessions, Queue
 	expect([b[2], b[3]]).toEqual(["1", "1"]);
