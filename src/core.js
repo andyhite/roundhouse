@@ -1854,12 +1854,12 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   shows it). `listed` and `setup` (the check to suggest, "" for none, while it has
 //   no .roundhouse.json) come through; a listed project's card offers Remove. `buttons` are its card head's
 //   ({act, label, variant, control?}): Start (primary) for a listed, set-up project whose loop is stopped and not
-//   wanted, else Set up (primary) while a listed one isn't set up; then its loop controls (control: true; Stop
+//   wanted (Retry, act "retry-start", in its place while its last start failed), else Set up (primary) while a listed one isn't set up; then its loop controls (control: true; Stop
 //   danger); then Cancel start for a wanted one whose loop isn't up, and Add for a repo the block doesn't list.
 //   `facts` are its card's kv ([label, spans]): Update (the repo's `update`, from tower.js: an installed update waits for Stop and Start), Slots ("n/m busy", "shrinking" as Busy says), sessions running without a loop, Main (its whole state),
 //   Check (the check slots' holders and waits), Unpushed, Lock (with one configured), Infra failures, Done this run
-//   (while it runs) and Run budget (status budget.run; its limit part only with a run limit configured), each only when its status says so. `path` is dir as the card shows it (homePath). A stopped,
-//   unwanted loop's failed start (status startError) is among its `errors`: one Tern span list per error (see
+//   (while it runs) and Run budget (status budget.run; its limit part only with a run limit configured), each only when its status says so; Start failed (how long ago) first
+//   while its last start failed. `path` is dir as the card shows it (homePath). A stopped, unwanted loop's failed start (status startError: state "failed") is among its `errors`: one Tern span list per error (see
 //   problem). A running loop's section has `controls`, its
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
 //   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
@@ -1939,7 +1939,7 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error; its sub the issue's title
 //   when the text doesn't already say it), a session whose work reached main (with its push outcome), a publication
 //   whose push failed and is still unpushed, an installed update a running loop waits on (once per loop), an issue
-//   waiting on you (named by its title, its id and why below).
+//   waiting on you (named by its title, its id and why below), a loop that failed to start (its error's first line below).
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 // - toast and seen: toastOf's, given the seen of the answer before (seen: null, the first answer, learns only).
 // - select: selection's: what the block's selection, paging and primary-button rules give each row.
@@ -1954,7 +1954,7 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   are Tern's own to report.
 // - carly: what window.luau hands Carly. context: `N loops running; M need you: <project issue, …>` over the
 //   listed projects, cut to CARLY_MAX characters. loops (the `loops` export): per listed project { project, dir,
-//   state (running, paused, draining, stopped, starting, not set up, unknown, error), busy, slots, needsYou:
+//   state (running, paused, draining, stopped, failed, starting, not set up, unknown, error), busy, slots, needsYou:
 //   [{ kind: session | issue, issue, title, why, question (what it asked, else null), role?, pane? }] }. why and
 //   question are kata's or an agent's text, which another model reads: only their first CARLY_TEXT characters.
 export const CARLY_MAX = 400;
@@ -1991,9 +1991,9 @@ export function toastOf(notices, sections, seen) {
 // - pages: { [view]: { [filter id]: [[row id]] } }: each view's pages under each Project filter, each page the row ids
 //   ↑/↓ step through, in the order they're drawn and without disabled rows: Sessions and Needs you one page, Projects
 //   one (every filter: it has none), Recent its pages; Feed its pages and Queue one, with nothing to select.
-// - primary: { [row id]: "send" | "start" | "setup" }: the one primary button while that row is selected and no overlay,
+// - primary: { [row id]: "send" | "start" | "retry-start" | "setup" }: the one primary button while that row is selected and no overlay,
 //   confirm strip or Start panel takes it: Send for an issue waiting on you and a session whose agent waits for input
-//   (their fields), else a project's card's primary (Start or Set up).
+//   (their fields), else a project's card's primary (Start, Retry or Set up).
 export function selection({ sections, rows, needs, dock, recent, feed, targets, filters }) {
 	const running = sections.filter((s) => s.controls.length);
 	const loopOf = (dir) => (running.some((s) => s.dir === dir) ? dir : false);
@@ -2058,25 +2058,29 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const partialRepo = Boolean(fresh && (error || fresh.unreadable?.length));
 		if (partialRepo) partial.push(name); else if (!s && error) unavailable.push(name);
 		const staleAt = !fresh && s ? last.at : null;
-		if (!wanted && s?.startError) startFailed.push(name);
+		// a stopped, unwanted loop whose last start failed (status startError, kept only while no loop runs): its own state,
+		// Retry in Start's place, a toast, and the block's error status
+		const failedStart = !wanted && s?.running === false && s.startError ? s.startError : null;
+		if (failedStart) startFailed.push(name);
 		if (staleAt !== null && (oldest === null || staleAt < oldest.at)) oldest = { at: staleAt, name };
 		const stale = staleAt !== null ? `stale · updated ${ago(now, staleAt, { secs: true })}` : null;
 		// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
 		// (wanted: it keeps the loop running, so a stopped one is about to start).
 		const canStart = listed && !setup && !error && !wanted && (s ? s.running === false : true);
 		// the card's action row: primary first, danger (Stop) last; Remove is the card's own and follows them
-		const lead = canStart ? [{ act: "start", label: "Start", variant: "primary" }] : listed && setup ? [{ act: "setup", label: "Set up", variant: "primary" }] : [];
+		const lead = failedStart && canStart ? [{ act: "retry-start", label: "Retry", variant: "primary" }]
+			: canStart ? [{ act: "start", label: "Start", variant: "primary" }] : listed && setup ? [{ act: "setup", label: "Set up", variant: "primary" }] : [];
 		const tail = [...(wanted && !s?.running ? [{ act: "unwant", label: "Cancel start", variant: "default" }] : []), ...(listed ? [] : [{ act: "add", label: "Add", variant: "default" }])];
 		const ctlButton = (c) => ({ act: c.act, label: c.label, variant: c.confirm ? "danger" : "default", control: true });
 		const buttonsOf = (ctl) => [...lead, ...ctl.filter((c) => !c.confirm).map(ctlButton), ...tail, ...ctl.filter((c) => c.confirm).map(ctlButton)];
 		const loopState = s?.running ? (s.draining ? "draining" : s.paused ? "paused" : "running") : s?.running === null ? "unknown"
-			: error ? "error" : setup ? "not set up" : wanted ? "starting" : "stopped";
+			: error ? "error" : setup ? "not set up" : wanted ? "starting" : failedStart ? "failed" : "stopped";
 		const staleText = (t) => (stale || partialRepo ? `${t} (${stale ? "stale" : "partial"})` : t);
 		const stateCell = { dot: stale || partialRepo ? "muted" : LOOP_DOT[loopState], text: staleText(loopState) };
 		// error is one line per problem; tower.js gives a stale read's unreadable files as "Unreadable state: <path>" lines
 		const unread = "Unreadable state: ";
 		const errors = [...(error ? error.split("\n").map((l) => (l.startsWith(unread) ? problem("Unreadable state:", null, dir, l.slice(unread.length)) : problem("", l, dir))) : []),
-			!wanted && s?.startError && problem("The loop exited at startup: ", s.startError.error, dir),
+			failedStart && problem("The loop exited at startup: ", failedStart.error, dir),
 			...(s?.unreadable ?? []).map((f) => problem("Unreadable state:", null, dir, f)), waitingError && problem("Can't list what's waiting on you: ", waitingError, dir)].filter(Boolean);
 		// Needs you: a project with no fresh read is one unknown row, never its stale rows or an all-clear; a
 		// partial read or a failed waiting list adds one beside what was read.
@@ -2191,6 +2195,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const facts = [
 			// tower.js's update: the loop runs older code than this install; it runs the new code only from its next Start
 			...(update ? [["Update", [{ t: "installed; Stop, then Start, runs it", s: "warning" }]]] : []),
+			...(failedStart ? [["Start failed", [{ t: ago(now, failedStart.at, { secs: true }) || "unknown", s: "error" }]]] : []),
 			["Slots", s.running ? [{ t: `${busyText} busy`, s: "mono" }, ...(shrinking ? [shrinkNote] : [])] : [{ t: s.running === null ? "loop unknown" : "loop not running", s: "muted" }]],
 			// sessions a stopped loop left running: a loop adopts them when it starts
 			...(s.running === false && active.length ? [["Without a loop", [{ t: `${active.length} running`, s: "warning" }]]] : []),
@@ -2240,6 +2245,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${p.retry}` });
 		}
 		if (update) notices.push({ key: `update ${dir} ${s.pid}`, dir, level: "info", text: `${name}: an update is installed`, sub: "Stop, then Start, runs it" });
+		if (failedStart) notices.push({ key: `start ${dir} ${failedStart.at}`, dir, level: "error", text: `${name}: the loop failed to start`, sub: String(failedStart.error ?? "").split("\n")[0] });
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
 		// Idle slots are a placeholder nothing acts on: disabled (Tern sends nothing for it), the reason its tooltip. Issues held
 		// back by clash detection aren't slots and get no rows: when a hold is why slots are empty, the idle row's reason names it
@@ -2396,7 +2402,7 @@ function carlyContext(loops) {
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };
 // A loop state's dot in the Projects table.
-const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", "not set up": "warning", starting: "info", unknown: "muted", error: "error" };
+const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", failed: "error", "not set up": "warning", starting: "info", unknown: "muted", error: "error" };
 function hintKeys(sections, dock, targets, tabs) {
 	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act])) : []);
 	const running = sections.filter((s) => s.controls.length);

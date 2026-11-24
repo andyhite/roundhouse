@@ -518,8 +518,8 @@ test("removing a project clears its supervisor and per-block state: Stop's strip
 	}
 }, 120_000);
 
-// pi's .roundhouse.json names a model the probe refuses.
-test("a loop that exits at startup shows its error on the stopped project and isn't started again", async () => {
+// pi's .roundhouse.json names a model the probe refuses; once that's fixed, Retry starts it.
+test("a loop that exits at startup shows its error, a toast and Retry on the failed project and isn't started again; Retry starts it", async () => {
 	loopTools();
 	const pi = project("pi", { model: "bad/nope" });
 	await reopenBlock();
@@ -527,15 +527,29 @@ test("a loop that exits at startup shows its error on the stopped project and is
 	await until("pi listed with Start", () => button("Start", "pi"), 10_000);
 	await startPanel("pi", 3);
 	press("Start loop", "pi");
+	const toast = () => texts(/\btoast\b/).join(" | ");
 	await until("pi's startup error", () => cardText("pi").includes("The loop exited at startup: Model bad/nope (generator, evaluator) failed its startup probe"), 15_000);
-	expect(cardText("pi").split("\n")).toContain("stopped");
-	expect(button("Start", "pi")).not.toBe(null);
+	await until("its toast", () => toast().includes("pi: the loop failed to start"), 5_000);
+	expect(cardText("pi").split("\n")).toContain("failed");
+	expect(cardText("pi")).toContain("Start failed");
+	expect([button("Retry", "pi") !== null, button("Start", "pi")]).toEqual([true, null]);
 	const at = JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at;
 	await until("pi no longer kept running", () => !keptRunning(pi.dir), 5_000);
 	await polls(2);
 	expect(JSON.parse(readFileSync(pi.state("start-error.json"), "utf8")).at).toBe(at);
-	expect(cardText("pi").split("\n")).toContain("stopped");
+	expect(cardText("pi").split("\n")).toContain("failed");
 	shot("start-failed");
+	writeFileSync(join(pi.dir, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+	for (const args of [["add", ".roundhouse.json"], ["commit", "-qm", "fix the model"]]) expect(Bun.spawnSync(["git", ...args], { cwd: pi.dir, env: gitEnv }).exitCode).toBe(0);
+	try {
+		press("Retry", "pi");
+		await until("pi running at 0/3 busy after Retry", () => cardText("pi").includes("0/3 busy"), 15_000);
+		expect(keptRunning(pi.dir)).toBe(true);
+		expect(cardText("pi")).not.toContain("The loop exited at startup");
+		shot("start-retried");
+	} finally {
+		stopLoop(pi.dir);
+	}
 }, 120_000);
 
 // omega's loop is started by this load of the plugin; the plugin reloads (the loop runs on, its pid in omega's kv
@@ -579,7 +593,7 @@ test("a loop that exits after a plugin reload reaches supervise with its status 
 		pump = setInterval(() => ctl("wait", "100"), 200);
 		process.kill(pid, "SIGUSR1");
 		await until("omega's error", () => cardText("omega").includes(`The loop exited at startup: ${line}`), 15_000);
-		expect(cardText("omega").split("\n")).toContain("stopped");
+		expect(cardText("omega").split("\n")).toContain("failed");
 		expect(JSON.parse(readFileSync(omega.state("start-error.json"), "utf8")).error).toBe(line);
 		await until("omega no longer kept running", () => !keptRunning(omega.dir), 5_000);
 		await polls(2);

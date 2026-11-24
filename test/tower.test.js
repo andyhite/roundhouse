@@ -1057,19 +1057,23 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 });
 
 // A running loop offers no Show loop (it has no pane); a loop that exited at startup left its error,
-// shown on the stopped project until a loop gets through startup.
-test("a running loop's card head has its controls and it has no pane; a failed start shows its error on the stopped project, which offers Start again", async () => {
+// shown on the failed project, with Retry and a toast, until a loop gets through startup.
+test("a running loop's card head has its controls and it has no pane; a failed start shows its error, when, a toast and Retry on the failed project", async () => {
 	const r = root();
 	const up = await repo(r, "up"), down = await repo(r, "down");
 	for (const x of [up, down]) writeFileSync(join(x.dir, ".roundhouse.json"), "{}");
 	up.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2, pane: 17 });
-	down.put("start-error.json", { at: 1, error: "Model bad/x (generator) failed its startup probe: not found" });
+	down.put("start-error.json", { at: NOW - 3 * 60_000, error: "Model bad/x (generator) failed its startup probe: not found\nsecond line" });
 	const v = await tower("--project", up.dir, "--project", down.dir);
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
 	const acts = (s) => s.buttons.map((b) => b.label);
 	expect([projectRow(by.up), acts(by.up), err(by.up), "pane" in by.up]).toEqual(["up running 0/2 not verified", ["Pause", "Stop"], "", false]);
-	expect([projectRow(by.down), acts(by.down), "pane" in by.down]).toEqual(["down stopped not verified", ["Start"], false]);
-	expect(err(by.down)).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found");
+	expect([projectRow(by.down), acts(by.down), "pane" in by.down]).toEqual(["down failed not verified", ["Retry"], false]);
+	expect(by.down.buttons[0]).toMatchObject({ act: "retry-start", variant: "primary" });
+	expect(unpad(by.down.row.cells[1])).toEqual({ dot: "error", text: "failed" });
+	expect(err(by.down)).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found\nsecond line");
+	expect(facts(by.down)).toStartWith("Start failed: 3m ago · ");
+	expect(v.notices.filter((n) => n.key.startsWith("start ")).map((n) => [n.level, n.text, n.sub])).toEqual([["error", "down: the loop failed to start", "Model bad/x (generator) failed its startup probe: not found"]]);
 	// while a loop runs, an error a failed second start left (the lock was held) isn't shown
 	up.put("start-error.json", { at: 2, error: "Another loop is running (pid 1)." });
 	expect(err((await tower("--project", up.dir)).sections[0])).toBe("");

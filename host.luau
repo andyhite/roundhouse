@@ -1278,6 +1278,7 @@ end
 
 -- Start loop: keeps the slot count in the project's kv entry and marks it to keep running; the supervisor
 -- above launches it at once. The panel closes: the polls show the loop starting, then running or its error.
+-- Retry (a failed start's card) takes the same path with the slots it last ran, without the panel.
 local function start(state: any, cx: BlockCx, dir: string)
 	local st = state.starts[dir]
 	if not st then
@@ -1289,6 +1290,11 @@ local function start(state: any, cx: BlockCx, dir: string)
 	supervise()
 	pollNow()
 	cx:render()
+end
+
+local function retryStart(state: any, cx: BlockCx, dir: string)
+	state.starts[dir] = { slots = slotsOf(dir) }
+	start(state, cx, dir)
 end
 
 -- A preview's lines: what it would launch, why the rest is skipped, and what a dry run can't tell.
@@ -1381,7 +1387,7 @@ local function picked(state: any): any
 	return nil
 end
 
--- The selected row's own primary button (towerView's select.primary: Send, Start or Set up), else nil, and nil while
+-- The selected row's own primary button (towerView's select.primary: Send, Start, Retry or Set up), else nil, and nil while
 -- a sent reply or answer hides its row until a later poll.
 local function rowPrimary(state: any): string?
 	local sel = state.sel
@@ -1843,7 +1849,7 @@ local function unblock(state: any, cx: BlockCx, all: boolean): boolean
 end
 
 -- ↵ on a project's row in Projects presses its card's primary button as projectsView draws it: Start loop on its
--- open Start panel, else its own (rowPrimary: Start or Set up). Nothing while another button is primary (a confirm
+-- open Start panel, else its own (rowPrimary: Start, Retry or Set up). Nothing while another button is primary (a confirm
 -- strip, a field's Send).
 local function pressPrimary(state: any, cx: BlockCx): boolean
 	local s = state.view == "projects" and picked(state)
@@ -1855,6 +1861,8 @@ local function pressPrimary(state: any, cx: BlockCx): boolean
 		start(state, cx, s.dir)
 	elseif p == nil and own == "start" then
 		openStart(state, cx, s.dir)
+	elseif p == nil and own == "retry-start" then
+		retryStart(state, cx, s.dir)
 	elseif p == nil and own == "setup" then
 		openSetup(state, cx, s)
 	else
@@ -2429,6 +2437,8 @@ tern.block.define("loops", {
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "start" and type(ev.value) == "string" then
 			openStart(state, cx, ev.value)
+		elseif ev.ev == "action" and ev.act == "retry-start" and type(ev.value) == "string" then
+			retryStart(state, cx, ev.value)
 		elseif ev.ev == "action" and (ev.act == "inc" or ev.act == "dec") and type(ev.id) == "string" and string.match(ev.id, "%.live%-slots .+$") then
 			-- a running loop's Slots stepper (livePanel)
 			local dir = string.match(ev.id, "%.live%-slots (.+)$") :: string
