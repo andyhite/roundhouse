@@ -43,8 +43,8 @@ describe("roundhouse waiting with a proposal", () => {
 		const r = await cli(fx, ["waiting"]);
 		expect(r.code).toBe(0);
 		expect(JSON.parse(r.out)).toEqual([
-			{ id: "g1", title: "Issue one", why: "proposes a change to AGENTS.md: roundhouse approve g1 applies it to main, --reject -m <why> drops it", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "g1-work", by: "generator", at: "2026-01-02T00:00:00.000Z" } },
-			{ id: "h1", title: "Question", why: "pick a name", question: null },
+			{ id: "g1", title: "Issue one", why: "proposes a change to AGENTS.md: roundhouse approve g1 applies it to main, --reject -m <why> drops it", question: null, reason: null, ask: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "g1-work", by: "generator", at: "2026-01-02T00:00:00.000Z" } },
+			{ id: "h1", title: "Question", why: "pick a name", question: null, reason: null, ask: null },
 		]);
 		expect(JSON.parse(r.out)[0].proposal.diff).toContain("+- roundhouse approve <id>");
 		// an issue that also waits on a question keeps its entry, with the proposal on it
@@ -53,7 +53,7 @@ describe("roundhouse waiting with a proposal", () => {
 		expect(both.map((e) => [e.id, e.why, e.proposal?.files])).toEqual([["g1", "which wording?", ["AGENTS.md"]], ["h1", "pick a name", undefined]]);
 		// gone: as before
 		rmSync(file);
-		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toEqual([{ id: "g1", title: "Issue one", why: "which wording?", question: null }, { id: "h1", title: "Question", why: "pick a name", question: null }]);
+		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toEqual([{ id: "g1", title: "Issue one", why: "which wording?", question: null, reason: null, ask: null }, { id: "h1", title: "Question", why: "pick a name", question: null, reason: null, ask: null }]);
 	});
 });
 
