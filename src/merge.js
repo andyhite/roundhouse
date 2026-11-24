@@ -6,13 +6,24 @@
 // HEAD, branch worktree clean, main is an ancestor of sha (stale/divergent: rebase the branch onto main, then recheck
 // and re-walk affected slices).
 // Then takes the publish lock (one merge at a time per repo) and holds it through the check, the fast-forward and the
-// push, so no landing can throw away a check in flight. After the wait main is read again: if it moved past the
-// candidate meanwhile, it stops at once without running a check. The check is the command named in main's
-// .roundhouse.json (never the branch's: a candidate can't weaken its own gate), run in the branch worktree through
-// roundhouse verify --main (src/verify.js, in this process). Verify may reuse a signed, clean pass at this exact SHA
+// push, so no landing can throw away a check in flight.
+// The train: a merge waiting for the lock lists itself in <git common dir>/roundhouse/merge-queue/<pid>.json. The
+// merge that takes the lock claims every live waiter (renamed <pid>.claimed.json; a claimed one no longer times out,
+// it waits for its outcome) and stacks them after its own candidate in arrival order: a member the stack's tip is an
+// ancestor of stays as it is, any other (main moved past it while it waited) is rebased onto the tip, its own commits
+// only, in a detached worktree of this merge's own (roundhouse/train-<pid>); one that doesn't rebase cleanly is left
+// out. The check runs once on the tip; on a pass main fast-forwards to exactly that tip, and each rebased branch is
+// moved to its rebased commit (reset --keep in its clean worktree). If the stack's check fails, each member is
+// checked alone on the main it then reaches and lands or is refused on its own: a bad member never lands and never
+// keeps a good one off main, and main only ever moves to a tree the check passed on. Each waiter's outcome (its lines
+// and exit code) is left in <pid>.result.json, which it prints once the lock is its own.
+// The check is the command named in main's
+// .roundhouse.json (never the branch's: a candidate can't weaken its own gate), run through roundhouse verify --main
+// (src/verify.js, in this process) in the tip member's worktree when nothing was rebased, else in the train's
+// worktree. Verify may reuse a signed, clean pass at this exact SHA
 // only when main's check matches the branch HEAD's configured check; otherwise it runs under the repo's verification
 // lock (bounded: ROUNDHOUSE_VERIFY_TIMEOUT; a wait that gives up runs nothing and publishes nothing). Then confirms
-// HEAD, working state and main did not change and fast-forwards main to exactly <full-sha>. Unless main's config says
+// each member's HEAD and working state and main did not change and fast-forwards main to exactly the tip. Unless main's config says
 // "push": false, it then pushes, bounded by ROUNDHOUSE_PUSH_TIMEOUT and never prompting for credentials
 // (GIT_TERMINAL_PROMPT=0); a failed or timed-out push only warns (main stays published, the lock is released) and the
 // output says "UNPUSHED: <sha>" with the command that retries it; the next publication pushes again.
@@ -28,7 +39,8 @@
 // it dies: no stale lock, nothing to remove by hand. The file holds the holder's line, which a waiting merge prints;
 // the holder empties it before letting the lock go, so a finished merge is never named.
 // SIGINT, SIGTERM or SIGHUP end a wait at once and a check once verify has stopped it (the check is sent SIGTERM),
-// and publish nothing: exit 130.
+// and publish nothing of their own: exit 130. A waiter a holder has already claimed stays in that holder's train, so
+// its branch may still land after it ended.
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator and `kata list` shows an
 // evaluating issue whose work.branch is <branch>; a human's run has neither check.
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default 3600: the holder's whole check,
@@ -45,7 +57,8 @@
 //   result; flock(file): verify's lockf (asks once, without waiting: { code: 0, release } once it is ours, 75 while
 //   another holds it); verify(argv, { cwd }): roundhouse verify's handle (startVerify: exited, signal, cleanup);
 //   push(cmd, { cwd, env, file }): { exited (a promise of { code, out }), kill(signal) (its process group) };
-//   clock: { now, setTimeout, clearTimeout }; pid: the pid its holder line and temp files name; exit(code): called
+//   clock: { now, setTimeout, clearTimeout }; pid: the pid its holder line, queue and temp files name; alive(pid):
+//   whether a queued merge's process lives (a dead one's queue files are removed, never claimed); exit(code): called
 //   once when it ends, after its cleanup; stdout(text), stderr(text): what it prints.
 // The handle: exited (a promise of that code), code (once it ended), signal(name) and cleanup() (what an exit
 // releases: the publish lock, its timers, verify's files).
@@ -57,6 +70,9 @@ import { onExit, runCommand } from "./command.js";
 import { lockf, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
+const rebase = (b) => `Rebase ${b} onto main, then recheck and re-walk affected slices.`;
+// Whether pid is a live process (EPERM: alive, someone else's).
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 const STOPPED = Symbol("stopped"); // what an exit throws, so nothing after it runs (process.exit doesn't return)
 const KEEP = 200; // publish records kept, newest by mtime (plus every unresolved push)
@@ -86,7 +102,7 @@ export function pushCommand(cmd, { cwd, env, file }) {
 	return { exited, kill: (signal) => { try { process.kill(-p.pid, signal); } catch {} } };
 }
 
-export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = lockf, verify, push = pushCommand, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
+export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = lockf, verify, push = pushCommand, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = isAlive, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
 	verify ??= (args, opts) => startVerify({ argv: args, cwd: opts.cwd, env, exit: () => {}, stdout, stderr });
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
@@ -100,7 +116,7 @@ export function startMerge({ argv, cwd = process.cwd(), env = process.env, run =
 		resolveExit(code);
 		exit(code);
 	};
-	merge({ argv, cwd, env, run, flock, verify, push, clock, pid, stdout, stderr }, handle).catch((e) => {
+	merge({ argv, cwd, env, run, flock, verify, push, clock, pid, alive, stdout, stderr }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		stderr(`roundhouse merge: ${e?.stack ?? e}`);
 		handle.end(1);
@@ -116,7 +132,7 @@ const owned = (text, branch) => {
 	} catch { return false; }
 };
 
-async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, pid, stdout, stderr }, handle) {
+async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, pid, alive, stdout, stderr }, handle) {
 	// Once it has ended nothing more happens, as with a process that's gone: what a command in flight brings back is dropped.
 	const gone = () => handle.code !== undefined;
 	const up = (v) => { if (gone()) throw STOPPED; return v; };
@@ -202,8 +218,10 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (!wt) fail(`${branch} is not checked out in any worktree, so its check cannot run.`);
 
 	// Fail closed: each probe that fails is a refusal. The snapshot must be exactly the attested commit on the attested
-	// branch, clean, so the check runs against what is being published. Returns why not, or null.
-	const snapshot = async () => {
+	// branch, clean, so the check runs against what is being published. Returns why not, or null. A waiting merge the
+	// holder takes into its train is snapshotted the same way, by its own branch, sha and worktree.
+	const me = { pid, branch, sha, wt, self: true };
+	const snapshot = async ({ branch, sha, wt } = me) => {
 		const ref = await git(wt, "symbolic-ref", "-q", "HEAD");
 		if (ref.code) return `${wt} HEAD is not on a branch.`;
 		const head = await git(wt, "rev-parse", "--verify", "-q", "HEAD");
@@ -217,19 +235,20 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (state.out) return `${wt} has uncommitted or untracked changes.`;
 		return null;
 	};
-	// Pins main on the first call as base; later calls refuse ANY main change (when says when). Ancestry, the policy
-	// read and the final compare-and-swap all use that one SHA.
+	// Pins main as base. Before the lock, main must be an ancestor of the candidate (a stale one is refused before it
+	// waits). Under the lock (behind: true), a main that moved past it while it waited is fine: the train rebases it.
 	let base = null;
-	const current = async (when) => {
+	const current = async (behind = false) => {
 		await already();
 		const why = await snapshot();
 		if (why) fail(why);
 		const now = await git(root, "rev-parse", "--verify", "-q", "refs/heads/main");
 		if (now.code) fail("cannot read main.");
-		if (base && now.out !== base) fail(`main changed ${when} (was ${base}, now ${now.out}); main untouched. Rebase ${branch} onto main, then recheck and re-walk affected slices.`);
 		base = now.out;
-		if ((await git(root, "merge-base", "--is-ancestor", base, sha)).code) fail(`main moved past ${branch} (not an ancestor of ${sha}). Rebase ${branch} onto main, then recheck and re-walk affected slices.`);
-		if ((await git(root, "diff", "--quiet", base, sha, "--", ".roundhouse.json")).code) fail(`${branch} changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.`);
+		const stale = (await git(root, "merge-base", "--is-ancestor", base, sha)).code !== 0;
+		if (stale && !behind) fail(`main moved past ${branch} (not an ancestor of ${sha}). ${rebase(branch)}`);
+		// Stale, the candidate's own change to it was checked before it waited; the diff from main would show main's.
+		if (!stale && (await git(root, "diff", "--quiet", base, sha, "--", ".roundhouse.json")).code) fail(`${branch} changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.`);
 	};
 
 	const timeout = env.ROUNDHOUSE_MERGE_LOCK_TIMEOUT || "3600";
@@ -258,25 +277,42 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (gone()) { r.release?.(); throw STOPPED; } // ended while it asked: a lock granted meanwhile goes back
 		return r;
 	};
+	// The merge queue: a merge waiting for the lock is a file here, <pid>.json ({pid, branch, sha, wt, at}). The lock's
+	// next holder claims every live one (renamed <pid>.claimed.json, which a dead holder's claim leaves for the next) and
+	// leaves each its outcome in <pid>.result.json, which the waiter reads once the lock is its own.
+	const queue = join(common, "roundhouse/merge-queue");
+	const qfile = (p, kind = "") => join(queue, `${p}${kind}.json`);
+	handle.cleanups.push(() => { for (const k of ["", ".claimed", ".result"]) rmSync(qfile(pid, k), { force: true }); });
 	let hold = await ask();
 	if (hold.code === 75) {
 		stdout(`Waiting up to ${timeout}s for the publish lock, held by ${holder()}.`);
+		try {
+			mkdirSync(queue, { recursive: true, mode: 0o700 });
+			writeFileSync(qfile(pid), `${JSON.stringify({ pid, branch, sha, wt, at: clock.now() })}\n`);
+		} catch {} // unlisted, it still publishes, only on its own
 		// lockf -t would block where no signal or fake clock reaches it: asked again every 200 ms until the deadline.
 		const deadline = clock.now() + Number(timeout) * 1000;
-		while (hold.code === 75 && clock.now() < deadline) {
-			up(await new Promise((r) => after(r, Math.min(200, deadline - clock.now()))));
+		while (hold.code === 75) {
+			if (clock.now() >= deadline) {
+				// It gives up only by leaving the queue: once claimed, its outcome is the holder's, so it waits for that.
+				let claimed = false;
+				try { rmSync(qfile(pid)); } catch { claimed = existsSync(qfile(pid, ".claimed")); }
+				if (!claimed) fail(`timed out after ${timeout}s waiting for the publish lock, held by ${holder()}; main untouched. Retry once it has landed or given up.`);
+			}
+			const left = deadline - clock.now();
+			up(await new Promise((r) => after(r, left > 0 ? Math.min(200, left) : 200)));
 			hold = await ask();
 		}
-		if (hold.code === 75) fail(`timed out after ${timeout}s waiting for the publish lock, held by ${holder()}; main untouched. Retry once it has landed or given up.`);
 	}
 	if (hold.code !== 0) fail(`couldn't take the publish lock ${lock} (lockf exit ${hold.code}); main untouched.`);
 	// Emptied while still ours, so a finished merge is never named as holder; a SIGKILLed one's line stays until the next takes it.
 	handle.cleanups.push(() => { try { writeFileSync(lock, ""); } catch {} hold.release(); });
+	let told = null;
+	try { told = JSON.parse(readFileSync(qfile(pid, ".result"), "utf8")); } catch {}
+	if (told) { for (const line of told.lines) stdout(line); quit(told.code); } // a holder's train settled it
 	writeFileSync(lock, `merge ${branch} at ${sha} (pid ${pid}, since ${stamp(clock.now())})\n`);
-	// Pin main again: a landing while this merge waited is fine if the candidate already contains it (its check then
-	// runs against the main it publishes onto); otherwise this stops before any check.
-	base = null;
-	await current();
+	// Pin main again: a landing while this merge waited is fine; the train rebases the candidate onto it.
+	await current(true);
 	const config = await git(root, "show", `${base}:.roundhouse.json`);
 	if (config.code) fail("main has no .roundhouse.json; merge the branch that adds it by hand.");
 	let policy;
@@ -284,51 +320,180 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (policy !== null && (typeof policy !== "object" || Array.isArray(policy))) fail("can't parse main's .roundhouse.json.");
 	if (typeof policy?.check !== "string" || !policy.check) fail("main's .roundhouse.json has no check.");
 
-	const check = verify(["verify", "--main", "--for", `merge ${branch}`], { cwd: wt });
-	handle.cleanups.push(() => check.cleanup?.());
-	step = { check };
-	const rc = up(await check.exited);
-	step = null;
-	if (stopping) quit(130);
-	if (rc !== 0) { stdout(`Stopping: the check failed or didn't run for ${sha} (exit ${rc}; roundhouse verify exits 75 when it gave up waiting, see above); main untouched.`); quit(1); }
-	const changed = await snapshot();
-	if (changed) { stdout(`Stopping: ${changed}`); stdout(`Stopping: ${branch} HEAD, branch or working state changed during the check; main untouched.`); quit(1); }
-
-	await current("during the check");
-	// Fast-forward main where it's checked out; if it isn't, move the ref alone (compare-and-swap). Never switches a
-	// checkout's branch: the main checkout is the human's.
-	// ponytail: a hook here that backgrounds a process holding git's stdout keeps runCommand waiting to its 60 s deadline.
-	const mainWt = await checkoutOf("main");
-	if (mainWt === null) fail("cannot list worktrees.");
-	if (mainWt) {
-		const st = await git(mainWt, "status", "--porcelain");
-		if (st.code) fail(`cannot read git status of ${mainWt}.`);
-		if (st.out) fail(`${mainWt} has main checked out with uncommitted changes; main untouched.`);
-		const ff = await git(mainWt, "merge", "--ff-only", sha);
-		echo(ff);
-		if (ff.code) fail(`could not fast-forward main to ${sha}.`);
-	} else {
-		const moved = await git(root, "update-ref", "-m", `roundhouse merge ${branch}`, "refs/heads/main", sha, base);
-		echo(moved);
-		if (moved.code) fail(`could not fast-forward main to ${sha} (main moved concurrently); main untouched.`);
+	// The train: this candidate, then each waiting merge it claims, in arrival order. A member's lines are its own
+	// output: this merge's on stdout, a waiter's into its result.
+	const say = (m, line) => { if (m.self) stdout(line); else m.lines.push(line); };
+	const refuse = (m, ...why) => { for (const w of why) say(m, `Stopping: ${w}`); m.done = true; m.code = 1; };
+	const waiters = [];
+	let names = [];
+	try { names = readdirSync(queue); } catch {}
+	for (const n of names) {
+		const q = /^(\d+)(\.claimed|\.result)?\.json$/.exec(n);
+		if (!q || Number(q[1]) === pid) continue;
+		const p = Number(q[1]);
+		if (!alive(p)) { rmSync(join(queue, n), { force: true }); continue; } // its merge is gone: nobody reads it
+		if (q[2] === ".result") continue;
+		let e = null;
+		try { e = JSON.parse(readFileSync(join(queue, n), "utf8")); } catch {}
+		if (e?.pid !== p || typeof e.branch !== "string" || typeof e.sha !== "string" || typeof e.wt !== "string") continue;
+		if (!q[2]) try { renameSync(qfile(p), qfile(p, ".claimed")); } catch { continue; } // it gave up meanwhile
+		waiters.push({ pid: p, branch: e.branch, sha: e.sha, wt: e.wt, at: Number(e.at) || 0, lines: [] });
 	}
-	stdout(`Published ${branch} at ${sha} to main.`);
+	waiters.sort((a, b) => a.at - b.at || a.pid - b.pid);
+	const members = [me];
+	for (const m of waiters) {
+		const why = await snapshot(m);
+		if (why) refuse(m, why);
+		else if (!(await git(root, "merge-base", "--is-ancestor", m.sha, base)).code) {
+			say(m, `Already published: main (${base.slice(0, 7)}) contains ${m.sha}. Nothing to check or merge.`);
+			m.done = true;
+			m.code = 0;
+		} else members.push(m);
+	}
+	const tell = () => {
+		for (const m of waiters) if (m.done) try { writeFileSync(qfile(m.pid, ".result"), `${JSON.stringify({ code: m.code, lines: m.lines })}\n`); } catch {}
+	};
+
+	// Stacks list on main (base): a member main already is an ancestor of stays as it is; any other is rebased onto
+	// the stack's tip in a detached worktree of this merge's own. One that doesn't rebase cleanly is left out (m.conflict).
+	const train = join(common, `roundhouse/train-${pid}`);
+	let trainMade = false;
+	const build = async (list) => {
+		const built = [];
+		let tip = base;
+		for (const m of list) {
+			m.conflict = null;
+			if (!(await git(root, "merge-base", "--is-ancestor", tip, m.sha)).code) { m.landAs = m.sha; tip = m.sha; built.push(m); continue; }
+			if (!trainMade) {
+				await git(root, "worktree", "prune");
+				const made = await git(root, "worktree", "add", "--detach", "-q", train, base);
+				if (made.code) { refuse(m, `couldn't make a worktree at ${train} to rebase ${m.branch} in (${made.err || made.out}); main untouched.`); continue; }
+				trainMade = true;
+				handle.cleanups.push(() => rmSync(train, { recursive: true, force: true }));
+			}
+			// Only m's own commits: from the newest earlier member it is built on, else from main.
+			let upstream = base;
+			for (const b of built.toReversed()) if (!(await git(root, "merge-base", "--is-ancestor", b.sha, m.sha)).code) { upstream = b.sha; break; }
+			const r = await git(train, "rebase", "--onto", tip, upstream, m.sha);
+			if (r.code) {
+				await git(train, "rebase", "--abort");
+				m.conflict = `${r.err}\n${r.out}`.split("\n").map((l) => l.trim()).filter(Boolean).find((l) => /^(CONFLICT|error|fatal)/.test(l)) ?? "git rebase failed";
+				continue;
+			}
+			const h = await git(train, "rev-parse", "--verify", "-q", "HEAD");
+			if (h.code) { refuse(m, `cannot read HEAD of ${train}.`); continue; }
+			m.landAs = h.out;
+			tip = h.out;
+			built.push(m);
+		}
+		return built;
+	};
+
+	// Stops the train: every member not settled yet is refused with why(m), and nothing more is checked or landed.
+	let halted = false;
+	const halt = (why) => { for (const m of members) if (!m.done) refuse(m, why(m)); halted = true; };
+	const landed = [];
+	// One check on built's tip, then main fast-forwards to exactly that tip. Returns whether it landed; a group whose
+	// check failed is left unsettled for the one-at-a-time pass, a single member is refused.
+	const checkLand = async (built) => {
+		const last = built.at(-1), tip = last.landAs, names = built.map((m) => m.branch).join(", ");
+		let dir = last.wt;
+		if (tip !== last.sha) {
+			dir = train;
+			const co = await git(train, "checkout", "-q", "--detach", tip);
+			if (co.code) { for (const m of built) refuse(m, `couldn't check out ${tip} in ${train}; main untouched.`); return false; }
+		}
+		const check = verify(["verify", "--main", "--for", `merge ${names}`], { cwd: dir });
+		handle.cleanups.push(() => check.cleanup?.());
+		step = { check };
+		const rc = up(await check.exited);
+		step = null;
+		if (stopping) quit(130);
+		if (rc !== 0) {
+			// 75: verify gave up waiting for a slot. Nothing failed, and checking each alone would only wait again.
+			if (rc === 75 || built.length === 1) { for (const m of built) refuse(m, `the check failed or didn't run for ${tip} (exit ${rc}; roundhouse verify exits 75 when it gave up waiting, see above); main untouched.`); return false; }
+			for (const m of built) say(m, `The check failed on ${names} stacked on main (exit ${rc}); checking each alone.`);
+			return false;
+		}
+		let changed = false;
+		for (const m of built) {
+			const why = await snapshot(m);
+			if (why) { refuse(m, why, `${m.branch} HEAD, branch or working state changed during the check; main untouched.`); changed = true; }
+		}
+		if (changed) return false;
+		const now = await git(root, "rev-parse", "--verify", "-q", "refs/heads/main");
+		if (now.code) { halt(() => "cannot read main."); return false; }
+		if (now.out !== base) { halt((m) => `main changed during the check (was ${base}, now ${now.out}); main untouched. ${rebase(m.branch)}`); return false; }
+		// Fast-forward main where it's checked out; if it isn't, move the ref alone (compare-and-swap). Never switches a
+		// checkout's branch: the main checkout is the human's.
+		// ponytail: a hook here that backgrounds a process holding git's stdout keeps runCommand waiting to its 60 s deadline.
+		const mainWt = await checkoutOf("main");
+		if (mainWt === null) { halt(() => "cannot list worktrees."); return false; }
+		if (mainWt) {
+			const st = await git(mainWt, "status", "--porcelain");
+			if (st.code) { halt(() => `cannot read git status of ${mainWt}.`); return false; }
+			if (st.out) { halt(() => `${mainWt} has main checked out with uncommitted changes; main untouched.`); return false; }
+			const ff = await git(mainWt, "merge", "--ff-only", tip);
+			echo(ff);
+			if (ff.code) { halt(() => `could not fast-forward main to ${tip}.`); return false; }
+		} else {
+			const moved = await git(root, "update-ref", "-m", `roundhouse merge ${names}`, "refs/heads/main", tip, base);
+			echo(moved);
+			if (moved.code) { halt(() => `could not fast-forward main to ${tip} (main moved concurrently); main untouched.`); return false; }
+		}
+		base = tip;
+		for (const m of built) {
+			const notes = [];
+			if (m.landAs !== m.sha) notes.push(`rebased from ${m.sha}`);
+			if (built.length > 1) notes.push(`checked together with ${built.filter((o) => o !== m).map((o) => o.branch).join(", ")}`);
+			say(m, `Published ${m.branch} at ${m.landAs} to main${notes.length ? ` (${notes.join("; ")})` : ""}.`);
+			m.done = true;
+			m.code = 0;
+			landed.push(m);
+			if (m.landAs === m.sha) continue;
+			// The branch follows what landed, so its issue's branch is the one main has. Its worktree was just seen
+			// clean on the old commit; --keep refuses anything it would lose.
+			const moved = await git(m.wt, "reset", "-q", "--keep", m.landAs);
+			if (moved.code) say(m, `Warning: couldn't move ${m.branch} to ${m.landAs} in ${m.wt} (${moved.err || moved.out}); main has it, reset the branch there by hand.`);
+		}
+		return true;
+	};
+
+	// Every member stacked, one check; if that fails, each alone on the main it reaches, so a bad member never lands
+	// and never keeps a good one off main.
+	if (members.length > 1) {
+		const built = await build(members);
+		if (built.length > 1) await checkLand(built);
+	}
+	for (const m of members) {
+		if (halted) break;
+		if (m.done) continue;
+		const one = await build([m]);
+		if (one.length) await checkLand(one);
+		else if (!m.done) refuse(m, `main moved past ${m.branch} and it doesn't rebase onto main (${base.slice(0, 7)}) cleanly: ${m.conflict}; main untouched. ${rebase(m.branch)}`);
+	}
+	if (trainMade) await git(root, "worktree", "remove", "--force", train);
+	tell(); // so far: a signal during the push leaves the waiters at least what landed
+	if (!landed.length) quit(me.code);
 
 	const named = await git(root, "config", "branch.main.remote");
 	const remote = named.code ? "origin" : named.out, rname = clean(remote);
-	const rec = { sha, branch, at: stamp(clock.now()), remote: rname };
+	const at0 = stamp(clock.now());
+	const rec = (m) => ({ sha: m.landAs, branch: m.branch, at: at0, remote: rname });
+	const finish = () => { prune(); tell(); handle.end(me.code); };
 	if (policy.push === false) {
-		save(sha, { ...rec, push: "disabled" });
-		stdout('Not pushed: .roundhouse.json says "push": false.');
-		prune();
-		quit(0);
+		for (const m of landed) {
+			save(m.landAs, { ...rec(m), push: "disabled" });
+			say(m, 'Not pushed: .roundhouse.json says "push": false.');
+		}
+		return finish();
 	}
-	save(sha, { ...rec, push: "pending" });
+	for (const m of landed) save(m.landAs, { ...rec(m), push: "pending" });
 	// Bounded and never interactive: the lock is held through this push, so a hung remote or a credential prompt would
 	// stall every other merge. GIT_TERMINAL_PROMPT=0 makes git fail where it would ask for credentials; past the
 	// timeout its process group is sent SIGTERM, then SIGKILL 2 s on. ponytail: ssh passphrase prompts on /dev/tty are
 	// only bounded by the timeout.
-	const p = push(["git", "-C", root, "push", "--quiet", remote, "main"], { cwd: start, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, file: join(pubs, `${sha}.push.${pid}`) });
+	const p = push(["git", "-C", root, "push", "--quiet", remote, "main"], { cwd: start, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, file: join(pubs, `${base}.push.${pid}`) });
 	step = { push: p };
 	let timedOut = false, killer = null;
 	const timer = after(() => { timedOut = true; p.kill("SIGTERM"); killer = after(() => p.kill("SIGKILL"), 2000); }, Number(pushTo) * 1000);
@@ -338,19 +503,19 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (killer) cancel(killer);
 	if (timedOut) p.kill("SIGKILL"); // what the group still holds
 	if (pushed.code === 0 && !timedOut) {
-		const at = stamp(clock.now());
-		save(sha, { ...rec, push: "pushed", pushedAt: at });
+		const at = stamp(clock.now()), mine = new Set(landed.map((m) => m.landAs));
+		for (const m of landed) save(m.landAs, { ...rec(m), push: "pushed", pushedAt: at });
 		// Earlier failed or interrupted pushes to this remote that this one carried are resolved now.
 		for (const n of readdirSync(pubs).filter((n) => n.endsWith(".json")).sort()) {
 			let old;
 			try { old = JSON.parse(readFileSync(join(pubs, n), "utf8")); } catch { continue; }
 			if (old?.remote !== rname || (old.push !== "failed" && old.push !== "pending")) continue;
-			if (typeof old.sha !== "string" || !/^[0-9a-f]+$/.test(old.sha) || old.sha === sha) continue;
-			if ((await git(root, "merge-base", "--is-ancestor", old.sha, sha)).code) continue;
+			if (typeof old.sha !== "string" || !/^[0-9a-f]+$/.test(old.sha) || mine.has(old.sha)) continue;
+			if ((await git(root, "merge-base", "--is-ancestor", old.sha, base)).code) continue;
 			const { error, retry, ...kept } = old;
-			save(old.sha, { ...kept, push: "pushed", pushedAt: at, resolvedBy: sha });
+			save(old.sha, { ...kept, push: "pushed", pushedAt: at, resolvedBy: base });
 		}
-		stdout(`PUSHED: ${sha}`);
+		for (const m of landed) say(m, `PUSHED: ${m.landAs}`);
 	} else {
 		const text = clean(pushed.out);
 		if (text) stderr(text);
@@ -358,9 +523,10 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		let why = text.split("\n").filter((l) => l.trim() && !l.startsWith("To ") && !l.startsWith("hint:")).slice(-3).map((l) => `${l} `).join("").slice(0, 300).replace(/ *$/, "");
 		if (timedOut) why = `stopped after ${pushTo}s (ROUNDHOUSE_PUSH_TIMEOUT)${why ? `: ${why}` : ""}`;
 		const retry = `git push ${rname} main`;
-		save(sha, { ...rec, push: "failed", error: why || "git push failed", retry });
-		stdout(`UNPUSHED: ${sha} (main is published locally; the push to ${rname} failed: ${why || "git push failed"}). Retry: ${retry} (the next publication also pushes again).`);
+		for (const m of landed) {
+			save(m.landAs, { ...rec(m), push: "failed", error: why || "git push failed", retry });
+			say(m, `UNPUSHED: ${m.landAs} (main is published locally; the push to ${rname} failed: ${why || "git push failed"}). Retry: ${retry} (the next publication also pushes again).`);
+		}
 	}
-	prune();
-	handle.end(0);
+	finish();
 }

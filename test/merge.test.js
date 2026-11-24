@@ -322,7 +322,15 @@ test("a merge based on main, started while another checks, waits for the lock na
 	expect(readFileSync(lockOf(w), "utf8")).toBe(""); // both finished: the lock file names neither
 });
 
-test("a merge not based on the main another merge lands while it waits stops without running its check", async () => {
+// A branch name's own worktree (../<name>) and one commit on it, from `from` (default: main as it is now).
+const branchOff = (w, name, from = w.refs.get("main")) => {
+	w.refs.set(name, from);
+	w.worktree(join(w.root, `../${name}`), name);
+	return w.commit(name);
+};
+const train = (w, m) => join(w.common, `roundhouse/train-${m.pid}`);
+
+test("a merge main moved past while it waited is rebased onto main, checked once on the result in a worktree of its own, and its branch follows what landed", async () => {
 	const w = quiet();
 	holding(w);
 	const sha2 = second(w, w.refs.get("main")); // diverges from feat
@@ -332,10 +340,120 @@ test("a merge not based on the main another merge lands while it waits stops wit
 	await waiting(w, b);
 	check.exit(0);
 	await w.ended(b);
+	const main = w.refs.get("main");
+	expect(b.code).toBe(0);
+	expect(b.checks.map((c) => [c.argv, c.cwd])).toEqual([[["verify", "--main", "--for", "merge feat2"], train(w, b)]]);
+	expect(w.carries(main, w.sha) && w.carries(main, sha2)).toBe(true);
+	expect(main).not.toBe(sha2);
+	expect(b.stdout).toContain(`Published feat2 at ${main} to main (rebased from ${sha2}).\nNot pushed`);
+	expect(w.refs.get("feat2")).toBe(main); // the branch is what main has
+	expect(w.worktrees.some((t) => t.path === train(w, b))).toBe(false); // its worktree is gone
+	expect(w.pub(main)).toMatchObject({ sha: main, branch: "feat2", push: "disabled" });
+});
+
+test("a waiting merge that doesn't rebase cleanly onto the main that landed stops without a check, naming the conflict", async () => {
+	const w = quiet();
+	holding(w);
+	const sha2 = second(w, w.refs.get("main"));
+	w.conflicts.add(sha2);
+	const a = w.merge(mergeOf(w));
+	const check = await checking(w, a);
+	const b = w.merge(mergeOf(w, sha2, "feat2"));
+	await waiting(w, b);
+	check.exit(0);
+	await w.ended(b);
 	expect(b.code).toBe(1);
-	expect(b.stdout).toContain(`Stopping: main moved past feat2 (not an ancestor of ${sha2}). ${rebase("feat2")}`);
+	expect(b.stdout).toContain(`Stopping: main moved past feat2 and it doesn't rebase onto main (${w.sha.slice(0, 7)}) cleanly: CONFLICT (content): Merge conflict in f.txt; main untouched. ${rebase("feat2")}`);
 	expect(b.checks).toEqual([]);
-	expect(w.refs.get("main")).toBe(w.sha);
+	expect([w.refs.get("main"), w.refs.get("feat2")]).toEqual([w.sha, sha2]);
+});
+
+// feat's check holds; three branches off the same main wait behind it. Every tip main moves to is recorded with
+// whether a check passed on exactly that tree first.
+const queued = async (w, names) => {
+	const shas = Object.fromEntries(names.map((n) => [n, branchOff(w, n)]));
+	const passed = new Set(), moves = [];
+	w.onGit = (a, dir) => {
+		if (a[0] === "merge" && a[1] === "--ff-only") moves.push([a[2], passed.has(a[2])]);
+		if (a[0] === "update-ref") moves.push([a[4], passed.has(a[4])]);
+	};
+	const x = w.merge(mergeOf(w));
+	const check = await checking(w, x);
+	const ms = Object.fromEntries(names.map((n) => [n, w.merge(mergeOf(w, shas[n], n))]));
+	for (const n of names) await waiting(w, ms[n]);
+	return { shas, ms, moves, passed, release: () => check.exit(0) };
+};
+
+test("three verified branches waiting behind a merge land together on one full check, each told what landed for it", async () => {
+	const w = quiet();
+	const names = ["feat-a", "feat-b", "feat-c"];
+	w.onCheck = (c) => { if (c.argv.at(-1) !== "merge feat") c.exit(0); };
+	const q = await queued(w, names);
+	const before = w.checks.length;
+	w.onCheck = (c) => { q.passed.add(w.headAt(c.cwd)); c.exit(0); };
+	q.release();
+	for (const n of names) await w.ended(q.ms[n]);
+	const main = w.refs.get("main");
+	expect(names.map((n) => q.ms[n].code)).toEqual([0, 0, 0]);
+	expect(w.checks.length - before).toBe(1); // one full check for the three, not three
+	expect(names.every((n) => w.carries(main, q.shas[n]))).toBe(true);
+	expect(q.moves).toEqual([[w.sha, false], [main, true]]); // feat (its check ran before recording began), then the train's checked tip
+	for (const n of names) {
+		const m = q.ms[n], others = names.filter((o) => o !== n);
+		expect(w.carries(w.refs.get(n), q.shas[n]) && w.carries(main, w.refs.get(n))).toBe(true); // each branch moved to its landed commit
+		expect(m.stdout).toMatch(new RegExp(`Published ${n} at ${w.refs.get(n)} to main \\(rebased from ${q.shas[n]}; checked together with (${others.join(", ")}|${others.toReversed().join(", ")})\\)\\.`));
+		expect(w.pub(w.refs.get(n))).toMatchObject({ branch: n, push: "disabled" });
+	}
+	const label = w.checks.at(-1).argv.at(-1);
+	expect(label.startsWith("merge ") && names.every((n) => label.includes(n))).toBe(true);
+	expect(readdirSync(join(w.common, "roundhouse/merge-queue"))).toEqual([]); // every waiter cleaned up after itself
+});
+
+test("a bad branch in the train doesn't land and doesn't keep the good ones off main; main only ever moves to a checked tree", async () => {
+	const w = quiet();
+	const names = ["feat-a", "feat-bad", "feat-c"];
+	w.onCheck = (c) => { if (c.argv.at(-1) !== "merge feat") c.exit(0); };
+	const q = await queued(w, names);
+	w.onCheck = (c) => {
+		const tip = w.headAt(c.cwd), bad = w.carries(tip, q.shas["feat-bad"]);
+		if (!bad) q.passed.add(tip);
+		c.exit(bad ? 1 : 0);
+	};
+	q.release();
+	for (const n of names) await w.ended(q.ms[n]);
+	const main = w.refs.get("main"), bad = q.ms["feat-bad"];
+	expect(names.map((n) => q.ms[n].code)).toEqual([0, 1, 0]);
+	expect(w.carries(main, q.shas["feat-a"]) && w.carries(main, q.shas["feat-c"])).toBe(true);
+	expect(w.carries(main, q.shas["feat-bad"])).toBe(false);
+	expect(w.refs.get("feat-bad")).toBe(q.shas["feat-bad"]); // its branch stays as verified
+	expect(q.moves.slice(1).every(([, checked]) => checked)).toBe(true);
+	expect(bad.stdout).toContain("The check failed on ");
+	expect(bad.stdout).toMatch(/Stopping: the check failed or didn't run for [0-9a-f]{40} \(exit 1; .*main untouched\.\n$/);
+	for (const n of ["feat-a", "feat-c"]) expect(q.ms[n].stdout).toContain(`Published ${n} at ${w.refs.get(n)} to main`);
+});
+
+test("a waiter the holder has claimed doesn't give up at its lock timeout: it waits for the train's outcome", async () => {
+	const w = quiet();
+	holding(w);
+	const sha2 = branchOff(w, "feat-a"), sha3 = branchOff(w, "feat-b");
+	const x = w.merge(mergeOf(w));
+	const check = await checking(w, x);
+	const a = w.merge(mergeOf(w, sha2, "feat-a"));
+	await waiting(w, a);
+	const b = w.merge(mergeOf(w, sha3, "feat-b"), { env: { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "5" } });
+	await waiting(w, b);
+	let group = null;
+	w.onCheck = (c) => { group = c; }; // the train's check holds past feat-b's deadline
+	check.exit(0);
+	await w.until("the train's check to start", () => group);
+	const t0 = w.clock.now();
+	while (w.clock.now() - t0 < 10_000) { w.clock.next(); await w.until("a moment", () => true); }
+	expect([a.code, b.code]).toEqual([undefined, undefined]);
+	group.exit(0);
+	await w.ended(a);
+	await w.ended(b);
+	expect([a.code, b.code, w.checks.length]).toEqual([0, 0, 2]);
+	expect(w.carries(w.refs.get("main"), sha3)).toBe(true);
 });
 
 test("a merge waiting for the publish lock gives up after exactly ROUNDHOUSE_MERGE_LOCK_TIMEOUT, naming the holder, main untouched", async () => {
@@ -639,6 +757,45 @@ test("end to end (a process): roundhouse merge runs main's check through roundho
 	expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${sha}.json`]);
 	expect(await lockFree(f)).toBe(true);
 }, 20_000);
+
+test("a real queue (processes, real git): three branches waiting behind a merge land on one more full check, main linear", async () => {
+	const f = await fixture('git rev-parse HEAD >> "$CHECK_LOG"');
+	const log = join(f.base, "checks.log"), go = join(f.base, "go");
+	const env = isolatedEnv({ CHECK_LOG: log, ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "60" });
+	f.setCheck(f.wt, `git rev-parse HEAD >> "$CHECK_LOG"; until [ -e "${go}" ]; do sleep 0.02; done`);
+	await git(f.wt, "commit", "-qam", "holding check");
+	const sha = await git(f.wt, "rev-parse", "HEAD");
+	const names = ["feat-a", "feat-b", "feat-c"], shas = {};
+	for (const n of names) {
+		const wt = join(f.base, n);
+		await git(f.root, "worktree", "add", "-q", "-b", n, wt, "main");
+		writeFileSync(join(wt, `${n}.txt`), n);
+		await git(wt, "add", "-A"); await git(wt, "commit", "-qm", n);
+		shas[n] = await git(wt, "rev-parse", "HEAD");
+	}
+	const start = (b, s) => spawnTracked([toolBin, "merge", b, "--verified", s], { cwd: f.root, env, stdout: "pipe", stderr: "pipe" });
+	const lines = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+	const x = start("feat", sha);
+	await until("feat's check to start", () => lines().length === 1);
+	const ps = names.map((n) => start(n, shas[n]));
+	await until("the three to wait for the publish lock", () => ps.every((p) => p.log.includes("Waiting up to")));
+	writeFileSync(go, "");
+	const codes = await Promise.all([x, ...ps].map((p) => p.exited));
+	await Promise.all(ps.map((p) => p.drained));
+	expect(codes).toEqual([0, 0, 0, 0]);
+	const main = await git(f.root, "rev-parse", "main");
+	expect(lines()).toEqual([sha, main]); // feat's check, then one for the three, on exactly the tree main holds
+	expect(await git(f.root, "rev-list", "--merges", "main")).toBe("");
+	expect((await git(f.root, "ls-tree", "--name-only", "main")).split("\n")).toEqual(expect.arrayContaining(["f.txt", ...names.map((n) => `${n}.txt`)]));
+	for (const [n, p] of names.map((n, i) => [n, ps[i]])) {
+		const at = await git(f.root, "rev-parse", n);
+		expect((await run(f.root, ["git", "merge-base", "--is-ancestor", at, "main"])).code).toBe(0); // the branch is what landed
+		expect(p.log).toContain(`Published ${n} at ${at} to main`);
+		expect(await git(join(f.base, n), "status", "--porcelain")).toBe("");
+	}
+	expect(await git(f.root, "worktree", "list")).not.toContain("train-");
+	expect(await lockFree(f)).toBe(true);
+}, 30_000);
 
 test("a precheck pass at the candidate SHA (a process) doesn't let merge skip the full check", async () => {
 	const f = await fixture("exit 0", { push: false, precheck: "echo pre >> ../pre.log" });

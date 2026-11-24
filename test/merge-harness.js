@@ -27,12 +27,14 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 	const root = join(base, "repo"), common = join(root, ".git");
 	mkdirSync(common, { recursive: true });
 	const env = { HOME: base, XDG_CONFIG_HOME: join(base, ".config"), XDG_STATE_HOME: join(base, ".state") };
-	const commits = new Map(), refs = new Map(); // sha -> { parents, config (its text) }; branch -> sha
+	const commits = new Map(), refs = new Map(); // sha -> { parents, config (its text), from (the sha a rebase replayed) }; branch -> sha
 	const w = {
 		clock, root, common, env, refs, locks: new Map(), remotes: new Map(), worktrees: [], checks: [], pushes: [],
 		remote: null, // branch.main.remote, unset by default (git then pushes to origin)
 		refLocked: false, // git can't take main's ref lock: the fast-forward fails
 		onGit: null, // (args, dir): called before each git command is answered (a race a test stages)
+		conflicts: new Set(), // commits a rebase can't replay cleanly
+		live: new Set(), // the pids of the merges still running (alive)
 		onCheck: (c) => c.exit(0),
 		kata: () => { throw new Error("this world has no kata"); },
 	};
@@ -46,8 +48,8 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		refs.set(name, sha);
 		return sha;
 	};
-	w.worktree = (path, name) => { const t = { path, ref: name ? `refs/heads/${name}` : null, dirty: "", broken: false }; w.worktrees.push(t); return t; };
-	const head = (t) => (t.ref ? refs.get(t.ref.slice("refs/heads/".length)) : undefined);
+	w.worktree = (path, name) => { const t = { path, ref: name ? `refs/heads/${name}` : null, head: null, dirty: "", broken: false }; w.worktrees.push(t); return t; };
+	const head = (t) => (t.ref ? refs.get(t.ref.slice("refs/heads/".length)) : t.head);
 	const resolve = (rev, t) => {
 		if (rev === "HEAD") return head(t);
 		if (rev.startsWith("refs/heads/")) return refs.get(rev.slice("refs/heads/".length));
@@ -63,6 +65,17 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		}
 		return false;
 	};
+	// Whether the tree at tip has sha's change: sha itself or a rebased copy of it is an ancestor of tip.
+	w.carries = (tip, sha) => {
+		for (const seen = new Set(), todo = [tip]; todo.length;) {
+			const c = todo.pop();
+			if (c === sha || commits.get(c).from === sha) return true;
+			if (!seen.has(c)) { seen.add(c); todo.push(...commits.get(c).parents); }
+		}
+		return false;
+	};
+	// The commit checked out at path (a branch's tip, or a detached HEAD).
+	w.headAt = (path) => head(w.worktrees.find((x) => x.path === path));
 
 	const git = (dir, a) => {
 		const s = a.join(" "), t = w.worktrees.find((x) => x.path === dir);
@@ -74,7 +87,28 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		if (a[0] === "rev-parse" && a[1] === "--short") return answer(0, resolve(a[2], t).slice(0, 7));
 		if (a[0] === "rev-parse" && a[1] === "--verify") { const x = resolve(a.at(-1), t); return x ? answer(0, x) : answer(1); }
 		if (s === "worktree list --porcelain") return answer(0, w.worktrees.map((x) => `worktree ${x.path}\nHEAD ${head(x)}\n${x.ref ? `branch ${x.ref}` : "detached"}`).join("\n\n"));
+		if (s === "worktree prune") return answer(0);
+		if (a[0] === "worktree" && a[1] === "add" && a[2] === "--detach") { w.worktree(a[4]).head = resolve(a[5]); return answer(0); }
+		if (a[0] === "worktree" && a[1] === "remove") { w.worktrees = w.worktrees.filter((x) => x.path !== a.at(-1)); return answer(0); }
 		if (!t) throw new Error(`the fake git has no worktree at ${dir} for: git ${s}`);
+		// rebase --onto <onto> <upstream> <commit>: replays commit's first-parent line back to upstream onto onto, detached.
+		if (a[0] === "rebase" && a[1] === "--onto") {
+			const line = [];
+			for (let c = resolve(a[4], t); c && !isAncestor(c, resolve(a[3], t)); c = commits.get(c).parents[0]) line.unshift(c);
+			const bad = line.find((c) => w.conflicts.has(c));
+			if (bad) return answer(1, "", `CONFLICT (content): Merge conflict in f.txt\nerror: could not apply ${bad.slice(0, 7)}... ${bad.slice(0, 7)}`);
+			let tip = resolve(a[2], t);
+			for (const c of line) {
+				const sha = (++n).toString(16).padStart(7, "0").padEnd(40, "e");
+				commits.set(sha, { parents: [tip], config: commits.get(tip).config, from: commits.get(c).from ?? c });
+				tip = sha;
+			}
+			t.head = tip;
+			return answer(0);
+		}
+		if (s === "rebase --abort") return answer(0);
+		if (a[0] === "checkout" && a.includes("--detach")) { t.head = resolve(a.at(-1), t); return answer(0); }
+		if (a[0] === "reset" && a.includes("--keep")) { refs.set(t.ref.slice("refs/heads/".length), resolve(a.at(-1), t)); return answer(0); }
 		if (s === "symbolic-ref -q HEAD") return t.ref ? answer(0, t.ref) : answer(1);
 		if (a[0] === "status") return t.broken ? answer(128, "", "fatal: index file smaller than expected") : answer(0, t.dirty);
 		if (a[0] === "diff" && a[1] === "--quiet" && s.endsWith(" -- .roundhouse.json")) return answer(commits.get(resolve(a[2], t)).config === commits.get(resolve(a[3], t)).config ? 0 : 1);
@@ -156,12 +190,13 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 			else if (!r.hang) { w.pushByHand(name); end({ code: 0, out: "" }); }
 			return p;
 		};
+		w.live.add(m.pid);
 		m.handle = startMerge({
-			argv: ["merge", ...args], cwd: root, env: { ...env, ...extra }, run, flock, verify, push, clock, pid: m.pid, exit: () => {},
+			argv: ["merge", ...args], cwd: root, env: { ...env, ...extra }, run, flock, verify, push, clock, pid: m.pid, alive: (p) => w.live.has(p), exit: () => {},
 			stdout: (t) => { m.stdout += `${t}\n`; m.out += `${t}\n`; }, stderr: (t) => { m.stderr += `${t}\n`; m.out += `${t}\n`; },
 		});
 		m.signal = (sig) => m.handle.signal(sig);
-		m.handle.exited.then((code) => { m.code = code; });
+		m.handle.exited.then((code) => { m.code = code; w.live.delete(m.pid); });
 		return m;
 	};
 
