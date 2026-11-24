@@ -173,7 +173,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		await showView("Projects");
 		await until("aardvark2's controls", () => B().includes("Stop"), 10_000);
-		await showView("Sessions");
+		await showView("Sessions", "aardvark2");
 		click(row("g1"));
 		ctl("type", '"S"');
 		await until("⇧S's strip", () => asks("aardvark2"), 5_000);
@@ -191,7 +191,7 @@ test("Pause and Resume hold and free a loop's admission; Stop asks in a confirm 
 		expect(took.stopNowExits).toBeLessThan(5_000 * slack()); // the 5 s contract, as within5s
 		await showView("Projects");
 		await until("aardvark2's session running without a loop", () => B().includes("Without a loop") && B().includes("stopped"), 5_000);
-		await showView("Sessions");
+		await showView("Sessions", "aardvark2");
 		await until("its session still running", () => row("g1") && block().includes("running"), 5_000);
 		await showView("Projects");
 		expect(pidAlive(Number(readFileSync(lf2.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
@@ -269,7 +269,7 @@ test("Start's panel shows what the loop would launch with the chosen slots and w
 	await until("xi listed with Start", () => button("Start", "xi"), 10_000);
 	// a stopped project is one row; selected, its card's Start is the screen's only primary button
 	expect(region(/\bsf-main\b/, true).filter((n) => n.role === "row" && has(n.children, (c) => c.role === "cell" && has(c, (t) => t.text === "xi"))).length).toBe(1);
-	expect(textsIn(projectRow("xi")).map((t) => t.trim()).filter(Boolean)).toEqual(["xi", "stopped"]);
+	expect(textsIn(projectRow("xi")).map((t) => t.trim()).filter(Boolean)).toEqual(["xi", "stopped", "0"]);
 	expect(primaries()).toEqual(["Start"]);
 	shot("stopped-selected");
 	press("Start", "xi");

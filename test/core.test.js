@@ -2395,28 +2395,25 @@ describe("the block's selection rules", () => {
 	const rows = sections.flatMap((s) => s.rows.map((r) => ({ ...r, dir: s.dir })));
 	const needs = [{ id: "ask /a#a9", dir: "/a" }, { id: "run r2", dir: "/b" }, { id: "unknown /b", dir: "/b", disabled: true }];
 	const dock = [{ id: "done f1", dir: "/a" }, { id: "done f2", dir: "/b" }, { id: "done f3", dir: "/a" }];
-	const filters = [{ id: "all" }, { id: "/a" }, { id: "/b" }];
-	const recent = { pages: { all: [[dock[0], dock[2]], [dock[1]]], "/a": [[dock[0], dock[2]]], "/b": [[dock[1]]] } };
-	const feed = { pages: { all: [[{}], [{}]], "/a": [[{}]], "/b": [[]] } };
+	const scoped = { "/a": { rows: [rows[0], rows[1]], needs: [needs[0]] }, "/b": { rows: [rows[2]], needs: [needs[1], needs[2]] } };
+	const recent = { pages: { "/a": [[dock[0], dock[2]]], "/b": [[dock[1]]] } };
+	const feed = { pages: { "/a": [[{}]], "/b": [[]] } };
 	const targets = { "run r1": { pane: 7, asked: null }, "run r2": { pane: 8, asked: "Which one?" }, "ask /a#a9": { pane: null, asked: null } };
-	const v = selection({ sections, rows, needs, dock, recent, feed, targets, filters });
+	const v = selection({ sections, rows, needs, dock, scoped, recent, feed, targets });
 	test("the loop p, s and ⇧S act on: a row's own project's running loop, none while it has none; with nothing selected, the only one", () => {
 		expect(v.loops).toEqual({ "run r1": "/a", "idle /a": "/a", "run r2": false, "ask /a#a9": "/a", "unknown /b": false, "done f1": "/a", "done f2": false, "done f3": "/a", "project /a": "/a", "project /b": false });
 		expect(v.only).toBe("/a");
-		expect(selection({ sections: [sections[0], { ...sections[1], controls: [{ act: "pause" }] }], rows, needs, dock, recent, feed, targets, filters }).only).toBeNull(); // two running: none
+		expect(selection({ sections: [sections[0], { ...sections[1], controls: [{ act: "pause" }] }], rows, needs, dock, scoped, recent, feed, targets }).only).toBeNull(); // two running: none
 	});
-	test("pages: each view's rows ↑/↓ step through per Project filter and page, as drawn, without disabled rows", () => {
-		expect(v.pages.sessions).toEqual({ all: [["run r1", "run r2"]], "/a": [["run r1"]], "/b": [["run r2"]] });
-		expect(v.pages.needs).toEqual({ all: [["ask /a#a9", "run r2"]], "/a": [["ask /a#a9"]], "/b": [["run r2"]] });
-		expect(v.pages.projects).toEqual({ all: [["project /a", "project /b"]], "/a": [["project /a", "project /b"]], "/b": [["project /a", "project /b"]] });
-		expect(v.pages.recent).toEqual({ all: [["done f1", "done f3"], ["done f2"]], "/a": [["done f1", "done f3"]], "/b": [["done f2"]] });
-		expect(v.pages.feed).toEqual({ all: [[], []], "/a": [[]], "/b": [[]] }); // pages, nothing to select
-		expect(v.pages.queue.all).toEqual([[]]);
+	test("pages: each scope's views' rows ↑/↓ step through per page, as drawn, without disabled rows", () => {
+		expect(v.pages.all).toEqual({ projects: [["project /a", "project /b"]], needs: [["ask /a#a9", "run r2"]] }); // the Overview: every project, Needs you across them
+		expect(v.pages["/a"]).toEqual({ sessions: [["run r1"]], needs: [["ask /a#a9"]], queue: [[]], recent: [["done f1", "done f3"]], feed: [[]] });
+		expect(v.pages["/b"]).toEqual({ sessions: [["run r2"]], needs: [["run r2"]], queue: [[]], recent: [["done f2"]], feed: [[]] }); // pages, nothing to select in Queue and Feed
 	});
 	test("primary: Send for a question and for a session whose agent waits, a project's card's primary, nothing else", () => {
 		expect(v.primary).toEqual({ "ask /a#a9": "send", "run r2": "send", "project /b": "setup" });
 		// a row that isn't a question gets no Send for a "#" in its project's path
-		const odd = selection({ sections, rows, needs: [...needs, { id: "unknown /c#d", dir: "/c#d" }], dock, recent, feed, targets, filters });
+		const odd = selection({ sections, rows, needs: [...needs, { id: "unknown /c#d", dir: "/c#d" }], dock, scoped, recent, feed, targets });
 		expect(odd.primary).toEqual(v.primary);
 	});
 });

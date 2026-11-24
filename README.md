@@ -20,7 +20,7 @@ The **Roundhouse** block is the control tower for every loop on this Mac. From i
 3. Pick the project's checkout, then **Set up**: enter its check command (exits 0 when it builds and its tests pass).
 4. Commit the files `init` and `kata init` wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) and merge them to `main`.
 5. File kata issues, with children labelled `acceptance` for what the evaluator checks.
-6. Pick the number of sessions, then **Start loop**. Watch it in the block's Sessions tab.
+6. Pick the number of sessions, then **Start loop**. Open the project (↵ on its row) and watch its Sessions tab.
 
 Stuck? See [Troubleshooting](#troubleshooting).
 
@@ -78,7 +78,7 @@ An issue's text becomes a session's instructions. The prompt hands each session 
 
 ## The block
 
-The **Roundhouse** block lists every project, its sessions, what needs you, the queue, recent work and the feed, and has the actions to start, pause, restart, stop and reply, for one project or (Start all, Stop all, Restart all, and Restart on the `Update ready` notice) for all of them. Its views, keys, palette commands, status-line segment and toasts are in [docs/block.md](docs/block.md).
+The **Roundhouse** block has two modes. The **Overview** (what it opens on) answers "what is happening across all loops": one row per project with its loop state, sessions, queue depth, main and what needs you, its card holding that project's Start, Pause, Restart and Stop, the head holding Start all, Stop all and Restart all (and Restart on the `Update ready` notice), and one Needs you inbox across every project. **Project mode** (↵ or a double-click on a project's row, or the palette's **Roundhouse: Open this pane's project**) answers "what is happening in this project, and what does it need from me": its Sessions, Needs you, Queue, Recent and Feed with only its rows, and its own controls in the head; Esc goes back. Its views, keys, palette commands, status-line segment and toasts are in [docs/block.md](docs/block.md).
 
 ## `.roundhouse.json`
 

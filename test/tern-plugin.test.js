@@ -7,7 +7,7 @@ import { slack } from "./loop-fixture.js";
 import { basename, dirname, join } from "node:path";
 import {
 	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
-	chooseProject, classed, click, closeBlocks, ctl, ends, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv, groupHeads,
+	allProjects, classed, click, closeBlocks, ctl, ends, env, expectKvColumns, expectTableColumns, focusedNodes, gitEnv, groupHeads, modeProject,
 	has, heads, isButton, isTab, listed, node, nodes, onEnd, overlay, owner, pickProject, picker, plugin, poll, polls, press, pressAdd, primaries,
 	project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv, setProjects, shellIn, shot,
 	shots, shown, shownIn, showView, start, stop, tabOf, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp, until, watcherPids, within,
@@ -128,47 +128,65 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	setProjects(alpha.dir, beta.dir, gamma.dir, delta.dir);
 	for (const r of [alpha, beta, gamma, delta]) await shellIn(r.dir);
 	ctl("resize", "5200", "900"); // the block opens beside, at half the width, its table in the split's first pane: room for every column, the model's too
+	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the install test
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	// the block opens on Sessions: a table per project under a rule naming it, no Project column, and no card
-	// beside it (none selected yet), and the tabs counting each view
-	await until("the sessions", () => activeView() === "Sessions" && ["alpha", "beta"].every((n) => block().includes(n)), 10_000);
+	// the block opens on the Overview: its Projects table (one row per project, with the project's counts) and no
+	// card beside it (none selected yet), the tabs counting Projects and Needs you across every project
+	const rowNode = (text) => nodes(MAIN).find((n) => n.role === "row" && has(n.children, (c) => c.text === text)) ?? null;
+	const cellNode = (text) => nodes(MAIN).find((n) => n.role === "cell" && has(n.children, (c) => c.text === text)) ?? null;
+	await until("the overview", () => activeView() === "Projects" && ["alpha", "beta", "gamma", "delta"].every((n) => projectRow(n)), 10_000);
+	expect(modeProject()).toBeNull();
 	expect(ctl("state").focused.label).toBe("Roundhouse · 2/5 busy · 2 need you"); // a2's approval and a3's blocked run, Needs you's two rows
-	let s = shown();
-	for (const t of [
-		"Title",
-		"wants approval", "evaluator", "a2", "Check the parser", "3m",
-		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
-		"1 idle", held, "2 idle", "nothing is ready",
-		"blocked", "a3", "claim intent left by a crashed loop",
-	]) expect(s).toContain(t);
-	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 2]);
 	const tabs = nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`);
-	expect(tabs).toEqual(["Sessions 3", "Needs you 2", "Queue 3", "Projects 4", "Recent 0", "Feed 0"]); // gamma's and delta's unknown rows aren't counted
-	// sessions that need you come first, alpha's rows then beta's, each project's under its own heading
-	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
-	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
-	expect([groupHeads(), projectTags(["alpha", "beta"]), heads().includes("Project")]).toEqual([["alpha", "beta"], [], false]);
-	// only the active view is drawn: no project card and none of their errors; no card holds a table
-	for (const t of ["Unreadable state:", "main failing · repair fix1", "Pause"]) expect(s).not.toContain(t);
-	expect(cardsWithTables()).toBe(0);
+	expect(tabs).toEqual(["Projects 4", "Needs you 2"]); // gamma's and delta's unknown rows aren't counted
 	// the head row's meta and the stats strip, from the same state
 	const trimmed = block().map((t) => t.trim());
 	expect(trimmed).toContain("4 projects · 2 loops running");
 	const strip = trimmed.slice(trimmed.indexOf("Busy"), trimmed.indexOf("Main") + 3);
 	expect(strip).toEqual(["Busy", "2/5", "2 loops running", "Needs you", "1", "0 issues · 1 session", "Blocked", "1", "1 blocked run", "Main", "1 failing", "alpha"]);
+	shot("overview");
+
+	// alpha's Project mode: its sessions in one table under the head naming it, no project rule and no Project column,
+	// its tabs counting its own rows; no stats strip
+	await showView("Sessions", "alpha");
+	await until("alpha's sessions", () => block().includes("Parse the config") && block().includes("Check the parser"), 10_000);
+	let s = shown();
+	for (const t of [
+		"Title",
+		"wants approval", "evaluator", "a2", "Check the parser", "3m",
+		"running", "generator", "a1", "Parse the config", "12m", "$2.25",
+		"1 idle", held,
+		"blocked", "a3", "claim intent left by a crashed loop",
+	]) expect(s).toContain(t);
+	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", held]) expect(cellNode(t).title).toBe(t);
+	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 1]);
+	expect(nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`)).toEqual(["Sessions 3", "Needs you 2", "Queue 3", "Recent 0", "Feed 0"]);
+	expect(block().map((t) => t.trim())).not.toContain("Busy");
+	// sessions that need you come first
+	expect(s.indexOf("wants approval")).toBeLessThan(s.indexOf("Parse the config"));
+	expect([groupHeads(), projectTags(["alpha", "beta"]), heads().includes("Project")]).toEqual([[], [], false]);
+	// only the active view is drawn: no project card and none of their errors; no card holds a table
+	for (const t of ["Unreadable state:", "main failing · repair fix1"]) expect(s).not.toContain(t);
+	expect(cardsWithTables()).toBe(0);
 	shot("sessions");
 	// the dots carry meaning: approval wants you (warning), idle slots are a muted placeholder, disabled with
 	// their reason as the row's tooltip; title and reason cells carry their whole text as title
-	const rowNode = (text) => nodes(MAIN).find((n) => n.role === "row" && has(n.children, (c) => c.text === text)) ?? null;
-	const cellNode = (text) => nodes(MAIN).find((n) => n.role === "cell" && has(n.children, (c) => c.text === text)) ?? null;
 	expect(rowNode(held)).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: `A free slot: ${held}` });
 	expect(block()).not.toContain("waiting"); // the held issue is no row of its own
 	expect(block()).not.toContain("a4");
-	expect(rowNode("nothing is ready")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "2 free slots: nothing is ready" });
 	expect(rowNode("Parse the config").class).not.toMatch(/\bdis\b/);
-	for (const t of ["Parse the config", "Check the parser", "claim intent left by a crashed loop", held]) expect(cellNode(t).title).toBe(t);
+	// beta's: its two free slots, one row saying why; none of alpha's rows
+	await showView("Sessions", "beta");
+	await until("beta's sessions", () => block().includes("nothing is ready"), 10_000);
+	s = shown();
+	expect(s).toContain("2 idle");
+	expect(s).not.toContain("Parse the config");
+	expect(block().filter((t) => t === "nothing is ready")).toHaveLength(1); // beta's two free slots: one row
+	expect(rowNode("nothing is ready")).toMatchObject({ class: expect.stringMatching(/\bdis\b/), title: "2 free slots: nothing is ready" });
+	expect(nodes(MAIN).filter((n) => /\bsf-tab\b/.test(n.class ?? "")).map((n) => `${n.text.trim()} ${n.children.map((c) => c.text).join("")}`)).toEqual(["Sessions 0", "Needs you 0", "Queue 0", "Recent 0", "Feed 0"]);
 
-	// Needs you: a2's alert and a3's blocked run, then gamma (a torn record) and delta (no status) as unknown, never all clear
+	// Needs you across all projects (the Overview's): a2's alert and a3's blocked run, then gamma (a torn record) and delta (no status) as unknown, never all clear
+	await showView("Projects");
 	await showView("Needs you");
 	s = shown();
 	for (const t of ["alert", "a2", "wants approval for a tool in its tab", "blocked", "a3", "unknown", "gamma", "delta"]) expect(s).toContain(t);
@@ -178,7 +196,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	shot("needs-you-unknown");
 	// Queue: alpha's picks in its loop's order, a4 held back in its place with what it waits for, a5 next, a6 queued;
 	// then, under a Not ready rule, a7 and why, muted. Nothing in it is selectable, so no card opens.
-	await showView("Queue");
+	await showView("Queue", "alpha");
 	await until("the queue", () => block().includes("Not ready") && block().includes("Docs pass"), 5_000);
 	const tbls = nodes(MAIN).filter((n) => classed(n, "sf-tbl") && !classed(n, "sf-tbl-probe"));
 	const rowsOf = (tbl) => within(tbl, "sf-tbl-row").filter((r) => !classed(r, "head")).map((r) => textsIn(r).map((t) => t.trim()).filter(Boolean).join(" "));
@@ -194,20 +212,21 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	await takenSoFar();
 	expect(cardsIn(/\bsf-main\b/)).toBe(0);
 	shot("queue");
-	// Projects: one table of the four projects and no card (none selected yet): no project cards, and no
-	// sessions table
+	// Projects: one table of the four projects; coming back from alpha's Project mode selects alpha's row, so its card
+	// shows (no other project's card), and no sessions table
 	await showView("Projects");
 	await until("the projects table", () => projectRow("delta") !== null, 5_000);
 	s = shown();
-	for (const t of ["Project", "State", "Busy", "Main", "Needs you"]) expect(s).toContain(t);
-	expect(s).toContain("No project selected"); // none selected yet: the inspector's empty state
+	for (const t of ["Project", "State", "Sessions", "Queue", "Main", "Needs you"]) expect(s).toContain(t);
 	expect(s).not.toContain("Parse the config");
-	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([0, 1]);
+	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([1, 1]);
+	expect(cardOf("alpha")).not.toBeNull();
+	const rowCells = (name) => projectRow(name).children.filter((c) => c.role === "cell").map((c) => textsIn(c).join("").trim()); // [Project, State, Sessions, Queue, Main, Needs you]
 	const rowTexts = (name) => textsIn(projectRow(name)).map((t) => t.trim()).filter(Boolean);
-	expect(rowTexts("alpha")).toEqual(["alpha", "running", "2/3", "failing", "2"]); // its Needs you rows: a2's approval, a3's blocked run
-	expect(rowTexts("beta")).toEqual(["beta", "running", "0/2", "ok"]);
-	expect(rowTexts("gamma")).toEqual(["gamma", "not set up (par…", "not verified"]); // cut at State's width, whole on hover
-	expect(rowTexts("delta")).toEqual(["delta", "error"]);
+	expect(rowCells("alpha")).toEqual(["alpha", "running", "3", "3", "failing", "2"]); // its Needs you rows: a2's approval, a3's blocked run
+	expect(rowCells("beta")).toEqual(["beta", "running", "0", "0", "ok", "0"]);
+	expect(rowCells("gamma")).toEqual(["gamma", "not set up (par…", "0", "", "not verified", "0"]); // cut at State's width, whole on hover
+	expect(rowCells("delta")).toEqual(["delta", "error", "", "", "", "0"]);
 	shot("projects-table");
 	for (const b of ["Feed", "Hide feed"]) expect(buttonLabels()).not.toContain(b); // the feed is its own view
 	// selecting a row shows its card: errors with the message first, Node's code and syscall gone, and no
@@ -245,26 +264,30 @@ return table.concat(out, "; ")`));
 	ctl("carly", "last", JSON.stringify("alpha running 2/3 [session a2 wants approval]; beta running 0/2 []; delta error 0/nil []; gamma not set up 0/nil []"));
 	ctl("shot", "carly-loops");
 	ctl("carly", "close");
-	// Tab, ⇧Tab, [ and ] switch views too, each drawing only its own
+	// Tab, ⇧Tab, [ and ] switch views too, each drawing only its own: the Overview's two, then alpha's five
 	ctl("key", "Tab");
-	await until("Tab to Recent", () => activeView() === "Recent" && !block().includes("2/3 busy") && !block().includes("Parse the config"), 5_000);
+	await until("Tab to Needs you", () => activeView() === "Needs you" && !block().includes("2/3 busy"), 5_000);
 	ctl("key", "Shift+Tab");
 	await until("⇧Tab back to Projects", () => activeView() === "Projects" && block().includes("2/3 busy"), 5_000);
-	ctl("type", '"["');
-	await until("[ to Queue", () => activeView() === "Queue" && block().includes("Docs pass") && !block().includes("2/3 busy"), 5_000);
-	ctl("type", '"["');
-	await until("[ to Needs you", () => activeView() === "Needs you" && block().includes("wants approval for a tool in its tab") && !block().includes("Docs pass"), 5_000);
-	ctl("type", '"["');
-	await until("[ to Sessions", () => activeView() === "Sessions" && block().includes("Parse the config") && !block().includes("2/3 busy"), 5_000);
 	ctl("type", '"]"');
 	await until("] to Needs you", () => activeView() === "Needs you", 5_000);
-	ctl("type", '"]"');
-	await until("] to Queue", () => activeView() === "Queue", 5_000);
-	ctl("type", '"]"');
-	await until("] to Projects", () => activeView() === "Projects", 5_000);
+	ctl("type", '"["');
+	await until("[ to Projects", () => activeView() === "Projects", 5_000);
+	await showView("Sessions", "alpha");
 	ctl("key", "Tab");
-	ctl("key", "Tab");
-	await until("Tab to Feed", () => activeView() === "Feed" && block().includes("No loop events yet"), 5_000);
+	await until("Tab to Needs you", () => activeView() === "Needs you" && block().includes("wants approval for a tool in its tab") && !block().includes("Parse the config"), 5_000);
+	ctl("key", "Shift+Tab");
+	await until("⇧Tab back to Sessions", () => activeView() === "Sessions" && block().includes("Parse the config"), 5_000);
+	ctl("type", '"["');
+	await until("[ wraps to Feed", () => activeView() === "Feed" && block().includes("No loop events yet"), 5_000);
+	ctl("type", '"["');
+	await until("[ to Recent", () => activeView() === "Recent", 5_000);
+	ctl("type", '"["');
+	await until("[ to Queue", () => activeView() === "Queue" && block().includes("Docs pass"), 5_000);
+	ctl("type", '"]"');
+	await until("] to Recent", () => activeView() === "Recent", 5_000);
+	ctl("type", '"]"');
+	await until("] to Feed", () => activeView() === "Feed", 5_000);
 	ctl("key", "Tab");
 	await until("Tab wraps to Sessions", () => activeView() === "Sessions", 5_000);
 	await showView("Projects");
@@ -279,20 +302,19 @@ return table.concat(out, "; ")`));
 		return Date.now() - began;
 	};
 	const took = { slack: slack() };
-	const count = (label) => tabOf(label)?.children?.map((c) => c.text).join("");
 	const flat = () => block().join(" ").replace(/\s+/g, " "); // a kv value wraps over several text nodes
-	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => rowTexts("beta").includes("1/2") && count("Sessions") === "4");
-	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => rowTexts("beta").includes("0/2") && count("Sessions") === "3");
-	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !flat().includes("main failing") && flat().includes("main ✓ ok") && rowTexts("alpha")[3] === "ok");
-	took.loopStops = await within5s("beta's loop to stop", () => unlinkSync(beta.state("loop.lock/owner.json")), () => rowTexts("beta").length > 1 && !rowTexts("beta").includes("running") && !rowTexts("beta").includes("0/2"));
-	took.loopStarts = await within5s("beta's loop back", () => owner(beta, 2), () => rowTexts("beta").includes("0/2"));
-	took.draining = await within5s("alpha draining", () => board(alpha, { draining: true, alerts: { r2: "approval" } }), () => rowTexts("alpha")[1] === "draining");
+	took.sessionStarts = await within5s("beta's new session", () => running(beta, { runId: "b1", id: "b1", title: "Fresh session", start: Date.now() }), () => rowCells("beta")[2] === "1");
+	took.sessionFinishes = await within5s("beta's session to go", () => unlinkSync(beta.state("runs/b1.json")), () => rowCells("beta")[2] === "0");
+	took.mainCheckChanges = await within5s("alpha's main to pass", () => alpha.put("checks.json", { results: { [alpha.sha]: { status: "ok", at: Date.now() } } }), () => !flat().includes("main failing") && flat().includes("main ✓ ok") && rowCells("alpha")[4] === "ok");
+	took.loopStops = await within5s("beta's loop to stop", () => unlinkSync(beta.state("loop.lock/owner.json")), () => rowCells("beta")[1] !== "running" && rowCells("beta")[1] !== "" && rowCells("beta")[3] === ""); // its Queue is empty while its loop isn't running
+	took.loopStarts = await within5s("beta's loop back", () => owner(beta, 2), () => rowCells("beta")[1] === "running" && rowCells("beta")[3] === "0");
+	took.draining = await within5s("alpha draining", () => board(alpha, { draining: true, alerts: { r2: "approval" } }), () => rowCells("alpha")[1] === "draining");
 	// the broken repos kept their errors while the others updated
 	expect(cardText("gamma")).toContain(".git/roundhouse/runs/torn.json");
 	expect(cardText("delta")).toContain("not a directory");
 	shot("changed");
 	// selecting the blocked run shows, in its card beside the table, its reason and the steps to clear it
-	await showView("Sessions");
+	await showView("Sessions", "alpha");
 	click(cellNode("claim intent left by a crashed loop"));
 	const steps = ["roundhouse --stop --now", "ps", "kata show a3", "kata label rm a3 generating", "kata --as generator unassign a3 --expect-owner generator", `rm '${alpha.state("runs/r3.json")}'`];
 	await until("a3's steps", () => block().includes("kata label rm a3 generating"), 5_000);
@@ -326,7 +348,7 @@ return table.concat(out, "; ")`));
 	}
 	expect(moves).toEqual(["Parse the config", "Check the parser", "Parse the config", "claim intent left by a crashed loop", "claim intent left by a crashed loop"]);
 	const placeholders = nodes(MAIN).filter((n) => n.role === "row" && /\bdis\b/.test(n.class ?? ""));
-	expect(placeholders.length).toBeGreaterThanOrEqual(2);
+	expect(placeholders.length).toBeGreaterThanOrEqual(1);
 	for (const p of placeholders) {
 		click(p);
 		await takenSoFar(true);
@@ -355,44 +377,48 @@ return table.concat(out, "; ")`));
 	alpha.put("feed.jsonl", JSON.stringify({ time: new Date(Date.now() - 4 * 60_000).toISOString(), level: "info", issue: "a1", text: "14:06  a1: handoff written" }) + "\n");
 	await until("a1's last event", () => shown().includes("a1: handoff written") && shown().includes("no recorded activity"), 5_000);
 	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4m ago ·", "Activity"]));
-	expect(shown()).toContain("not fully read"); // gamma/delta are unavailable, not a fresh block
+	await showView("Projects");
+	expect(shown()).toContain("not fully read"); // gamma/delta are unavailable, not a fresh block (the Overview's head says so)
+	await showView("Sessions", "alpha");
 	shot("activity");
-	// Feed: alpha's and beta's entries in one table, newest first, each naming its project; choosing beta in
-	// the toolbar's Project select leaves only beta's. No project card holds a feed, nor a Feed button.
+	// Feed (Project mode): each project's own entries, newest first, each naming its project; the Overview has no feed.
+	// No project card holds a feed, nor a Feed button.
 	// Colors: each level a badge in its tone, warn and error text tinted that tone, times muted, and each
 	// project a badge in a tone of its own, the same on all its rows.
 	const feedLine = (min, level, text) => JSON.stringify({ time: new Date(Date.now() - min * 60_000).toISOString(), level, issue: null, text }) + "\n";
 	beta.put("feed.jsonl", feedLine(2, "error", "beta's main check failed") + feedLine(1, "warn", "beta's feed entry"));
 	alpha.put("feed.jsonl", readFileSync(alpha.state("feed.jsonl"), "utf8") + feedLine(3, "ok", "a0 reached main"));
-	await showView("Feed");
-	await until("both projects' entries", () => shown().includes("beta's feed entry") && shown().includes("14:06 a1: handoff written") && shown().includes("a0 reached main"), 5_000);
-	expect(shown().indexOf("beta's feed entry")).toBeLessThan(shown().indexOf("14:06 a1: handoff written"));
+	await showView("Feed", "alpha");
+	await until("alpha's entries", () => shown().includes("14:06 a1: handoff written") && shown().includes("a0 reached main"), 5_000);
+	expect(shown()).not.toContain("beta's feed entry");
+	expect(shown().indexOf("a0 reached main")).toBeLessThan(shown().indexOf("14:06 a1: handoff written"));
 	const inTable = (sel) => ctl("tree", `.sf-table ${sel}`).nodes.map(textOf);
 	const feedProjects = () => projectTags(["alpha", "beta"]);
-	expect(feedProjects()).toEqual(["beta", "beta", "alpha", "alpha"]);
+	expect(feedProjects()).toEqual(["alpha", "alpha"]);
 	const tones = ["accent", "info", "success", "warning", "error", "pending", "user", "muted", "neutral"];
 	const badgeTones = () => tones.flatMap((t) => inTable(`.sf-badge[data-tone='${t}']`).map((text) => `${text} ${t}`)).sort();
 	const tagTone = (p) => [...new Set(badgeTones().filter((b) => b.startsWith(`${p} `)))];
-	expect(badgeTones()).toEqual(expect.arrayContaining(["error error", "info info", "ok success", "warn warning"]));
-	expect([tagTone("alpha").length, tagTone("beta").length]).toEqual([1, 1]); // one tone per project, on both its rows
-	expect(tagTone("alpha")[0].split(" ")[1]).not.toBe(tagTone("beta")[0].split(" ")[1]);
-	expect([inTable(".sf-t-warning"), inTable(".sf-t-error")]).toEqual([["beta's feed entry"], ["beta's main check failed"]]);
-	expect(inTable(".sf-t-muted").filter((t) => /^\d+m ago$/.test(t))).toEqual(["1m ago", "2m ago", "3m ago", "4m ago"]);
-	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["4 entries, newest first"]));
-	expect(filterValue()).toBe("All");
+	const alphaTone = tagTone("alpha");
+	expect(alphaTone.length).toBe(1); // one tone per project, on both its rows
+	expect(badgeTones()).toEqual(expect.arrayContaining(["ok success"]));
+	expect(inTable(".sf-t-muted").filter((t) => /^\d+m ago$/.test(t))).toEqual(["3m ago", "4m ago"]);
+	expect(block().map((t) => t.trim())).toEqual(expect.arrayContaining(["2 entries, newest first"]));
 	expect(cardsWithTables()).toBe(0);
-	shot("feed-all");
-	await chooseProject("beta");
+	shot("feed-alpha");
+	await showView("Feed", "beta");
 	await until("only beta's entries", () => shown().includes("beta's feed entry") && !shown().includes("a1: handoff written") && block().some((t) => t.trim() === "2 entries, newest first"), 5_000);
 	expect(feedProjects()).toEqual(["beta", "beta"]);
-	shot("feed-filtered");
-	await chooseProject("All");
-	await until("all entries again", () => shown().includes("a1: handoff written"), 5_000);
+	expect(badgeTones()).toEqual(expect.arrayContaining(["error error", "warn warning"]));
+	expect(tagTone("beta").length).toBe(1);
+	expect(alphaTone[0].split(" ")[1]).not.toBe(tagTone("beta")[0].split(" ")[1]);
+	expect([inTable(".sf-t-warning"), inTable(".sf-t-error")]).toEqual([["beta's feed entry"], ["beta's main check failed"]]);
+	expect(inTable(".sf-t-muted").filter((t) => /^\d+m ago$/.test(t))).toEqual(["1m ago", "2m ago"]);
+	shot("feed-beta");
 	await showView("Projects");
 	expect(shown()).not.toContain("beta's feed entry");
 	expect(cardsWithTables()).toBe(0);
 	for (const b of ["Feed", "Hide feed"]) expect(buttonLabels()).not.toContain(b);
-	await showView("Sessions");
+	await showView("Sessions", "alpha");
 	// a session's own reported state (omp/one-shot.js's state file) replaces its feed event: what it does now
 	const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
 	alpha.put("runs/r1.state.json", { state: "working", since: ago(9), activity: ago(4), tool: { name: "bash", command: "bun test", since: ago(4) } });
@@ -402,19 +428,20 @@ return table.concat(out, "; ")`));
 	// alpha's status read fails: its last rows stay, stale, with the error; the next read that succeeds clears it
 	renameSync(alpha.state("runs"), alpha.state("runs.kept"));
 	alpha.put("runs", "not a directory");
-	await until("alpha stale", () => shown().includes("running (stale)") && /stale · alpha updated \d+s ago/.test(shown()), 5_000);
+	await until("alpha stale", () => shown().includes("running (stale)"), 5_000);
 	expect(shown()).toContain("Parse the config");
 	await showView("Projects");
+	await until("the stale head", () => /stale · alpha updated \d+s ago/.test(shown()), 5_000);
 	expect(cardText("alpha")).toContain("not a directory"); // its card keeps the error, its row its last state, stale
-	expect(rowTexts("alpha")[1]).toBe("draining (stale)");
+	expect(rowCells("alpha")[1]).toBe("draining (stale)");
 	shot("stale");
 	rmSync(alpha.state("runs"));
 	renameSync(alpha.state("runs.kept"), alpha.state("runs"));
-	await until("alpha fresh again", () => !shown().includes("stale · alpha") && !cardText("alpha").includes("not a directory") && rowTexts("alpha")[1] === "draining", 5_000);
+	await until("alpha fresh again", () => !shown().includes("stale · alpha") && !cardText("alpha").includes("not a directory") && rowCells("alpha")[1] === "draining", 5_000);
 	// a running loop's card carries its run budget: running costs omp hasn't reported stay unknown, never $0; no run limit is configured, so none shows
 	expect(cardText("alpha").replace(/\s+/g, " ")).toMatch(/Run budget \$0\.00 completed, .*unknown.* active/);
 	expect(cardText("alpha")).not.toMatch(/run limit|limit configured/);
-	await showView("Sessions");
+	await showView("Sessions", "alpha");
 	await until("its rows fresh", () => !shown().includes("(stale)"), 5_000);
 	shot("fresh-again");
 	if (process.env.TERN_SHOTS) writeFileSync(join(shots, "took.json"), JSON.stringify(took, null, 2));
@@ -457,13 +484,14 @@ test("rows act: selecting a session shows its card beside the table with its act
 	await shellIn(zeta.dir, ["state"]);
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 
-	await until("zeta's session", () => activeView() === "Sessions" && shown().includes("Zeta at work"), 10_000);
+	await showView("Sessions", "zeta");
+	await until("zeta's session", () => modeProject() === "zeta" && shown().includes("Zeta at work"), 10_000);
 	for (const t of ["Model", "claude-sonnet-5-5:low"]) expect(shown()).toContain(t); // the Sessions table's model column
 	expect(shown()).not.toContain("· light"); // the routing tier stays out of it
 	// the bar: only the keys that act on the selection; zeta's loop runs, so its keys show.
 	// Keycaps draw their key in capitals: s as S, and S as ⇧S.
 	const hints = () => bar().join(" ").replace(/\s+/g, " ").trim();
-	const loopKeys = "P pause / resume S stop ⇧S stop now ⇥ views";
+	const loopKeys = "P pause / resume S stop ⇧S stop now ⇥ views esc all projects";
 	expect(hints()).toBe(`↑↓ select ${loopKeys}`);
 	shot("bar-nothing-selected");
 
@@ -700,6 +728,7 @@ test("rows act: selecting a session shows its card beside the table with its act
 	await evidenceToast();
 	ctl("close");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await showView("Sessions");
 	await until("the reopened block", () => block().includes("Zeta at work"), 10_000);
 	expect(await noticesWithinTwoPolls()).toEqual([]);
 }, 120_000);
@@ -713,7 +742,7 @@ test("with 60 finished sessions Recent shows 20 and its pager moves through all 
 	ctl("resize", "7100", "900"); // as the test before leaves it: room for the table and its pager beside the inspector
 	await shellIn(pager.dir);
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await showView("Recent");
+	await showView("Recent", "pager");
 	const issues = () => nodes(MAIN).filter((n) => /\bsf-tbl-c\b/.test(n.class ?? "") && /^o\d+$/.test(n.text)).map((n) => n.text).join(" ");
 	const page = (from) => Array.from({ length: 20 }, (_, i) => `o${59 - from - i}`).join(" ");
 	const range = () => { const out = []; has(node((n) => /\bsf-pager-range\b/.test(n.class ?? "")), (n) => { if (n.text) out.push(n.text); return false; }); return out.join(" ").replace(/\s+/g, " "); };
@@ -771,6 +800,7 @@ test("palette: Answer waiting agent and Next waiting agent show only while a loo
 	ctl("session", "switch", "Default");
 	// a session made after start-up stops open blocks from polling (see zeta's test): the key opens a new one
 	ctl("key", "Control+Alt+Shift+r");
+	await showView("Sessions", "eta"); // the opened block shows the Overview: eta's Project mode lists its sessions
 	await until("the block's eta sessions", () => block().includes("Eta one") && block().includes("Eta two"), 10_000); // Title hides last
 	expect(ctl("state").focused.label).toStartWith("Roundhouse");
 	const home = ctl("state").focused.id;
@@ -984,7 +1014,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		// a markdown link in what an agent or a comment says is drawn as written: text, never a link the block opens
 		const mdA9 = "Which parser name should I use? See [x](roundhouse://answer/1).", mdH3 = "Ship it as is? See [x](roundhouse://answer/1).";
 		setKv({ agents: { 9999: "waiting_input" }, asked: { 9999: mdA9 } });
-		await showView("Sessions");
+		await showView("Sessions", "epsilon");
 		await until("a9's row", () => block().includes("Ask the agent"), 10_000);
 		click(row("a9"));
 		await until("a9's answer field", () => shown().includes("Which parser name should I use?") && draft() === "", 5_000);
@@ -1005,6 +1035,7 @@ test("Needs you lists what's waiting on you and sends your reply from its card; 
 		k.issues.h3 = asked("h3", mdH3, 2, "2026-01-03T00:00:00Z");
 		writeFileSync(kataFile, JSON.stringify(k));
 		setProjects(eps.dir, eta.dir, theta.dir);
+		await showView("Projects"); // Needs you across the projects is the Overview's
 		await showView("Needs you");
 		const kinds = () => ["question", "agent asks", "alert", "blocked"].filter((x) => block().includes(x));
 		await until("all four kinds", () => kinds().length === 4 && block().includes("e1") && block().includes("t7"), 10_000);
@@ -1085,19 +1116,19 @@ test("the block reports to Tern: a question waiting on you as blocked until it's
 }, 120_000);
 
 // tau's loop has issues t1 and t2 waiting on you, upsilon's nothing. Across a plugin reload the block keeps
-// t1's half-typed reply, its selection and the Feed view's filter (tau), but not t2's reply sent before it.
-// Saved state naming a row and a project that are gone by the next reload opens the block with nothing
-// selected, the Feed filter on All and no error, even once they're back.
-test("the block keeps drafts, the selection and the Project filter across a plugin reload; a sent reply or a row that's gone isn't restored", async () => {
+// t1's half-typed reply, its selection, its mode (tau's Project mode) and view, but not t2's reply sent before it.
+// Saved state naming a row and a project that are gone by the next reload opens the block in the Overview with nothing
+// selected and no error, even once they're back.
+test("the block keeps drafts, the selection, the mode and the view across a plugin reload; a sent reply or a row or project that's gone isn't restored", async () => {
 	const tau = repo("tau"), ups = repo("upsilon"), now = Date.now();
 	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t), reloads it after the others
-	closeBlocks(); // earlier tests' blocks would list tau's waiting issues too, and Tern's banner for them covers the Project filter
+	closeBlocks(); // earlier tests' blocks would list tau's waiting issues too, and Tern's banner for them covers the block
 	const fakeLoop = Bun.spawn(["sh", "-c", `trap : USR2; while [ -d "$0" ]; do sleep 0.1; done`, tau.dir]); // a reply wakes it with SIGUSR2; it ends with its repo
 	try {
 		tau.put("loop.lock/owner.json", { pid: fakeLoop.pid, protocol: 2, token: "t", slots: 1 });
 		tau.put("feed.jsonl", `${JSON.stringify({ time: new Date(now - 60_000).toISOString(), level: "info", text: "tau's feed entry" })}\n`);
 		ups.put("feed.jsonl", `${JSON.stringify({ time: new Date(now - 30_000).toISOString(), level: "info", text: "upsilon's feed entry" })}\n`);
-		const feedShows = (filter) => filterValue() === filter && shown().includes("tau's feed entry") === (filter !== "upsilon") && shown().includes("upsilon's feed entry") === (filter !== "tau");
+		const feedShows = (project) => modeProject() === project && shown().includes("tau's feed entry") === (project === "tau") && shown().includes("upsilon's feed entry") === (project === "upsilon");
 		const asked = (id, body) => ({ short_id: id, title: `Name the ${id} thing`, status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "evaluator", body, created_at: new Date(now - 60_000).toISOString() }] });
 		const kataFile = join(tau.dir, "fake-kata.json");
 		writeFileSync(kataFile, JSON.stringify({ issues: { t1: asked("t1", "Which colour?"), t2: asked("t2", "Which size?") } }));
@@ -1111,9 +1142,9 @@ test("the block keeps drafts, the selection and the Project filter across a plug
 		const reload = async () => {
 			const before = ctl("state").focused.id;
 			ctl("plugins", "fixtures");
-			await until("the reloaded block", () => ctl("state").focused.id === before && button("Add project"), 10_000);
+			await until("the reloaded block", () => ctl("state").focused.id === before && (button("Add project") || button("All projects")), 10_000);
 		};
-		await showView("Needs you");
+		await showView("Needs you", "tau");
 		await until("tau's waiting issues", () => row("t1") && row("t2"), 10_000);
 
 		click(row("t2"));
@@ -1131,7 +1162,6 @@ test("the block keeps drafts, the selection and the Project filter across a plug
 		ctl("click", String(ed[0] + 1), String(ed[1] + 8));
 		await until("the caret at the start", () => Math.abs(ctl("tree", ".sf-caret").nodes[0].rect[0] - ed[0]) < 2, 5_000);
 		await showView("Feed");
-		await chooseProject("tau");
 		await until("tau's feed alone", () => feedShows("tau"), 5_000);
 		await showView("Needs you"); // t1 still selected there, its draft and caret as left
 		await until("t1's draft again", () => draft() === "Blue, I think, but", 5_000);
@@ -1145,7 +1175,7 @@ test("the block keeps drafts, the selection and the Project filter across a plug
 		expect(bar().join(" ")).toContain("send"); // t1 selected: the bar names its field's keys
 		shot("after-reload");
 		await showView("Feed");
-		await until("the Feed filter kept: tau", () => feedShows("tau"), 5_000);
+		await until("tau's mode kept", () => feedShows("tau"), 5_000);
 		await showView("Needs you");
 		// t2 asks again: its field opens empty, the reply sent before the reload isn't a draft
 		relabel("t2", ["needs-human"]);
@@ -1167,15 +1197,15 @@ test("the block keeps drafts, the selection and the Project filter across a plug
 		await showView("Projects");
 		await until("tau's card gone", () => cardOf("tau") === null && cardOf("upsilon") !== null, 10_000);
 		shot("stale-dropped");
-		// back again, nothing is selected and the Feed filter is All
+		// back again, nothing is selected and the block is in the Overview
 		relabel("t1", ["needs-human"]);
 		setProjects(tau.dir, ups.dir);
 		await showView("Needs you");
 		await until("t1 back", () => row("t1"), 10_000);
 		await polls(2); // a poll past the one that showed it
 		expect(draft()).toBeNull();
-		await showView("Feed");
-		await until("the Feed filter on All", () => feedShows("All"), 5_000);
+		expect(modeProject()).toBeNull();
+		expect(activeView()).toBe("Needs you");
 		shot("stale-back");
 	} finally {
 		fakeLoop.kill();
@@ -1340,7 +1370,7 @@ test("a check waiting for the verification lock shows in the block with its hold
 		const pick = () => pickProject(basename(om.dir));
 		const waits = () => paneBlock().filter((t) => t === "waiting for verification").length;
 		const placed = () => paneShown().includes(`waits for the check, 1st in line · 12 min · ${held}`) && paneShown().includes(`o2 · waits for the check, 2nd in line · 18 min · ${held}`);
-		await showView("Sessions");
+		await showView("Sessions", "omicron");
 		await until("the waits, places and holder durations", () => waits() === 2 && paneShown().includes("runs the check · 4 min") && placed(), 10_000).catch((e) => { throw new Error(`${e.message}\n${paneShown()}`); });
 		expect(paneBlock()).toContain("o1");
 		shot("verification-waits");
@@ -1351,7 +1381,7 @@ test("a check waiting for the verification lock shows in the block with its hold
 		other.kill("SIGTERM"); // cancelled: its row goes
 		await other.exited;
 		await until("the cancelled wait to go from the card", () => flat().includes("check by hand 4 min · 1 waiting, longest 12 min"), 10_000);
-		await showView("Sessions");
+		await showView("Sessions", "omicron");
 		await until("the cancelled wait's row to go", () => waits() === 1, 10_000);
 		writeFileSync(go, ""); // the holder finishes: the merge's session row now says checking
 		await holder.exited;
@@ -1399,7 +1429,7 @@ test("in machine scope a waiting check names every held slot in the block, anoth
 		ctl("resize", "9600", "900"); // room for the heading and every column beside the inspector
 		ctl("plugins", "run", "plugin.roundhouse.loops");
 		const paneBlock = () => region(MAIN).map((n) => n.text), paneShown = () => paneBlock().join("\n");
-		await showView("Sessions");
+		await showView("Sessions", "chi");
 		await until("the wait naming both holders", () => paneShown().includes("waits for the check, 1st in line · 0 min · 2 of 2 slots held: psi t7 (0 min), check by hand (0 min)")
 			&& paneShown().includes("psi t7 · runs the check · 0 min"), 10_000).catch((e) => { throw new Error(`${e.message}\n${paneShown()}`); });
 		shot("verification-machine-scope");
@@ -1489,15 +1519,12 @@ test("the head row shows the title, its meta and Add project at its right, the s
 	shot("head-add-picker");
 	ctl("key", "Escape");
 	await until("the picker gone", () => !texts().includes("Other folder…"), 5_000);
-	// the Project select with many projects: picking many01 leaves only its entries
+	// with many projects: opening many01 leaves only its entries
 	const entry = (text) => JSON.stringify({ time: new Date().toISOString(), level: "info", text }) + "\n";
 	many[0].put("feed.jsonl", entry("many00's entry"));
 	many[1].put("feed.jsonl", entry("many01's entry"));
-	await showView("Feed");
-	await until("both entries under All", () => ["many00's entry", "many01's entry"].every((t) => texts(MAIN).includes(t)), 10_000);
-	expect(filterValue()).toBe("All");
-	await chooseProject("many01");
-	await until("only many01's entries", () => texts(MAIN).includes("many01's entry") && !texts(MAIN).includes("many00's entry"), 5_000);
+	await showView("Feed", "many01");
+	await until("only many01's entries", () => texts(MAIN).includes("many01's entry") && !texts(MAIN).includes("many00's entry"), 10_000);
 	shot("feed-select");
 	ctl("close");
 	setProjects();
@@ -1528,7 +1555,7 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 	setProjects(ins.dir);
 	ctl("resize", "5800", "800"); // room for the tables' fixed-width columns in their pane beside the inspector's: earlier tests' blocks stay open beside this one
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await until("the sessions", () => activeView() === "Sessions" && block().includes("Inspect 00"), 10_000);
+	await until("the overview's inspect row", () => activeView() === "Projects" && projectRow("inspect"), 10_000);
 	// the focused block's boxes: its main region and bar, the view's table (its scroll; the split's pane once a card
 	// shows) and inspector (the split's other pane), the card's head (its title) and its action row (the buttons
 	// sharing the first button's line), and where a text shows
@@ -1554,11 +1581,12 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 		};
 	};
 	const pick = (t) => click(focusedNodes().find((n) => n.text === t));
-	const variants = [["Sessions", "Inspect 01", "sessions", "No session selected"], ["Needs you", "i00", "needs-you", "Nothing selected"], ["Projects", "inspect", "projects", "No project selected"], ["Recent", "Inspect 00", "recent", "No session selected"]];
+	// Projects first: the Overview opens with nothing selected, where coming back from a Project mode selects its project's row
+	const variants = [["Projects", "inspect", "projects", "No project selected"], ["Sessions", "Inspect 01", "sessions", "No session selected"], ["Needs you", "i00", "needs-you", "Nothing selected"], ["Recent", "Inspect 00", "recent", "No session selected"]];
 	const bottoms = [], rows = {};
 	let variantsShown = null;
 	for (const [view, row, name, nothing] of variants) {
-		await showView(view);
+		await showView(view, view === "Projects" ? null : "inspect");
 		await until(`${view}'s rows`, () => box().shown.includes(row), 10_000);
 		// nothing selected: no card, but the inspector's pane all the same, an empty state in its middle saying so
 		let b = box();
@@ -1599,8 +1627,8 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 	expect(rows.sessions.row).toEqual(["Evidence", "Open issue"]);
 	expect(rows["needs-you"].row).toEqual(["Evidence", "Open issue"]);
 	expect(rows.recent.row).toEqual(["Evidence", "Open issue"]);
-	// inspect has no .roundhouse.json: Set up is the primary and comes first, then Pause, then the danger pair
-	expect(rows.projects.row).toEqual(["Set up", "Pause", "Stop", "Remove"]);
+	// inspect has no .roundhouse.json: Set up is the primary and comes first, then Pause, then Stop, Open and Remove (the danger pair around Open)
+	expect(rows.projects.row).toEqual(["Set up", "Pause", "Stop", "Open", "Remove"]);
 	expect(variantsShown.primary).toEqual([expect.stringContaining("Set up")]);
 	expect(variantsShown.danger).toEqual([expect.stringContaining("Stop"), expect.stringContaining("Remove")]);
 	for (const r of Object.values(rows)) for (const k of ["gap", "left", "height"]) expect(Math.abs(r[k] - rows.sessions[k])).toBeLessThanOrEqual(1);
@@ -1608,12 +1636,12 @@ test("the inspector: a pane beside the table's, full height, holding an empty st
 	// Sessions with the first session selected: its card (twelve attempts) is taller than the view, and so is the
 	// table (thirty rows). The wheel over the table moves only its rows; over the card, only the card; over the
 	// head row, nothing.
-	await showView("Sessions");
+	await showView("Sessions", "inspect");
 	pick("Inspect 00");
 	const selectedRow = () => focusedNodes().find((n) => n.role === "row" && n["aria-selected"] === "true");
 	await until("i00's row selected", () => selectedRow() && has(selectedRow(), (n) => n.text === "Inspect 00") && box().card !== null, 5_000);
 	await Bun.sleep(300); // its card drawn
-	const still = (b) => [b.at("Roundhouse"), b.at("Busy"), b.tabsBottom, b.dock, b.main, b.at("Project"), b.list, b.side]; // Project: the filter over the table
+	const still = (b) => [b.at("Roundhouse"), b.tabsBottom, b.dock, b.main, b.list, b.side]; // no stats strip in a project's mode; its card's own texts scroll with the card
 	const before = box();
 	const head = (b) => b.content[1];
 	expect(before.shown).not.toContain("Inspect 29");
@@ -1711,7 +1739,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 	// each view's columns once a poll has read what wrote tag (Sessions' Title, which hides last, shows it; in the other
 	// views the column holding it may be hidden)
 	const read = async (tag) => {
-		await showView("Sessions");
+		await showView("Sessions", "columns");
 		await until(`Sessions with ${tag}`, () => shows(tag), 10_000);
 		await polls(1);
 		const out = {};
@@ -1742,7 +1770,7 @@ test("columns stay put while the data changes: each table keeps its columns at o
 
 	// roundhouse#yed9: narrowing hides Sessions' columns in priority order (host.luau's COLS: the lowest first, the later of a
 	// tie first), widening brings them back as they went
-	await showView("Sessions");
+	await showView("Sessions", "columns");
 	const order = ["Role", "Activity", "Model", "Cost", "Time", "Issue", "State", "Title"];
 	const all = ["State", "Role", "Model", "Issue", "Title", "Activity", "Time", "Cost"];
 	const mainWidth = () => focusedNodes().find((n) => classed(n, "sf-main"))?.rect[2];
@@ -1802,9 +1830,10 @@ test("columns stay put while the data changes: each table keeps its columns at o
 }, 120_000);
 
 // Two projects with a running session, a finished one and a feed entry each, each session alerting (approval in the
-// first, stuck in the second): Sessions, Needs you, Queue, Recent and Feed each carry the one Project select; its choice leaves only that
-// project's rows and counts in each of them, holds when the view changes, and Projects has no select.
-test("the Project filter: one select in Sessions, Needs you, Queue, Recent and Feed leaves only the chosen project's rows and counts, the same choice in all five; Projects has none", async () => {
+// first, stuck in the second): the Overview lists both with their own counts and its Needs you counts both; each
+// project's mode shows Sessions, Needs you, Queue, Recent and Feed with only that project's rows and counts, no
+// filter select anywhere, and no project rule heading.
+test("Project mode: Sessions, Needs you, Queue, Recent and Feed show only the opened project's rows and counts; the Overview lists both projects with their counts and has no filter", async () => {
 	const pa = repo("pfa"), pb = repo("pfb"), now = Date.now();
 	const done = (id) => JSON.stringify({ runId: `${id}d`, id, title: `${id} finished`, role: "generator", start: now - 40 * 60_000, end: new Date(now - 30 * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null }) + "\n";
 	for (const [r, id] of [[pa, "pa"], [pb, "pb"]]) {
@@ -1821,47 +1850,44 @@ test("the Project filter: one select in Sessions, Needs you, Queue, Recent and F
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const tags = () => projectTags(["pfa", "pfb"]);
 	const count = (view) => `${tabOf(view).text.trim()} ${tabOf(view).children.map((c) => c.text).join("")}`;
-	await until("both sessions", () => activeView() === "Sessions" && shown().includes("pa session") && shown().includes("pb session"), 10_000);
-	expect([filterValue(), groupHeads(), count("Sessions")]).toEqual(["All", ["pfa", "pfb"], "Sessions 2"]);
-	shot("filter-sessions-all");
+	const noSelect = () => expect(node((n) => /\bsf-select\b/.test(n.class ?? ""))).toBe(null);
+	const alerts = { pfa: "wants approval for a tool in its tab", pfb: "looks stuck: no activity from its agent for a while" };
 
-	// pfb: only its session; the other three views keep the choice
-	await chooseProject("pfb");
-	await until("only pfb's session", () => shown().includes("pb session") && !shown().includes("pa session"), 5_000);
-	expect([groupHeads(), count("Sessions")]).toEqual([["pfb"], "Sessions 1"]);
-	shot("filter-sessions-pfb");
-	await showView("Needs you");
-	await until("only pfb's alert", () => shown().includes("looks stuck: no activity from its agent for a while"), 5_000);
-	expect([filterValue(), groupHeads(), shown().includes("wants approval"), count("Needs you")]).toEqual(["pfb", ["pfb"], false, "Needs you 1"]);
-	shot("filter-needs-pfb");
-	await showView("Queue");
-	await until("only pfb's queue", () => shown().includes("pb queued work") && shown().includes("pb later work"), 5_000);
-	expect([filterValue(), tags(), shown().includes("pa queued work") || shown().includes("pa later work"), count("Queue")]).toEqual(["pfb", ["pfb", "pfb"], false, "Queue 1"]);
-	shot("filter-queue-pfb");
-	await showView("Recent");
-	await until("only pfb's finished session", () => shown().includes("pb2 finished") && !shown().includes("pa2 finished"), 5_000);
-	expect([filterValue(), groupHeads(), count("Recent")]).toEqual(["pfb", ["pfb"], "Recent 1"]);
-	shot("filter-recent-pfb");
-	await showView("Feed");
-	await until("only pfb's entry", () => shown().includes("pb feed entry") && !shown().includes("pa feed entry"), 5_000);
-	expect([filterValue(), tags(), count("Feed"), block().some((t) => t.trim() === "1 entry, newest first")]).toEqual(["pfb", ["pfb"], "Feed 1", true]);
-	shot("filter-feed-pfb");
-
-	// Projects has no filter and lists both, its count the projects'
+	// the Overview: both projects once, the needs-you count across both, no select
 	await showView("Projects");
-	expect([filterValue(), count("Projects")]).toEqual([null, "Projects 2"]);
-	expect(node((n) => /\bsf-select\b/.test(n.class ?? ""))).toBe(null);
-	shot("filter-projects");
+	await until("both projects", () => projectRow("pfa") && projectRow("pfb"), 10_000);
+	expect([activeView(), modeProject(), count("Projects")]).toEqual(["Projects", null, "Projects 2"]);
+	await until("both alerts counted", () => count("Needs you") === "Needs you 2", 10_000);
+	noSelect();
+	shot("modes-overview");
 
-	// back to All in the Feed, and the other views follow
-	await showView("Feed");
-	await chooseProject("All");
-	await until("both entries", () => shown().includes("pa feed entry") && shown().includes("pb feed entry"), 5_000);
-	for (const [view, texts2] of [["Sessions", ["pa session", "pb session"]], ["Needs you", ["wants approval for a tool in its tab", "looks stuck: no activity from its agent for a while"]], ["Queue", ["pa queued work", "pb queued work"]], ["Recent", ["pa2 finished", "pb2 finished"]]]) {
-		await showView(view);
-		await until(`${view} under All`, () => texts2.every((t) => shown().includes(t)), 5_000);
-		expect(filterValue()).toBe("All");
+	// each project's mode: its own rows and counts in every view, the other's in none
+	for (const [p, id, o, oid] of [["pfa", "pa", "pfb", "pb"], ["pfb", "pb", "pfa", "pa"]]) {
+		await showView("Sessions", p);
+		await until(`only ${p}'s session`, () => shown().includes(`${id} session`) && !shown().includes(`${oid} session`), 5_000);
+		expect([modeProject(), groupHeads(), count("Sessions")]).toEqual([p, [], "Sessions 1"]);
+		noSelect();
+		await showView("Needs you");
+		await until(`only ${p}'s alert`, () => shown().includes(alerts[p]) && !shown().includes(alerts[o]), 5_000);
+		expect([modeProject(), groupHeads(), count("Needs you")]).toEqual([p, [], "Needs you 1"]);
+		await showView("Queue");
+		await until(`only ${p}'s queue`, () => shown().includes(`${id} queued work`) && shown().includes(`${id} later work`), 5_000);
+		expect([tags(), shown().includes(`${oid} queued work`) || shown().includes(`${oid} later work`), count("Queue")]).toEqual([[p, p], false, "Queue 1"]);
+		await showView("Recent");
+		await until(`only ${p}'s finished session`, () => shown().includes(`${id}2 finished`) && !shown().includes(`${oid}2 finished`), 5_000);
+		expect([groupHeads(), count("Recent")]).toEqual([[], "Recent 1"]);
+		await showView("Feed");
+		await until(`only ${p}'s entry`, () => shown().includes(`${id} feed entry`) && !shown().includes(`${oid} feed entry`), 5_000);
+		expect([tags(), count("Feed"), block().some((t) => t.trim() === "1 entry, newest first")]).toEqual([[p], "Feed 1", true]);
+		shot(`modes-${p}`);
 	}
+
+	// back to the Overview: both projects again, and its Needs you lists both alerts
+	await showView("Projects");
+	await until("the Overview again", () => modeProject() === null && projectRow("pfa") && projectRow("pfb"), 5_000);
+	expect(count("Projects")).toBe("Projects 2");
+	await showView("Needs you");
+	await until("both alerts", () => Object.values(alerts).every((t) => shown().includes(t)), 5_000);
 	ctl("close");
 	setProjects();
 	ctl("resize", "3600", "900");
@@ -1881,7 +1907,8 @@ test("p, s and ⇧S act only on the selected row's own project's loop: a stopped
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const at = (text) => { const n = nodes(MAIN).find((n) => n.text === text); if (!n) throw new Error(`no "${text}" in the block`); return n; };
 	const asks = (name) => bar().includes(`Stop ${name}'s loop?`);
-	await until("both projects' rows", () => activeView() === "Sessions" && shown().includes("pga session"), 10_000);
+	await showView("Sessions", "pga");
+	await until("pga's rows", () => shown().includes("pga session"), 10_000);
 
 	// positive control: a pga row's s opens pga's Stop strip
 	click(at("pga session"));
@@ -1892,7 +1919,7 @@ test("p, s and ⇧S act only on the selected row's own project's loop: a stopped
 
 	// pgb's Recent row, then its Needs you row: no pause, no strip for pga's loop
 	for (const [view, row] of [["Recent", "pgb2 finished"], ["Needs you", "claim intent left by a crashed loop"]]) {
-		await showView(view);
+		await showView(view, "pgb");
 		await until(`${view}'s pgb row`, () => shown().includes(row), 5_000);
 		click(at(row));
 		await polls(1);
@@ -1905,7 +1932,7 @@ test("p, s and ⇧S act only on the selected row's own project's loop: a stopped
 	}
 
 	// pga's own row: p pauses its loop
-	await showView("Sessions");
+	await showView("Sessions", "pga");
 	click(at("pga session"));
 	ctl("type", '"p"');
 	await until("pga paused", () => existsSync(pa.state("paused")), 5_000);
@@ -1914,8 +1941,8 @@ test("p, s and ⇧S act only on the selected row's own project's loop: a stopped
 	ctl("resize", "3600", "900");
 }, 90_000);
 
-// roundhouse#jvww: vga's session row is selected when its record goes; vgb runs a loop too, so p with nothing selected
-// acts on neither loop. The row's card goes with it, p pauses nothing, and the row coming back isn't selected again.
+// roundhouse#jvww: vga's session row is selected when its record goes; vgb runs a loop too. The row's card goes with it,
+// p with nothing selected in vga's mode pauses only vga's own loop, and the row coming back isn't selected again.
 test("a selected row a poll no longer lists is dropped from the selection, its card with it", async () => {
 	const va = repo("vga"), vb = repo("vgb"), now = Date.now();
 	for (const r of [va, vb]) {
@@ -1927,7 +1954,8 @@ test("a selected row a poll no longer lists is dropped from the selection, its c
 	setProjects(va.dir, vb.dir);
 	ctl("plugins", "fixtures"); // loads the plugin when this test runs alone (-t)
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await until("vga's session row", () => activeView() === "Sessions" && shown().includes("vga session"), 10_000);
+	await showView("Sessions", "vga");
+	await until("vga's session row", () => shown().includes("vga session"), 10_000);
 	click(nodes(MAIN).find((n) => n.text === "vga session"));
 	await until("its card", () => cardWith("vga1") !== null, 5_000);
 	rmSync(va.state("runs/vga1.json"));
@@ -1935,7 +1963,8 @@ test("a selected row a poll no longer lists is dropped from the selection, its c
 	ctl("type", '"p"');
 	await takenSoFar();
 	await polls(2);
-	expect([existsSync(va.state("paused")), existsSync(vb.state("paused"))]).toEqual([false, false]);
+	// p with nothing selected in vga's mode acts on vga's own loop only (the mode's loop keys), never the other project's, and never on the dropped row's
+	expect([existsSync(va.state("paused")), existsSync(vb.state("paused"))]).toEqual([true, false]);
 	running(va, record); // the same row again: nothing selects it
 	await until("the row back", () => shown().includes("vga session"), 10_000);
 	await polls(1);
@@ -1945,10 +1974,10 @@ test("a selected row a poll no longer lists is dropped from the selection, its c
 }, 60_000);
 
 // roundhouse#yp2p: gra and grb each run two sessions (the first alerting) and finished two, grb's ending between gra's;
-// grc runs nothing. Sessions, Needs you and Recent draw each project's rows as a table of its own under a rule naming
-// it, with no Project column; the rules select nothing, ↑/↓ moves across the tables, and the Project filter leaves
-// the chosen project's one group, or none.
-test("Sessions, Needs you and Recent group rows under each project's heading; a heading selects nothing, ↑/↓ moves across groups, and the Project filter shows one group or none", async () => {
+// grc runs nothing. The Overview's Needs you draws each project's rows as a table of its own under a rule naming it, with
+// no Project column; the rules select nothing and ↑/↓ moves across the tables. A project's mode draws Sessions, Needs you
+// and Recent as one table with no rule, only that project's rows.
+test("the Overview's Needs you groups rows under each project's heading (a heading selects nothing, ↑/↓ moves across groups); Project mode's Sessions, Needs you and Recent are one table with no heading", async () => {
 	const [ga, gb, gc] = ["gra", "grb", "grc"].map((n) => repo(n)), now = Date.now();
 	const done = (id, ago) => JSON.stringify({ runId: `${id}d`, id, title: `${id} finished`, role: "generator", start: now - (ago + 10) * 60_000, end: new Date(now - ago * 60_000).toISOString(), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null }) + "\n";
 	for (const [r, p, ends] of [[ga, "ga", [30, 50]], [gb, "gb", [20, 40]]]) {
@@ -1962,53 +1991,54 @@ test("Sessions, Needs you and Recent group rows under each project's heading; a 
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	// all in this, the focused, block: earlier tests' blocks may stay open beside it, listing the same projects
 	const paneShown = () => region(MAIN).map((n) => n.text).join("\n");
-	const selected = () => focusedNodes().filter((n) => n.role === "row" && n["aria-selected"] === "true").map((n) => n.children.find((c) => c.title)?.title ?? "?");
 	const ungrouped = () => [focusedNodes().filter((n) => classed(n, "sf-badge") && ["gra", "grb", "grc"].includes(textOf(n))).length, heads().includes("Project")];
-	await until("both projects' sessions", () => activeView() === "Sessions" && ["ga1 work", "gb2 work"].every((t) => paneShown().includes(t)), 10_000);
-	expect([groupHeads(), tablesIn(/\bsf-main\b/), ungrouped()]).toEqual([["gra", "grb"], 2, [0, false]]);
-	expect(paneShown().indexOf("ga2 work")).toBeLessThan(paneShown().indexOf("gb1 work"));
-	shot("grouped-sessions");
+	const flat = (n) => [n.text ?? "", ...(n.children ?? []).flatMap(flat)];
+	const selected = () => focusedNodes().filter((n) => n.role === "row" && n["aria-selected"] === "true").map((n) => flat(n).join(" ").match(/g[ab]\d work/)?.[0] ?? "?");
+	await showView("Projects");
+	await showView("Needs you");
+	await until("both alerts", () => paneShown().includes("ga1 work") && paneShown().includes("gb1 work"), 10_000);
+	expect([modeProject(), groupHeads(), tablesIn(/\bsf-main\b/), ungrouped()]).toEqual([null, ["gra", "grb"], 2, [0, false]]);
+	shot("grouped-needs");
 
 	// a click on a heading selects nothing: the inspector still says so
 	click(focusedNodes().find((n) => classed(n, "sf-rule") && textOf(n) === "grb"));
 	await takenSoFar(true);
-	expect([selected(), paneShown().includes("No session selected")]).toEqual([[], true]);
-	// ↓ from nothing: gra's rows, then on into grb's table; ↑ back across
+	expect(selected()).toEqual([]);
+	// ↓ from nothing: gra's row, then on into grb's table; ↑ back across
 	const moves = [];
-	for (const k of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp"]) {
+	for (const k of ["ArrowDown", "ArrowDown", "ArrowUp"]) {
 		const before = selected().join();
 		ctl("key", k);
 		await until(`${k} to move`, () => selected().join() !== before, 5_000);
 		moves.push(selected().join());
 	}
-	expect(moves).toEqual(["ga1 work", "ga2 work", "gb1 work", "gb2 work", "gb1 work", "ga2 work"]);
+	expect(moves).toEqual(["ga1 work", "gb1 work", "ga1 work"]);
 	shot("grouped-arrows");
 
+	// gra's mode: one table per view, no heading, only gra's rows (its sessions gra's own, newest finished first)
+	await showView("Sessions", "gra");
+	await until("gra's sessions", () => ["ga1 work", "ga2 work"].every((t) => paneShown().includes(t)) && !/\bgb\d/.test(paneShown()), 10_000);
+	expect([modeProject(), groupHeads(), tablesIn(/\bsf-main\b/), ungrouped()]).toEqual(["gra", [], 1, [0, false]]);
+	expect(paneShown().indexOf("ga1 work")).toBeLessThan(paneShown().indexOf("ga2 work"));
+	shot("mode-sessions");
 	await showView("Needs you");
-	await until("both alerts", () => paneShown().includes("ga1 work") && paneShown().includes("gb1 work"), 5_000);
-	expect([groupHeads(), ungrouped()]).toEqual([["gra", "grb"], [0, false]]);
-	shot("grouped-needs");
-	// Recent: gra's two then grb's, each newest first, though grb's ended between gra's
+	await until("gra's alert", () => paneShown().includes("ga1 work") && !paneShown().includes("ga2 work") && !/\bgb\d/.test(paneShown()), 5_000);
+	expect([groupHeads(), tablesIn(/\bsf-main\b/), ungrouped()]).toEqual([[], 1, [0, false]]);
 	await showView("Recent");
-	await until("the finished sessions", () => ["ga3", "ga4", "gb3", "gb4"].every((t) => paneShown().includes(`${t} finished`)), 5_000);
-	expect([groupHeads(), ungrouped()]).toEqual([["gra", "grb"], [0, false]]);
-	const at = ["ga3", "ga4", "gb3", "gb4"].map((t) => paneShown().indexOf(`${t} finished`));
-	expect(at).toEqual(at.toSorted((x, y) => x - y));
-	shot("grouped-recent");
-
-	// the filter on grb: its one group in each view; on grc, which has no rows: none, the empty line instead
-	await chooseProject("grb");
-	for (const [view, t] of [["Recent", "gb3 finished"], ["Needs you", "gb1 work"], ["Sessions", "gb2 work"]]) {
-		await showView(view);
-		await until(`only grb in ${view}`, () => paneShown().includes(t) && !/\bga\d/.test(paneShown()), 5_000);
-		expect([view, groupHeads()]).toEqual([view, ["grb"]]);
-	}
-	shot("grouped-filter-one");
-	await chooseProject("grc");
+	await until("gra's finished sessions", () => ["ga3", "ga4"].every((t) => paneShown().includes(`${t} finished`)) && !/\bgb\d/.test(paneShown()), 5_000);
+	expect([groupHeads(), tablesIn(/\bsf-main\b/), ungrouped()]).toEqual([[], 1, [0, false]]);
+	expect(paneShown().indexOf("ga3 finished")).toBeLessThan(paneShown().indexOf("ga4 finished"));
+	shot("mode-recent");
+	// grb's mode: its own rows, though its sessions ended between gra's
+	await showView("Recent", "grb");
+	await until("grb's finished sessions", () => ["gb3", "gb4"].every((t) => paneShown().includes(`${t} finished`)) && !/\bga\d/.test(paneShown()), 5_000);
+	expect([groupHeads(), tablesIn(/\bsf-main\b/)]).toEqual([[], 1]);
+	// grc runs nothing: the empty line, no table
+	await showView("Sessions", "grc");
 	await until("grc's empty Sessions", () => paneShown().includes("Nothing is running"), 5_000);
 	expect(groupHeads()).toEqual([]);
-	shot("grouped-filter-none");
-	await chooseProject("All");
+	shot("mode-none");
+	await allProjects();
 	ctl("close");
 	setProjects();
 	ctl("resize", "3600", "900");
@@ -2094,8 +2124,9 @@ test("Remove forgets the project and leaves its checkout, kata project and runni
 }, 120_000);
 
 // roundhouse#jvww: hm's (fake) loop is asked to stop and exits by itself before an answer; later its project is removed
-// while the strip asks again. Neither leaves the strip's state behind: ↵ presses the card's primary button (Start).
-test("Stop's strip closes when its loop stops by itself or its project is removed, and ↵ then presses the project's primary button", async () => {
+// while the strip asks again. Neither leaves the strip's state behind: ↵ opens the project's mode (not the strip's
+// choice), and Start's panel is the card's primary button.
+test("Stop's strip closes when its loop stops by itself or its project is removed, and ↵ then opens the project's mode rather than answering the strip", async () => {
 	const hm = project("hm");
 	board(hm, {});
 	const loop = () => {
@@ -2115,9 +2146,12 @@ test("Stop's strip closes when its loop stops by itself or its project is remove
 		await until("Stop's strip", asks, 5_000);
 		fake.kill();
 		await until("hm stopped, with Start, and the strip gone", () => button("Start", "hm") && !asks(), 10_000);
-		ctl("key", "Enter"); // Start, the card's primary: its panel opens
+		ctl("key", "Enter"); // ↵ on the project's row opens its mode
+		await until("hm's Project mode", () => modeProject() === "hm" && !asks(), 10_000);
+		await allProjects();
+		press("Start", "hm"); // the card's primary: its panel opens
 		await until("Start's panel", () => button("Start loop", "hm"), 10_000);
-		shot("strip-gone-enter-starts");
+		shot("strip-gone-start-panel");
 		press("Cancel", "hm");
 		await until("the panel closed", () => !button("Start loop", "hm"), 5_000);
 		fake = loop();
@@ -2195,8 +2229,8 @@ test("a feed line written while the block is idle shows within a second with no 
 	try {
 		await restartTern({ ROUNDHOUSE_TIME_SCALE: "6" });
 		ctl("plugins", "run", "plugin.roundhouse.loops");
-		await until("the watcher's first answer", () => block().includes("0/2"), 15_000);
-		await showView("Feed");
+		await until("the watcher's first answer", () => projectRow("watched") && textsIn(projectRow("watched")).includes("running"), 15_000);
+		await showView("Feed", "watched");
 		const idle = 15_000; // past the old 12 s poll after the block opened
 		await Bun.sleep(idle);
 		const at = Date.now();
@@ -2210,11 +2244,15 @@ test("a feed line written while the block is idle shows within a second with no 
 		expect(first).toBeGreaterThan(0);
 		const killed = Date.now();
 		process.kill(first, "SIGKILL");
+		await showView("Projects"); // the Overview's head says stale
 		await until("the block stale", stale, 5_000);
 		const staleMs = Date.now() - killed;
+		await showView("Feed", "watched");
 		expect(shown()).toContain("watched line one"); // the last answer, kept
 		shot("watch-killed-stale");
+		await showView("Projects");
 		await until("the block live again", () => !stale() && watcherPids().length === 1, 30_000);
+		await showView("Feed", "watched");
 		const liveMs = Date.now() - killed;
 		expect(watcherPids()).not.toContain(first);
 		expect(starts()).toEqual(["--watch", "--outage", "--watch"]);

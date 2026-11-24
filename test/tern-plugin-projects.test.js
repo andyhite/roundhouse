@@ -6,8 +6,8 @@ import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	addTyped, board, cardOf, cardText, chooseProject, ctl, ends, groupHeads, owner, polls, press, project, projectRow, reopenBlock, repo, running,
-	setKv, setProjects, shot, shown, showView, start, stop, test, texts, tmp, until,
+	addTyped, allProjects, board, cardOf, cardText, ctl, ends, groupHeads, modeProject, owner, polls, press, project, projectRow, reopenBlock, repo, running,
+	setKv, setProjects, shellIn, shot, shown, showView, start, stop, test, texts, tmp, until,
 } from "./tern-harness.js";
 
 beforeAll(start);
@@ -27,9 +27,9 @@ const toasts = () => {
 	return { seen, stop: () => clearInterval(timer) };
 };
 
-// Two checkouts named app, in work/ and side/, each running a session: each group's heading in Sessions and each
-// Project filter option names its parent folder too, and choosing one leaves its group alone.
-test("two projects with the same folder name have distinct group headings and Project filter options", async () => {
+// Two checkouts named app, in work/ and side/, each running a session: each Overview row and Project mode head names
+// its parent folder too, and a project's mode lists only its own session.
+test("two projects with the same folder name have distinct Overview rows and Project mode heads", async () => {
 	const [w, s] = ["work", "side"].map((p) => repo("app", { parent: join(tmp, "repos", p) }));
 	for (const [r, id] of [[w, "w1"], [s, "s1"]]) {
 		owner(r, 1);
@@ -39,14 +39,17 @@ test("two projects with the same folder name have distinct group headings and Pr
 	setProjects(w.dir, s.dir);
 	ctl("plugins", "fixtures"); // loads the plugin: this file's first test
 	await reopenBlock();
-	await until("both apps' sessions", () => ["w1 work", "s1 work"].every((t) => shown().includes(t)), 10_000);
-	expect(groupHeads().toSorted()).toEqual(["side/app", "work/app"]);
-	shot("same-name-groups");
-	for (const [label, mine, other] of [["side/app", "s1 work", "w1 work"], ["work/app", "w1 work", "s1 work"]]) {
-		await chooseProject(label);
-		await until(`only ${label}'s group`, () => groupHeads().join() === label && shown().includes(mine) && !shown().includes(other), 5_000);
+	await showView("Projects");
+	await until("both apps listed", () => texts().filter((t) => t.trim() === "app").length >= 2, 10_000);
+	shot("same-name-rows");
+	// the Overview's rows both read app; each Project mode's head tells them apart by path
+	for (const [repoOf, mine, other] of [[s, "s1 work", "w1 work"], [w, "w1 work", "s1 work"]]) {
+		await allProjects();
+		await shellIn(repoOf.dir);
+		ctl("plugins", "run", "plugin.roundhouse.open-project");
+		await until(`${repoOf.dir}'s Project mode`, () => modeProject() === "app" && shown().includes(repoOf.dir) && groupHeads().length === 0 && shown().includes(mine) && !shown().includes(other), 10_000);
 	}
-	await chooseProject("All");
+	await showView("Projects");
 	ctl("close");
 	setProjects();
 }, 60_000);

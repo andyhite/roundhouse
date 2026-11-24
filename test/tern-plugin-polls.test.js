@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { slack } from "./loop-fixture.js";
-import { block, board, button, cardOf, cardText, ctl, env, focusedNodes, has, owner, poll, polls, repo, restartTern, running, setKv, setProjects, shellIn, shot, shots, shown, start, stop, test, textsIn, tmp, until, watcherPids } from "./tern-harness.js";
+import { block, board, button, cardOf, cardText, ctl, env, focusedNodes, has, owner, poll, polls, repo, restartTern, running, setKv, setProjects, shellIn, shot, shots, shown, showView, start, stop, test, textsIn, tmp, until, watcherPids } from "./tern-harness.js";
 
 beforeAll(start);
 afterAll(stop);
@@ -49,7 +49,9 @@ test("with nothing open the host's watcher shows a run's change ahead of the bac
 	running(kappa, { runId: "k2", id: "k2", title: "Kappa two" });
 	const opened = Date.now();
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await poll("the open block's fresh kappa", () => block().includes("1/2") && shown().includes("Kappa two"), 2_000 * slack()); // the 2 s contract: the Busy tile and its session
+	await poll("the open block's Busy tile", () => block().includes("1/2"), 2_000 * slack()); // the 2 s contract: the Busy tile (Overview) ...
+	await showView("Sessions", "kappa");
+	await poll("the open block's fresh kappa", () => shown().includes("Kappa two"), 2_000 * slack()); // ... and its session (Project mode)
 	const fresh = Date.now() - opened;
 	shot("poll-fresh");
 	setProjects();
@@ -79,6 +81,7 @@ test("a session whose pane exits updates its row within a second, without waitin
 	const kv = () => JSON.parse(readFileSync(join(tmp, "config/plugin-data/roundhouse/kv.json"), "utf8"));
 	await until("xi1's agent working in kv", () => (ctl("wait", "100"), kv().agents?.[pane] === "working"), 10_000);
 	ctl("plugins", "run", "plugin.roundhouse.loops"); // polls at once, with the agent working
+	await showView("Sessions", "exits");
 	const rowOf = () => focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.text === "Exits soon")) ?? null;
 	const rowState = () => { const r = rowOf(); return r ? textsIn(r).map((t) => t.trim()).find((t) => t === "working" || t === "running") ?? null : null; };
 	await until("xi1's row working", () => rowState() === "working", 10_000);

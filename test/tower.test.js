@@ -53,8 +53,8 @@ const unpadRow = (row) => ({ ...row, cells: row.cells.map(unpad) });
 // a project's cell: its tag, a badge in its tone
 const tag = (name) => ({ badge: { text: name, tone: expect.any(String) } });
 const texts = (section) => section.rows.map((r) => r.cells.map(cell).filter(Boolean).join(" "));
-// a Sessions, Needs you or Recent row as "<its project>: <its cells>", the order the block groups them in
-const grouped = (v, rows) => rows.map((row) => `${v.filters.find((f) => f.id === row.dir).label}: ${row.cells.map(cell).filter(Boolean).join(" ")}`);
+// a Needs you or Sessions row as "<its project>: <its cells>"; the Overview's Needs you groups its rows by project
+const grouped = (v, rows) => rows.map((row) => `${v.scopes.find((f) => f.id === row.dir).label}: ${row.cells.map(cell).filter(Boolean).join(" ")}`);
 // a section's row in the Projects table, and its card's kv as "Label: value · …"
 const projectRow = (section) => section.row.cells.map(cell).filter(Boolean).join(" ");
 const facts = (section) => section.facts.map(([k, spans]) => `${k}: ${spans.map((s) => s.t).join("")}`).join(" · ");
@@ -81,7 +81,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you"); // the stuck session and the recovery run: Needs you's two rows
 	expect(v.sections.map((s) => s.name)).toEqual(["alpha", "beta"]);
 	const [alpha, beta] = v.sections;
-	expect(projectRow(alpha)).toBe("alpha running 2/4 failing 2");
+	expect(projectRow(alpha)).toBe("alpha running 3 0 failing 2"); // Sessions, Queue (ready issues), Main, Needs you
 	expect(facts(alpha)).toBe("Slots: 2/4 busy · Main: main failing · repair fix1 · Infra failures: 0 · Done this run: 0");
 	expect(texts(alpha)).toEqual([
 		"looks stuck evaluator a2 Second no recorded activity 2m ?",
@@ -103,12 +103,12 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(Object.keys(v.ids).sort()).toEqual([...projects, "run r1", "run r2", "run r3", "run r9"]);
 	expect(Object.keys(v.keys.rows).sort()).toEqual([...projects, "run r1", "run r2", "run r3", "run r9"]);
 	// a project's row names its own loop's keys only: beta's is stopped
-	expect([v.keys.rows[projects[0]].map((k) => k.key), v.keys.rows[projects[1]].map((k) => k.key)]).toEqual([["p", "s", "⇧S", "⇥"], ["⇥"]]);
+	expect([v.keys.rows[projects[0]].map((k) => k.key), v.keys.rows[projects[1]].map((k) => k.key)]).toEqual([["↵", "p", "s", "⇧S", "⇥"], ["↵", "⇥"]]);
 	expect(err(alpha)).toBe("");
-	expect(projectRow(beta)).toBe("beta stopped not verified");
+	expect(projectRow(beta)).toBe("beta stopped 1 not verified 0"); // no Queue while its loop isn't running; Needs you is "0", not empty
 	expect(facts(beta)).toBe("Slots: loop not running · Without a loop: 1 running · Main: main not verified · Infra failures: 0");
 	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m ?"]);
-	// the Sessions view: both projects' rows grouped by project, in section order, with no project cell; its tab counts the sessions
+	// the Sessions rows (Project mode, one project each): the Overview's Sessions column counts them
 	expect(grouped(v, v.rows)).toEqual([
 		"alpha: looks stuck evaluator a2 Second no recorded activity 2m ?",
 		"alpha: running generator a1 First no recorded activity 5m $1.50",
@@ -116,8 +116,12 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"alpha: recovery generator a3 tab vanished 0m",
 		"beta: running generator b1 Left over no recorded activity 0m ?",
 	]);
-	const none = { all: 0, [a.dir]: 0, [b.dir]: 0 };
-	expect(v.views).toEqual([{ id: "sessions", label: "Sessions", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1 }, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 2, counts: { all: 2, [a.dir]: 2, [b.dir]: 0 }, empty: "Nothing needs you" }, { id: "queue", label: "Queue", count: 0, counts: none, empty: "Nothing is ready" }, { id: "projects", label: "Projects", count: 2 }, { id: "recent", label: "Recent", count: 0, counts: none, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, counts: none, empty: "No loop events yet" }]);
+	const none = (queue) => [{ id: "sessions", label: "Sessions", count: 0, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 0, empty: "Nothing needs you" }, { id: "queue", label: "Queue", count: 0, empty: queue }, { id: "recent", label: "Recent", count: 0, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: 0, empty: "No loop events yet" }];
+	expect(v.views).toEqual({
+		all: [{ id: "projects", label: "Projects", count: 2 }, { id: "needs", label: "Needs you", count: 2, empty: "Nothing needs you" }],
+		[a.dir]: [{ ...none()[0], count: 3 }, { ...none()[1], count: 2 }, ...none("Nothing is ready").slice(2)],
+		[b.dir]: [{ ...none()[0], count: 1 }, ...none("Its loop isn't running").slice(1)],
+	});
 	// Needs you: the stuck session's alert and the run in recovery, each issue by its title, its id after it; nothing else waits on you
 	expect(grouped(v, v.needs)).toEqual([
 		"alpha: alert Second  a2 looks stuck: no activity from its agent for a while 2m",
@@ -269,7 +273,7 @@ test("a repo whose state can't be read names the file or the error; the others s
 	const [b, o, t] = v.sections;
 	// the message leads; Node's code and syscall go; a path in the project is relative to it, muted
 	expect(b.errors).toEqual([[{ t: "not a directory", s: "error" }, " ", { t: ".git/roundhouse/runs", s: "mono muted" }]]);
-	expect(projectRow(o)).toBe("ok draining 0/2 checking");
+	expect(projectRow(o)).toBe("ok draining 0 0 checking 0");
 	expect(facts(o)).toContain(`Main: checking ${ok.sha.slice(0, 8)}`);
 	expect(t.errors).toEqual([[{ t: "Unreadable state:", s: "error" }, " ", { t: ".git/roundhouse/runs/bad.json", s: "mono muted" }]]);
 });
@@ -304,8 +308,8 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -2).join(" "))).toEqual([
 		"needs you generator ar3 Tr3 no recorded activity", "wants approval generator ar4 Tr4 no recorded activity", "running generator ar1 Tr1 no recorded activity", "working generator ar2 Tr2 no recorded activity",
 	]);
-	expect(projectRow(v.sections[0])).toBe("alpha running 4/4 ok 2");
-	expect(v.sections[0].row.cells.slice(1, 4).map(unpad)).toEqual([{ dot: "success", text: "running" }, "4/4", [{ t: "ok", s: "success" }]]);
+	expect(projectRow(v.sections[0])).toBe("alpha running 4 0 ok 2");
+	expect(v.sections[0].row.cells.slice(1, 5).map(unpad)).toEqual([{ dot: "success", text: "running" }, "4", "0", [{ t: "ok", s: "success" }]]);
 	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m ?"]);
 	expect(v.sections[1].rows[0].cells[0]).toEqual({ dot: "muted", text: "idle" }); // idle: nothing to act on
 	expect(v.sections[0].rows[1].cells[0]).toEqual({ dot: "warning", text: "wants approval" });
@@ -348,7 +352,7 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const v = await tower(a.dir, b.dir, broken.dir);
 	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 need you");
 	const [alpha, beta, br] = v.sections;
-	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
+	expect(projectRow(alpha)).toBe("alpha running 0 0 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs.map(unpadRow)).toEqual([
 		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"] },
 		{ id: `ask ${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "unblock-with-agent", "open-issue"] },
@@ -431,7 +435,7 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 		"gamma: alert Checking  c1 wants approval for a tool in its tab 20m",
 	]);
 	expect(v.needs.map((row) => row.cells[0].dot)).toEqual(["pending", "error", "warning"]);
-	expect(v.views.find((x) => x.id === "needs").count).toBe(3);
+	expect(v.views.all[1].count).toBe(3);
 	// the cards: the blocked run's clear steps, the alert's text
 	expect(v.targets["run r1"].clear.steps.length).toBeGreaterThan(0);
 	expect(v.targets["run r2"]).toMatchObject({ alert: "wants approval for a tool in its tab", pane: 5 });
@@ -446,14 +450,14 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	rmSync(join(b.dir, ".git/roundhouse/runs/r1.json"));
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
 	expect(v.needs).toEqual([]);
-	expect(v.views.find((x) => x.id === "needs").count).toBe(0);
+	expect(v.views.all[1].count).toBe(0);
 
 	// the same question in both clones only: one row, and every count says 1, the Projects row its first clone's
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: asked } }));
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
 	expect(rowText(v)).toEqual(["alpha: question Name it  q1 Which name? 4m"]);
-	expect([v.title, v.views.find((x) => x.id === "needs").count, v.stats[1], v.stats[2].value]).toEqual(["Roundhouse · 1/8 busy · 1 needs you", 1, { label: "Needs you", value: "1", sub: "1 issue · 0 sessions", tone: "pending" }, "0"]);
-	expect(v.sections.map((s) => [s.name, s.row.cells.map(cell)[4]])).toEqual([["alpha", "1"], ["alpha-clone", ""], ["beta", ""], ["gamma", ""]]);
+	expect([v.title, v.views.all[1].count, v.stats[1], v.stats[2].value]).toEqual(["Roundhouse · 1/8 busy · 1 needs you", 1, { label: "Needs you", value: "1", sub: "1 issue · 0 sessions", tone: "pending" }, "0"]);
+	expect(v.sections.map((s) => [s.name, s.row.cells.map(cell)[5]])).toEqual([["alpha", "1"], ["alpha-clone", "0"], ["beta", "0"], ["gamma", "0"]]);
 });
 
 test("a project whose data can't be read is one unknown row in Needs you, never an empty all-clear", async () => {
@@ -466,7 +470,7 @@ test("a project whose data can't be read is one unknown row in Needs you, never 
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
 	v = await tower(a.dir, gone, "--outage", "tower timed out");
-	expect(v.needs.map((row) => [v.filters.find((f) => f.id === row.dir).label, cell(row.cells[2])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
+	expect(v.needs.map((row) => [v.scopes.find((f) => f.id === row.dir).label, cell(row.cells[2])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
 });
 
 test("a stale project shows only its unknown row in Needs you, not what it last held", async () => {
@@ -482,11 +486,11 @@ test("a stale project shows only its unknown row in Needs you, not what it last 
 
 // The counting rule (towerView): the Needs you tab counts its rows but the disabled unknown ones, each condition once; the
 // title says that number; the stats split it into Needs you (questions, agent asks, alerts) and Blocked (blocked runs);
-// a project's row counts its own (its Project filter count).
+// a project's row counts its own (its Project mode's Needs you count).
 const counts = (v) => {
-	const tab = v.views.find((x) => x.id === "needs");
+	const tab = v.views.all[1];
 	return { title: Number(v.title.match(/(\d+) needs? you/)?.[1] ?? 0), tab: tab.count, needsTile: Number(v.stats[1].value), blockedTile: Number(v.stats[2].value),
-		projects: Object.fromEntries(v.sections.map((s) => [s.name, Number(cell(s.row.cells[4]) || 0)])), filtered: Object.fromEntries(v.sections.map((s) => [s.name, tab.counts[s.dir]])) };
+		projects: Object.fromEntries(v.sections.map((s) => [s.name, Number(cell(s.row.cells[5]) || 0)])), filtered: Object.fromEntries(v.sections.map((s) => [s.name, v.views[s.dir][1].count])) };
 };
 test("one rule: the title, the Needs you tab and the stats count the Needs you rows; Needs you and Blocked split them; a project's row counts its own", async () => {
 	const now = NOW;
@@ -573,7 +577,7 @@ test("every table's cells keep their column's width whatever their text, the gro
 	const width = (c) => (typeof c === "string" ? cols(c) : Array.isArray(c) ? c.reduce((n, s) => n + cols(s), 0)
 		: c.badge ? cols(c.badge.text) + 2 : width(c.text) + (c.dot ? 3 : 0));
 	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name"), wide = view("漢字テキスト🎉 ".repeat(30), "モデル".repeat(20), "プロジェクト名前");
-	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: v.feed.pages.all[0], projects: v.sections.map((s) => s.row) });
+	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: Object.values(v.feed.pages).flatMap((p) => p[0]), projects: v.sections.map((s) => s.row) });
 	const grow = { sessions: [4], needs: [1, 2], recent: [2], feed: [3, 4] }; // Needs you's and Feed's Issue grow too (roundhouse#rgz5)
 	for (const [name, rows] of Object.entries(tables(short))) {
 		const all = [...rows, ...tables(long)[name], ...tables(wide)[name]];
@@ -588,7 +592,7 @@ test("every table's cells keep their column's width whatever their text, the gro
 	// long text cut at its column's width: … at the cut, the whole text its title; a grow column's isn't cut
 	const [stuck] = long.rows;
 	expect(stuck.cells[2]).toEqual({ text: `${"m".repeat(21)}…`, title: "m".repeat(60) });
-	expect(long.feed.pages.all[0][0].cells[1].badge).toMatchObject({ text: "a-long-proj…", title: "a-long-project-name" });
+	expect(Object.values(long.feed.pages).flatMap((p) => p[0])[0].cells[1].badge).toMatchObject({ text: "a-long-proj…", title: "a-long-project-name" });
 	expect(stuck.cells[5].title).toBe(`1m ago · ${"x ".repeat(120)}`);
 	expect([stuck.cells[5].text[0], stuck.cells[5].text.map((s) => (typeof s === "string" ? s : s.t)).join("")]).toEqual([{ t: "1m ago · ", s: "muted" }, expect.stringMatching(/^1m ago · x x .*x… *$/)]);
 	expect(stuck.cells[4]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) });
@@ -728,7 +732,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	a.put(`published/${a2}.json`, { sha: a2, branch: "roundhouse/a2", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" });
 
 	const v = await tower(a.dir, b.dir);
-	const project = (row) => v.filters.find((f) => f.id === row.dir).label;
+	const project = (row) => v.scopes.find((f) => f.id === row.dir).label;
 	expect(v.dock.map((row) => `${project(row)}: ${row.cells.map(cell).join(" ")}`)).toEqual([
 		"alpha: 5m ago a3 Title a3 generator @default needs-human   ?",
 		"beta: 10m ago b1 Title b1 generator  sent back 1/2  ?",
@@ -738,8 +742,8 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		"alpha: 50m ago a4 Title a4 generator  failed   ?",
 	]);
 	expect(v.dock[3].cells[7].dot).toBe("error");
-	// Recent's page: the same rows grouped by project, newest first within each
-	expect(v.recent.pages.all[0].map((row) => `${project(row)} ${cell(row.cells[1])}`)).toEqual(["alpha a3", "alpha a2", "alpha a4", "beta b1", "beta b2", "beta b3"]);
+	// Recent's pages are each project's own, newest first within each
+	expect(v.sections.flatMap((s) => v.recent.pages[s.dir].flat()).map((row) => `${project(row)} ${cell(row.cells[1])}`)).toEqual(["alpha a3", "alpha a2", "alpha a4", "beta b1", "beta b2", "beta b3"]);
 	// a running session's model cell: selector without its provider, no tier even when routed; the role name when nothing resolved it; a pinned one
 	const modelOf = (s, id) => s.rows.find((row) => row.cells[3] === id).cells[2];
 	expect([modelOf(v.sections[0], "a1"), modelOf(v.sections[1], "b9"), modelOf(v.sections[1], "b8")]).toEqual(["claude-opus-5-5:high", "@default", "model"]);
@@ -925,13 +929,13 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 		"It starts nothing new, lets its 2 running sessions a1 (generator) and a2 (evaluator) finish first, then exits.",
 		"It exits at once; its 2 running sessions a1 (generator) and a2 (evaluator) keep running without a loop until a loop is started again.",
 	]);
-	expect(projectRow(sb)).toBe("beta paused 0/1 not verified");
+	expect(projectRow(sb)).toBe("beta paused 0 0 not verified 0");
 	// beta has no .roundhouse.json: Set up stays its card's primary while its loop runs
 	expect(sb.buttons.map((b) => [b.label, b.variant])).toEqual([["Set up", "primary"], ["Resume", "default"], ["Stop", "danger"]]);
 	expect(sb.controls.map((c) => c.act)).toEqual(["resume", "stop"]);
 	expect(sb.controls[1].confirm.choices.map((x) => x.what)).toEqual(["It starts nothing new and exits; no session is running.", "It exits at once; no session is running."]);
 	expect(sg.controls).toEqual([]);
-	expect(projectRow(sg)).toBe("gone stopped not verified");
+	expect(projectRow(sg)).toBe("gone stopped 1 not verified 0");
 	expect(sg.buttons.map((b) => [b.label, b.variant])).toEqual([["Start", "primary"]]);
 
 	board(a, { draining: true });
@@ -940,7 +944,7 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 
 	b.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 1 }); // its loop exited
 	const [kept] = (await tower("--keep", b.dir)).sections;
-	expect([kept.name, projectRow(kept), kept.controls]).toEqual(["beta", "beta stopped not verified", []]);
+	expect([kept.name, projectRow(kept), kept.controls]).toEqual(["beta", "beta stopped 0 not verified 0", []]);
 });
 
 // wny7: Restart keeps a listed loop's slots and session, so it needs both and the pid it detaches; the head's all-actions
@@ -965,7 +969,7 @@ test("a listed running loop's controls add Restart, naming its pid, session and 
 	expect(sa.buttons.map((x) => [x.label, x.variant])).toEqual([["Pause", "default"], ["Restart", "default"], ["Stop", "danger"]]);
 	expect(sb.controls.map((x) => x.act)).toEqual(["restart", "stop"]); // draining: Restart still detaches and starts it again
 	expect([sc.controls, sd.controls.map((x) => x.act)]).toEqual([[], ["pause", "stop"]]);
-	expect(v.keys.rows[sa.row.id].map((k) => k.key)).toEqual(["p", "s", "⇧S", "⇥"]); // Restart has no key
+	expect(v.keys.rows[sa.row.id].map((k) => k.key)).toEqual(["↵", "p", "s", "⇧S", "⇥"]); // Restart has no key
 	const dirs = (x) => x.dirs.map((dir) => v.sections.find((s) => s.dir === dir).name);
 	expect([dirs(v.all.start), dirs(v.all.restart), dirs(v.all.stop)]).toEqual([["gamma"], ["alpha", "beta"], ["alpha", "beta", "delta"]]);
 	expect(v.all.stop.confirm.head).toBe("Stop 3 loops?");
@@ -1079,14 +1083,14 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
 	expect(Object.keys(by)).toEqual(["fresh", "gone", "loose", "ran", "ready"]);
 	const acts = (s) => s.buttons.map((b) => `${b.label}${b.variant === "primary" ? " (primary)" : ""}`);
-	expect([projectRow(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["fresh not set up", true, { check: "scripts/check" }, ["Set up (primary)"]]);
+	expect([projectRow(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["fresh not set up 0", true, { check: "scripts/check" }, ["Set up (primary)"]]);
 	expect(unpad(by.fresh.row.cells[1])).toEqual({ dot: "warning", text: "not set up" });
-	expect([projectRow(by.ready), by.ready.setup, acts(by.ready), by.ready.rows, by.ready.facts]).toEqual(["ready stopped", null, ["Start (primary)"], [], []]);
-	expect(unpadRow(by.ready.row)).toEqual({ id: `project ${ready.dir}`, cells: ["ready", { dot: "muted", text: "stopped" }, "", "", ""] });
-	expect([projectRow(by.ran), acts(by.ran)]).toEqual(["ran stopped not verified", ["Start (primary)"]]);
-	expect([by.gone.listed, projectRow(by.gone), acts(by.gone)]).toEqual([true, "gone error", []]);
+	expect([projectRow(by.ready), by.ready.setup, acts(by.ready), by.ready.rows, by.ready.facts]).toEqual(["ready stopped 0", null, ["Start (primary)"], [], []]);
+	expect(unpadRow(by.ready.row)).toEqual({ id: `project ${ready.dir}`, cells: ["ready", { dot: "muted", text: "stopped" }, "", "", "", "0"] });
+	expect([projectRow(by.ran), acts(by.ran)]).toEqual(["ran stopped 0 not verified 0", ["Start (primary)"]]);
+	expect([by.gone.listed, projectRow(by.gone), acts(by.gone)]).toEqual([true, "gone error 0", []]);
 	expect(err(by.gone)).toContain(`${gone} isn't a git checkout`);
-	expect([projectRow(by.loose), by.loose.listed, acts(by.loose)]).toEqual(["loose running 0/1 not verified", false, ["Pause", "Add", "Stop"]]); // Stop, the danger button, last
+	expect([projectRow(by.loose), by.loose.listed, acts(by.loose)]).toEqual(["loose running 0 0 not verified 0", false, ["Pause", "Add", "Stop"]]); // Stop, the danger button, last
 	// one row per project, each selectable
 	for (const s of v.sections) expect(v.ids[s.row.id]).toBe(true);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
@@ -1104,8 +1108,8 @@ test("a running loop's card head has its controls and it has no pane; a failed s
 	const v = await tower("--project", up.dir, "--project", down.dir);
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
 	const acts = (s) => s.buttons.map((b) => b.label);
-	expect([projectRow(by.up), acts(by.up), err(by.up), "pane" in by.up]).toEqual(["up running 0/2 not verified", ["Pause", "Stop"], "", false]);
-	expect([projectRow(by.down), acts(by.down), "pane" in by.down]).toEqual(["down failed not verified", ["Retry"], false]);
+	expect([projectRow(by.up), acts(by.up), err(by.up), "pane" in by.up]).toEqual(["up running 0 0 not verified 0", ["Pause", "Stop"], "", false]);
+	expect([projectRow(by.down), acts(by.down), "pane" in by.down]).toEqual(["down failed 0 not verified 0", ["Retry"], false]);
 	expect(by.down.buttons[0]).toMatchObject({ act: "retry-start", variant: "primary" });
 	expect(unpad(by.down.row.cells[1])).toEqual({ dot: "error", text: "failed" });
 	expect(err(by.down)).toBe("The loop exited at startup: Model bad/x (generator) failed its startup probe: not found\nsecond line");
@@ -1117,8 +1121,8 @@ test("a running loop's card head has its controls and it has no pane; a failed s
 	// a project the plugin keeps running (--wanted) whose loop isn't up is starting: no Start, Cancel start
 	// instead, and the last failure is stale (a new one would have stopped it); a running one shows as running
 	const w = Object.fromEntries((await tower("--project", up.dir, "--project", down.dir, "--wanted", up.dir, "--wanted", down.dir)).sections.map((s) => [s.name, s]));
-	expect([projectRow(w.down), acts(w.down), err(w.down)]).toEqual(["down starting not verified", ["Cancel start"], ""]);
-	expect([projectRow(w.up), acts(w.up)]).toEqual(["up running 0/2 not verified", ["Pause", "Stop"]]);
+	expect([projectRow(w.down), acts(w.down), err(w.down)]).toEqual(["down starting 0 not verified 0", ["Cancel start"], ""]);
+	expect([projectRow(w.up), acts(w.up)]).toEqual(["up running 0 0 not verified 0", ["Pause", "Stop"]]);
 });
 
 test("a running loop's card names its slots, lock holder (or free), infra failures in a row and sessions done this run", async () => {
@@ -1141,7 +1145,7 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	let [s] = (await tower(x.dir)).sections;
 	expect(facts(s)).toStartWith("Slots: 6/4 busy  shrinking · ");
 	expect(s.facts[0][1]).toEqual([{ t: "6/4 busy", s: "mono" }, { t: "  shrinking", s: "muted" }]);
-	expect(unpad(s.row.cells[2])).toEqual([{ t: "6/4" }, { t: "  shrinking", s: "muted" }]);
+	expect(unpad(s.row.cells[2])).toBe("6"); // the Sessions column counts them; the slots show on its card
 	expect(texts(s).filter((t) => /idle/.test(t))).toEqual([]);
 	expect(s.live).toEqual({ slots: 4, paused: false, key: "4 false r1 r2 r3 r4 r5 r6" });
 
@@ -1149,7 +1153,7 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
 	board({ paused: true });
 	[s] = (await tower(x.dir)).sections;
-	expect([facts(s).split(" · ")[0], cell(s.row.cells[2])]).toEqual(["Slots: 6/6 busy", "6/6"]);
+	expect([facts(s).split(" · ")[0], cell(s.row.cells[2])]).toEqual(["Slots: 6/6 busy", "6"]);
 	expect(s.live).toMatchObject({ slots: 6, paused: true, key: "6 true r1 r2 r3 r4 r5 r6" });
 	board({ draining: true });
 	expect((await tower(x.dir)).sections[0].live).toBeNull();
@@ -1186,14 +1190,20 @@ test("the Queue lists each running loop's ready issues in pick order: the first 
 	expect(v.queue.rows[0].cells[2]).toEqual([{ t: "Config loader" }, { t: "  a2", s: "muted" }]);
 	expect(v.queue.notReady.map(line)).toEqual(["alpha | Later work  a5 | P1 | blocked by a2", "alpha | New idea  a6 | waits for intake"]);
 	expect(v.queue.notReady.every((row) => row.cells.slice(1).every((c) => c.every((s) => s.s === "muted" || !s.t)))).toBe(true);
-	// the Project filter applies: every row carries its project's dir, and the tab counts per choice
+	// Project mode: every row carries its project's dir, and a project's Queue count is its ready issues
 	expect([...v.queue.rows, ...v.queue.notReady].map((row) => row.dir)).toEqual([a.dir, a.dir, a.dir, b.dir, a.dir, a.dir]);
-	expect(v.views.find((x) => x.id === "queue")).toEqual({ id: "queue", label: "Queue", count: 4, counts: { all: 4, [a.dir]: 3, [b.dir]: 1, [off.dir]: 0 }, empty: "Nothing is ready" });
+	expect(v.views[a.dir][2]).toEqual({ id: "queue", label: "Queue", count: 3, empty: "Nothing is ready" });
+	expect(v.views[b.dir][2]).toEqual({ id: "queue", label: "Queue", count: 1, empty: "Nothing is ready" });
+	expect(v.views[off.dir][2]).toEqual({ id: "queue", label: "Queue", count: 0, empty: "Its loop isn't running" });
+	expect(v.scoped[a.dir].queue.rows.map((row) => row.id)).toEqual(v.queue.rows.filter((row) => row.dir === a.dir).map((row) => row.id));
+	expect(v.scoped[a.dir].queue.notReady.length).toBe(2);
+	// the Overview's Queue column: the ready issues of a running loop, empty while there is none
+	expect(v.sections.map((s) => [s.name, cell(s.row.cells[3])])).toEqual([["alpha", "3"], ["beta", "1"], ["off", ""]]);
 	expect(Object.keys(v.ids).some((id) => id.startsWith("queue ") || id.startsWith("later "))).toBe(false); // nothing to select
 	// no loop running anywhere: nothing queued, and the empty line says why
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 2 });
 	const stopped = await tower(a.dir, b.dir);
-	expect([stopped.queue, stopped.views.find((x) => x.id === "queue")]).toEqual([{ rows: [], notReady: [] }, { id: "queue", label: "Queue", count: 0, counts: { all: 0, [a.dir]: 0, [b.dir]: 0 }, empty: "No loop is running" }]);
+	expect([stopped.queue, stopped.views[a.dir][2], stopped.sections.map((s) => cell(s.row.cells[3]))]).toEqual([{ rows: [], notReady: [] }, { id: "queue", label: "Queue", count: 0, empty: "Its loop isn't running" }, ["", ""]]);
 });
 
 // b3aa: a loop runs the code it started with (owner.json hash); the tower tells it from the code it runs from itself.
@@ -1203,6 +1213,7 @@ test("a running loop on other code than the tower's install shows an Update fact
 	const update = (v) => [v.sections[0].facts.find(([k]) => k === "Update")?.[1].map((s) => s.t).join("") ?? null, v.notices.filter((n) => n.key.startsWith("update ")).map((n) => `${n.text} · ${n.sub}`)];
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, hash: "older" });
 	expect(update(await tower(x.dir))).toEqual(["installed; Stop, then Start, runs it", ["x: an update is installed · Stop, then Start, runs it"]]);
+	expect(cell((await tower(x.dir)).sections[0].row.cells[1])).toBe("running"); // no Restart (no session): not "update ready"
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, hash: installed });
 	expect(update(await tower(x.dir))).toEqual([null, []]);
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 }); // a loop from before owner.json named its code
@@ -1215,6 +1226,9 @@ test("a running loop on other code than the tower's install shows an Update fact
 	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, session: "S", hash: "older" });
 	y.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1, session: "S", hash: installed });
 	const both = await tower(x.dir, y.dir);
+	const state = (v, s) => cell(v.sections.find((t) => t.name === s).row.cells[1]);
+	expect([state(both, "x"), state(both, "y")]).toEqual(["update ready", "running"]); // the Overview's State: x's loop runs older code and Restart is available
+	expect(both.sections[0].update).toBe(true);
 	expect(update(both)).toEqual(["installed; Restart runs it", ["x: an update is installed · Restart runs it"]]);
 	expect(both.all.update).toEqual({ act: "restart", text: "Update ready: restart 1 loop", sub: "x", label: "Restart", dirs: [x.dir] });
 	expect(both.all.restart.dirs).toEqual([x.dir, y.dir]);
@@ -1243,7 +1257,7 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 
 	const v = await tower(a.dir);
 	expect(v.sections[0].feed).toBeUndefined(); // no project section holds a feed
-	expect(texts({ rows: v.feed.pages.all[0] })).toEqual([
+	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual([
 		"5m ago alpha warn Draining: no new sessions",
 		"8m ago alpha info Name it  a9 a9 waits on you",
 		"10m ago alpha alert Third  a3 a3's tab is gone",
@@ -1251,7 +1265,7 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 		"30m ago alpha info a1 launched generator a1",
 	]);
 	// time muted, level a badge in its tone, warn and alert text tinted, info text plain
-	const [warn, , alert, , info] = v.feed.pages.all[0].map((row) => row.cells);
+	const [warn, , alert, , info] = v.feed.pages[a.dir][0].map((row) => row.cells);
 	expect(warn[0][0].s).toBe("muted");
 	expect([warn[2].badge.tone, alert[2].badge.tone, info[2].badge.tone]).toEqual(["warning", "error", "info"]);
 	expect([warn[4][0].s, alert[4][0].s, unpad(info[4])]).toEqual(["warning", "error", "launched generator a1"]);
@@ -1270,9 +1284,9 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
 });
 
-// The Project filter: Sessions, Needs you, Recent and Feed share one choice of All and each project; a row
-// names its project's dir, and each view's counts and pages are what the choice leaves.
-test("the Project filter lists All then each project; every row of Sessions, Needs you, Recent and Feed names its project, and counts and pages follow the choice", async () => {
+// Project mode: each project's Sessions, Needs you, Queue, Recent and Feed hold only its rows, and each tab's count is
+// its list's length, the Overview's cells for that project.
+test("each project's Project mode lists only its own rows, its tab counts are its lists' lengths and its Overview row's cells; the title and stats still count every project", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), c = await repo(r, "gamma");
 	const at = (ago) => new Date(now - ago * 60_000).toISOString();
@@ -1288,57 +1302,61 @@ test("the Project filter lists All then each project; every row of Sessions, Nee
 	b.put("feed.jsonl", feed([20, "b1", "beta first"], [5, "b2", "beta second"]));
 
 	const v = await tower(a.dir, b.dir, c.dir);
-	expect(v.filters).toEqual([{ id: "all", label: "All" }, { id: a.dir, label: "alpha" }, { id: b.dir, label: "beta" }, { id: c.dir, label: "gamma" }]);
-	// every row says which project's it is
-	for (const [name, rows] of [["rows", v.rows], ["needs", v.needs], ["dock", v.dock], ["feed", v.feed.pages.all.flat()]]) {
-		expect(rows.length, name).toBeGreaterThan(0);
-		expect(rows.every((row) => [a.dir, b.dir].includes(row.dir)), name).toBe(true);
+	expect(v.scopes).toEqual([{ id: "all", label: "All projects" }, { id: a.dir, label: "alpha" }, { id: b.dir, label: "beta" }, { id: c.dir, label: "gamma" }]);
+	expect(Object.keys(v.views)).toEqual(["all", a.dir, b.dir, c.dir]);
+	expect(v.views.all).toEqual([{ id: "projects", label: "Projects", count: 3 }, { id: "needs", label: "Needs you", count: 2, empty: "Nothing needs you" }]);
+	// across projects: the title, the stats and the Overview's Needs you still count both loops' rows
+	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you");
+	expect(v.rows.map((row) => row.id)).toEqual(["run r1", "run r2"]);
+	expect(v.needs.map((row) => row.id)).toEqual(["run r1", "run r2"]);
+	expect(v.dock.length).toBe(3);
+	expect(v.feed.pages[a.dir].flat().length + v.feed.pages[b.dir].flat().length).toBe(4);
+	const want = { [a.dir]: { sessions: 1, needs: 1, queue: 0, recent: 1, feed: 2 }, [b.dir]: { sessions: 1, needs: 1, queue: 0, recent: 2, feed: 2 }, [c.dir]: { sessions: 0, needs: 0, queue: 0, recent: 0, feed: 0 } };
+	for (const s of v.sections) {
+		const dir = s.dir, own = v.scoped[dir], tabs = Object.fromEntries(v.views[dir].map((x) => [x.id, x.count]));
+		expect(v.views[dir].map((x) => x.id), s.name).toEqual(["sessions", "needs", "queue", "recent", "feed"]);
+		// every list says whose it is, and its tab counts what it draws
+		const recent = v.recent.pages[dir].flat(), feed = v.feed.pages[dir].flat();
+		for (const [name, rows] of [["rows", own.rows], ["needs", own.needs], ["queue", own.queue.rows], ["notReady", own.queue.notReady], ["recent", recent], ["feed", feed]]) expect(rows.every((row) => row.dir === dir), `${s.name} ${name}`).toBe(true);
+		expect(tabs, s.name).toEqual({ sessions: own.rows.filter((row) => !row.disabled && v.targets[row.id]).length, needs: own.needs.filter((row) => !row.disabled).length, queue: own.queue.rows.length, recent: recent.length, feed: feed.length });
+		expect(tabs, s.name).toEqual(want[dir]);
+		// the Overview row says the same: Sessions, Queue (a running loop's), Needs you
+		const [sessions, queue, needs] = [2, 3, 5].map((i) => cell(s.row.cells[i]));
+		expect([Number(sessions || 0), Number(needs)], s.name).toEqual([tabs.sessions, tabs.needs]);
+		expect(queue, s.name).toBe(s.controls.length ? String(tabs.queue) : "");
 	}
-	// counts per view and filter; Projects has none, its count the projects'
-	const counts = (id) => v.views.find((x) => x.id === id).counts;
-	expect(counts("sessions")).toEqual({ all: 2, [a.dir]: 1, [b.dir]: 1, [c.dir]: 0 });
-	expect(counts("needs")).toEqual({ all: 2, [a.dir]: 1, [b.dir]: 1, [c.dir]: 0 });
-	expect(counts("recent")).toEqual({ all: 3, [a.dir]: 1, [b.dir]: 2, [c.dir]: 0 });
-	expect(counts("feed")).toEqual({ all: 4, [a.dir]: 2, [b.dir]: 2, [c.dir]: 0 });
-	expect(v.views.find((x) => x.id === "projects")).toEqual({ id: "projects", label: "Projects", count: 3 });
-	expect(v.views.find((x) => x.id === "feed")).toMatchObject({ count: 4, empty: "No loop events yet" });
-	// the rows each filter leaves, in the Sessions and Needs you tables
-	const mine = (rows, dir) => rows.filter((row) => row.dir === dir).map((row) => row.id);
-	expect(mine(v.rows, a.dir)).toEqual(["run r1"]);
-	expect(mine(v.rows, b.dir)).toEqual(["run r2"]);
-	expect(mine(v.needs, a.dir)).toEqual(["run r1"]);
-	expect(mine(v.needs, b.dir)).toEqual(["run r2"]);
-	// Recent's and the Feed's pages per filter
+	expect(v.views[b.dir][4]).toMatchObject({ count: 2, empty: "No loop events yet" });
+	// the Sessions and Needs you rows of each project
+	expect(v.scoped[a.dir].rows.map((row) => row.id)).toEqual(["run r1"]);
+	expect(v.scoped[b.dir].rows.map((row) => row.id)).toEqual(["run r2"]);
+	expect(v.scoped[a.dir].needs.map((row) => row.id)).toEqual(["run r1"]);
+	expect(v.scoped[b.dir].needs.map((row) => row.id)).toEqual(["run r2"]);
+	// Recent's and the Feed's pages per project; each issue by the title its project's reads give it, its id after
 	expect(v.feed.size).toBe(50);
-	expect(texts({ rows: v.feed.pages.all[0] })).toEqual([ // each issue by the title its project's reads give it, its id after
-		"5m ago beta info Title b2  b2 beta second",
-		"10m ago alpha info Title a2  a2 alpha second",
-		"20m ago beta info Beta work  b1 beta first",
-		"30m ago alpha info Alpha work  a1 alpha first",
-	]);
-	// each project's tag keeps one tone on all its rows, alpha's and beta's differ
-	const [b2, a2, b1, a1] = v.feed.pages.all[0].map((row) => row.cells[1].badge);
-	expect([b2, a2]).toEqual([b1, a1]);
-	expect(a1.tone).not.toBe(b1.tone);
 	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual(["10m ago alpha info Title a2  a2 alpha second", "30m ago alpha info Alpha work  a1 alpha first"]);
 	expect(texts({ rows: v.feed.pages[b.dir][0] })).toEqual(["5m ago beta info Title b2  b2 beta second", "20m ago beta info Beta work  b1 beta first"]);
 	expect(v.feed.pages[c.dir]).toEqual([[]]);
-	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[1]))).toEqual(["a2", "b2", "b3"]); // grouped by project, newest first within each
+	// each project's tag keeps one tone on all its rows, alpha's and beta's differ
+	const [a2, a1] = v.feed.pages[a.dir][0].map((row) => row.cells[1].badge), [b2, b1] = v.feed.pages[b.dir][0].map((row) => row.cells[1].badge);
+	expect([a2, b2]).toEqual([a1, b1]);
+	expect(a1.tone).not.toBe(b1.tone);
+	expect(v.recent.pages[a.dir].flat().map((row) => cell(row.cells[1]))).toEqual(["a2"]);
 	expect(v.recent.pages[b.dir].flat().map((row) => cell(row.cells[1]))).toEqual(["b2", "b3"]);
 	expect(v.recent.pages[c.dir]).toEqual([[]]);
+	expect(Object.keys(v.recent.pages)).toEqual([a.dir, b.dir, c.dir]); // by project only: the Overview has no Recent or Feed
 
-	// 120 of alpha's entries: pages of 50 under All and under alpha, beta's own page unchanged
+	// 120 of alpha's entries: pages of 50 under alpha, beta's own page unchanged
 	a.put("feed.jsonl", feed(...Array.from({ length: 120 }, (_, i) => [200 - i, "a1", `entry ${i}`])));
 	const w = await tower(a.dir, b.dir, c.dir);
-	expect(w.views.find((x) => x.id === "feed").counts).toEqual({ all: 122, [a.dir]: 120, [b.dir]: 2, [c.dir]: 0 });
-	expect(w.feed.pages.all.map((p) => p.length)).toEqual([50, 50, 22]);
+	expect(w.views[a.dir][4].count).toBe(120);
+	expect(w.views[b.dir][4].count).toBe(2);
 	expect(w.feed.pages[a.dir].map((p) => p.length)).toEqual([50, 50, 20]);
 	expect(w.feed.pages[b.dir].map((p) => p.length)).toEqual([2]);
 });
 
-// Two checkouts named app: each label (the filter's option and its group's heading) adds its parent folder; two whose
+// Two checkouts named app: each label (the scope's and its group's heading) adds its parent folder; two whose
 // parent folders share a name too are told apart by their whole paths.
-test("projects with the same folder name have distinct labels in the Project filter and the group headings", async () => {
+test("projects with the same folder name have distinct labels in the scopes and the group headings", async () => {
 	const r = root();
 	const work = await repo(r, "work/app"), side = await repo(r, "side/app"), far = await repo(r, "far/work/app"), solo = await repo(r, "solo");
 	for (const [x, id] of [[work, "w1"], [side, "s1"]]) {
@@ -1346,12 +1364,12 @@ test("projects with the same folder name have distinct labels in the Project fil
 		x.put(`runs/${id}.json`, { runId: id, id, role: "generator", title: `${id} work`, state: "running", start: NOW - 60_000 });
 	}
 	const v = await tower(work.dir, side.dir, far.dir, solo.dir);
-	expect(Object.fromEntries(v.filters.map((f) => [f.id, f.label]))).toEqual({ all: "All", [work.dir]: homePath(work.dir), [side.dir]: "side/app", [far.dir]: homePath(far.dir), [solo.dir]: "solo" });
-	expect(new Set(v.filters.map((f) => f.label)).size).toBe(5);
+	expect(Object.fromEntries(v.scopes.map((f) => [f.id, f.label]))).toEqual({ all: "All projects", [work.dir]: homePath(work.dir), [side.dir]: "side/app", [far.dir]: homePath(far.dir), [solo.dir]: "solo" });
+	expect(new Set(v.scopes.map((f) => f.label)).size).toBe(5);
 	expect(grouped(v, v.rows).map((t) => t.split(":")[0]).toSorted()).toEqual([homePath(work.dir), "side/app"].toSorted());
 	// without the third app, the parent folder alone tells them apart
 	const w = await tower(work.dir, side.dir);
-	expect(w.filters.map((f) => f.label).toSorted()).toEqual(["All", "side/app", "work/app"]);
+	expect(w.scopes.map((f) => f.label).toSorted()).toEqual(["All projects", "side/app", "work/app"]);
 });
 
 // Recent keeps up to 100 finished sessions, newest first, 20 a page.
@@ -1361,13 +1379,13 @@ test("with 60 finished sessions Recent holds all 60 in three pages of 20; past 1
 	const log = (n) => a.put("log.jsonl", Array.from({ length: n }, (_, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "generator", title: `T${i}`, start: now - (n - i + 1) * 60_000, end: new Date(now - (n - i) * 60_000).toISOString(), exit: 0, status: "open" })).join("\n") + "\n");
 	log(60);
 	const v = await tower(a.dir);
-	expect(v.views.find((x) => x.id === "recent").count).toBe(60);
-	expect([v.recent.size, v.recent.pages.all.map((p) => p.length)]).toEqual([20, [20, 20, 20]]);
-	expect(v.recent.pages.all.flat().map((row) => cell(row.cells[1]))).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
-	expect(v.recent.pages.all.flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
+	expect(v.views[a.dir][3].count).toBe(60);
+	expect([v.recent.size, v.recent.pages[a.dir].map((p) => p.length)]).toEqual([20, [20, 20, 20]]);
+	expect(v.recent.pages[a.dir].flat().map((row) => cell(row.cells[1]))).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
+	expect(v.recent.pages[a.dir].flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
 	log(130);
 	const w = await tower(a.dir);
-	expect([w.views.find((x) => x.id === "recent").count, w.recent.pages.all.length, cell(w.recent.pages.all[0][0].cells[1]), cell(w.recent.pages.all[4][19].cells[1])]).toEqual([100, 5, "i129", "i30"]);
+	expect([w.views[a.dir][3].count, w.recent.pages[a.dir].length, cell(w.recent.pages[a.dir][0][0].cells[1]), cell(w.recent.pages[a.dir][4][19].cells[1])]).toEqual([100, 5, "i129", "i30"]);
 });
 
 // A session's activity is its issue's newest feed entry since it started: the feed is sparse, so it's the
@@ -1523,7 +1541,7 @@ test("a repo whose status lacks active, pending or main is an error section whil
 		const { [key]: _, ...broken } = goodStatus();
 		const v = towerView([good, { dir: "/bad", name: "bad", status: broken }], 1_000);
 		expect(v.sections.map((s) => s.name)).toEqual(["good", "bad"]);
-		expect(projectRow(v.sections[0])).toBe("good running 0/1 ok");
+		expect(projectRow(v.sections[0])).toBe("good running 0 0 ok 0");
 		expect(err(v.sections[1])).toContain(`no usable ${key}`);
 		expect(v.sections[1].rows).toEqual([]);
 	}
@@ -1534,7 +1552,7 @@ test("a repo whose status lacks active, pending or main is an error section whil
 
 test("a feed entry without a level is shown with the default info level", async () => {
 	const v = towerView([{ dir: "/a", name: "a", status: goodStatus(), feed: [{ time: new Date(1_000).toISOString(), text: "no level here" }] }], 1_000);
-	expect(v.feed.pages.all[0].map((r) => r.cells.map(cell).join(" "))).toEqual([expect.stringContaining("info")]);
+	expect(v.feed.pages["/a"][0].map((r) => r.cells.map(cell).join(" "))).toEqual([expect.stringContaining("info")]);
 });
 
 test("a recent run record without end renders in the dock with an empty date", async () => {
@@ -1551,7 +1569,7 @@ test("durations round to whole minutes first; a bad or negative time is empty te
 	const v = towerView([{ dir: "/a", name: "a", listed: true, last: null, error: null, waiting: [{ id: "q1", title: "T", question: { author: "generator", body: "Q?" } }],
 		feed: [{ level: "info", text: "hi" }, { time: "not a date", level: "info", text: "hi" }, { time: at(3 * 60_000), level: "info", text: "hi" }],
 		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 10 * 60_000 }] }) }], now);
-	expect(v.feed.pages.all[0].map((r) => cell(r.cells[0])).sort()).toEqual(["", "", "3m ago"]);
+	expect(v.feed.pages["/a"][0].map((r) => cell(r.cells[0])).sort()).toEqual(["", "", "3m ago"]);
 	expect(JSON.stringify(v)).not.toMatch(/NaN|undefined|-\d+m\b/);
 	expect(v.needs.map((r) => cell(r.cells[3]))).toEqual([""]);
 });
@@ -1578,7 +1596,7 @@ test("a waiting that isn't a list, an agents or asked map that is null, and feed
 		const v = towerView([{ dir: "/a", name: "a", listed: true, waiting, feed: [null, 3, "x"], status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: NOW, tab: "5" }] }) }], NOW, null, null);
 		expect(v.sections[0].rows.map((r) => r.id)).toEqual(["run r1"]);
 		expect(v.needs).toEqual([]);
-		expect(v.feed.pages.all.flat()).toEqual([]);
+		expect(v.feed.pages["/a"].flat()).toEqual([]);
 		clean(v);
 	}
 });
@@ -1587,7 +1605,7 @@ test("a recent that is a string is no records, not one per character; slots that
 	const v = towerView([{ dir: "/a", name: "a", listed: true, status: goodStatus({ recent: "done", slots: "x" }) }], NOW);
 	expect(v.dock).toEqual([]);
 	expect(v.title).toBe("Roundhouse");
-	expect(projectRow(v.sections[0])).toContain("0/?");
+	expect(v.sections[0].facts.find(([k]) => k === "Slots")[1].map((s) => s.t).join("")).toContain("0/?"); // the Slots fact: a count that isn't one shows no number
 	clean(v);
 });
 
@@ -1596,7 +1614,7 @@ test("a future time is empty in every ago, and a run with a tab but no title nam
 	const feed = [{ time: new Date(now + 1000).toISOString(), level: "info", text: "later" }, { time: new Date(now + 3_600_000).toISOString(), level: "info", text: "much later" }];
 	const v = towerView([{ dir: "/a", name: "a", listed: true, feed, waiting: [{ id: "q1", question: { author: "g", body: "Q", at: new Date(now + 1000).toISOString() } }],
 		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 1000, tab: "5" }] }) }], now);
-	expect(v.feed.pages.all[0].map((r) => cell(r.cells[0]))).toEqual(["", ""]);
+	expect(v.feed.pages["/a"][0].map((r) => cell(r.cells[0]))).toEqual(["", ""]);
 	expect(v.sessions["5"].tab).toBe("a1 · generator");
 	expect(JSON.stringify(v)).not.toMatch(/0m ago|-0|undefined/);
 });
