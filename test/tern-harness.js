@@ -53,6 +53,9 @@ const env = {
 	PI_CODING_AGENT_SESSION_DIR: tmp,
 	// the host half's watcher backstop every 1 s, not 10 s, its restarts after 0.1 s, its supervise rounds every 1 s (host.luau)
 	ROUNDHOUSE_TIME_SCALE: "0.1",
+	// roundhouse tower's per-read deadlines (3 s for `status --json`) ×10: the full check runs a dozen Terns at once and a
+	// healthy read that runs late would show the repo stale (as tower.test.js does)
+	ROUNDHOUSE_DEADLINE_SCALE: "10",
 };
 const control = join(tmp, "ctl.sock");
 let daemon, serve;
