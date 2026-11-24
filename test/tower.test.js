@@ -1086,7 +1086,7 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	expect([projectRow(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["fresh not set up 0", true, { check: "scripts/check" }, ["Set up (primary)"]]);
 	expect(unpad(by.fresh.row.cells[1])).toEqual({ dot: "warning", text: "not set up" });
 	expect([projectRow(by.ready), by.ready.setup, acts(by.ready), by.ready.rows, by.ready.facts]).toEqual(["ready stopped 0", null, ["Start (primary)"], [], []]);
-	expect(unpadRow(by.ready.row)).toEqual({ id: `project ${ready.dir}`, cells: ["ready", { dot: "muted", text: "stopped" }, "", "", "", "0"] });
+	expect(unpadRow(by.ready.row)).toEqual({ id: `project ${ready.dir}`, cells: ["ready", { dot: "muted", text: "stopped" }, "", "", "", "0", ""] });
 	expect([projectRow(by.ran), acts(by.ran)]).toEqual(["ran stopped 0 not verified 0", ["Start (primary)"]]);
 	expect([by.gone.listed, projectRow(by.gone), acts(by.gone)]).toEqual([true, "gone error 0", []]);
 	expect(err(by.gone)).toContain(`${gone} isn't a git checkout`);
@@ -1095,6 +1095,26 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	for (const s of v.sections) expect(v.ids[s.row.id]).toBe(true);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
 	expect((await current.getStore().w.main(towerMain, ["tower", loose.dir], { alive })).code).toBe(2);
+});
+
+test("a project's Check shows its full check's median run time and wait in line, marked slower when the record says so; no runs, no figure", async () => {
+	const r = root(), slow = await repo(r, "slow"), steady = await repo(r, "steady"), none = await repo(r, "none");
+	const at = new Date(NOW - 3_600_000).toISOString(), line = (kind, outcome, run, wait = 30_000) => JSON.stringify({ kind, at, wait, run, outcome });
+	const runs = (n, ms, kind = "merge") => Array.from({ length: n }, () => line(kind, "pass", ms));
+	for (const p of [slow, steady, none]) { writeFileSync(join(p.dir, ".roundhouse.json"), "{}"); p.put("checks.json", {}); }
+	// 20 runs of 4 min, then 20 of 6 min (1.5x); a reused pass and a precheck count in no full-check figure
+	slow.put("times.jsonl", `${[...runs(20, 240_000), ...runs(20, 360_000, "check"), line("merge", "reused", null, null), line("precheck", "pass", 5_000)].join("\n")}\n`);
+	steady.put("times.jsonl", `${[...runs(20, 240_000), ...runs(20, 250_000, "main")].join("\n")}\n`);
+	none.put("times.jsonl", `${[line("precheck", "pass", 5_000), line("merge", "interrupted", null)].join("\n")}\n`);
+	const by = Object.fromEntries((await tower(slow.dir, steady.dir, none.dir)).sections.map((s) => [s.name, s]));
+	const check = (s) => s.row.cells[5];
+	expect(cell(check(by.slow))).toBe("6m00s · wait 30s · slower");
+	expect(check(by.slow).find((x) => x.t.includes("slower")).s).toBe("warning");
+	expect(facts(by.slow)).toContain("Check time: 6m00s median of 20 runs, 30s wait  slower than the 20 before (4m00s)");
+	expect(cell(check(by.steady))).toBe("4m10s · wait 30s");
+	expect(facts(by.steady)).toContain("Check time: 4m10s median of 20 runs, 30s wait");
+	expect(cell(check(by.none))).toBe("");
+	expect(facts(by.none)).not.toContain("Check time");
 });
 
 // A running loop offers no Show loop (it has no pane); a loop that exited at startup left its error,

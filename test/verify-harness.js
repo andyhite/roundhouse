@@ -126,10 +126,11 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel() } = {}) {
 		return v;
 	};
 
-	// roundhouse status in r, reading the world's line: its JSON (the default), or its text with args [].
-	world.status = async (r, args = ["--json"]) => {
+	// roundhouse status in r, reading the world's line: its JSON (the default), or its text with args []; command "checks"
+	// runs roundhouse checks instead.
+	world.status = async (r, args = ["--json"], command = "status") => {
 		let out = "";
-		const code = await statusMain({ argv: ["status", ...args], cwd: r.dir, env, alive, run: async (cmd, { cwd }) => git(cmd, cwd), stdout: (text) => { out += `${text}\n`; }, stderr: (text) => { out += `${text}\n`; } });
+		const code = await statusMain({ argv: [command, ...args], cwd: r.dir, env, alive, run: async (cmd, { cwd }) => git(cmd, cwd), stdout: (text) => { out += `${text}\n`; }, stderr: (text) => { out += `${text}\n`; } });
 		if (code) throw new Error(`roundhouse status exited ${code}: ${out}`);
 		return args.includes("--json") ? JSON.parse(out) : out;
 	};

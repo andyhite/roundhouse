@@ -14,7 +14,7 @@
 import { expect } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pidAlive, verifyState } from "../src/core.js";
+import { pidAlive, readTimes, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
 import { runCommand } from "../src/command.js";
 import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until as poll } from "./loop-fixture.js";
 import { verifyWorld } from "./verify-harness.js";
@@ -445,6 +445,65 @@ test("a check that ignores TERM is KILLed 10 s on, and a check inside checks.tim
 	expect(stubborn.signals).toEqual(["SIGTERM", "SIGKILL"]);
 	expect(w.clock.now() - started).toBe(70_000);
 	expect(r.order).toEqual([...bothWays(["fast"]), "enter-s", "kill-s"]);
+});
+
+// ── the check-times record: <git common dir>/roundhouse/times.jsonl ──────────────────────────
+const times = (r) => readTimes(timesFile(r.common));
+const iso = (t) => new Date(t).toISOString();
+
+test("a pass, a fail and a timed-out run each leave one times.jsonl entry: its kind, when it asked, its wait in line, its run time and outcome", async () => {
+	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { timeout: 60 } });
+	const t0 = w.clock.now(), a = await holding(w, r, "a"); // a session's check, at once
+	const tb = w.clock.now(); // roundhouse merge's check, behind a
+	let bStarted = null;
+	const b = w.verify(r, "merge-x", { args: ["--main", "--for", "merge x"], effect: () => { bStarted = w.clock.now(); } });
+	await w.until("b to queue", () => r.waiting().length === 1);
+	await w.pass(5_000);
+	const aEnd = w.clock.now();
+	a.exit(0);
+	await w.until("b to run", () => bStarted !== null);
+	await w.pass(2_000);
+	b.exit(1);
+	expect([await w.ended(a), await w.ended(b)]).toEqual([0, 1]);
+	const tc = w.clock.now(), c = w.verify(r, "main", { args: ["--for", "main check"] }); // the loop's main check, which outlives checks.timeout
+	expect(await w.ended(c)).toBe(124);
+	expect(bStarted - tb).toBeGreaterThanOrEqual(5_000); // it waited for a
+	expect(times(r)).toEqual([
+		{ kind: "check", at: iso(t0), wait: 0, run: aEnd - t0, outcome: "pass" },
+		{ kind: "merge", at: iso(tb), wait: bStarted - tb, run: 2_000, outcome: "fail" },
+		{ kind: "main", at: iso(tc), wait: 0, run: 60_000, outcome: "timeout" },
+	]);
+	w.env.ROUNDHOUSE_NOW = String(w.clock.now());
+	const full = (await w.status(r, ["--json"], "checks")).full;
+	const runs = [aEnd - t0, 2_000, 60_000];
+	expect(full.week).toEqual({ runs: 3, average: (runs[0] + runs[1] + runs[2]) / 3, median: runs.toSorted((x, y) => x - y)[1], wait: (bStarted - tb) / 3, passRate: 1 / 3, reused: 0, interrupted: 0, gaveUp: 0 });
+	expect((await w.status(r, [], "checks"))).toContain("full check (session, main and merge checks)\n  last 7 days   3 runs");
+});
+
+test("a reused pass and a check a signal ended are recorded without a run time, and move no run-time figure", async () => {
+	const w = verifyWorld(), r = committedRepo(w);
+	expect((await w.invoke(r)).code).toBe(0); // runs and passes
+	expect((await w.invoke(r)).out).toContain("not rerun"); // reused
+	const s = await holding(w, r, "s", { args: ["--fresh", "--for", "s"], effect: () => undefined });
+	s.signal("SIGTERM");
+	expect(await w.ended(s)).toBe(143);
+	const [ran, reused, cut] = times(r);
+	expect([ran.outcome, reused, cut]).toEqual(["pass", { kind: "check", at: expect.any(String), wait: null, run: null, outcome: "reused" }, { kind: "check", at: expect.any(String), wait: 0, run: null, outcome: "interrupted" }]);
+	w.env.ROUNDHOUSE_NOW = String(w.clock.now());
+	const { full } = await w.status(r, ["--json"], "checks");
+	expect([full.week.runs, full.week.average, full.week.median, full.week.reused, full.week.interrupted, full.last20.median]).toEqual([1, ran.run, ran.run, 1, 1, ran.run]);
+});
+
+test("times.jsonl never grows past TIMES_CAP: a verify that would pass it cuts it to its newest whole entries", async () => {
+	const w = verifyWorld(), r = w.repo();
+	const line = `${JSON.stringify({ kind: "check", at: iso(0), wait: 0, run: 1, outcome: "pass" })}\n`;
+	mkdirSync(join(r.common, "roundhouse"), { recursive: true });
+	writeFileSync(timesFile(r.common), line.repeat(Math.floor(TIMES_CAP / line.length)));
+	expect((await w.invoke(r, ["--for", "next"], { effect: () => 0 })).code).toBe(0);
+	const size = statSync(timesFile(r.common)).size, text = readFileSync(timesFile(r.common), "utf8");
+	expect(size).toBeLessThanOrEqual(TIMES_CAP);
+	expect(text.split("\n").filter(Boolean).length).toBe(times(r).length); // every line whole
+	expect(times(r).at(-1)).toMatchObject({ kind: "check", outcome: "pass", at: iso(w.clock.now()) });
 });
 
 // ── 2. what verify signs and reuses: in-process, on the git model ──────────────────────────

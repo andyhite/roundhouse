@@ -277,6 +277,7 @@ local PROJECT_COLS = {
 	{ id = "queue", head = "Queue", align = "end", mono = true, priority = 2 },
 	{ id = "main", head = "Main", priority = 2 },
 	{ id = "needs", head = "Needs you", align = "end", priority = 3 },
+	{ id = "check", head = "Check", mono = true, priority = 1 },
 } :: { any }
 -- The Feed view's table, a page of towerView's feed for the project. Text and Issue (a title, its id after it) take the spare width.
 local FEED_COLS = {

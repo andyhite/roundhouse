@@ -49,6 +49,8 @@
 // Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees (in
 // <git common dir>/roundhouse/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
 // under a slot; lookup is repeated after waiting. Each recorded result prunes results/ to the newest KEEP (200) by mtime.
+// Every verify that took a ticket or reused a pass leaves one line in <git common dir>/roundhouse/times.jsonl (core.js
+// timesFile: its kind, when it asked, its wait in line, its check's run time and outcome), which `roundhouse checks` reads.
 //
 // --pre (the generator's verify tool always passes it) runs HEAD's committed `precheck` instead, when it has one: the
 // fast part of the check, which a generator hands off on while the full check runs at merge. Prechecks have a line of
@@ -79,7 +81,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { appendFeed, atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { appendFeed, atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -228,7 +230,10 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	};
 	let before = await prepare();
 	if (pre) stderr(`roundhouse verify: precheck \`${cmd[2]}\`, not the check; the full check runs at merge.`);
-	if (reuse(before, readKey())) quit(0);
+	// Its entry in times.jsonl (core.js timesFile), best effort: a lost line costs a figure, never the check.
+	const kind = pre ? "precheck" : fromMain || /^merge /.test(label) ? "merge" : label === MAIN_CHECK ? "main" : "check";
+	const time = (at, wait, run, outcome) => { try { appendFeed(timesFile(common), { kind, at: new Date(at).toISOString(), wait, run, outcome }, TIMES_CAP); } catch {} };
+	if (reuse(before, readKey())) { time(clock.now(), null, null, "reused"); quit(0); }
 	// The slots: main's committed checks (HEAD's when main has no .roundhouse.json), read once, before the wait.
 	const policy = (await committed("refs/heads/main", "main")).config ?? (await committed(before.sha, "HEAD")).config;
 	const bad = checksProblem(policy?.checks);
@@ -262,10 +267,11 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		hold = null;
 	});
 
-	let child = null, asking = false, said = null; // said: the place in line this wait last reported, null before it waited
+	let child = null, asking = false, said = null, stopped = false; // said: the place in line this wait last reported, null before it waited
 	for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) handle.handlers[sig] = () => {
-		if (child) { try { kill(-child.pid, sig); } catch {} return; } // the command decides when it's done; the slot stays ours until then
+		if (child) { stopped = true; try { kill(-child.pid, sig); } catch {} return; } // the command decides when it's done; the slot stays ours until then
 		if (asking || said !== null) feed("warn", `${label}: verification cancelled (${sig}) while waiting; nothing ran`);
+		time(since, clock.now() - since, null, "interrupted");
 		handle.end(exitFor(sig));
 	};
 
@@ -329,6 +335,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	if (got === 75) {
 		const text = `${label}: gave up after ${timeout}s waiting for ${what}, ${held()}; nothing ran. Holders keep their slots while they live: retry later, or raise ROUNDHOUSE_VERIFY_TIMEOUT.`;
 		feed("warn", text);
+		time(since, clock.now() - since, null, "gave-up");
 		die(`roundhouse verify: ${text}`, 75);
 	}
 	if (got !== 0) die(`roundhouse verify: couldn't take a verification slot in ${slotDir} (lockf exited ${got}); nothing ran.`);
@@ -336,9 +343,10 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	holderFile = join(slotDir, `holder.${slot}.json`);
 	atomicWrite(holderFile, me(clock.now(), { slot }));
 	rmSync(waitFile, { force: true });
-	if (said !== null) feed("info", `${label}: ${what} starts after waiting ${Math.round((clock.now() - since) / 1000)}s`);
+	const waited = clock.now() - since;
+	if (said !== null) feed("info", `${label}: ${what} starts after waiting ${Math.round(waited / 1000)}s`);
 	before = await prepare(); // the checkout may have changed while this verify waited
-	if (reuse(before, readKey())) quit(0);
+	if (reuse(before, readKey())) { time(since, waited, null, "reused"); quit(0); }
 	let key = null;
 	if (before.sha && !pre) { // a precheck's result is never recorded: it must not stand in for the check
 		key = readKey();
@@ -361,6 +369,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	guard.on("error", (e) => fail(`roundhouse verify: can't run its guard: ${e.message}`, 1));
 	handle.cleanups.push(() => { try { guard.kill("SIGKILL"); } catch {} }); // a normal exit: the command is done
 	child = spawn(cmd[0], cmd.slice(1), { cwd, env, stdio: "inherit", detached: true });
+	const started = clock.now();
 	guard.stdin.write(`${child.pid}\n`);
 	atomicWrite(holderFile, me(clock.now(), { slot, guard: guard.pid }));
 	// checks.timeout: a check still running after it is TERMed, KILLed 10 s on, as its group, and counts as exit 124.
@@ -401,6 +410,9 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 					stderr(`roundhouse verify: couldn't record its observed result, or prune old ones: ${e.message}`);
 				}
 			}
+			// a signal ended the check (one passed on, or another's): it didn't run to an end, so it has no run time
+			const cut = stopped || (sig && !timedOut);
+			time(since, waited, cut ? null : clock.now() - started, timedOut ? "timeout" : cut ? "interrupted" : exit === 0 ? "pass" : "fail");
 			handle.end(exit);
 		} catch (e) { if (e !== STOPPED) throw e; } // a signal ended it while it recorded
 	}));

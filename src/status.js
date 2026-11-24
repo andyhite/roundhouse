@@ -1,10 +1,11 @@
-// roundhouse status [--json | --watch [--interval SECONDS]] and roundhouse history: read-only views of a project's loop
-// state under <git common dir>/roundhouse, never writing it. status reports the loop (owner, paused, slots), its runs,
-// budget, verification slots and main check; history prints the log's newest records (history() below), and the
-// Tern block's polls reuse both. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
+// roundhouse status [--json | --watch [--interval SECONDS]], roundhouse history and roundhouse checks: read-only views of a
+// project's loop state under <git common dir>/roundhouse, never writing it. status reports the loop (owner, paused, slots),
+// its runs, budget, verification slots, main check and check times; history prints the log's newest records (history()
+// below); checks prints the check times (times.jsonl, core.js checkTimes) per kind. The Tern block's polls reuse status and
+// history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, CHECKS, checksProblem, clearSteps, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, readConfig, readJson, readReported, repoName, retryLabel, runUsage, stepLines, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 
@@ -85,6 +86,16 @@ const withPublish = (records, pubs) => records.map((r) => ({ ...r, publish: land
 const unpushedOf = (pubs) => [...pubs.values()].filter((p) => p.push === "failed" || p.push === "pending").sort((a, b) => String(a.at).localeCompare(String(b.at)));
 // The configured limits; a missing or broken config (no loop can run on it) reads as none configured.
 const configBudget = (root, env) => { try { return loadConfig(root, env).budget; } catch { return null; } };
+// roundhouse checks' text: each kind with entries, its three windows and how the last 20 runs compare with the 20 before.
+const KIND_NAMES = { full: "full check (session, main and merge checks)", precheck: "precheck", check: "session check", main: "main check", merge: "merge check" };
+function timesText(times) {
+	const win = (label, t) => `  ${label.padEnd(14)}${t.runs ? `${t.runs} run${t.runs === 1 ? "" : "s"}  ${dur(t.average)} / ${dur(t.median)}  ${Math.round(t.passRate * 100)}% pass` : "no runs"}${t.wait === null ? "" : `  wait ${dur(t.wait)}`}${[t.reused && `${t.reused} reused`, t.interrupted && `${t.interrupted} interrupted`, t.gaveUp && `${t.gaveUp} gave up`].filter(Boolean).map((s) => `  ${s}`).join("")}`;
+	const kinds = Object.entries(times).filter(([, k]) => k.week.runs || k.last20.runs || k.week.reused || k.week.interrupted || k.week.gaveUp);
+	if (!kinds.length) return "No check times recorded.";
+	return [`Check times (runs: average / median run time, pass rate; wait: average in line; slower: last 20's median ${SLOWER}x the 20 before's or more):`,
+		...kinds.flatMap(([kind, k]) => [KIND_NAMES[kind] ?? kind, win("last 7 days", k.week), win("last 20 runs", k.last20), win("20 before", k.before20),
+			...(k.last20.runs && k.before20.median > 0 ? [`  last 20 vs 20 before: median ${k.last20.median >= k.before20.median ? "+" : ""}${Math.round((k.last20.median / k.before20.median - 1) * 100)}%${k.slower ? "  slower" : ""}`] : [])])].join("\n");
+}
 
 // Reads saved state only; returns the text report (or JSON) and whether every state file was readable.
 async function status(exec, json, env, alive) {
@@ -138,6 +149,8 @@ async function status(exec, json, env, alive) {
 		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(dirname(common.out), env), { run: running ? owner?.run ?? null : null, records: sessions, ids: [...sessions, ...recent.records].map((r) => r.id) }),
 		// the effective config (the user config under .roundhouse.json) and each top-level key's source, or why it can't be read
 		config: (() => { try { const { config, sources } = readConfig(dirname(common.out), env); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })(),
+		// roundhouse verify's recorded check times, per kind (core.js checkTimes): the block's Check column reads `full`
+		times: checkTimes(readTimes(timesFile(common.out)), Number(env.ROUNDHOUSE_NOW) || Date.now()),
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
 	const now = Date.now(), v = state.verify, here = v.repo;
@@ -162,13 +175,13 @@ async function status(exec, json, env, alive) {
 	return { text: lines.join("\n"), ok: !unreadable.length };
 }
 
-// roundhouse status | history (argv as after `roundhouse`): returns the exit code; prints through stdout/stderr and runs
+// roundhouse status | history | checks (argv as after `roundhouse`): returns the exit code; prints through stdout/stderr and runs
 // its commands in cwd with env through run, so tests run it in-process (test/loop-harness.js). alive(pid) is the
 // liveness verifyState counts holders and waiters by (test/verify-harness.js's verifies have no process of their own).
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, sleep = Bun.sleep, stdout = console.log, stderr = console.error }) {
 	const exec = (cmd) => run(cmd, { cwd, env });
 	const command = argv[0];
-	const usage = command === "history" ? "usage: roundhouse history [--limit N] [--json]" : "usage: roundhouse status [--json | --watch [--interval SECONDS]]";
+	const usage = command === "history" ? "usage: roundhouse history [--limit N] [--json]" : command === "checks" ? "usage: roundhouse checks [--json]" : "usage: roundhouse status [--json | --watch [--interval SECONDS]]";
 	let json = false, limit = 10, watch = false, interval = null;
 	try {
 		for (let i = 1; i < argv.length; i++) {
@@ -191,9 +204,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (interval !== null && !watch) throw new Error(usage);
 	} catch (e) { stderr(e.message); return 2; }
 	try {
-		if (command === "history") {
+		if (command === "history" || command === "checks") {
 			const common = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
 			if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
+			if (command === "checks") {
+				const times = checkTimes(readTimes(timesFile(common.out)), Number(env.ROUNDHOUSE_NOW) || Date.now());
+				stdout(json ? JSON.stringify(times, null, 2) : timesText(times));
+				return 0;
+			}
 			const dir = join(common.out, "roundhouse");
 			const { records, unreadable } = history(dir, limit);
 			const recent = withPublish(records, await publications(dir, unreadable, exec));

@@ -79,6 +79,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]   the role and issue the next session takes
        roundhouse status [--json | --watch [--interval SECONDS]]   read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, at least 0.5, default 2; not with --json)
        roundhouse history [--limit N] [--json]   read-only: finished sessions from the log
+       roundhouse checks [--json]   read-only: how long this project's checks take (from roundhouse verify's record): per kind, runs, average and median run time, average wait in line and pass rate over the last 7 days, the last 20 runs and the 20 before, and whether the last 20 are slower
        roundhouse doctor [--json]   read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)
        roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY]   read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --seen is the previous answer's seen (its toast is what's new since); --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends
        roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
@@ -267,6 +268,60 @@ export function verifyHeld(v, name) {
 export const inLine = (n) => `${n}${(n % 100 > 10 && n % 100 < 14) ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"} in line`;
 export const MAIN_CHECK = "main check"; // the loop's main check's --for: the block shows its wait on main
 export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now - r.since) / 60_000)} min`;
+
+// ── check times ─────────────────────────────────────────────────────────────────────────────
+// <git common dir>/roundhouse/times.jsonl: one line per roundhouse verify that took a ticket or reused a signed pass
+// (src/verify.js), { kind, at, wait, run, outcome }. kind: precheck, check (a full check a session asked for), main (the
+// loop's main check) or merge (roundhouse merge's). at: when it asked (ISO). wait: ms in line, null for a pass reused
+// before it queued. run: ms the check ran, null when none ran. outcome: pass, fail, timeout (checks.timeout ended it),
+// interrupted (a signal ended its wait or its check), gave-up (its wait timed out, nothing ran) or reused (a signed pass).
+// Bounded as the feed is (appendFeed): past TIMES_CAP bytes it is cut to its newest quarter, so it holds a few hundred
+// to about two thousand entries.
+export const TIMES_CAP = 1 << 18;
+export const timesFile = (common) => join(common, "roundhouse/times.jsonl");
+export function readTimes(file) {
+	let text;
+	try { text = readFileSync(file, "utf8"); } catch { return []; }
+	return text.split("\n").flatMap((l) => { try { const e = JSON.parse(l); return e && typeof e === "object" && typeof e.kind === "string" ? [e] : []; } catch { return []; } });
+}
+// The full check's kinds: the same committed `check`, so the block's typical full-check time pools them.
+export const CHECK_KINDS = ["precheck", "check", "main", "merge"], FULL_KINDS = new Set(["check", "main", "merge"]);
+// A kind is marked slower when the median of its last 20 runs is at least SLOWER times the median of the 20 before,
+// each window holding at least SLOWER_MIN runs: medians, so one hung run doesn't mark it.
+export const SLOWER = 1.25, SLOWER_MIN = 5;
+const RAN = new Set(["pass", "fail", "timeout"]); // ran to an end: the only entries in run-time figures and the pass rate
+const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const median = (xs) => {
+	if (!xs.length) return null;
+	const s = xs.toSorted((a, b) => a - b), m = s.length >> 1;
+	return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+// One window's figures: runs, average and median run ms, average wait ms (of every entry that queued), pass rate
+// (passes / runs), and how many were reused, interrupted or gave up. No run: null figures, never 0.
+function timesOf(entries) {
+	const runs = entries.filter((e) => RAN.has(e.outcome) && Number.isFinite(e.run)).map((e) => e.run);
+	const count = (o) => entries.filter((e) => e.outcome === o).length;
+	return { runs: runs.length, average: mean(runs), median: median(runs), wait: mean(entries.map((e) => e.wait).filter(Number.isFinite)),
+		passRate: runs.length ? count("pass") / runs.length : null, reused: count("reused"), interrupted: count("interrupted"), gaveUp: count("gave-up") };
+}
+// roundhouse checks' report of a times.jsonl (readTimes), per kind and for `full` (the full-check kinds pooled): week, the
+// last 7 days' entries; last20, the last 20 runs; before20, the 20 runs before them (runs only, so a reused pass or an
+// interrupted check moves neither window); slower, as SLOWER says.
+export function checkTimes(entries, now = Date.now()) {
+	const report = (es) => {
+		const runs = es.filter((e) => RAN.has(e.outcome) && Number.isFinite(e.run));
+		const last20 = timesOf(runs.slice(-20)), before20 = timesOf(runs.slice(-40, -20));
+		return { week: timesOf(es.filter((e) => now - Date.parse(e.at) <= 7 * 86_400_000)), last20, before20,
+			slower: last20.runs >= SLOWER_MIN && before20.runs >= SLOWER_MIN && last20.median >= SLOWER * before20.median };
+	};
+	return { full: report(entries.filter((e) => FULL_KINDS.has(e.kind))), ...Object.fromEntries(CHECK_KINDS.map((k) => [k, report(entries.filter((e) => e.kind === k))])) };
+}
+// A check's duration to the second ("45s", "4m05s"), whole minutes from an hour (mins); "" for none.
+export const dur = (ms) => {
+	if (typeof ms !== "number" || !(ms >= 0) || !Number.isFinite(ms)) return "";
+	const s = Math.round(ms / 1000);
+	return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : mins(ms);
+};
 
 // ── config ──────────────────────────────────────────────────────────────────────────────────
 // .roundhouse.json at the repo root, committed. check (required): the command, run with sh -c in a
@@ -1887,7 +1942,9 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   update waits for its loop's Restart, with a dot; a stale or partly read one muted and saying so), Sessions, Queue
 //   and Needs you (the counts of its own Project mode's Sessions, Queue and Needs you tabs; Sessions and Queue empty with
 //   no read, Queue while its loop isn't running), Main (its state word, ok, failing, checking or not verified, in its
-//   tone)), `dirs` (its repo's dirs, worktrees included), and its rows as Tern table rows ({id, cells})
+//   tone), Check (the full check's typical run time, the median of its last 20 runs, and its average wait in line, with
+//   `slower` in warning while checkTimes marks it; empty with no run recorded)), `dirs` (its repo's dirs, worktrees
+//   included), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
 //   "retrying anthropic/claude-x (429 …) · 3 min", "idle"; its state cell "retrying" until the watch's provider alert),
@@ -1905,7 +1962,7 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   wanted (Retry, act "retry-start", in its place while its last start failed), else Set up (primary) while a listed one isn't set up; then its loop controls (control: true; Stop
 //   danger); then Cancel start for a wanted one whose loop isn't up, and Add for a repo the block doesn't list.
 //   `facts` are its card's kv ([label, spans]): Update (the repo's `update`, from tower.js: an installed update waits for Stop and Start), Slots ("n/m busy", "shrinking" as Busy says), sessions running without a loop, Main (its whole state),
-//   Check (the check slots' holders and waits), Unpushed, Lock (with one configured), Infra failures, Done this run
+//   Check (the check slots' holders and waits), Check time (the Check column's figures, and what `slower` compares), Unpushed, Lock (with one configured), Infra failures, Done this run
 //   (while it runs) and Run budget (status budget.run; its limit part only with a run limit configured), each only when its status says so; Start failed (how long ago) first
 //   while its last start failed. `path` is dir as the card shows it (homePath). A stopped, unwanted loop's failed start (status startError: state "failed") is among its `errors`: one Tern span list per error (see
 //   problem). A running loop's section has `controls`, its
@@ -2187,10 +2244,14 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			return e ? [{ t: ago(now, at, { secs: true }) && `${ago(now, at, { secs: true })} · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
 				: [{ t: "no recorded activity", s: "muted" }];
 		};
-		// the Overview's row: Project, State, Sessions, Queue, Main, Needs you, each count the length of that list in the
+		// the Overview's row: Project, State, Sessions, Queue, Main, Needs you, Check, each count the length of that list in the
 		// project's own Project mode (its Sessions tab's selectable rows, its Queue's ready issues, its Needs you rows). Its
-		// name stays plain text: every row there is a project, and a tag's padding would hide State in a narrow block.
-		const projectRow = (stateShown, sessions, queue, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateShown, sessions, queue, mainCell, String(needCount)], PROJECT_W) });
+		// name stays plain text: every row there is a project, and a tag's padding would hide State in a narrow block. Check:
+		// the full check's typical run time (the median of its last 20 runs, status times.full), its average wait in line,
+		// and `slower` while checkTimes marks it; empty with no run recorded.
+		const fullTimes = s?.times?.full, recent = fullTimes?.last20;
+		const checkCell = recent?.runs ? [{ t: dur(recent.median), s: "mono" }, ...(recent.wait === null ? [] : [{ t: ` · wait ${dur(recent.wait)}`, s: "muted" }]), ...(fullTimes.slower ? [{ t: " · slower", s: "warning" }] : [])] : "";
+		const projectRow = (stateShown, sessions, queue, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateShown, sessions, queue, mainCell, String(needCount), checkCell], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
 			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
@@ -2256,6 +2317,9 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			["Main", [main]],
 			// check durations, the main check's and other sessions' and repos' sharing its slots
 			...(checkSummary ? [["Check", [{ t: checkSummary, s: [...holders, longest].some((r) => r && elapsed(r) > CHECK_WARNING) ? "warning" : "info" }]]] : []),
+			// the full check's typical time, as its row's Check says, and what the slower mark compares
+			...(recent?.runs ? [["Check time", [{ t: `${dur(recent.median)} median of ${recent.runs} run${recent.runs === 1 ? "" : "s"}${recent.wait === null ? "" : `, ${dur(recent.wait)} wait`}`, s: "mono" },
+				...(fullTimes.slower ? [{ t: `  slower than the 20 before (${dur(fullTimes.before20.median)})`, s: "warning" }] : [])]]] : []),
 			// publications whose push failed or never finished (status unpushed): they stay until a push carries them
 			...(s.unpushed?.length ? [["Unpushed", [{ t: String(s.unpushed.length), s: "error" }]]] : []),
 			// the project lock's holder (with a lock configured), infrastructure failures in a row, sessions this run finished
@@ -2557,7 +2621,7 @@ const DOT = 3, BADGE = 2, GROW = 40;
 const SESSION_W = [[24, DOT], [9, BADGE], 22, 5, GROW, 28, 7, 7];
 const NEED_W = [[10, DOT], GROW, GROW, 7];
 const DOCK_W = [10, 5, GROW, [9, BADGE], 22, [11, DOT], 5, [22, DOT], 7];
-const PROJECT_W = [null, [16, DOT], 8, 5, 12, 4];
+const PROJECT_W = [null, [16, DOT], 8, 5, 12, 4, 28];
 const FEED_W = [10, [12, BADGE], [5, BADGE], GROW, GROW];
 const spanText = (s) => (typeof s === "string" ? s : s.t);
 // display columns, as a terminal draws them: a CJK character or an emoji takes two
