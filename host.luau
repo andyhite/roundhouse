@@ -5,21 +5,21 @@
 -- window says its agents changed (and they differ from what the watcher last got), a block opens, or an action or Start
 -- runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the backstop for
 -- what neither shows. What it answers feeds:
--- - the `roundhouse.loops` blocks: a head row (the name, towerView's head meta and freshness, and Add project at its
---   right), the stats strip under it (towerView's stats, none while no project is listed), then tabs (towerView's
---   views with their counts; Tab/⇧Tab, [ and ] or a click switch) and only the active view: Sessions, every
---   project's sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you,
---   every question, waiting agent, alert and blocked run (and a project that
---   can't be read, as unknown) beside the selected one's card; Queue, each running loop's ready issues in the
---   order it picks them (towerView's queue, which the loop's own next-issue --queue gives) and, muted, what isn't
---   ready yet and why; Projects, one table of the projects (state, busy,
---   main, needs you) beside the selected one's card, its buttons in the card's head; Recent, the latest
---   finished sessions (towerView's recent pages, a range pager under them) beside the selected one's card; Feed,
---   every loop's feed entries newest first with a range pager. Sessions, Needs you and Recent draw one table per
---   project under a rule naming it (tableView); Queue and Feed one table with a Project column. Sessions, Needs you, Queue, Recent and Feed carry one
---   Project filter (towerView's filters), a quiet select of All and each project in a toolbar over the table (the
---   inspector stays beside it): one choice for all five, Projects has none. ←/→ page Recent and Feed, dropping a selected row the new page doesn't show. A bar pinned under the view (the
---   view's dock) holds the hints for the keys that act on the selection (towerView's keys);
+-- - the `roundhouse.loops` blocks, each in one of two modes (towerView's scopes). The Overview (the default): a head row
+--   (the name, towerView's head meta and freshness, and at its right Start all, Stop all, Restart all and Add project),
+--   the update notice and the stats strip under it (towerView's all and stats, none while no project is listed), then
+--   two tabs: Projects, one table of the projects (state, sessions, queue, main, needs you) beside the selected one's
+--   card, its buttons under its head; and Needs you, every project's questions, waiting agents, alerts and blocked runs
+--   (and a project that can't be read, as unknown) beside the selected one's card, one table per project under a rule
+--   naming it. ↵, a double-click or Open on a project's row opens its Project mode (as does the block's project
+--   argument, or window.luau's Open this pane's project): its name and path in the head with All projects (Esc, back to
+--   the Overview) and its own buttons, then its tabs, each with only that project's rows (towerView's views and scoped
+--   lists): Sessions, its sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you; Queue,
+--   its loop's ready issues in the order it picks them (towerView's queue, which the loop's own next-issue --queue
+--   gives) and, muted, what isn't ready yet and why; Recent, its latest finished sessions (a range pager under them)
+--   beside the selected one's card; Feed, its loop's feed entries newest first with a range pager. Tab/⇧Tab, [ and ] or
+--   a click switch tabs; ←/→ page Recent and Feed, dropping a selected row the new page doesn't show. A bar pinned under
+--   the view (the view's dock) holds the hints for the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title, tab: its waiting-agent picks and tab titles),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
@@ -103,9 +103,10 @@
 --
 -- One button on screen is primary (the design guide's rule; primary below): an open overlay's, else an open confirm strip's, else
 -- the selected field's Send, else Start loop on the panel opened or stepped last, else the selected project's
--- Start or Set up. The rest draw default. ↵ on a project's row in Projects presses its card's primary.
+-- Start or Set up. The rest draw default. ↵ on a project's row in the Overview opens its Project mode (Start loop while its
+-- Start panel's button is the primary).
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
--- one being sent) and their cursors, the view, its selected row and the Project filter. Its first poll drops a selection or filter that's gone.
+-- one being sent) and their cursors, its mode, view and selected row. Its first poll drops a selection or project that's gone.
 
 -- The tower watcher's periods here (see "the tower watcher" below), scaled down by the tests (test/tern-plugin.test.js) as
 -- the loop's are. Every BACKSTOP_MS the watcher gets its inputs again and answers; one that exits starts again
@@ -255,7 +256,7 @@ local function editorId(n: any, id: string): string?
 	end
 	return nil
 end
--- The Recent view's tables, towerView's dock, one per project. Title takes the spare width.
+-- The Recent view's table, towerView's recent pages for the project. Title takes the spare width.
 -- Narrow: role, then model, criteria and commit hide first.
 local DOCK_COLS = {
 	{ id = "ended", head = "Ended", mono = true, priority = 3 },
@@ -268,15 +269,16 @@ local DOCK_COLS = {
 	{ id = "commit", head = "Commit", mono = true, priority = 1 },
 	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
 } :: { any }
--- The Projects view's table, towerView's sections' rows. Project takes the spare width.
+-- The Overview's Projects table, towerView's sections' rows. Project takes the spare width.
 local PROJECT_COLS = {
 	{ id = "project", head = "Project", grow = 1, priority = 5 },
 	{ id = "state", head = "State", priority = 4 },
-	{ id = "busy", head = "Busy", align = "end", mono = true, priority = 2 },
-	{ id = "main", head = "Main", priority = 3 },
-	{ id = "needs", head = "Needs you", align = "end", priority = 1 },
+	{ id = "sessions", head = "Sessions", align = "end", mono = true, priority = 3 },
+	{ id = "queue", head = "Queue", align = "end", mono = true, priority = 2 },
+	{ id = "main", head = "Main", priority = 2 },
+	{ id = "needs", head = "Needs you", align = "end", priority = 3 },
 } :: { any }
--- The Feed view's table, a filter's page of towerView's feed. Text and Issue (a title, its id after it) take the spare width.
+-- The Feed view's table, a page of towerView's feed for the project. Text and Issue (a title, its id after it) take the spare width.
 local FEED_COLS = {
 	{ id = "time", head = "Time", mono = true, priority = 2 },
 	{ id = "project", head = "Project", priority = 3 },
@@ -528,8 +530,11 @@ local function keepRunning(dir: string, slots: number, session: string?, restart
 	supervise()
 end
 
--- A restored block's saved selection and Project filter, checked against the first poll it gets: a row or
--- project that's gone is dropped without a word.
+local settle: (any) -> () -- a block's mode and view kept drawable (below)
+local openProject: (any, BlockCx, string) -> () -- Project mode for the project a path is in (below)
+
+-- A restored block's saved selection, mode and view, checked against the first poll it gets: a row, project or view
+-- that's gone is dropped without a word (settle).
 local function restored(state: any)
 	if not (state.restoring and state.data) then
 		return
@@ -538,11 +543,7 @@ local function restored(state: any)
 	if state.sel and not state.data.ids[state.sel] then
 		state.sel = nil
 	end
-	local kept = false
-	for _, f in state.data.filters do
-		kept = kept or f.id == state.filter
-	end
-	state.filter = if kept then state.filter else "all"
+	settle(state)
 end
 
 local refreshLives: (any) -> () -- the running loops' previews (below)
@@ -595,6 +596,7 @@ local function publish(at: number)
 		if panes[cx.pane] then
 			state.data, state.error = latest.data, latest.error
 			restored(state)
+			settle(state) -- a project removed from the list takes its Project mode with it
 			-- a running loop's Slots field goes back to following the loop once it runs the count asked for
 			for _, s in (if state.data then state.data.sections else {}) do
 				if s.live and state.liveSlots[s.dir] == s.live.slots and not state.running[s.dir] then
@@ -624,6 +626,11 @@ local function publish(at: number)
 					local act = state.pendingAll
 					state.pendingAll = nil
 					allAction(state, cx, act)
+				end
+				if state.pendingProject then -- opened with a project (its argument, or the palette's Open project)
+					local path = state.pendingProject
+					state.pendingProject = nil
+					openProject(state, cx, path)
 				end
 				if shown then
 					cx:toast(shown.level, shown.text, shown.sub)
@@ -1722,13 +1729,17 @@ local function confirmStrip(state: any): any?
 end
 
 -- The loop p, s and ⇧S act on (towerView's select.loops and only): the selected row's own project's, and nothing
--- when that project has no running loop; with no selection, or one no list shows, the only running loop.
+-- when that project has no running loop; with no selection, or one no list shows, the only running loop in the Overview,
+-- and in Project mode its project's.
 local function selectedLoop(state: any): string?
 	local select = state.data and state.data.select
 	if not select then
 		return nil
 	end
 	local dir = select.loops[state.sel or ""]
+	if dir == nil and state.scope ~= "all" then
+		dir = select.loops["project " .. state.scope]
+	end
 	if dir == nil then
 		return select.only
 	end
@@ -1796,10 +1807,15 @@ local function replyField(state: any, t: any, key: string): { any }
 	return nodes
 end
 
--- The Needs you rows to draw: towerView's, less the ones a sent reply or answer hides until a later poll.
+-- The mode a block shows is state.scope (towerView's scopes): "all", the Overview (its Projects and one Needs you across
+-- every project), or a project's dir, its Project mode (that project's Sessions, Needs you, Queue, Recent and Feed, its
+-- lists towerView's scoped, recent and feed pages for it: no row of another project's). Each scope keeps its own views.
+
+-- The Needs you rows to draw: the scope's (towerView's needs, or the project's), less the ones a sent reply or answer
+-- hides until a later poll.
 local function needRows(state: any): { any }
 	local rows = {}
-	for _, r in state.data.needs do
+	for _, r in (if state.scope == "all" then state.data.needs else state.data.scoped[state.scope].needs) do
 		if not state.hidden[r.id] then
 			table.insert(rows, r)
 		end
@@ -1807,45 +1823,25 @@ local function needRows(state: any): { any }
 	return rows
 end
 
--- The Project filter shown (towerView's filters): the chosen one, else All.
-local function projectFilter(state: any): any
-	for _, f in state.data.filters do
-		if f.id == state.filter then
-			return f
-		end
-	end
-	return state.data.filters[1]
+-- The scope's tabs (towerView's views), in tab order.
+local function viewsOf(state: any): { any }
+	return state.data.views[state.scope] or state.data.views.all
 end
 
--- The rows the Project filter leaves: those of its project, or all of them under All.
-local function inProject(state: any, rows: { any }): { any }
-	local id = projectFilter(state).id
-	if id == "all" then
-		return rows
-	end
-	local kept = {}
-	for _, r in rows do
-		if r.dir == id then
-			table.insert(kept, r)
-		end
-	end
-	return kept
-end
-
--- How many rows view id has under the Project filter (towerView's views[].counts).
+-- How many rows view id has in the scope.
 local function viewCount(state: any, id: string): number
-	for _, v in state.data.views do
+	for _, v in viewsOf(state) do
 		if v.id == id then
-			return if v.counts then v.counts[projectFilter(state).id] or 0 else v.count
+			return v.count
 		end
 	end
 	return 0
 end
 
--- The active view's pages under the Project filter (towerView's select.pages: each page the row ids ↑/↓ step
--- through, as drawn), and the page shown: the view's own, clamped into them.
+-- The active view's pages in the scope (towerView's select.pages: each page the row ids ↑/↓ step through, as drawn),
+-- and the page shown: the view's own, clamped into them.
 local function pagesOf(state: any): ({ { string } }, number)
-	local pages = state.data.select.pages[state.view][projectFilter(state).id]
+	local pages = state.data.select.pages[state.scope][state.view]
 	return pages, math.clamp(state.pages[state.view] or 1, 1, #pages)
 end
 
@@ -1864,26 +1860,99 @@ local function order(state: any): { string }
 	return ids
 end
 
--- A selected row the active view doesn't show (another page, the Project filter, another view) is dropped, its card
--- with it, so ↑/↓ start from the first or last row shown.
+-- A selected row the active view doesn't show (another page, another view or scope) is dropped, its card with it, so
+-- ↑/↓ start from the first or last row shown.
 local function dropHidden(state: any)
 	if state.sel and not table.find(order(state), state.sel) then
 		state.sel = nil
 	end
 end
 
--- The views, in tab order. Each keeps its own selection: switching puts the one left aside and takes up
--- the one the view had, if its row is still there.
-local VIEWS = { "sessions", "needs", "queue", "projects", "recent", "feed" }
-local function switch(state: any, to: string)
-	if to == state.view or not table.find(VIEWS, to) then
+-- Keeps the scope and view drawable against the data: a project that's gone (removed) goes back to the Overview, and a
+-- view its scope doesn't have to the scope's first.
+function settle(state: any)
+	if not state.data then
 		return
 	end
-	state.picked[state.view] = state.sel
+	if not state.data.views[state.scope] then
+		state.scope, state.sel = "all", nil
+	end
+	for _, v in viewsOf(state) do
+		if v.id == state.view then
+			return
+		end
+	end
+	state.view, state.sel = viewsOf(state)[1].id, nil
+end
+
+-- Each scope's views keep their own selection: switching puts the one left aside and takes up the one the view had, if
+-- its row is still there.
+local function switch(state: any, to: string)
+	local known = false
+	for _, v in (if state.data then viewsOf(state) else {}) do
+		known = known or v.id == to
+	end
+	if to == state.view or not known then
+		return
+	end
+	state.picked[state.scope .. " " .. state.view] = state.sel
 	state.view = to
-	local back = state.picked[to]
-	state.sel = if back and state.data and state.data.ids[back] then back else nil
-	dropHidden(state) -- a row the Project filter hides isn't selected
+	local back = state.picked[state.scope .. " " .. to]
+	state.sel = if back and state.data.ids[back] then back else nil
+	dropHidden(state)
+end
+
+-- Project mode for dir (↵ or a double-click on its Overview row, the block's project argument, the palette's Open
+-- project): its Sessions first, Recent and Feed on their first page. Nothing for a dir no scope names.
+local function enter(state: any, dir: string): boolean
+	if not (state.data and state.data.views[dir]) or state.scope == dir then
+		return false
+	end
+	state.picked[state.scope .. " " .. state.view] = state.sel
+	state.scope, state.view, state.sel, state.confirm = dir, "sessions", nil, nil
+	state.pages.recent, state.pages.feed = 1, 1
+	return true
+end
+
+-- Back to the Overview (Esc, or All projects in the head), with the project's row selected.
+local function leave(state: any): boolean
+	if state.scope == "all" then
+		return false
+	end
+	local row = "project " .. state.scope
+	state.scope, state.view, state.confirm = "all", "projects", nil
+	state.sel = if state.data and state.data.ids[row] then row else nil
+	return true
+end
+
+-- The project a path is in (a pane's working directory: the palette's Open project, the block's project argument): the
+-- section with the deepest of its dirs (towerView's: the main checkout and its worktrees) at or above it, else nil.
+local function projectOf(state: any, path: string): string?
+	local best, len = nil, 0
+	for _, s in (if state.data then state.data.sections else {}) do
+		for _, d in s.dirs or { s.dir } do
+			if #d > len and (path == d or string.sub(path, 1, #d + 1) == d .. "/") then
+				best, len = s.dir, #d
+			end
+		end
+	end
+	return best
+end
+
+-- Opens Project mode for the project path is in; a path in no listed project says so and stays where it is. Before the
+-- first answer it waits for it (pendingProject, publish).
+function openProject(state: any, cx: BlockCx, path: string)
+	if not state.data then
+		state.pendingProject = path
+		return
+	end
+	local dir = projectOf(state, path)
+	if dir then
+		enter(state, dir)
+	else
+		cx:toast("info", "No Roundhouse project here", path)
+	end
+	cx:render()
 end
 
 local function target(state: any): any
@@ -1955,23 +2024,18 @@ local function unblock(state: any, cx: BlockCx, all: boolean): boolean
 	return true
 end
 
--- ↵ on a project's row in Projects presses its card's primary button as projectsView draws it: Start loop on its
--- open Start panel, else its own (rowPrimary: Start, Retry or Set up). Nothing while another button is primary (a confirm
--- strip, a field's Send).
-local function pressPrimary(state: any, cx: BlockCx): boolean
+-- ↵ on a project's row in the Overview opens its Project mode, but presses Start loop while its card's Start panel is
+-- open and that button is the primary. Nothing while another button is primary (a confirm strip, a field's Send).
+local function pressProject(state: any, cx: BlockCx): boolean
 	local s = state.view == "projects" and picked(state)
 	if not s then
 		return false
 	end
-	local p, own = primary(state), rowPrimary(state)
-	if p == "start=" .. s.dir and own == "start" then
+	local p = primary(state)
+	if p == "start=" .. s.dir and rowPrimary(state) == "start" then
 		start(state, cx, s.dir)
-	elseif p == nil and own == "start" then
-		openStart(state, cx, s.dir)
-	elseif p == nil and own == "retry-start" then
-		retryStart(state, cx, s.dir)
-	elseif p == nil and own == "setup" then
-		openSetup(state, cx, s)
+	elseif p == nil then
+		enter(state, s.dir)
 	else
 		return false
 	end
@@ -1983,7 +2047,7 @@ end
 -- The keys and the rows' right-click menus (towerView's `row=<key>` items) both run it.
 local function rowKey(state: any, cx: BlockCx, k: string): boolean
 	if k == "enter" then
-		return reveal(state, cx) or pressPrimary(state, cx)
+		return reveal(state, cx) or pressProject(state, cx)
 	elseif k == "e" then
 		return evidence(state, cx)
 	elseif k == "i" then
@@ -2019,7 +2083,8 @@ local function hint(state: any): any
 	end
 	local sel = state.sel
 	local picked = sel and state.data.targets[sel]
-	local list = if sel and (isQuestion(sel) or answering(state)) then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) else (sel and keys.rows[sel]) or keys.none
+	local field = sel and (isQuestion(sel) or answering(state))
+	local list = if field then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
 	local spans = {}
 	local function add(k: any)
 		table.insert(spans, tern.ui.span(k.key, "key"))
@@ -2030,6 +2095,9 @@ local function hint(state: any): any
 	end
 	if #pagesOf(state) > 1 then
 		add(keys.pages)
+	end
+	if state.scope ~= "all" and not field then
+		add(keys.back)
 	end
 	return if #spans > 0 then tern.ui.text(spans) else nil
 end
@@ -2131,34 +2199,14 @@ local function detailCard(state: any, asking: any): any
 	return tern.ui.card(d.head, body, { key = "detail", meta = d.meta })
 end
 
--- The toolbar over a view's table: the Project filter, a select of All and each project, with the rows each choice
--- leaves counted beside it; note (muted) at its left when the view has one.
-local function filterBar(state: any, view: string, note: string?): any
-	local counts, options = {}, {}
-	for _, v in state.data.views do
-		if v.id == view then
-			counts = v.counts or counts
-		end
-	end
-	for _, x in state.data.filters do
-		table.insert(options, { value = x.id, label = x.label, detail = tostring(counts[x.id] or 0) })
-	end
-	local control = tern.ui.node("select", { key = "filter", variant = "quiet", label = "Project", value = projectFilter(state).id, options = options, open = state.filterOpen == true })
-	local items = { control }
-	if note then
-		table.insert(items, 1, tern.ui.text(tern.ui.span(note, "muted")))
-	end
-	return tern.ui.node("row", { key = "bar", justify = if note then "between" else "end", align = "center" }, items)
-end
-
 -- A range pager under a paged table: page of total items, size a page.
 local function pager(page: number, total: number, size: number, label: string): any
 	return tern.ui.node("pager", { key = "pager", page = page, total = total, size = size, label = label })
 end
 
--- The `empty` line towerView gives view id's table.
+-- The `empty` line towerView gives view id's table in the scope.
 local function emptyLine(state: any, id: string): string?
-	for _, v in state.data.views do
+	for _, v in viewsOf(state) do
 		if v.id == id then
 			return v.empty
 		end
@@ -2166,33 +2214,39 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A view's tables beside the selected row's card (see beside); key names the view's root. Its pane is the Project
--- filter's toolbar over the tables (with a paged view's pager under them: Recent). The rows come grouped by project
+-- A view's tables beside the selected row's card (see beside); key names the view's root. Its pane scrolls the tables
+-- (with a paged view's pager under them: Recent). In the Overview (its Needs you) the rows come grouped by project
 -- (towerView): each project's run of rows is a table of its own under a rule naming it, so the headers are no rows
--- and nothing selects them, while ↑/↓ (order) walks the rows across the tables as drawn. No rows: one empty table.
+-- and nothing selects them, while ↑/↓ (order) walks the rows across the tables as drawn. In Project mode every row is
+-- its project's: one table, no rule. No rows: one empty table.
 local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
 	local _, p = pagesOf(state)
 	local recent = key == "recent"
 	if recent then
-		rows = state.data.recent.pages[projectFilter(state).id][p]
-	end
-	local names = {}
-	for _, f in state.data.filters do
-		names[f.id] = f.label
-	end
-	local groups = {}
-	for _, r in rows do
-		local g = groups[#groups]
-		if not (g and g.dir == r.dir) then
-			g = { dir = r.dir, rows = {} }
-			table.insert(groups, g)
-		end
-		table.insert(g.rows, r)
+		rows = state.data.recent.pages[state.scope][p]
 	end
 	local list = {}
-	for _, g in groups do
-		table.insert(list, keyed(tern.ui.rule({ tern.ui.span(names[g.dir] or g.dir, "strong") }), "rule " .. g.dir))
-		table.insert(list, keyed(tern.ui.table(cols, g.rows, { selectable = true, selected = state.sel }), "rows " .. g.dir))
+	if state.scope ~= "all" then
+		if #rows > 0 then
+			table.insert(list, keyed(tern.ui.table(cols, rows, { selectable = true, selected = state.sel }), "rows"))
+		end
+	else
+		local names, groups = {}, {}
+		for _, x in state.data.scopes do
+			names[x.id] = x.label
+		end
+		for _, r in rows do
+			local g = groups[#groups]
+			if not (g and g.dir == r.dir) then
+				g = { dir = r.dir, rows = {} }
+				table.insert(groups, g)
+			end
+			table.insert(g.rows, r)
+		end
+		for _, g in groups do
+			table.insert(list, keyed(tern.ui.rule({ tern.ui.span(names[g.dir] or g.dir, "strong") }), "rule " .. g.dir))
+			table.insert(list, keyed(tern.ui.table(cols, g.rows, { selectable = true, selected = state.sel }), "rows " .. g.dir))
+		end
 	end
 	if #list == 0 then
 		table.insert(list, tern.ui.table(cols, {}, { empty = emptyLine(state, key) }))
@@ -2201,44 +2255,83 @@ local function tableView(state: any, key: string, cols: { any }, rows: { any }, 
 		table.insert(list, pager(p, viewCount(state, key), state.data.recent.size, "sessions"))
 	end
 	return beside(state, key, tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
-		filterBar(state, key, nil),
 		tern.ui.node("scroll", { key = "list" }, list),
 	}), detailCard(state, asking))
 end
 
--- The Feed view: the Project filter's toolbar (how many entries, muted, at the left; the filter at the right)
--- over its page of entries and their pager, which scroll under it (styles.css).
+-- The Feed view: how many entries (muted, in a toolbar) over its page of entries and their pager, which scroll under
+-- it (styles.css).
 local function feedView(state: any): any
 	local _, p = pagesOf(state)
 	local n = viewCount(state, "feed")
 	return tern.ui.node("col", { key = "feed" }, {
-		filterBar(state, "feed", `{n} {if n == 1 then "entry" else "entries"}, newest first`),
+		tern.ui.node("row", { key = "bar", align = "center" }, { tern.ui.text(tern.ui.span(`{n} {if n == 1 then "entry" else "entries"}, newest first`, "muted")) }),
 		tern.ui.node("scroll", { key = "entries" }, {
-			tern.ui.table(FEED_COLS, state.data.feed.pages[projectFilter(state).id][p], { empty = emptyLine(state, "feed") }),
+			tern.ui.table(FEED_COLS, state.data.feed.pages[state.scope][p], { empty = emptyLine(state, "feed") }),
 			pager(p, n, state.data.feed.size, "entries"),
 		}),
 	})
 end
 
--- The Queue view: the Project filter's toolbar over each running loop's ready issues in pick order, then a muted Not
--- ready section (under a rule) while the filter leaves something there. Nothing is selectable; its tables scroll under
--- the toolbar (styles.css).
+-- The Queue view: the project's loop's ready issues in pick order, then a muted Not ready section (under a rule) while
+-- it has something there. Nothing is selectable; its tables scroll (styles.css).
 local function queueView(state: any): any
-	local q = state.data.queue
-	local list = { tern.ui.table(QUEUE_COLS, inProject(state, q.rows), { empty = emptyLine(state, "queue") }) }
-	local later = inProject(state, q.notReady)
-	if #later > 0 then
+	local q = state.data.scoped[state.scope].queue
+	local list = { tern.ui.table(QUEUE_COLS, q.rows, { empty = emptyLine(state, "queue") }) }
+	if #q.notReady > 0 then
 		table.insert(list, keyed(tern.ui.rule("Not ready"), "rule"))
-		table.insert(list, keyed(tern.ui.table(NOT_READY_COLS, later), "later"))
+		table.insert(list, keyed(tern.ui.table(NOT_READY_COLS, q.notReady), "later"))
 	end
-	return tern.ui.node("col", { key = "queue" }, { filterBar(state, "queue", nil), tern.ui.node("scroll", { key = "list" }, list) })
+	return tern.ui.node("col", { key = "queue" }, { tern.ui.node("scroll", { key = "list" }, list) })
 end
 
--- The Projects view: one table of the projects (towerView's sections' rows) beside the selected one's card (none
--- while none is selected):
--- head its name, meta its path (with ~), then the action row (towerView's buttons: the one primary, its loop controls, Add
--- or Cancel start, Stop last, then Remove), then its facts, errors, Start panel and Set up's notes. What's waiting on you is the
--- Needs you view's; the feed is the Feed view's.
+-- A project's action buttons (towerView's buttons: the one primary, its loop controls, Add or Cancel start, Stop last),
+-- in its Overview card and in its Project mode's head. The primary stays the screen's only one: it yields to an open
+-- confirm strip or Start panel (other, primary's).
+local function projectButtons(state: any, s: any, other: string?): { any }
+	local buttons = {}
+	for _, b in s.buttons do
+		if b.act == "unwant" and procs[s.dir] then
+			continue -- its loop's process is launched: it's stopped (Stop, once it's up), not cancelled
+		end
+		table.insert(buttons, tern.ui.button(b.label, {
+			key = b.act,
+			size = "sm",
+			variant = if b.variant == "primary" and other then "default" else b.variant,
+			busy = if b.act == "setup" then state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true
+				elseif b.act == "stop" then state.running[s.dir] == "stop" or state.running[s.dir] == "stop-now"
+				elseif b.control then state.running[s.dir] == b.act
+				else nil,
+			actions = { click = if b.control then `ctl={b.act} {s.dir}` else `{b.act}={s.dir}` },
+		}))
+	end
+	return buttons
+end
+
+-- What a project's buttons leave to show, under them: a control that failed, its errors, its open Start panel and Set
+-- up's notes.
+local function projectNotes(state: any, s: any, other: string?): { any }
+	local body = {}
+	if state.ctlFailed[s.dir] then
+		table.insert(body, tern.ui.text(tern.ui.span(state.ctlFailed[s.dir], "error")))
+	end
+	for _, line in s.errors do
+		table.insert(body, tern.ui.text(line))
+	end
+	local st = state.starts[s.dir]
+	if st and s.buttons[1] and s.buttons[1].act == "start" then
+		table.insert(body, tern.ui.col(startPanel(st, s.dir, other == "start=" .. s.dir)))
+	end
+	if state.setups[s.dir] then
+		table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
+	end
+	return body
+end
+
+-- The Overview's Projects view: one table of the projects (towerView's sections' rows) beside the selected one's card
+-- (none while none is selected): head its name, meta its path (with ~), then the action row (projectButtons, Open, then
+-- Remove), then its facts, its running loop's Slots and preview, and projectNotes. What's waiting on you is the Needs
+-- you view's; its sessions, queue, recent sessions and feed are its Project mode's (↵, a double-click or Open).
 local function projectsView(state: any): any
 	local rows, s = {}, nil
 	for _, x in state.data.sections do
@@ -2249,25 +2342,9 @@ local function projectsView(state: any): any
 	end
 	local card
 	if s then
-		-- the action row under the head, as in every card: the primary stays the screen's only one (it yields to an
-		-- open confirm strip or Start panel); Stop and Remove are danger, last
 		local other = primary(state)
-		local buttons = {}
-		for _, b in s.buttons do
-			if b.act == "unwant" and procs[s.dir] then
-				continue -- its loop's process is launched: it's stopped (Stop, once it's up), not cancelled
-			end
-			table.insert(buttons, tern.ui.button(b.label, {
-				key = b.act,
-				size = "sm",
-				variant = if b.variant == "primary" and other then "default" else b.variant,
-				busy = if b.act == "setup" then state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true
-					elseif b.act == "stop" then state.running[s.dir] == "stop" or state.running[s.dir] == "stop-now"
-					elseif b.control then state.running[s.dir] == b.act
-					else nil,
-				actions = { click = if b.control then `ctl={b.act} {s.dir}` else `{b.act}={s.dir}` },
-			}))
-		end
+		local buttons = projectButtons(state, s, other)
+		table.insert(buttons, tern.ui.button("Open", { key = "open", size = "sm", keys = { "enter" }, actions = { click = "open=" .. s.dir } }))
 		if s.listed then
 			table.insert(buttons, tern.ui.button("Remove", { key = "remove", size = "sm", variant = "danger", actions = { click = "remove=" .. s.dir } }))
 		end
@@ -2275,32 +2352,22 @@ local function projectsView(state: any): any
 		if #s.facts > 0 then
 			table.insert(body, keyed(tern.ui.kv(s.facts), "facts"))
 		end
-		if state.ctlFailed[s.dir] then
-			table.insert(body, tern.ui.text(tern.ui.span(state.ctlFailed[s.dir], "error")))
-		end
-		for _, line in s.errors do
-			table.insert(body, tern.ui.text(line))
-		end
 		if s.live then
 			table.insert(body, tern.ui.col(livePanel(state, s)))
 		end
-		local st = state.starts[s.dir]
-		if st and s.buttons[1] and s.buttons[1].act == "start" then
-			table.insert(body, tern.ui.col(startPanel(st, s.dir, other == "start=" .. s.dir)))
-		end
-		if state.setups[s.dir] then
-			table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))
+		for _, n in projectNotes(state, s, other) do
+			table.insert(body, n)
 		end
 		card = tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.path, "path") } })
 	end
 	return beside(state, "projects", tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }), card)
 end
 
--- The tabs strip: towerView's views with their counts (the four filtered views' under the Project filter).
+-- The tabs strip: the scope's views with their counts (towerView's views).
 local function nav(state: any): any
 	local items = {}
-	for _, v in state.data.views do
-		table.insert(items, { id = v.id, label = { tern.ui.span(v.label .. " "), tern.ui.span(tostring(viewCount(state, v.id)), "muted") } })
+	for _, v in viewsOf(state) do
+		table.insert(items, { id = v.id, label = { tern.ui.span(v.label .. " "), tern.ui.span(tostring(v.count), "muted") } })
 	end
 	return tern.ui.node("tabs", { key = "nav", active = state.view, items = items })
 end
@@ -2310,8 +2377,8 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the watcher's latest answer until the next
-		local state = { view = "sessions", picked = {}, pages = {}, filter = "all", hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, notes = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, adding = false, data = latest.data, error = latest.error }
-		-- after a reload or a Tern restart: the drafts, their cursors, the view, its selection and the Project filter (save below)
+		local state = { scope = "all", view = "projects", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, notes = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, adding = false, data = latest.data, error = latest.error }
+		-- after a reload or a Tern restart: the drafts, their cursors, the mode, its view and its selection (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
 			for key, d in (if type(saved.drafts) == "table" then saved.drafts else {}) do
@@ -2324,12 +2391,13 @@ tern.block.define("loops", {
 					end
 				end
 			end
-			state.view = if type(saved.view) == "string" and table.find(VIEWS, saved.view) then saved.view else "sessions"
+			state.scope = if type(saved.scope) == "string" then saved.scope else "all"
+			state.view = if type(saved.view) == "string" then saved.view else "projects"
 			state.sel = if type(saved.sel) == "string" then saved.sel else nil
-			state.filter = if type(saved.filter) == "string" then saved.filter else "all"
 			state.restoring = true
 			restored(state)
 		end
+		settle(state)
 		blocks[cx] = state
 		pollNow() -- fresh data at once, not up to BACKSTOP_MS later
 		-- window.luau's Add project… opens the block with args { "add" }. Not on a reload (saved): it was asked once.
@@ -2345,6 +2413,11 @@ tern.block.define("loops", {
 		if not saved and type(args) == "table" and args[1] == "all" and type(args[2]) == "string" then
 			state.pendingAll = args[2]
 		end
+		-- a project argument, { "project", path } (window.luau's Open project, with the focused pane's working directory;
+		-- or a project's dir): it opens in that project's Project mode once an answer is in (publish; pollNow above asks for one)
+		if not saved and type(args) == "table" and args[1] == "project" and type(args[2]) == "string" then
+			state.pendingProject = args[2]
+		end
 		return state
 	end,
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
@@ -2356,7 +2429,7 @@ tern.block.define("loops", {
 				drafts[key], cursors[key] = d, state.cursors[key]
 			end
 		end
-		return { drafts = drafts, cursors = cursors, view = state.view, sel = state.sel, filter = state.filter }
+		return { drafts = drafts, cursors = cursors, scope = state.scope, view = state.view, sel = state.sel }
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"
@@ -2364,16 +2437,26 @@ tern.block.define("loops", {
 	view = function(state, cx)
 		local data = state.data
 		state.cols = cx.cols -- beside's split stacks in a narrow block
+		local overview = state.scope == "all"
+		local here = if overview then nil else section(state, state.scope)
 		local headEnd = {}
-		-- Start all, Stop all and Restart all (towerView's all) while a project is listed, each disabled while it applies to none
-		if data and data.all and #data.sections > 0 then
-			for _, a in { data.all.start, data.all.stop, data.all.restart } do
-				local act = if a.act == "stop" then "stop-all" else a.act
-				-- all default: the head stays quiet, and Stop all's strip (error-toned) is where it asks
-				table.insert(headEnd, tern.ui.button(a.label, { key = "all-" .. a.act, size = "md", disabled = if #a.dirs == 0 then a.none else nil, actions = { click = "all=" .. act } }))
+		if here then
+			-- Project mode: back to the Overview, then the project's own buttons (its Overview card's)
+			table.insert(headEnd, tern.ui.button("All projects", { key = "back", size = "md", variant = "quiet", keys = { "Esc" }, actions = { click = "back" } }))
+			for _, b in projectButtons(state, here, primary(state)) do
+				table.insert(headEnd, b)
 			end
+		else
+			-- Start all, Stop all and Restart all (towerView's all) while a project is listed, each disabled while it applies to none
+			if data and data.all and #data.sections > 0 then
+				for _, a in { data.all.start, data.all.stop, data.all.restart } do
+					local act = if a.act == "stop" then "stop-all" else a.act
+					-- all default: the head stays quiet, and Stop all's strip (error-toned) is where it asks
+					table.insert(headEnd, tern.ui.button(a.label, { key = "all-" .. a.act, size = "md", disabled = if #a.dirs == 0 then a.none else nil, actions = { click = "all=" .. act } }))
+				end
+			end
+			table.insert(headEnd, tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } }))
 		end
-		table.insert(headEnd, tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } }))
 		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
 		-- with its error card, and its old freshness isn't drawn
 		local updated, tone = "", "muted"
@@ -2384,7 +2467,13 @@ tern.block.define("loops", {
 		-- then the active view (only it is drawn)
 		local nodes = {
 			tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
-				tern.ui.text({
+				tern.ui.text(if here then {
+					tern.ui.span("Roundhouse", "title"),
+					tern.ui.span("  ›  ", "muted"),
+					tern.ui.span(here.name, "title"),
+					tern.ui.span("   " .. here.path, "muted"),
+					tern.ui.span(updated, tone),
+				} else {
 					tern.ui.span("Roundhouse", "title"),
 					tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
 					tern.ui.span(updated, tone),
@@ -2392,13 +2481,18 @@ tern.block.define("loops", {
 				tern.ui.node("row", { key = "actions", gap = "sm" }, headEnd),
 			}),
 		}
-		-- the update notice: the loops running older code than this install, and Restart for exactly those
-		local update = data and data.all and data.all.update
+		-- the update notice, the Overview's: the loops running older code than this install, and Restart for exactly those
+		local update = overview and data and data.all and data.all.update
 		if update then
 			table.insert(nodes, tern.ui.card({ tern.ui.span(update.text) }, {
 				tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button(update.label, { key = "restart", size = "sm", actions = { click = "all=update" } }) }),
 				tern.ui.text(tern.ui.span(update.sub, "muted")),
 			}, { key = "update", tone = "warning", ["end"] = "main.update.end" }))
+		end
+		-- Project mode: what the project's buttons leave to show (a failed control, its errors, its Start panel, Set up's notes)
+		local notes = if here then projectNotes(state, here, primary(state)) else {}
+		if #notes > 0 then
+			table.insert(nodes, tern.ui.card({ tern.ui.span(here.name, "strong") }, notes, { key = "project" }))
 		end
 		-- the last all-action's failures, each naming its project, until the next one or Dismiss
 		local failed = {}
@@ -2410,7 +2504,7 @@ tern.block.define("loops", {
 			table.insert(failed, 1, tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button("Dismiss", { key = "dismiss", size = "sm", variant = "quiet", actions = { click = "all-dismiss" } }) }))
 			table.insert(nodes, tern.ui.card({ tern.ui.span(`{state.all.label}: {#failed - 1} project{if #failed == 2 then "" else "s"} failed`) }, failed, { key = "all-failed", tone = "error", ["end"] = "main.all-failed.end" }))
 		end
-		if data and data.stats then
+		if overview and data and data.stats then
 			table.insert(nodes, tern.ui.node("stats", { key = "stats", items = data.stats }))
 		end
 		local any = data ~= nil and #data.sections > 0
@@ -2429,11 +2523,11 @@ tern.block.define("loops", {
 		if any then
 			local asking = answering(state)
 			table.insert(nodes, if state.view == "projects" then projectsView(state)
-				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, data.dock, nil)
-				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, inProject(state, needRows(state)), asking)
+				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, {}, nil)
+				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, needRows(state), asking)
 				elseif state.view == "feed" then feedView(state)
 				elseif state.view == "queue" then queueView(state)
-				else tableView(state, "sessions", COLS, inProject(state, data.rows), asking))
+				else tableView(state, "sessions", COLS, data.scoped[state.scope].rows, asking))
 		elseif not data and not state.error then
 			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
 		elseif not state.error then
@@ -2490,19 +2584,23 @@ tern.block.define("loops", {
 		elseif ev.ev == "select" and ev.id == "main.nav" and type(ev.item) == "string" then
 			switch(state, ev.item)
 			cx:render()
-		elseif type(ev.id) == "string" and string.match(ev.id, "%.bar%.filter$") and ((ev.ev == "select" and type(ev.item) == "string") or (ev.ev == "change" and type(ev.value) == "string")) then
-			-- the Project filter, one for every view that has one: the select's option; the paged views go back to their first page
-			state.filter = if ev.ev == "select" then ev.item else ev.value
-			state.pages.recent = 1
-			state.pages.feed = 1
-			dropHidden(state) -- a selected row it hides is dropped
-			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel = ev.item
 			if ev.ev == "activate" then
-				reveal(state, cx)
+				-- a double-click: a session's tab, or a project's Project mode
+				if not reveal(state, cx) and state.view == "projects" and picked(state) then
+					enter(state, picked(state).dir)
+				end
 			end
 			cx:render()
+		elseif ev.ev == "action" and ev.act == "open" and type(ev.value) == "string" then
+			enter(state, ev.value) -- a project card's Open
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "back" then
+			leave(state) -- Project mode's All projects
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "project" and type(ev.value) == "string" then
+			openProject(state, cx, ev.value) -- window.luau's Open project, in a block open already
 		elseif ev.ev == "action" and ev.act == "option" and type(ev.value) == "string" then
 			local n, key = string.match(ev.value, "^(%d+) (.+)$")
 			if n and key then
@@ -2628,9 +2726,6 @@ tern.block.define("loops", {
 				due[ev.value] = nil
 			end
 			cx:render()
-		elseif ev.ev == "toggle" and type(ev.id) == "string" and string.match(ev.id, "%.bar%.filter$") then
-			state.filterOpen = ev.open == true
-			cx:render()
 		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.pager$") and type(ev.value) == "number" then
 			state.pages[state.view] = ev.value
 			dropHidden(state)
@@ -2669,7 +2764,14 @@ tern.block.define("loops", {
 			if not (state.data and #state.data.sections > 0) then
 				return false
 			end
-			switch(state, VIEWS[((table.find(VIEWS, state.view) or 1) - 1 + by) % #VIEWS + 1])
+			local views = viewsOf(state)
+			local at = 1
+			for i, v in views do
+				if v.id == state.view then
+					at = i
+				end
+			end
+			switch(state, views[(at - 1 + by) % #views + 1].id)
 			return true
 		end
 		if key.name == "tab" then
@@ -2705,6 +2807,10 @@ tern.block.define("loops", {
 			if key.name ~= "up" and key.name ~= "down" then
 				return false
 			end
+		end
+		-- Esc, where nothing above took it, goes from Project mode back to the Overview
+		if key.name == "escape" then
+			return leave(state)
 		end
 		if key.text == "[" or key.text == "]" then
 			return step(if key.text == "[" then -1 else 1)

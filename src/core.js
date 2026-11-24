@@ -1882,11 +1882,12 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   running loops with a fresh read), Needs you (the Needs you tab's questions, agent asks and alerts), Blocked (its
 //   blocked runs; the two tiles sum to the tab's count) and Main (running loops with a fresh read whose main fails,
 //   named in sub; all ok while at least one such loop runs, else none running). null while no project is listed.
-// - sections: one per repo, its row in the Projects view's table as `row` ({id: "project <dir>", cells}: Project,
-//   State (running, paused, draining, stopped, not set up, starting, unknown, error, with a dot; a stale or partly
-//   read one muted and saying so), Busy (busy/slots while it runs; with more sessions than slots, after `--slots N`
-//   lowered them, "6/4" and a muted "shrinking"), Main (its state word, ok, failing, checking or
-//   not verified, in its tone), Needs you (the Needs you tab's count under its Project filter)), and its rows as Tern table rows ({id, cells})
+// - sections: one per repo, its row in the Overview's Projects table as `row` ({id: "project <dir>", cells}: Project,
+//   State (running, paused, draining, stopped, not set up, starting, unknown, error, or update ready while an installed
+//   update waits for its loop's Restart, with a dot; a stale or partly read one muted and saying so), Sessions, Queue
+//   and Needs you (the counts of its own Project mode's Sessions, Queue and Needs you tabs; Sessions and Queue empty with
+//   no read, Queue while its loop isn't running), Main (its state word, ok, failing, checking or not verified, in its
+//   tone)), `dirs` (its repo's dirs, worktrees included), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
 //   "retrying anthropic/claude-x (429 …) · 3 min", "idle"; its state cell "retrying" until the watch's provider alert),
@@ -1915,21 +1916,23 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
 //   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
 //   positive count. An unknown cost cell reads "?".
-// - views: the block's tabs, [{id, label, count, counts?}]: Sessions (session rows), Needs you (needs rows but the
-//   disabled unknown ones), Queue (queue rows), Projects (sections), Recent (dock rows), Feed (feed entries). counts,
-//   on every view but Projects: { [filter id]: rows the Project filter leaves }, count being All's.
-// - filters: the Project filter the Sessions, Needs you, Queue, Recent and Feed views share, [{ id, label }]: All (id
-//   "all"), then each section (id its dir, label its name, with its parent folder while another section has that name,
-//   its whole path with ~ while even that is shared; the label heads its group too). Every row in those views carries `dir`, its project's.
+// - scopes: the block's modes, [{ id, label }]: the Overview (id "all"), then each section's Project mode (id its dir,
+//   label its name, with its parent folder while another section has that name, its whole path with ~ while even that
+//   is shared; the label heads its group in the Overview's Needs you too). Every row in the lists carries `dir`, its project's.
+// - views: each scope's tabs, { [scope]: [{id, label, count, empty?}] }: the Overview's Projects (sections) and Needs you
+//   (needs rows but the disabled unknown ones); a project's Sessions (its session rows), Needs you, Queue (its queue
+//   rows), Recent (its dock rows) and Feed (its feed entries). empty: the line the view's table shows with no rows.
+// - scoped: { [dir]: { rows, needs, queue: { rows, notReady } } }: what a project's Project mode draws, its own rows of
+//   rows, needs and queue (below) and nothing of another project's.
 // - queue: the Queue view, every running loop's (status queue: roundhouse next --queue, which the loop writes on each
 //   admission) in section order; a loop that isn't running shows none. rows, in pick order per loop, under #, project,
 //   issue (title, then its id muted), role, priority (P0-P4) and status: a dot, `next` for the first not held back,
 //   `held back: waits for <running issue's title> (<why>)` for one clash detection holds back, else `queued`. notReady,
 //   in the same order, under project, issue, priority and why (blocked by, scheduled for, someday, waits for intake),
 //   all muted. Neither is selectable. Its view's count is the ready rows; empty: `Nothing is ready`, or
-//   `No loop is running` while none runs.
-// - rows, needs and each Recent page come grouped by project, in section order, each project's rows in their own
-//   order: the block draws them one table per project under its name (host.luau), so they (dock's too) carry no project cell.
+//   `Its loop isn't running`.
+// - needs come grouped by project, in section order, each project's rows in their own order: the Overview draws them
+//   one table per project under its name (host.luau), so they (rows and dock too) carry no project cell.
 // - rows: the Sessions view's rows: every section's, under state, role, model, issue, title, activity, time, cost.
 // - needs: the Needs you view's rows, every condition waiting on you, each project's by rank, under kind (a dot:
 //   question and agent asks pending, alert warning, blocked error, unknown muted), issue (its title, the id
@@ -1942,13 +1945,13 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   kata project too) and only while its source says it holds.
 // - dock: the latest DOCK finished sessions across the repos, newest first, as rows under ended, issue,
 //   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
-// - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [filter id]: dock's rows (that filter's) cut into pages
-//   of size, each page then grouped by project, [[]] for none } }.
+// - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [dir]: that project's dock rows cut into pages
+//   of size, [[]] for none } }.
 // - feed: the Feed view: every repo's feed entries in one list, newest first, as rows under time (muted), project,
 //   level (a badge: alert and error in the error tone, warn warning, ok success, info info), issue (as Needs you's: the title a read of its repo gives, from its sessions, recent ones and what waits
 //   on you), text (tinted
 //   its level's tone for alert, error and warn). The Queue and Feed tables' project cell is
-//   projectTag's badge, one tone per name. { size (FEED_PAGE), pages: { [filter id]: that filter's entries cut into
+//   projectTag's badge, one tone per name. { size (FEED_PAGE), pages: { [dir]: that project's entries cut into
 //   pages of size } }.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
 //   Tern action names: Sessions: show-tab (↵), open-evidence (e), open-issue (i: kata's web UI for it), pause-loop or
@@ -1977,12 +1980,14 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 // - ids: { [row id]: true } for every row the block can select (rows, needs, dock and projects' rows, not disabled). A selection a
 //   restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
-//   none (nothing selected): ↑↓ select while there are rows, then the loop keys; field (an open reply or
+//   none (nothing selected): ↑↓ select while there are rows, then the loop keys (scoped: { [dir]: the same in that
+//   project's Project mode, its own loop's keys }); field (an open reply or
 //   answer field): ⌘↵ send, Esc closes (proposal: Esc closes alone, for a proposal row with no question, where ⌘↵ sends nothing); rows: per row id, ↵ (a running session with a tab), e, o and i (a row with
 //   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the selected row's own
-//   project's running loop, none when that project has none; a project's row: its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
+//   project's running loop, none when that project has none; a project's row: ↵ open, then its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
-//   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page.
+//   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page; back: Esc's
+//   in Project mode, back to the Overview.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error; its sub the issue's title
 //   when the text doesn't already say it), a session whose work reached main (with its push outcome), a publication
 //   whose push failed and is still unpushed, an installed update a running loop waits on (once per loop), an issue
@@ -2035,27 +2040,25 @@ export function toastOf(notices, sections, seen) {
 // - loops: { [row id]: the dir of the running loop p, s and ⇧S act on with that row selected, false for none }: its own
 //   project's (a session's, a Needs you or Recent row's, a project's row), none while that project's loop isn't running.
 //   only: the loop they act on with nothing selected (or a row no list shows): the one running loop, else null.
-// - pages: { [view]: { [filter id]: [[row id]] } }: each view's pages under each Project filter, each page the row ids
-//   ↑/↓ step through, in the order they're drawn and without disabled rows: Sessions and Needs you one page, Projects
-//   one (every filter: it has none), Recent its pages; Feed its pages and Queue one, with nothing to select.
+// - pages: { [scope]: { [view]: [[row id]] } }: each scope's views' pages (the Overview's, "all": Projects and Needs you;
+//   a project's: Sessions, Needs you, Queue, Recent and Feed), each page the row ids ↑/↓ step through, in the order
+//   they're drawn and without disabled rows: Projects, Sessions and Needs you one page, Recent its pages; Feed its pages
+//   and Queue one, with nothing to select.
 // - primary: { [row id]: "send" | "start" | "retry-start" | "setup" }: the one primary button while that row is selected and no overlay,
 //   confirm strip or Start panel takes it: Send for an issue waiting on you and a session whose agent waits for input
 //   (their fields), else a project's card's primary (Start, Retry or Set up).
-export function selection({ sections, rows, needs, dock, recent, feed, targets, filters }) {
+export function selection({ sections, rows, needs, dock, scoped, recent, feed, targets }) {
 	const running = sections.filter((s) => s.controls.length);
 	const loopOf = (dir) => (running.some((s) => s.dir === dir) ? dir : false);
 	const loops = Object.fromEntries([...rows, ...needs, ...dock, ...sections.map((s) => ({ ...s.row, dir: s.dir }))].map((r) => [r.id, loopOf(r.dir)]));
 	const ids = (list) => list.filter((r) => !r.disabled).map((r) => r.id);
-	const byFilter = (pagesOf) => Object.fromEntries(filters.map((f) => [f.id, pagesOf(f.id)]));
-	const inFilter = (list, id) => (id === "all" ? list : list.filter((r) => r.dir === id));
-	const pages = {
-		sessions: byFilter((f) => [ids(inFilter(rows, f))]),
-		needs: byFilter((f) => [ids(inFilter(needs, f))]),
-		queue: byFilter(() => [[]]),
-		projects: byFilter(() => [sections.map((s) => s.row.id)]),
-		recent: byFilter((f) => recent.pages[f].map(ids)),
-		feed: byFilter((f) => feed.pages[f].map(() => [])),
-	};
+	const pages = { all: { projects: [sections.map((s) => s.row.id)], needs: [ids(needs)] }, ...Object.fromEntries(sections.map((s) => [s.dir, {
+		sessions: [ids(scoped[s.dir].rows)],
+		needs: [ids(scoped[s.dir].needs)],
+		queue: [[]],
+		recent: recent.pages[s.dir].map(ids),
+		feed: feed.pages[s.dir].map(() => []),
+	}])) };
 	const primary = {};
 	for (const r of needs) if (r.id.startsWith("ask ")) primary[r.id] = "send"; // the prefix, not a "#": a project's dir may hold one
 	for (const [id, t] of Object.entries(targets)) if (typeof t.asked === "string" && typeof t.pane === "number") primary[id] = "send";
@@ -2184,12 +2187,13 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			return e ? [{ t: ago(now, at, { secs: true }) && `${ago(now, at, { secs: true })} · `, s: "muted" }, { t: e.text.replace(/^\d\d:\d\d\s+/, "").replace(/\s+/g, " ") }]
 				: [{ t: "no recorded activity", s: "muted" }];
 		};
-		// the Projects view's row: Project, State, Busy, Main, Needs you. Its name stays plain text: every row there is a
-		// project, and a tag's padding would hide State in a narrow block.
-		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""], PROJECT_W) });
+		// the Overview's row: Project, State, Sessions, Queue, Main, Needs you, each count the length of that list in the
+		// project's own Project mode (its Sessions tab's selectable rows, its Queue's ready issues, its Needs you rows). Its
+		// name stays plain text: every row there is a project, and a tag's padding would hide State in a narrow block.
+		const projectRow = (stateShown, sessions, queue, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateShown, sessions, queue, mainCell, String(needCount)], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow("", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
+			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -2331,7 +2335,11 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			return { id: `queue ${dir} ${i.id}`, dir, cells: [String(n + 1), projectTag(name), queueIssue(i), role(i.role), prio(i.priority), stale || partialRepo ? { ...st, dot: "muted" } : st] };
 		});
 		const notReady = (q?.notReady ?? []).map((i) => ({ id: `later ${dir} ${i.id}`, dir, cells: [projectTag(name), queueIssue(i, "muted"), [{ t: prio(i.priority), s: "muted" }], [{ t: i.why, s: "muted" }]] }));
-		return { dir, path: homePath(dir), name, listed, setup, startable: canStart, update: Boolean(update && restartable), row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
+		// an installed update waiting for this loop's Restart is what its row's State says, over running, paused or draining
+		const updateReady = Boolean(update && restartable);
+		const stateShown = updateReady ? { dot: stale || partialRepo ? "muted" : LOOP_DOT["update ready"], text: staleText("update ready") } : stateCell;
+		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady,
+			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued.length) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live };
 	});
 	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last
@@ -2409,8 +2417,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		return [...(pause ? [`${pause.act}-loop`] : []), ...(stop ? ["stop-loop"] : [])];
 	};
 	const withMenu = (r, menu) => (r.disabled || !menu.length ? r : { ...r, menu });
-	// the block draws Sessions, Needs you and Recent one table per project, under its name: each list comes grouped by
-	// project in section order (a stable sort keeps each project's own order), and its rows carry no project cell
+	// the Overview draws Needs you one table per project, under its name: the list comes grouped by project in section
+	// order (a stable sort keeps each project's own order), and its rows carry no project cell
 	const place = new Map(sections.map((s, i) => [s.dir, i]));
 	const byProject = (list) => list.toSorted((a, b) => place.get(a.dir) - place.get(b.dir));
 	// the Sessions view's rows: every section's, in section order
@@ -2428,31 +2436,34 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// the Feed view: newest first (an entry with a bad date last)
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
 	const feedRows = fed.map((f) => f.row);
-	// the Project filter every list view shares: All, then each project; a row belongs to the one its dir names. The
-	// label (also each group's heading) is the project's name, with its parent folder when another project has
-	// the same name, and its whole path (~ for HOME) when even that is shared
+	// The block's two modes: the Overview (scope "all": every project's row and one Needs you across them) and Project mode
+	// (scope a project's dir: Sessions, Needs you, Queue, Recent and Feed, only that project's rows). A scope's label (also
+	// a Needs you group's heading) is the project's name, with its parent folder when another project has the same name,
+	// and its whole path (~ for HOME) when even that is shared.
 	const tally = (key) => sections.reduce((m, s) => m.set(key(s), (m.get(key(s)) ?? 0) + 1), new Map());
 	const parented = (s) => `${basename(dirname(s.dir))}/${s.name}`;
 	const names = tally((s) => s.name), parents = tally(parented);
 	const labelOf = (s) => (names.get(s.name) === 1 ? s.name : parents.get(parented(s)) === 1 ? parented(s) : homePath(s.dir));
-	const filters = [{ id: "all", label: "All" }, ...sections.map((s) => ({ id: s.dir, label: labelOf(s) }))];
-	const inFilter = (list, id) => (id === "all" ? list : list.filter((r) => r.dir === id));
-	const countsBy = (list) => Object.fromEntries(filters.map((f) => [f.id, inFilter(list, f.id).length]));
-	const pagesBy = (list, size) => Object.fromEntries(filters.map((f) => [f.id, paged(inFilter(list, f.id), size)]));
-	const feed = { size: FEED_PAGE, pages: pagesBy(feedRows, FEED_PAGE) };
-	// each page newest first, then grouped by project
-	const recent = { size: DOCK_PAGE, pages: Object.fromEntries(Object.entries(pagesBy(dock, DOCK_PAGE)).map(([id, pages]) => [id, pages.map(byProject)])) };
+	const scopes = [{ id: "all", label: "All projects" }, ...sections.map((s) => ({ id: s.dir, label: labelOf(s) }))];
+	const own = (list, dir) => list.filter((r) => r.dir === dir);
+	const byDir = (f) => Object.fromEntries(sections.map((s) => [s.dir, f(s)]));
+	const feed = { size: FEED_PAGE, pages: byDir((s) => paged(own(feedRows, s.dir), FEED_PAGE)) };
+	const recent = { size: DOCK_PAGE, pages: byDir((s) => paged(own(dock, s.dir), DOCK_PAGE)) };
 	// the Queue view: every running loop's picks in order (its count: the ready issues), then what isn't ready yet
 	const queue = { rows: sections.flatMap((s) => s.queued), notReady: sections.flatMap((s) => s.notReady) };
-	// each table view's `empty`: the line its table shows with no rows; `counts` the rows each filter leaves (Projects has no filter)
+	// each project's lists as its Project mode draws them
+	const scoped = byDir((s) => ({ rows: own(rows, s.dir), needs: own(needList, s.dir), queue: { rows: s.queued, notReady: s.notReady } }));
+	// each scope's tabs, `empty` the line a table shows with no rows; a project's counts are what its Overview row says
 	const selectable = rows.filter((r) => targets[r.id]);
 	const neededRows = counted.map(({ row }) => row);
-	const views = [{ id: "sessions", label: "Sessions", count: selectable.length, counts: countsBy(selectable), empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: neededRows.length, counts: countsBy(neededRows), empty: "Nothing needs you" },
-		{ id: "queue", label: "Queue", count: queue.rows.length, counts: countsBy(queue.rows), empty: loops ? "Nothing is ready" : "No loop is running" },
-		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
+	const needsView = (list) => ({ id: "needs", label: "Needs you", count: list.length, empty: "Nothing needs you" });
+	const views = { all: [{ id: "projects", label: "Projects", count: sections.length }, needsView(neededRows)], ...byDir((s) => [
+		{ id: "sessions", label: "Sessions", count: own(selectable, s.dir).length, empty: "Nothing is running" }, needsView(own(neededRows, s.dir)),
+		{ id: "queue", label: "Queue", count: s.queued.length, empty: s.controls.length ? "Nothing is ready" : "Its loop isn't running" },
+		{ id: "recent", label: "Recent", count: own(dock, s.dir).length, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: own(feedRows, s.dir).length, empty: "No loop events yet" }]) };
 	const shown = toastOf([...alerted, ...notices], sections, seen);
-	return { title, head, stats, all, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen,
-		select: selection({ sections, rows, needs: needList, dock, recent, feed, targets, filters }), sessions, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
+	return { title, head, stats, all, views, scopes, scoped, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen,
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, feed, targets }), sessions, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.
@@ -2469,7 +2480,7 @@ function carlyContext(loops) {
 
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };
 // A loop state's dot in the Projects table.
-const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", failed: "error", "not set up": "warning", starting: "info", unknown: "muted", error: "error" };
+const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", failed: "error", "not set up": "warning", starting: "info", unknown: "muted", error: "error", "update ready": "warning" };
 function hintKeys(sections, dock, targets, tabs) {
 	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act]).filter(Boolean)) : []); // Restart has no key
 	const running = sections.filter((s) => s.controls.length);
@@ -2481,11 +2492,13 @@ function hintKeys(sections, dock, targets, tabs) {
 	const views = tabs ? [{ key: "⇥", what: "views" }] : [];
 	const rows = {};
 	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(r.id, loopKeys(s));
-	// a project's row: only its own loop's keys
-	for (const s of sections) rows[s.row.id] = [...loopKeys(s), ...views];
+	// a project's row (the Overview's): ↵ opens its Project mode, then only its own loop's keys
+	for (const s of sections) rows[s.row.id] = [{ key: "↵", what: "open" }, ...loopKeys(s), ...views];
 	for (const r of dock) rows[r.id] = rowKeys(r.id, loopKeys(sections.find((s) => s.dir === r.dir)));
 	const any = Object.keys(targets).length > 0 || sections.length > 0;
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" } };
+	// nothing selected in a project's Project mode: its own loop's keys, not the only running loop's
+	const scoped = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, ...loopKeys(s), ...views]]));
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" }, back: { key: "Esc", what: "all projects" } };
 }
 
 // A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions. Restart (a listed
@@ -2544,7 +2557,7 @@ const DOT = 3, BADGE = 2, GROW = 40;
 const SESSION_W = [[24, DOT], [9, BADGE], 22, 5, GROW, 28, 7, 7];
 const NEED_W = [[10, DOT], GROW, GROW, 7];
 const DOCK_W = [10, 5, GROW, [9, BADGE], 22, [11, DOT], 5, [22, DOT], 7];
-const PROJECT_W = [null, [16, DOT], 14, 12, 4];
+const PROJECT_W = [null, [16, DOT], 8, 5, 12, 4];
 const FEED_W = [10, [12, BADGE], [5, BADGE], GROW, GROW];
 const spanText = (s) => (typeof s === "string" ? s : s.t);
 // display columns, as a terminal draws them: a CJK character or an emoji takes two

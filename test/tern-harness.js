@@ -189,9 +189,9 @@ const region = (re, all = false) => {
 };
 const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
 const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
-// The block's tabs (Sessions, Needs you, Queue, Projects, Recent, Feed): the active one's label, and showView clicks one until
-// it is active. The tabs show once a project is listed. Several blocks can show at once: the focused
-// pane's tabs, else the first block's.
+// The block's tabs (the Overview's Projects and Needs you; a project's Project mode's Sessions, Needs you, Queue, Recent and
+// Feed): the active one's label, and showView clicks one until it is active. The tabs show once a project is listed.
+// Several blocks can show at once: the focused pane's tabs, else the first block's.
 const isTab = (n) => /\bsf-tab\b/.test(n.class ?? "");
 const tabs = () => {
 	const own = [];
@@ -210,7 +210,14 @@ const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim(
 // A click is hit-tested against what the window last drew, which on a loaded machine can still be an overlay the host
 // half has already closed (Add project's ↵) or tabs a poll's redraw is about to move: such a click is lost, so it's
 // repeated, on the tab where it is now, until the view shows.
-const showView = async (label) => {
+// A view only Project mode has (Sessions, Queue, Recent, Feed) opens a project's mode first: project's, or with none
+// named the first project the Overview lists, unless the block shows a Project mode already; Projects goes back to the
+// Overview. Needs you is in both.
+const PROJECT_VIEWS = ["Sessions", "Queue", "Recent", "Feed"];
+const showView = async (label, project = null) => {
+	if (project) await openProject(project);
+	else if (label === "Projects") await allProjects();
+	else if (PROJECT_VIEWS.includes(label) && !button("All projects")) await openProject(await firstProject());
 	await until(`the ${label} tab`, () => tabOf(label), 10_000);
 	let clicked = 0;
 	await until(`the ${label} view`, () => {
@@ -223,13 +230,62 @@ const showView = async (label) => {
 		return false;
 	}, 5_000);
 };
+// The Overview's first project (its Projects table's first row's name).
+const firstProject = async () => {
+	await allProjects();
+	await showView("Projects");
+	let name = null;
+	await until("a project's row", () => {
+		const row = focusedNodes().find((n) => n.role === "row" && (n.children ?? []).some((c) => c.role === "cell"));
+		name = row ? textOf(row.children.find((c) => c.role === "cell")) : null;
+		return name;
+	}, 10_000);
+	return name;
+};
+// The project whose Project mode the focused block shows (the head's text after "›"), else null in the Overview.
+const modeProject = () => {
+	const shown = region(MAIN, true).map((n) => n.text?.trim()).filter(Boolean);
+	const at = shown.indexOf("›");
+	return at >= 0 && button("All projects") ? shown[at + 1] ?? null : null;
+};
+// Back to the Overview from Project mode (its All projects), until its Projects tab shows.
+const allProjects = async () => {
+	if (!button("All projects")) return;
+	let clicked = 0;
+	await until("the Overview", () => {
+		if (tabOf("Projects")) return true;
+		const back = button("All projects");
+		if (back && Date.now() - clicked > 1_000) {
+			click(back);
+			clicked = Date.now();
+		}
+		return false;
+	}, 5_000);
+};
+// Opens name's Project mode: from the Overview, a double-click on its row; until its Sessions tab and its name in the head show.
+const openProject = async (name) => {
+	if (modeProject() === name) return;
+	await allProjects();
+	await until("the Projects tab", () => tabOf("Projects"), 10_000);
+	if (activeView() !== "Projects") click(tabOf("Projects"));
+	let clicked = 0;
+	await until(`${name}'s Project mode`, () => {
+		if (tabOf("Sessions") && modeProject() === name) return true;
+		const row = projectRow(name);
+		if (row && Date.now() - clicked > 1_000) {
+			click(row, "dblclick");
+			clicked = Date.now();
+		}
+		return false;
+	}, 10_000);
+};
 // Shows the block has taken the inputs sent before it, ahead of a check that one of them did nothing (a poll since
 // shows only that the host half polled, not that the window handled them): Tab to the next view and ⇧Tab back, each
 // drawn, as keys reach the block in order. byClick: the next tab clicked and then the first, for a click.
 const takenSoFar = async (byClick = false) => {
 	const from = activeView();
 	if (byClick) {
-		await showView(from === "Needs you" ? "Sessions" : "Needs you");
+		await showView(from === "Needs you" ? (tabOf("Projects") ? "Projects" : "Sessions") : "Needs you");
 		await showView(from);
 		return;
 	}
@@ -237,16 +293,6 @@ const takenSoFar = async (byClick = false) => {
 	await until("Tab to the next view", () => activeView() !== from, 5_000);
 	ctl("key", "Shift+Tab");
 	await until(`⇧Tab back to ${from}`, () => activeView() === from, 5_000);
-};
-// The Project filter's select (Sessions, Needs you, Recent and Feed): the choice it shows, and chooseProject opens it and
-// takes one by its label.
-const filterValue = () => node((n) => /\bsf-select-v\b/.test(n.class ?? ""))?.text ?? null;
-const chooseProject = async (name) => {
-	click(node((n) => /\bsf-select-btn\b/.test(n.class ?? "")));
-	const option = (n) => /\bsf-select-opt\b/.test(n.class ?? "") && has(n, (c) => c.text === name);
-	await until(`the Project menu with ${name}`, () => node(option), 5_000);
-	click(node(option));
-	await until(`${name} chosen`, () => filterValue() === name, 5_000);
 };
 // Cards in the block that hold a table: none should but for an issue's Attempts (a view's table sits beside its card, never in one).
 const cardsWithTables = () => nodes(MAIN).filter((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (c) => /\bsf-table\b/.test(c.class ?? ""))).length;
@@ -489,9 +535,9 @@ const daemonUp = async () => {
 };
 
 export {
-	MAIN, activeView, addTyped, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
-	chooseProject, classed, click, closeBlocks, ctl, daemonUp, ends, env, expectKvColumns, expectTableColumns, filterValue, focusedNodes, gitEnv,
-	groupHeads, has, headed, heads, holdTime, isButton, isTab, listed, node, nodes, onEnd, overlay, owner, pickProject, picker, plugin, poll,
+	MAIN, activeView, addTyped, allProjects, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
+	classed, click, closeBlocks, ctl, daemonUp, ends, env, expectKvColumns, expectTableColumns, focusedNodes, gitEnv,
+	groupHeads, has, headed, heads, holdTime, isButton, isTab, listed, modeProject, node, nodes, onEnd, openProject, overlay, owner, pickProject, picker, plugin, poll,
 	polls, press, pressAdd, primaries, project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv,
 	setProjects, shellIn, shot, shots, shown, shownIn, showView, start, stop, tabOf, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp,
 	until, watcherPids, within,

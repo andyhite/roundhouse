@@ -1,7 +1,8 @@
 --!strict
 -- Window half (runs in the UI):
 -- - palette commands: Roundhouse (ctrl+alt+shift+r) opens the host's `loops` block; Add project… opens it
---   asking for Add project (its init starts it); Start all, Stop all and Restart all run the block's head action in
+--   asking for Add project (its init starts it); Open this pane's project opens it (or the one open in this session) in
+--   the focused pane's project's Project mode; Start all, Stop all and Restart all run the block's head action in
 --   the block open in this session, else in one they open; Answer waiting agent… and Next waiting agent
 --   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input, answer it from a pick and
 --   prompt, or show its tab, cycling through the waiting ones;
@@ -198,6 +199,33 @@ end
 allCommand("restart-all", "Roundhouse: Restart all", "restart")
 allCommand("stop-all", "Roundhouse: Stop all", "stop-all")
 allCommand("start-all", "Roundhouse: Start all", "start")
+
+-- Roundhouse: Open project: the focused pane's project in Project mode, in the first Roundhouse block open in this session
+-- (shown), else in one it opens (its init takes { "project", cwd }). Which project the directory is in is the host's
+-- (a listed project's checkout or one of its worktrees); none says so there.
+tern.command({
+	id = "open-project",
+	title = "Roundhouse: Open this pane's project",
+	icon = "repeat",
+	run = function(cx)
+		local focused = cx.session:focused()
+		local pane = focused and cx.session:pane(focused)
+		local cwd = pane and pane.cwd
+		if not cwd then
+			cx:toast("info", "The focused pane has no working directory")
+			return
+		end
+		for _, p in cx.session:panes() do
+			if p.block == "roundhouse.loops" and pcall(cx.session.event, cx.session, p.pane, { ev = "action", act = "project", value = cwd }) then
+				cx.layout:focus(p.pane)
+				return
+			end
+		end
+		if not cx:new_block("roundhouse.loops", { "project", cwd }, "beside") then
+			cx:toast("error", "The roundhouse plugin is not loaded on this host")
+		end
+	end,
+})
 
 -- The loop sessions whose agent waits for input, by pane: { pane, project, issue, role, title, asked }.
 -- A waiting agent no loop session runs isn't one (kv `tower` names the loops' panes).
