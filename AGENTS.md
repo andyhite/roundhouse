@@ -16,9 +16,10 @@ Bun scripts. No build step, no dependencies to install.
 ## Check
 
 `bun test/check.js` (the full check: each Tern plugin test file, `test/tern-plugin*.test.js`, in a `bun test` of its own with a
-Tern of its own, all at once beside one `--parallel` run of the other files, so its run time is the slowest group's;
-`ROUNDHOUSE_TEST_PARALLEL=1` runs every file serially in one `bun test`). Its closing `check:` lines give each group's own run
-time (each plugin file's, the other files'), a failed group's with its failing tests and their errors, then the total. A check
+Tern of its own, and the Luau plugin cases (`test/luau/run.js`, no Tern) as a group of their own, all at once beside one
+`--parallel` run of the other files, so its run time is the slowest group's; `ROUNDHOUSE_TEST_PARALLEL=1` runs every `bun test`
+file serially in one `bun test`, beside the Luau cases). Its closing `check:` lines give each group's own run
+time (each plugin file's, the Luau cases', the other files'), a failed group's with its failing tests and their errors, then the total. A check
 runs through `roundhouse verify`, which queues it behind this repo's other checks (plus any wait for them). It must pass before
 handoff and is what `roundhouse merge` reruns.
 
@@ -71,6 +72,15 @@ A test of a decision MUST NOT start a process or wait on real time when a fake c
 the clock. Real git in a temp repo is fine where git's own behaviour is the point.
 
 ### The Tern plugin
+
+The Luau plugin cases (`test/luau/`) run the real `host.luau` and `window.luau`, unchanged, on a fake Tern SDK
+(`fake-tern.luau`: a virtual clock only the case moves, in-memory kv, process runs and spawns the case answers) under a
+standalone `luau`, with no Tern: a new case of what the plugin decides on a known tower answer (a view, a control, a
+poll, a window formatter) goes in `test/luau/cases.luau`, its tower answer real `towerView` output (`fixtures()` in
+`test/luau/run.js`). Run them with `bun test/luau/run.js [filter]`; the pinned `luau` comes once from
+`bun test/luau/run.js --install` (a cache outside the repo, sha256-checked), and a missing one fails them. Every `tern.*`
+call the plugin makes must exist in the pinned SDK snapshot `test/luau/tern-0.9.33.d.luau`; a fake member the plugin
+reaches and `fake-tern.luau` lacks raises, named: add it there, as the SDK documents it.
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
 plugin the user's own sessions run on. The plugin tests (their host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`)
