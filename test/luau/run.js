@@ -1,0 +1,248 @@
+#!/usr/bin/env bun
+// The Luau plugin cases: the real host.luau and window.luau, unchanged, on a fake Tern SDK (test/luau/fake-tern.luau)
+// under a standalone `luau`, with no Tern process (test/luau/cases.luau holds the cases). `bun test/check.js` runs it as
+// a group of its own; by hand: `bun test/luau/run.js [filter]` (cases whose name contains filter).
+// - luau is the pinned 0.743 release, in a cache outside the repo ($XDG_CACHE_HOME or ~/.cache, roundhouse-check/);
+//   `bun test/luau/run.js --install` fetches it once, checking the download's and the binary's sha256. A missing or
+//   different binary fails the run with that command: it never skips.
+// - Before any case runs, every tern.* member host.luau and window.luau use (comments and strings aside) must exist in
+//   the pinned SDK snapshot (test/luau/tern-0.9.33.d.luau, written by `tern plugin types` of Tern 0.9.33): a renamed
+//   SDK call fails here, named, not only in a real Tern.
+// - The tower answers the cases draw are real towerView output (src/core.js), computed here and handed in as FIXTURES.
+// - luau runs with PATH holding only its own folder, which must have no `tern`; cases move only the fake's clock.
+// Its lines are bun test's ((pass) / error: … / (fail) <name>), so check.js reports a failure by name.
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { towerView } from "../../src/core.js";
+
+const here = import.meta.dir;
+const root = join(here, "../..");
+const SNAPSHOT = join(here, "tern-0.9.33.d.luau");
+const LUAU = {
+	version: "0.743",
+	// sha256 of the release asset as GitHub serves it, and of the luau binary inside (the Luau CLI has no --version)
+	darwin: { asset: "luau-macos.zip", zip: "4334afbfb0c05ee697c9bfea64a85f950249c1e8f6f7d99aaa5a24ee362b09c3", binary: "08c4781cacc4f16c1025fd954028465a7ff3a458279e4b5fef6eceb19acb8e76" },
+	linux: { asset: "luau-ubuntu.zip", zip: "99d45afb4afaee00ba631c526c8e8c76c67b60f6f119953ce6409be6d6953663", binary: "416fec2184d0bd238be24721f0369ec1d38b09da21032d6845e5f6648f69f2f8" },
+};
+const INSTALL = "bun test/luau/run.js --install";
+export const luauPath = () => join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "roundhouse-check", `luau-${LUAU.version}`, "luau");
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const pin = () => {
+	const p = LUAU[process.platform];
+	if (!p || (process.platform === "linux" && process.arch !== "x64")) throw new Error(`no pinned luau ${LUAU.version} build for ${process.platform} ${process.arch}`);
+	return p;
+};
+
+// The pinned luau's path, or why it can't be used.
+export function findLuau() {
+	const path = luauPath();
+	if (!existsSync(path)) return { error: `luau ${LUAU.version} is not installed at ${path}: run \`${INSTALL}\` once` };
+	if (sha256(readFileSync(path)) !== pin().binary) return { error: `${path} is not the pinned luau ${LUAU.version} binary: run \`${INSTALL}\` to reinstall it` };
+	return { path };
+}
+
+export async function install() {
+	const p = pin(), dest = luauPath();
+	if (existsSync(dest) && sha256(readFileSync(dest)) === p.binary) return `luau ${LUAU.version}: already at ${dest}`;
+	const url = `https://github.com/luau-lang/luau/releases/download/${LUAU.version}/${p.asset}`;
+	const res = await fetch(url);
+	if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+	const zip = Buffer.from(await res.arrayBuffer());
+	if (sha256(zip) !== p.zip) throw new Error(`${url}: sha256 ${sha256(zip)} is not the pinned ${p.zip}; nothing was installed`);
+	mkdirSync(dirname(dest), { recursive: true });
+	const tmp = mkdtempSync(join(tmpdir(), "roundhouse-luau-"));
+	try {
+		writeFileSync(join(tmp, p.asset), zip);
+		const out = Bun.spawnSync(["unzip", "-p", join(tmp, p.asset), "luau"]);
+		if (out.exitCode !== 0 || sha256(out.stdout) !== p.binary) throw new Error(`the luau in ${p.asset} is not the pinned binary; nothing was installed`);
+		writeFileSync(join(tmp, "luau"), out.stdout);
+		chmodSync(join(tmp, "luau"), 0o755);
+		renameSync(join(tmp, "luau"), dest);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+	return `luau ${LUAU.version}: installed ${dest} (sha256 verified)`;
+}
+
+// ── the SDK check ────────────────────────────────────────────────────────────────────────────────────────────────
+// Luau source with its comments and string contents blanked (an interpolated string's {expressions} kept), so a
+// tern.* in a comment or a string isn't taken for a call.
+export function codeOnly(src) {
+	let out = "", i = 0;
+	const braces = []; // per open backtick string: the brace depth its current {expression} started at
+	let depth = 0;
+	const blank = (s) => s.replace(/[^\n]/g, " ");
+	const long = (at) => { const m = /^\[(=*)\[/.exec(src.slice(at)); return m ? m : null; };
+	while (i < src.length) {
+		const c = src[i];
+		if (c === "-" && src[i + 1] === "-") {
+			const m = long(i + 2);
+			const end = m ? src.indexOf(`]${m[1]}]`, i) : src.indexOf("\n", i);
+			const stop = end < 0 ? src.length : m ? end + m[0].length : end;
+			out += blank(src.slice(i, stop));
+			i = stop;
+		} else if (c === "[" && long(i)) {
+			const m = long(i), end = src.indexOf(`]${m[1]}]`, i), stop = end < 0 ? src.length : end + m[0].length;
+			out += blank(src.slice(i, stop));
+			i = stop;
+		} else if (c === '"' || c === "'" || c === "`" || (c === "}" && braces.length && braces.at(-1) === depth)) {
+			// a string; a `}` closing an interpolation resumes its backtick string
+			const q = c === "}" ? "`" : c;
+			if (c === "}") braces.pop();
+			let j = i + 1;
+			while (j < src.length && src[j] !== q && !(q === "`" && src[j] === "{") && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1;
+			out += c + blank(src.slice(i + 1, j));
+			if (q === "`" && src[j] === "{") braces.push(depth);
+			out += src[j] ?? "";
+			i = j + 1;
+		} else {
+			if (c === "{") depth++;
+			else if (c === "}") depth--;
+			out += c;
+			i++;
+		}
+	}
+	return out;
+}
+
+// The tern.* member paths a source uses, e.g. "process.run".
+export const ternCalls = (src) => [...new Set([...codeOnly(src).matchAll(/\btern((?:\s*\.\s*[A-Za-z_]\w*)+)/g)].map((m) => m[1].replace(/\s/g, "").slice(1)))].sort();
+
+// The snapshot's `declare tern: { … }` as a tree: each member a subtree (an inline table, or a named type's), else true.
+export function sdkTree(text = readFileSync(SNAPSHOT, "utf8")) {
+	const lines = text.split("\n");
+	const types = {};
+	lines.forEach((l, i) => { const m = /^export type (\w+)(?:<[^>]*>)? = \{\s*$/.exec(l); if (m) types[m[1]] = i; });
+	const block = (start, indent) => {
+		const tree = {};
+		for (let i = start + 1; i < lines.length; i++) {
+			const l = lines[i];
+			if (new RegExp(`^\\t{${indent - 1}}\\}`).test(l)) break;
+			const m = new RegExp(`^\\t{${indent}}(\\w+)\\??\\s*:\\s*(.*)$`).exec(l);
+			if (!m) continue;
+			const value = m[2].trim();
+			if (value === "{") tree[m[1]] = block(i, indent + 1);
+			else {
+				const named = /^(\w+)\??,?$/.exec(value);
+				tree[m[1]] = named && types[named[1]] !== undefined ? () => block(types[named[1]], 1) : true;
+			}
+		}
+		return tree;
+	};
+	const at = lines.findIndex((l) => /^declare tern: \{/.test(l));
+	if (at < 0) throw new Error(`${SNAPSHOT} has no \`declare tern\``);
+	return block(at, 1);
+}
+
+// The calls in `sources` ({ name: text }) the snapshot doesn't have: ["host.luau: tern.foo.bar", …].
+export function missingCalls(sources, tree = sdkTree()) {
+	const missing = [];
+	for (const [name, src] of Object.entries(sources)) {
+		for (const path of ternCalls(src)) {
+			let node = tree;
+			for (const part of path.split(".")) {
+				if (typeof node === "function") node = node();
+				node = node && typeof node === "object" ? node[part] : undefined;
+				if (node === undefined) { missing.push(`${name}: tern.${path}`); break; }
+			}
+		}
+	}
+	return missing;
+}
+
+// ── fixtures: what `roundhouse tower --watch` answers, from towerView itself ────────────────────────────────────
+const NOW = 1_800_000_000_000;
+export function fixtures() {
+	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [{ runId: "r1", id: "g1", role: "generator", state: "running", start: NOW - 60_000, tab: "7", title: "Fix the widget", session: "alpha-g1" }] };
+	const waiting = [{ id: "q1", title: "Which colour?", question: { author: "generator", at: new Date(NOW - 120_000).toISOString(), body: "Red or blue?" } }];
+	return {
+		// alpha's loop running one session, whose agent (pane 7) waits for input, and an issue waiting on your reply
+		running: JSON.stringify(towerView([{ dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting, status }], NOW, { 7: "waiting_input" }, { 7: "Proceed?" })),
+	};
+}
+
+// ── the bundle and the run ───────────────────────────────────────────────────────────────────────────────────────
+// A Luau string literal of any text: every byte a decimal escape.
+const luauString = (text) => `"${[...Buffer.from(text, "utf8")].map((b) => `\\${String(b).padStart(3, "0")}`).join("")}"`;
+
+function bundle(sources, filter) {
+	const lines = ["-- generated by test/luau/run.js", "local SOURCES = {}"], spans = [];
+	const add = (name, open, text, close) => {
+		lines.push(open);
+		const first = lines.length + 1;
+		lines.push(...text.replace(/\n$/, "").split("\n"));
+		spans.push({ first, last: lines.length, name });
+		lines.push(close);
+	};
+	add("host.luau", "SOURCES.host = function(tern, os)", sources.host, "end");
+	add("window.luau", "SOURCES.window = function(tern, os)", sources.window, "end");
+	add("test/luau/fake-tern.luau", "local fake = (function()", readFileSync(join(here, "fake-tern.luau"), "utf8"), "end)()");
+	const fx = fixtures();
+	lines.push(`local FIXTURES = { ${Object.entries(fx).map(([k, v]) => `${k} = ${luauString(v)}`).join(", ")} }`);
+	add("test/luau/cases.luau", "local function cases(...)", readFileSync(join(here, "cases.luau"), "utf8"), "end");
+	lines.push("cases(fake, FIXTURES)", `fake.run(SOURCES, ${filter ? luauString(filter) : "nil"})`);
+	return { text: lines.join("\n") + "\n", spans };
+}
+
+// Runs the cases on sources ({ host, window } texts; default the checkout's), printing through `say`. Returns the exit code.
+export async function runCases({ sources = {}, filter = null, say = (l) => process.stderr.write(l + "\n") } = {}) {
+	const src = { host: sources.host ?? readFileSync(join(root, "host.luau"), "utf8"), window: sources.window ?? readFileSync(join(root, "window.luau"), "utf8") };
+	const missing = missingCalls({ "host.luau": src.host, "window.luau": src.window });
+	if (missing.length) {
+		for (const m of missing) say(`error: ${m} is not in the pinned SDK snapshot test/luau/tern-0.9.33.d.luau`);
+		say("(fail) the plugin's tern.* calls exist in the pinned SDK");
+		return 1;
+	}
+	const luau = findLuau();
+	if (luau.error) {
+		say(`error: ${luau.error}`);
+		say("(fail) luau is installed");
+		return 1;
+	}
+	const PATH = dirname(luau.path);
+	if (Bun.which("tern", { PATH })) {
+		say(`error: a tern is on the cases' PATH (${PATH}); they must run with no Tern`);
+		say("(fail) no tern on the cases' PATH");
+		return 1;
+	}
+	const { text, spans } = bundle(src, filter);
+	const dir = mkdtempSync(join(tmpdir(), "roundhouse-luau-"));
+	try {
+		const file = join(dir, "bundle.luau");
+		writeFileSync(file, text);
+		const child = Bun.spawn([luau.path, file], { cwd: dir, env: { PATH }, stdout: "pipe", stderr: "pipe" });
+		const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+		const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+		const code = await child.exited;
+		clearTimeout(timer);
+		// bundle line numbers in errors and tracebacks back to each file's own
+		const remap = (s) => s.replace(/[^\s:"]*bundle\.luau:(\d+)/g, (m, n) => { const sp = spans.find((x) => x.first <= +n && +n <= x.last); return sp ? `${sp.name}:${+n - sp.first + 1}` : m; });
+		const lines = remap(out + err).split("\n").filter(Boolean);
+		for (const l of lines) say(l);
+		const summary = lines.findLast((l) => l.startsWith("luau: "));
+		if (code !== 0 || !summary) {
+			if (!summary) say(`error: luau exited ${code ?? "on a signal"} before the cases finished`);
+			say("(fail) the Luau cases ran to the end");
+			return 1;
+		}
+		return / 0 failed$/.test(summary) ? 0 : 1;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+if (import.meta.main) {
+	const args = process.argv.slice(2);
+	if (args[0] === "--install") {
+		try {
+			console.log(await install());
+		} catch (e) {
+			console.error(`luau: ${e.message}`);
+			process.exit(1);
+		}
+		process.exit(0);
+	}
+	process.exit(await runCases({ filter: args[0] ?? null }));
+}

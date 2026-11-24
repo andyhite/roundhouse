@@ -1,13 +1,14 @@
 #!/usr/bin/env bun
 // The project's check (.roundhouse.json). A full check runs each Tern plugin test file (test/tern-plugin*.test.js)
 // in a bun test process of its own, each with a Tern of its own (test/tern-harness.js; a real Tern shares the
-// machine badly with others in one worker pool), all beside one `bun test --parallel=N` of every other file: N
+// machine badly with others in one worker pool), the Luau plugin cases (test/luau/run.js: host.luau and window.luau on
+// a fake Tern SDK, no Tern) as a group of their own, all beside one `bun test --parallel=N` of every other file: N
 // workers, min(4, half the cores), each file in one; any group failing fails the check, and each group's own run
-// time prints beside the total. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every file
-// serially in one bun test, as before. Arguments (files, filters) pass through to a single bun test; one naming an
-// existing path is resolved from the caller's directory. Every runner runs in this file's repo (the folder above
-// it), whatever directory the check starts in; with more than one, each line a runner prints starts with its label
-// ([tern-plugin.test.js], [workers]).
+// time prints beside the total. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every bun test file
+// serially in one bun test, as before, beside the Luau cases. Arguments (files, filters) pass through to a single bun
+// test; one naming an existing path is resolved from the caller's directory. Every runner runs in this file's repo (the
+// folder above it), whatever directory the check starts in; with more than one, each line a runner prints starts with
+// its label ([tern-plugin.test.js], [luau], [workers]).
 // It takes no lock of its own: every check of this repo queues through `roundhouse verify` (sessions,
 // `roundhouse merge` and the loop's main check run it that way), so there is one queue. Tests without a
 // timeout get 60 s (see patient() in test/loop-fixture.js).
@@ -26,8 +27,10 @@ if (setting !== undefined && (!/^\d+$/.test(setting) || !Number.isSafeInteger(pa
 
 // Let Bun own argument parsing, filtering and shared output files; only split an unfiltered full check.
 const plugin = readdirSync(import.meta.dir).filter((f) => /^tern-plugin.*\.test\.js$/.test(f)).sort();
-const groups = parallel === 1 || args.length ? [{ name: "one bun test", args }] : [
+const luau = { name: "the Luau plugin cases", label: "luau", cmd: [process.execPath, join(import.meta.dir, "luau/run.js")] };
+const groups = args.length ? [{ name: "one bun test", args }] : parallel === 1 ? [{ name: "one bun test", label: "bun test", args }, luau] : [
 	...plugin.map((f) => ({ name: f, label: f, args: [join(import.meta.dir, f)] })),
+	luau,
 	{ name: `the other files on ${parallel} workers`, label: "workers", args: [`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin*.test.js"] },
 ];
 
@@ -58,7 +61,7 @@ async function pass(stream, out, label, each = () => {}) {
 	if (rest) write([rest]);
 }
 for (const group of groups) {
-	const runner = Bun.spawn([process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group.args], { cwd: root, env, stdio: ["inherit", "pipe", "pipe"] });
+	const runner = Bun.spawn(group.cmd ?? [process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group.args], { cwd: root, env, stdio: ["inherit", "pipe", "pipe"] });
 	runners.push(runner);
 	group.done = (async () => {
 		const failed = new Map();
@@ -80,5 +83,5 @@ const results = await Promise.all(groups.map((group) => group.done));
 // check's speed is measured by, the groups' show which one bounds it.
 const failed = (r) => (r.code ? ` (failed${r.failed.length ? `: ${r.failed.join("; ")}` : ""})` : "");
 if (groups.length > 1) groups.forEach((group, i) => console.error(`check: ${secs(results[i].took)}, ${group.name}${failed(results[i])}`));
-console.error(`check: ${secs(Date.now() - started)}, ${groups.length > 1 ? `${plugin.length} plugin test files beside ${parallel} workers` : "one bun test"}`);
+console.error(`check: ${secs(Date.now() - started)}, ${groups.length === 1 ? "one bun test" : parallel === 1 ? "one bun test beside the Luau cases" : `${plugin.length} plugin test files and the Luau cases beside ${parallel} workers`}`);
 process.exit(results.find((r) => r.code !== 0)?.code ?? 0);

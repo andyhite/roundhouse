@@ -1,0 +1,838 @@
+--!strict
+-- A fake Tern SDK the real host.luau and window.luau run against under a standalone `luau` (test/luau/run.js bundles
+-- them with this file and test/luau/cases.luau), with no Tern process. Each case gets a fresh world (M.world): its
+-- own `tern` global, kv, clock and plugin state, the plugin's halves loaded anew in it.
+-- - The clock is virtual: tern.now, tern.timer and os.time read it, and only w.advance / w.flush move it, running the
+--   timers and process callbacks that fall due in order. Nothing waits on real time.
+-- - tern.process.run is answered by the case: w.respond(fn) answers a call as it starts ({status, stdout, stderr,
+--   delay}), w.reply(call, ...) answers one left pending. A call nothing answered fails the case at its end.
+--   tern.process.spawn returns a child the case drives: w.say(child, line) is a stdout line, w.exit(child, status)
+--   its end; child.writes holds what the plugin wrote to its stdin.
+-- - Blocks: w.open(pane) runs the `loops` block's init, b.view() its view, b.event / b.click / b.press / b.key its
+--   events and keys as Tern would deliver them; cx:toast, cx:status and cx:frame are recorded.
+-- - Window: the formatters (tern.chrome.status, tab_title), commands, carly and routes are kept for the case to
+--   call; timers and events get w.cx, whose agents list is w.agents.
+-- Every table the plugin reaches (tern and its members, a cx) is strict: a member the fake lacks raises naming it,
+-- so a call this fake doesn't cover fails the case instead of passing as nil. The members match the pinned SDK
+-- snapshot (test/luau/tern-0.9.33.d.luau); run.js checks the plugin's own tern.* calls against it.
+
+local M = {}
+
+-- 2027-01-15T08:00:00Z, the epoch of os.time at virtual 0.
+local EPOCH = 1800000000
+
+-- ---------------------------------------------------------------- JSON (as the SDK: sorted keys, null dropped)
+
+local NULL: any = setmetatable({}, {
+	__tostring = function(): string
+		return "null"
+	end,
+})
+local arrayTags: { [any]: boolean } = (setmetatable({}, { __mode = "k" }) :: any)
+
+-- The SDK tags decoded arrays with a protected metatable (table.clone refuses them).
+local function tagArray(list: any): any
+	arrayTags[list] = true
+	if getmetatable(list) == nil then
+		setmetatable(list, { __metatable = "protected" })
+	end
+	return list
+end
+
+local ESCAPES: { [string]: string } = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
+
+local function quote(s: string): string
+	local body = string.gsub(s, '[%c"\\]', function(c: string): string
+		return ESCAPES[c] or string.format("\\u%04x", string.byte(c))
+	end)
+	return '"' .. body .. '"'
+end
+
+local function isArray(t: any): boolean
+	if arrayTags[t] then
+		return true
+	end
+	local n = 0
+	for _ in t do
+		n += 1
+	end
+	if n == 0 then
+		return false
+	end
+	for i = 1, n do
+		if t[i] == nil then
+			return false
+		end
+	end
+	return true
+end
+
+local function jsonInto(v: any, out: { string }, depth: number)
+	local kind = type(v)
+	if v == nil or v == NULL then
+		table.insert(out, "null")
+	elseif kind == "boolean" then
+		table.insert(out, if v then "true" else "false")
+	elseif kind == "number" then
+		table.insert(out, if v == math.floor(v) and math.abs(v) < 1e15 then string.format("%d", v) else string.format("%.17g", v))
+	elseif kind == "string" then
+		table.insert(out, quote(v))
+	elseif kind == "table" then
+		if depth > 64 then
+			error("json: nesting is too deep", 0)
+		end
+		if isArray(v) then
+			table.insert(out, "[")
+			for i = 1, #v do
+				if i > 1 then
+					table.insert(out, ",")
+				end
+				jsonInto(v[i], out, depth + 1)
+			end
+			table.insert(out, "]")
+		else
+			local members: { { any } } = {}
+			for k, x in v do
+				table.insert(members, { tostring(k), x })
+			end
+			table.sort(members, function(a, b)
+				return a[1] < b[1]
+			end)
+			table.insert(out, "{")
+			for i, m in members do
+				if i > 1 then
+					table.insert(out, ",")
+				end
+				table.insert(out, quote(m[1]))
+				table.insert(out, ":")
+				jsonInto(m[2], out, depth + 1)
+			end
+			table.insert(out, "}")
+		end
+	else
+		error("json: cannot encode a " .. kind, 0)
+	end
+end
+
+local function jsonEncode(v: any): string
+	local out: { string } = {}
+	jsonInto(v, out, 0)
+	return table.concat(out)
+end
+M.jsonEncode = jsonEncode
+
+local function jsonDecode(text: string): any
+	local pos = 1
+	local function where(message: string): string
+		return "json: " .. message .. " at byte " .. pos
+	end
+	local function skip()
+		pos = string.find(text, "[^ \t\r\n]", pos) or (#text + 1)
+	end
+	local parseValue: () -> any
+	local function parseString(): string
+		local out: { string } = {}
+		pos += 1
+		while true do
+			local stop = string.find(text, '["\\%c]', pos)
+			if not stop then
+				error(where("unterminated string"), 0)
+			end
+			table.insert(out, string.sub(text, pos, stop - 1))
+			local c = string.sub(text, stop, stop)
+			if c == '"' then
+				pos = stop + 1
+				return table.concat(out)
+			elseif c ~= "\\" then
+				error(where("control character in string"), 0)
+			end
+			local e = string.sub(text, stop + 1, stop + 1)
+			pos = stop + 2
+			if e == "u" then
+				local cp = tonumber(string.sub(text, pos, pos + 3), 16)
+				if not cp then
+					error(where("bad \\u escape"), 0)
+				end
+				pos += 4
+				if cp >= 0xD800 and cp <= 0xDBFF and string.sub(text, pos, pos + 1) == "\\u" then
+					local lo = tonumber(string.sub(text, pos + 2, pos + 5), 16)
+					if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+						cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
+						pos += 6
+					end
+				end
+				table.insert(out, utf8.char(cp))
+			elseif e == "n" then
+				table.insert(out, "\n")
+			elseif e == "t" then
+				table.insert(out, "\t")
+			elseif e == "r" then
+				table.insert(out, "\r")
+			elseif e == "b" then
+				table.insert(out, "\b")
+			elseif e == "f" then
+				table.insert(out, "\f")
+			elseif e == '"' or e == "\\" or e == "/" then
+				table.insert(out, e)
+			else
+				error(where("bad escape"), 0)
+			end
+		end
+	end
+	parseValue = function(): any
+		skip()
+		local c = string.sub(text, pos, pos)
+		if c == "{" then
+			local obj: { [string]: any } = {}
+			pos += 1
+			skip()
+			if string.sub(text, pos, pos) == "}" then
+				pos += 1
+				return obj
+			end
+			while true do
+				skip()
+				if string.sub(text, pos, pos) ~= '"' then
+					error(where("expected a key"), 0)
+				end
+				local key = parseString()
+				skip()
+				if string.sub(text, pos, pos) ~= ":" then
+					error(where("expected ':'"), 0)
+				end
+				pos += 1
+				local value = parseValue()
+				if value ~= NULL then
+					obj[key] = value
+				end
+				skip()
+				local sep = string.sub(text, pos, pos)
+				pos += 1
+				if sep == "}" then
+					return obj
+				elseif sep ~= "," then
+					error(where("expected ',' or '}'"), 0)
+				end
+			end
+		elseif c == "[" then
+			local list: { any } = {}
+			tagArray(list)
+			pos += 1
+			skip()
+			if string.sub(text, pos, pos) == "]" then
+				pos += 1
+				return list
+			end
+			while true do
+				table.insert(list, parseValue())
+				skip()
+				local sep = string.sub(text, pos, pos)
+				pos += 1
+				if sep == "]" then
+					return list
+				elseif sep ~= "," then
+					error(where("expected ',' or ']'"), 0)
+				end
+			end
+		elseif c == '"' then
+			return parseString()
+		elseif string.sub(text, pos, pos + 3) == "true" then
+			pos += 4
+			return true
+		elseif string.sub(text, pos, pos + 4) == "false" then
+			pos += 5
+			return false
+		elseif string.sub(text, pos, pos + 3) == "null" then
+			pos += 4
+			return NULL
+		end
+		local literal = string.match(text, "^-?[0-9][0-9.eE+-]*", pos)
+		local n = if literal then tonumber(literal) else nil
+		if not literal or not n then
+			error(where("unexpected character"), 0)
+		end
+		pos += #literal
+		return n
+	end
+	local result = parseValue()
+	skip()
+	if pos <= #text then
+		error(where("trailing characters"), 0)
+	end
+	return if result == NULL then nil else result
+end
+M.jsonDecode = jsonDecode
+
+-- ---------------------------------------------------------------- assertions (blaming the case's line)
+
+-- A value as a failure names it, on one line and cut at 300 bytes (a block's whole text is long).
+local function show(v: any): string
+	local s = tostring(v)
+	if type(v) == "string" then
+		s = '"' .. v .. '"'
+	elseif type(v) == "table" then
+		local ok, text = pcall(jsonEncode, v)
+		s = if ok then text else "<table>"
+	end
+	s = string.gsub(s, "\n", " ¶ ")
+	local cut = utf8.offset(s, 301)
+	return if cut and cut <= #s then string.sub(s, 1, cut - 1) .. "…" else s
+end
+
+function M.eq(actual: any, expected: any, what: string)
+	if actual ~= expected then
+		error(what .. ": expected " .. show(expected) .. ", got " .. show(actual), 2)
+	end
+end
+
+function M.same(actual: any, expected: any, what: string)
+	local a, b = show(actual), show(expected)
+	if a ~= b then
+		error(what .. ": expected " .. b .. ", got " .. a, 2)
+	end
+end
+
+function M.yes(cond: any, what: string)
+	if not cond then
+		error(what, 2)
+	end
+end
+
+function M.has(text: any, needle: string, what: string)
+	if type(text) ~= "string" or not string.find(text, needle, 1, true) then
+		error(what .. ": expected text containing " .. show(needle) .. ", got " .. show(text), 2)
+	end
+end
+
+function M.lacks(text: any, needle: string, what: string)
+	if type(text) == "string" and string.find(text, needle, 1, true) then
+		error(what .. ": did not expect " .. show(needle) .. " in " .. show(text), 2)
+	end
+end
+
+-- ---------------------------------------------------------------- view helpers
+
+-- Every string in a view (span texts, labels, cells), in tree order, one per line.
+local function texts(v: any, out: { string })
+	if type(v) == "string" then
+		table.insert(out, v)
+	elseif type(v) == "table" then
+		-- a node's props first in a stable order, then its children, so the text reads top to bottom
+		local keys = {}
+		for k in v do
+			table.insert(keys, k)
+		end
+		table.sort(keys, function(a, b)
+			local ta, tb = type(a), type(b)
+			if ta ~= tb then
+				return ta < tb
+			end
+			return a < b
+		end)
+		for _, k in keys do
+			if k ~= "actions" and k ~= "key" and k ~= "keys" and k ~= "s" then
+				texts(v[k], out)
+			end
+		end
+	end
+end
+function M.text(v: any): string
+	local out = {}
+	texts(v, out)
+	return table.concat(out, "\n")
+end
+
+-- The first node of `kind` under `node` whose props' key is `key`.
+local function find(node: any, kind: string, key: string): any?
+	if type(node) ~= "table" then
+		return nil
+	end
+	if node.k == kind and type(node.p) == "table" and node.p.key == key then
+		return node
+	end
+	for _, c in (if type(node.c) == "table" then node.c else {}) do
+		local hit = find(c, kind, key)
+		if hit then
+			return hit
+		end
+	end
+	return nil
+end
+M.find = find
+
+-- ---------------------------------------------------------------- the world
+
+-- A table whose missing members raise, naming them: the fake doesn't have that SDK call.
+local function strict(t: any, name: string): any
+	return setmetatable(t, {
+		__index = function(_, k)
+			error(`fake {name} has no member {tostring(k)}`, 2)
+		end,
+	})
+end
+
+function M.world(sources: { [string]: (any, any) -> () })
+	local w: any = {
+		now = 0,
+		env = { HOME = "/home/u", PATH = "/usr/bin:/bin" } :: { [string]: string? },
+		paths = {} :: { [string]: { string } }, -- directory -> its entries, for tern.fs.exists / list
+		store = {} :: { [string]: string }, -- kv: key -> JSON text, as the SDK keeps it
+		logs = {},
+		calls = {}, -- every tern.process.run: { argv, cwd, env, timeout, answered }
+		children = {}, -- every tern.process.spawn child
+		handlers = {} :: { [string]: { (...any) -> ...any } },
+		blockDefs = {},
+		commands = {},
+		exports = {},
+		toasts = {},
+		statuses = {}, -- every cx:status, { pane, state, opts }
+		frames = {},
+		refreshes = 0,
+		panes = {} :: { number }, -- what tern.pane.list reports (each open block's)
+		agents = {}, -- what the window's cx.agents:list reports
+		events = {}, -- every cx.session:event the window sent
+	}
+	local queue: { any } = {}
+	local seq = 0
+	local responders: { (any) -> any? } = {}
+
+	local function schedule(ms: number, fn: () -> ()): any
+		seq += 1
+		local ev = { at = w.now + math.max(0, ms), seq = seq, fn = fn, cancelled = false }
+		table.insert(queue, ev)
+		return ev
+	end
+
+	-- Runs every event due by now + ms, in time order, then sets the clock there.
+	function w.advance(ms: number)
+		local target = w.now + ms
+		for _ = 1, 100000 do
+			local first, at = nil, 0
+			for i, ev in queue do
+				if ev.at <= target and (not first or ev.at < queue[first].at or (ev.at == queue[first].at and ev.seq < queue[first].seq)) then
+					first, at = i, ev.at
+				end
+			end
+			if not first then
+				w.now = target
+				return
+			end
+			local ev = table.remove(queue, first)
+			w.now = at
+			if not ev.cancelled then
+				ev.fn()
+			end
+		end
+		error("fake: more than 100000 events at once (a timer re-arming at 0?)", 2)
+	end
+	function w.flush()
+		w.advance(0)
+	end
+
+	local context = "host"
+	local function withCx(fn: (...any) -> ...any): (...any) -> ...any
+		return function(...)
+			if context == "window" then
+				local args = table.pack(...)
+				args[args.n + 1] = w.cx
+				return fn(table.unpack(args, 1, args.n + 1))
+			end
+			return fn(...)
+		end
+	end
+
+	local function kvGet(key: string): any
+		local text = w.store[key]
+		return if text then jsonDecode(text) else nil
+	end
+	local function kvSet(key: string, value: any)
+		w.store[key] = if value == nil then nil else jsonEncode(value)
+	end
+	w.kv = { get = kvGet, set = kvSet }
+
+	-- ---- process: run answered by the case, spawn driven by it
+	local function deliver(call: any, reply: any)
+		call.answered = true
+		schedule(reply.delay or 0, function()
+			withCx(call.cb)({ status = reply.status or 0, stdout = reply.stdout or "", stderr = reply.stderr or "", timed_out = reply.timedOut })
+		end)
+	end
+	function w.respond(fn: (any) -> any?)
+		table.insert(responders, fn)
+	end
+	function w.reply(call: any, reply: any)
+		M.yes(not call.answered, "fake: that call was answered already")
+		deliver(call, reply)
+	end
+	local function run(argv: { string }, opts: any, cb: any)
+		if cb == nil and type(opts) == "function" then
+			opts, cb = nil, opts
+		end
+		if type(cb) ~= "function" then
+			error("fake tern.process.run: the awaitable form isn't faked; pass a callback", 2)
+		end
+		local o = opts or {}
+		local call = { argv = table.clone(argv), cwd = o.cwd, env = o.env, timeout = o.timeout_ms, cb = cb, answered = false }
+		table.insert(w.calls, call)
+		for _, r in responders do
+			local reply = r(call)
+			if reply then
+				deliver(call, reply)
+				break
+			end
+		end
+	end
+	local function spawn(argv: { string }, opts: any): any
+		local o = opts or {}
+		local child: any = { pid = 1000 + #w.children + 1, argv = table.clone(argv), cwd = o.cwd, env = o.env, opts = o, writes = {}, killed = nil, ended = false }
+		function child.write(self: any, data: string)
+			if self.ended then
+				error("fake: the child has ended", 2)
+			end
+			table.insert(self.writes, data)
+		end
+		function child.close_stdin(self: any) end
+		function child.kill(self: any, signal: string?)
+			self.killed = signal or "terminate"
+		end
+		table.insert(w.children, child)
+		return strict(child, "Child")
+	end
+	function w.say(child: any, line: string)
+		M.yes(not child.ended, "fake: say to a child that ended")
+		if child.opts.stdout then
+			withCx(child.opts.stdout)(line)
+		end
+	end
+	function w.exit(child: any, status: number, stderr: string?)
+		child.ended = true
+		if stderr and child.opts.stderr then
+			for line in string.gmatch(stderr, "[^\n]+") do
+				withCx(child.opts.stderr)(line)
+			end
+		end
+		if child.opts.exit then
+			withCx(child.opts.exit)({ status = status, stderr = stderr or "" })
+		end
+	end
+	-- The calls whose argv contains `word`, in order.
+	function w.callsWith(word: string): { any }
+		local out = {}
+		for _, c in w.calls do
+			if table.find(c.argv, word) then
+				table.insert(out, c)
+			end
+		end
+		return out
+	end
+
+	-- ---- view builders: TSP nodes { k, p, c }, as Tern's
+	local function node(kind: string, props: any?, children: any?): any
+		return { k = kind, p = props or {}, c = children }
+	end
+	local function with(props: any?, extra: { [string]: any }): any
+		local p = table.clone(props or {})
+		for k, v in extra do
+			p[k] = v
+		end
+		return p
+	end
+	local ui = strict({
+		span = function(t: string, s: string?)
+			return { t = t, s = s }
+		end,
+		text = function(spans: any)
+			return node("text", { spans = spans })
+		end,
+		col = function(children: any)
+			return node("col", nil, children)
+		end,
+		row = function(children: any)
+			return node("row", nil, children)
+		end,
+		card = function(head: any, children: any, props: any?)
+			return node("card", with(props, { head = head }), children)
+		end,
+		button = function(text: string?, props: any?)
+			return node("button", with(props, { text = text }))
+		end,
+		code = function(text: string, lang: string?)
+			return node("code", { text = text, lang = lang })
+		end,
+		kv = function(items: any)
+			return node("kv", { items = items })
+		end,
+		list = function(items: any)
+			return node("list", { items = items })
+		end,
+		rule = function(label: any)
+			return node("rule", { label = label })
+		end,
+		table = function(cols: any, rows: any, opts: any?)
+			return node("table", with(opts, { cols = cols, rows = rows }))
+		end,
+		node = node,
+	}, "tern.ui")
+
+	-- ---- the window's cx (window context's timers, events and callbacks get it)
+	w.cx = strict({
+		agents = strict({
+			list = function(_self: any)
+				local out = {}
+				for _, a in w.agents do
+					table.insert(out, table.clone(a))
+				end
+				return out
+			end,
+			transcript = function(_self: any, _pane: number, _opts: any)
+				return {}
+			end,
+		}, "cx.agents"),
+		session = strict({
+			panes = function(_self: any)
+				return {}
+			end,
+			event = function(_self: any, pane: number, ev: any)
+				table.insert(w.events, { pane = pane, ev = ev })
+			end,
+		}, "cx.session"),
+		toast = function(_self: any, level: string, text: string, sub: string?)
+			table.insert(w.toasts, { level = level, text = text, sub = sub })
+		end,
+	}, "WindowCx")
+
+	local tern = strict({
+		context = "host",
+		plugin = strict({ id = "roundhouse", name = "Roundhouse", dir = "/plugin", data = "/plugin-data" }, "tern.plugin"),
+		getenv = function(name: string): string?
+			return w.env[name]
+		end,
+		now = function(): number
+			return w.now
+		end,
+		timer = function(ms: number, fn: any): any
+			local ev = schedule(ms, function()
+				withCx(fn)()
+			end)
+			return strict({
+				cancel = function(_self: any)
+					ev.cancelled = true
+				end,
+			}, "TimerHandle")
+		end,
+		kv = strict({ get = kvGet, set = kvSet }, "tern.kv"),
+		json = strict({
+			encode = function(v: any)
+				return jsonEncode(v)
+			end,
+			decode = jsonDecode,
+			array = function(t: any?)
+				return tagArray(t or {})
+			end,
+			null = NULL,
+		}, "tern.json"),
+		log = strict({
+			debug = function(...) end,
+			info = function(...) end,
+			warn = function(...)
+				table.insert(w.logs, table.concat({ ... }, "\t"))
+			end,
+			error = function(...)
+				table.insert(w.logs, table.concat({ ... }, "\t"))
+			end,
+		}, "tern.log"),
+		fs = strict({
+			exists = function(path: string): boolean
+				return w.paths[path] ~= nil
+			end,
+			list = function(path: string): { string }
+				local entries = w.paths[path]
+				if not entries then
+					error(`No such file or directory: {path}`, 2)
+				end
+				return table.clone(entries)
+			end,
+		}, "tern.fs"),
+		process = strict({ run = run, spawn = spawn }, "tern.process"),
+		pane = strict({
+			list = function()
+				local out = {}
+				for _, p in w.panes do
+					table.insert(out, { pane = p })
+				end
+				return out
+			end,
+		}, "tern.pane"),
+		on = function(name: string, fn: any)
+			w.handlers[name] = w.handlers[name] or {}
+			table.insert(w.handlers[name], fn)
+		end,
+		block = strict({
+			define = function(id: string, def: any)
+				w.blockDefs[id] = def
+			end,
+		}, "tern.block"),
+		ui = ui,
+		command = function(def: any)
+			w.commands[def.id] = def
+		end,
+		chrome = strict({
+			status = function(fn: any)
+				w.status = fn
+			end,
+			tab_title = function(fn: any)
+				w.tabTitle = fn
+			end,
+			refresh = function()
+				w.refreshes += 1
+			end,
+		}, "tern.chrome"),
+		carly = strict({
+			context = function(fn: any)
+				w.carlyContext = fn
+			end,
+			export = function(name: string, spec: any, fn: any)
+				w.exports[name] = { spec = spec, fn = fn }
+			end,
+		}, "tern.carly"),
+		route = strict({
+			link = function(fn: any)
+				w.link = fn
+			end,
+		}, "tern.route"),
+	}, "tern")
+	w.tern = tern
+
+	local fakeOs = {
+		time = function(): number
+			return EPOCH + math.floor(w.now / 1000)
+		end,
+		clock = os.clock,
+		date = os.date,
+	}
+
+	-- Loads one half ("host" or "window") into this world, as Tern does on plugin load.
+	function w.load(half: string)
+		context = half
+		rawset(tern, "context", half)
+		sources[half](tern, fakeOs)
+	end
+
+	-- Fires lifecycle event `name` at every handler (a window event's handlers also get w.cx).
+	function w.fire(name: string, ...: any)
+		for _, fn in w.handlers[name] or {} do
+			withCx(fn)(...)
+		end
+	end
+
+	-- Opens the `loops` block in `pane`, as Tern does: init with its args and saved state.
+	function w.open(pane: number, args: { string }?, saved: any?): any
+		local def = w.blockDefs.loops
+		M.yes(def, "fake: the host half defined no `loops` block")
+		table.insert(w.panes, pane)
+		local b: any = { pane = pane, renders = 0 }
+		local cx = strict({
+			pane = pane,
+			cols = 140,
+			rows = 40,
+			render = function(_self: any)
+				b.renders += 1
+			end,
+			save = function(_self: any) end,
+			toast = function(_self: any, level: string, text: string, sub: string?)
+				table.insert(w.toasts, { level = level, text = text, sub = sub })
+			end,
+			status = function(_self: any, state: string?, opts: any?)
+				table.insert(w.statuses, { pane = pane, state = state, opts = opts })
+			end,
+			frame = function(_self: any, ops: any)
+				table.insert(w.frames, { pane = pane, ops = ops })
+			end,
+			open = function(_self: any, target: string)
+				table.insert(w.events, { pane = pane, open = target })
+			end,
+		}, "BlockCx")
+		b.cx = cx
+		b.state = def.init(cx, args, saved)
+		-- Its view as Tern would draw it now: { main, dock, layer }.
+		function b.view(): any
+			return def.view(b.state, cx)
+		end
+		-- The text of a region ("main", "dock"), or of the whole view.
+		function b.text(region: string?): string
+			local v = b.view()
+			return M.text(if region then v[region] else v)
+		end
+		function b.event(ev: any)
+			def.event(b.state, ev, cx)
+		end
+		-- A click on a node whose `actions.click` is `action`: Tern splits "act=value" at the first "=".
+		function b.click(action: string)
+			local act, value = string.match(action, "^([^=]+)=(.*)$")
+			b.event({ ev = "action", act = act or action, value = value })
+		end
+		-- A click on the button keyed `key` in region `region` as drawn now; fails when there's none.
+		function b.press(region: string, key: string)
+			local button = find(b.view()[region], "button", key)
+			M.yes(button, `no button keyed {key} in {region}`)
+			M.yes(not button.p.disabled, `button {key} is disabled`)
+			b.click(button.p.actions.click)
+		end
+		function b.key(name: string, text: string?): boolean?
+			return def.key(b.state, { name = name, text = text, ctrl = false, alt = false, shift = false, meta = false }, cx)
+		end
+		return b
+	end
+
+	-- A case ends with nothing left unanswered: a process.run no responder or reply answered fails it.
+	function w.finish()
+		for _, c in w.calls do
+			if not c.answered then
+				error(`unanswered tern.process.run: {table.concat(c.argv, " ")}`, 0)
+			end
+		end
+	end
+
+	return w
+end
+
+-- ---------------------------------------------------------------- the runner
+
+local cases: { { name: string, run: (any) -> () } } = {}
+function M.case(name: string, run: (any) -> ())
+	table.insert(cases, { name = name, run = run })
+end
+
+-- Runs every case (or those whose name contains filter) in a fresh world each, printing `(pass) name` or
+-- `error: why` + its traceback + `(fail) name`, then `luau: N passed, M failed`; returns the failures.
+function M.run(sources: any, filter: string?): number
+	local passed, failed = 0, 0
+	for _, c in cases do
+		if not filter or string.find(c.name, filter, 1, true) then
+			local trace = ""
+			local ok, err = xpcall(function()
+				local w = M.world(sources)
+				c.run(w)
+				w.finish()
+			end, function(e)
+				trace = debug.traceback()
+				return e
+			end)
+			if ok then
+				passed += 1
+				print(`(pass) {c.name}`)
+			else
+				failed += 1
+				print(`error: {tostring(err)}`)
+				for line in string.gmatch(trace, "[^\n]+") do
+					print(`    at {line}`)
+				end
+				print(`(fail) {c.name}`)
+			end
+		end
+	end
+	print(`luau: {passed} passed, {failed} failed`)
+	return failed
+end
+
+return M

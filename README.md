@@ -283,6 +283,7 @@ Start with `roundhouse doctor` in the project's checkout: it is read-only and pr
 ## Development
 
 ```sh
+bun test/luau/run.js --install   # once: the pinned luau the plugin's Luau cases run on
 roundhouse verify
 ```
 

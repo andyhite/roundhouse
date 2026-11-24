@@ -15,7 +15,8 @@ const PLUGINS = ["plugin", "plugin2"];
 // "<name> <pid> <ppid>" to procs, and writes <name>.started. overlap: plugin, plugin2 and other each wait for the
 // others' .started; hang: each then sleeps on; git: each records `git config` of core.fsmonitor and roundhouse.preset
 // in <name>.git. env: added to the suite's env, which starts with no GIT_CONFIG_COUNT entries (this test's own check
-// gave it some).
+// gave it some). The Luau cases' runner (test/luau/run.js) is a stub that logs "ran" to luau, and fails a case named
+// "luau" when fail is "luau".
 async function suite({ overlap = false, fail = null, hang = false, git = false, more = [], env: extra = {} } = {}) {
 	const cwd = mkdtempSync("/tmp/roundhouse-check-"); // not tmpdir(): see the fixtures' base in test/loop-fixture.js
 	onCleanup(() => rmSync(cwd, { recursive: true, force: true }));
@@ -48,6 +49,12 @@ test(${JSON.stringify(name)}, async () => {
 }${hang ? ", 600_000" : ""});
 `);
 	}
+	mkdirSync(join(cwd, "test", "luau"));
+	writeFileSync(join(cwd, "test", "luau", "run.js"), `
+import { appendFileSync } from "node:fs";
+appendFileSync("luau", "ran\\n");
+${fail === "luau" ? 'console.error("error: intentional failure"); console.error("(fail) luau"); process.exit(1);' : 'console.error("(pass) luau");'}
+`);
 	const read = (name) => (existsSync(join(cwd, name)) ? readFileSync(join(cwd, name), "utf8").trim().split("\n") : []);
 	const runEnv = (workers) => ({ ...env, ROUNDHOUSE_TEST_PARALLEL: String(workers) });
 	return {
@@ -58,33 +65,38 @@ test(${JSON.stringify(name)}, async () => {
 			return p;
 		},
 		events: () => read("events"),
+		luau: () => read("luau"),
 		procs: () => read("procs").map((l) => { const [name, pid, ppid] = l.split(" "); return { name, pid: Number(pid), ppid: Number(ppid) }; }),
 		started: (name) => existsSync(join(cwd, `${name}.started`)),
 		git: (name) => readFileSync(join(cwd, `${name}.git`), "utf8"),
 	};
 }
 
-test("parallel check runs each plugin file in its own runner beside the worker suite, and prints each one's run time", async () => {
+test("parallel check runs each plugin file and the Luau cases in runners of their own beside the worker suite, and prints each one's run time", async () => {
 	const fx = await suite({ overlap: true });
 	const result = await fx.run(2);
 	expect(result.code).toBe(0);
 	const events = fx.events();
 	expect(events.slice(0, 3).sort()).toEqual(["other start", "plugin start", "plugin2 start"]);
 	expect(events.slice(3).sort()).toEqual(["other end", "plugin end", "plugin2 end"]);
+	expect(fx.luau()).toEqual(["ran"]);
 	const times = result.err.split("\n").filter((l) => l.startsWith("check: ")).map((l) => l.replace(/^check: \d+\.\d s, /, ""));
-	expect(times).toEqual(["tern-plugin-2.test.js", "tern-plugin.test.js", "the other files on 2 workers", "2 plugin test files beside 2 workers"]);
+	expect(times).toEqual(["tern-plugin-2.test.js", "tern-plugin.test.js", "the Luau plugin cases", "the other files on 2 workers", "2 plugin test files and the Luau cases beside 2 workers"]);
 	// every other line names the runner that printed it
 	const lines = result.err.split("\n").filter((l) => l && !l.startsWith("check: "));
-	expect(lines.filter((l) => !/^\[(tern-plugin\.test\.js|tern-plugin-2\.test\.js|workers)\] /.test(l))).toEqual([]);
-	expect(new Set(lines.map((l) => l.slice(0, l.indexOf("]") + 1)))).toEqual(new Set(["[tern-plugin.test.js]", "[tern-plugin-2.test.js]", "[workers]"]));
+	expect(lines.filter((l) => !/^\[(tern-plugin\.test\.js|tern-plugin-2\.test\.js|luau|workers)\] /.test(l))).toEqual([]);
+	expect(new Set(lines.map((l) => l.slice(0, l.indexOf("]") + 1)))).toEqual(new Set(["[tern-plugin.test.js]", "[tern-plugin-2.test.js]", "[luau]", "[workers]"]));
 });
 
-test("serial fallback finishes one file before starting the next", async () => {
+test("serial fallback finishes one file before starting the next, beside the Luau cases", async () => {
 	const fx = await suite();
-	expect((await fx.run(1)).code).toBe(0);
+	const result = await fx.run(1);
+	expect(result.code).toBe(0);
 	const events = fx.events();
 	for (let i = 0; i < events.length; i += 2) expect(events[i + 1]).toBe(events[i].replace("start", "end"));
 	expect(events).toHaveLength(6);
+	expect(fx.luau()).toEqual(["ran"]);
+	expect(result.err).toMatch(/^check: \d+\.\d s, one bun test beside the Luau cases$/m);
 });
 
 test("a name filter can select only the non-plugin suite without manufacturing an empty runner failure", async () => {
@@ -92,18 +104,22 @@ test("a name filter can select only the non-plugin suite without manufacturing a
 	const result = await fx.run(2, "-t", "other");
 	expect(result.code).toBe(0);
 	expect(fx.events()).toEqual(["other start", "other end"]);
+	expect(fx.luau()).toEqual([]); // arguments are one bun test's
 });
 
-for (const fail of ["plugin", "other"]) test(`${fail} failure fails the check after every runner finishes`, async () => {
+const GROUP = { plugin: ["tern-plugin\\.test\\.js", "tern-plugin\\.test\\.js"], other: ["the other files on 2 workers", "workers"], luau: ["the Luau plugin cases", "luau"] };
+for (const fail of ["plugin", "other", "luau"]) test(`${fail} failure fails the check after every runner finishes`, async () => {
 	const fx = await suite({ fail });
 	const result = await fx.run(2);
 	expect(result.code).not.toBe(0);
 	expect(result.err).toContain("intentional failure");
-	const why = 'expect\\(received\\)\\.toBe\\(expected\\) Expected: "pass" Received: "intentional failure"';
-	expect(result.err).toMatch(new RegExp(`check: \\d+\\.\\d s, ${fail === "plugin" ? "tern-plugin\\.test\\.js" : "the other files on 2 workers"} \\(failed: ${fail}: ${why}\\)`));
-	expect(result.err).toMatch(new RegExp(`^\\[${fail === "plugin" ? "tern-plugin\\.test\\.js" : "workers"}\\] \\(fail\\) ${fail}\\b`, "m"));
-	expect(result.err).toMatch(new RegExp(`^\\[${fail === "plugin" ? "tern-plugin\\.test\\.js" : "workers"}\\] .*intentional failure`, "m"));
+	const [name, label] = GROUP[fail];
+	const why = fail === "luau" ? "intentional failure" : 'expect\\(received\\)\\.toBe\\(expected\\) Expected: "pass" Received: "intentional failure"';
+	expect(result.err).toMatch(new RegExp(`check: \\d+\\.\\d s, ${name} \\(failed: ${fail}: ${why}\\)`));
+	expect(result.err).toMatch(new RegExp(`^\\[${label}\\] \\(fail\\) ${fail}\\b`, "m"));
+	expect(result.err).toMatch(new RegExp(`^\\[${label}\\] .*intentional failure`, "m"));
 	expect(fx.events().sort()).toEqual(["other end", "other start", "plugin end", "plugin start", "plugin2 end", "plugin2 start"]);
+	expect(fx.luau()).toEqual(["ran"]);
 });
 
 for (const value of ["0", "abc", "2.5", ""]) test(`ROUNDHOUSE_TEST_PARALLEL=${JSON.stringify(value)} is refused before any test runs`, async () => {
