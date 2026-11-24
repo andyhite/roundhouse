@@ -57,8 +57,8 @@ test("an already aborted call starts nothing; an aborted one whose roundhouse ve
 	const at = Date.now();
 	live.abort();
 	await expect(res).rejects.toThrow(/^cancelled: roundhouse verify ended \(exit signal SIGKILL\)/);
-	// the grace, then at most the seconds the tool gives a dead child's pipes (its sleep may hold them)
-	expect(Date.now() - at).toBeLessThan(300 + 5000 + 1000);
+	// the grace, then the exit's notice (onExit's 250 ms poll at worst), with room for a loaded check
+	expect(Date.now() - at).toBeLessThan(300 + 3000);
 	expect(Date.now() - at).toBeGreaterThanOrEqual(290);
 	expect(pidAlive(pid)).toBe(false);
 });
