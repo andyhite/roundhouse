@@ -1,9 +1,9 @@
 // roundhouse init: sets up the working tree it runs in for the loop. Binds kata (kata init, which writes .kata.toml and
 // .gitignore; init itself writes neither) and writes .roundhouse.json and the .evidence folder where missing. Links
 // .omp/extensions/kata.js (kata's contract in every omp prompt; kept out of git through .git/info/exclude, and the loop
-// links it into each worktree) and the user-level
-// /roundhouse-next, the prompt every session starts with (a project's .omp/commands/roundhouse-next.md
-// overrides it), to this tool so every repo runs the current version. Outside the repo it also adds the loop's board
+// links it into each worktree) and, user-level, every prompt in prompts/: /roundhouse-next, which every session starts
+// with, and the commands you run yourself (a project's .omp/commands/<name>.md overrides one), to this tool so every
+// repo runs the current version. Outside the repo it also adds the loop's board
 // lanes for the project to tern-kata's lanes.toml (macOS: ~/Library/Application Support/tern-kata/) when neither kata
 // nor that file has them, under flock(2) on lanes.toml.lock beside it, so concurrent inits keep each other's entries.
 // Never overwrites a file; a link that points nowhere (the tool moved) is relinked. Run it on a branch, then commit
@@ -11,7 +11,7 @@
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's, so tests run it in-process. flock(file)
 // takes the lanes.toml lock as verify's lockf does (asked once, without waiting; { code: 75 } while another holds it).
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, readJson, toolFindings } from "./core.js";
@@ -139,8 +139,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		excludeFromGit(common, [KATA_EXT]);
 		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink()) todo.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
 		const agentDir = join(home, ".omp/agent");
-		if (existsSync(join(here, ".omp/commands/roundhouse-next.md"))) done.push("kept .omp/commands/roundhouse-next.md (this project's own /roundhouse-next)");
-		else link(join(tool, "prompts/roundhouse-next.md"), join(agentDir, "prompts/roundhouse-next.md"));
+		for (const name of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
+			if (existsSync(join(here, ".omp/commands", name))) done.push(`kept .omp/commands/${name} (this project's own /${name.slice(0, -3)})`);
+			else link(join(tool, "prompts", name), join(agentDir, "prompts", name));
+		}
 
 		const lock = readJson(join(here, CONFIG)).lock;
 		if (lock && !existsSync(resolve(here, lock))) todo.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);

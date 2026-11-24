@@ -2356,7 +2356,7 @@ describe("waiting and reply from another terminal", () => {
 
 	// roundhouse unblock: the block's Unblock with agent (src/unblock.js)
 	const unblockTab = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern new tab --cwd")).at(-1).split(" ");
-	test("unblock opens an omp tab outside the loop's session with the issue's question in its first message; the loop's slots, counters and sessions don't change, and the tab's reply unblocks the issue as the block's does", async () => {
+	test("unblock opens an omp tab outside the loop's session running /roundhouse-unblock on the issue; the loop's slots, counters and sessions don't change, and the tab's reply unblocks the issue as the block's does", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
@@ -2376,12 +2376,8 @@ describe("waiting and reply from another terminal", () => {
 		// in the Tern session shown (no session named: not the loop's "pane"), in the checkout, omp with the prompt and read-only tools
 		expect(argv.slice(0, 8)).toEqual(["tern", "new", "tab", "--cwd", fx.repo, "--json", "--", "env"]);
 		expect(argv[8]).toStartWith(`PATH=${join(tool, "bin")}:`); // the tab's `roundhouse reply` is the block's own
-		expect(argv.slice(argv.indexOf("omp"), -1)).toEqual(["omp", "--tools", "read,bash,glob,grep,find", "--append-system-prompt", join(tool, "prompts/roundhouse-unblock.md")]); // PATH may hold spaces: the log splits it
+		expect(argv.slice(argv.indexOf("omp"))).toEqual(["omp", "--tools", "read,bash,glob,grep,find", "/roundhouse-unblock", "g1"]); // PATH may hold spaces: the log splits it
 		expect(argv.some((a) => a.startsWith("ROUNDHOUSE_") || a.startsWith("KATA_"))).toBe(false);
-		const message = readFileSync(argv.at(-1).slice(1), "utf8");
-		const question = fx.issue().comments.at(-1).body;
-		expect(message).toContain("## g1: ");
-		expect(message).toContain(question.split("\n")[0]);
 		expect(fx.count("tern.log", /^tern new /)).toBe(tabs + 1);
 		await fx.rounds("admit", 2, fx.mark());
 		expect(seen(await status(fx))).toEqual(before);
@@ -2403,10 +2399,7 @@ describe("waiting and reply from another terminal", () => {
 		let r = await cli(fx, ["unblock", "--all"]);
 		expect([r.code, r.err]).toEqual([0, ""]);
 		expect(JSON.parse(r.out).issues).toEqual(["h1", "h2"]);
-		const message = readFileSync(unblockTab(fx).at(-1).slice(1), "utf8");
-		expect(message).toStartWith("Walk me through these 2 issues waiting on my reply, one at a time, in this order: h1, h2.");
-		expect(message).toContain("> red or blue?\n> Blue costs a day.");
-		expect(message.indexOf("## h1")).toBeLessThan(message.indexOf("## h2"));
+		expect(unblockTab(fx).slice(-3)).toEqual(["/roundhouse-unblock", "h1", "h2"]);
 		const tabs = fx.count("tern.log", /^tern new /);
 		r = await cli(fx, ["unblock", "g1"]);
 		expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on your reply: no tab opened."]);

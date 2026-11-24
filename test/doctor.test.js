@@ -27,7 +27,7 @@ function healthy() {
 	mkdirSync(join(r.dir, ".omp/extensions"), { recursive: true });
 	symlinkSync(join(TOOL_DIR, "omp/kata.js"), join(r.dir, ".omp/extensions/kata.js"));
 	mkdirSync(join(w.home, ".omp/agent/prompts"), { recursive: true });
-	symlinkSync(join(TOOL_DIR, "prompts/roundhouse-next.md"), join(w.home, ".omp/agent/prompts/roundhouse-next.md"));
+	for (const name of readdirSync(join(TOOL_DIR, "prompts"))) symlinkSync(join(TOOL_DIR, "prompts", name), join(w.home, ".omp/agent/prompts", name));
 	const state = join(r.common, "roundhouse");
 	mkdirSync(join(state, "loop.lock"), { recursive: true });
 	mkdirSync(join(state, "runs"), { recursive: true });

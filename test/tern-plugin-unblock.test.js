@@ -28,7 +28,6 @@ console.log(JSON.stringify({ block: Number(readFileSync(${JSON.stringify(pane)},
 `);
 	chmodSync(join(env.HOME, ".bun/bin/tern"), 0o755);
 	const calls = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-	const message = (argv) => readFileSync(argv.at(-1).slice(1), "utf8");
 	setProjects(r.dir);
 	ctl("plugins", "fixtures");
 	const shell = await shellIn(r.dir);
@@ -50,19 +49,14 @@ console.log(JSON.stringify({ block: Number(readFileSync(${JSON.stringify(pane)},
 	await until("the block to show that tab", () => ctl("state").focused.id === shell, 10_000);
 	const [one] = calls();
 	expect(one.slice(0, 5)).toEqual(["new", "tab", "--cwd", r.dir, "--json"]);
-	expect(one).toContain(join(plugin, "prompts/roundhouse-unblock.md"));
 	expect(one.find((a) => a.startsWith("PATH="))).toStartWith(`PATH=${join(plugin, "bin")}:`); // its `roundhouse reply` is the block's
-	expect(message(one)).toContain("## h1: Decide h1");
-	expect(message(one)).toContain("> Which name should the parser use?");
-	expect(message(one)).not.toContain("h2");
+	expect(one.at(-1)).toBe("/roundhouse-unblock h1");
 
 	// Walk me through all 2: one tab for both, oldest first
 	await open("h2");
 	click(button("Walk me through all 2"));
 	await until("roundhouse unblock --all to open a tab", () => calls().length === 2, 15_000);
 	await until("the block to show that tab", () => ctl("state").focused.id === shell, 10_000);
-	const all = message(calls()[1]);
-	expect(all).toStartWith("Walk me through these 2 issues waiting on my reply, one at a time, in this order: h1, h2.");
-	expect(all.indexOf("> Which name should the parser use?")).toBeLessThan(all.indexOf("> Keep the old flag?"));
+	expect(calls()[1].at(-1)).toBe("/roundhouse-unblock h1 h2");
 	expect(JSON.parse(readFileSync(join(r.dir, "fake-kata.json"), "utf8")).issues.h1.labels).toEqual(["needs-human"]); // opening a tab posts nothing
 }, 120_000);

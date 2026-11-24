@@ -163,9 +163,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		await check("links", () => {
 			const relink = `Run roundhouse init in ${root}: it relinks a link that points nowhere and never overwrites a file.`;
 			link("links", join(root, KATA_EXT), join(tool, "omp/kata.js"), relink, "git rm it (or move it aside)");
-			const own = join(root, ".omp/commands/roundhouse-next.md");
-			if (existsSync(own)) add("links", "ok", `${own} overrides the session prompt for this project`, null, { path: own, override: true });
-			else link("links", join(env.HOME || homedir(), ".omp/agent/prompts/roundhouse-next.md"), join(tool, "prompts/roundhouse-next.md"), relink, "Move it aside");
+			for (const name of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
+				const own = join(root, ".omp/commands", name);
+				if (existsSync(own)) add("links", "ok", `${own} overrides /${name.slice(0, -3)} for this project`, null, { path: own, override: true });
+				else link("links", join(env.HOME || homedir(), ".omp/agent/prompts", name), join(tool, "prompts", name), relink, "Move it aside");
+			}
 		});
 
 		await check("publish", async () => {
