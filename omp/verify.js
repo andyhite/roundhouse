@@ -18,6 +18,7 @@ import { onExit } from "../src/command.js";
 
 const BIN = fileURLToPath(new URL("../bin/roundhouse", import.meta.url));
 const TAIL = 8000;
+const DRAIN = 5000;
 
 export default function verify(pi) { tool(pi); }
 
@@ -62,8 +63,9 @@ export function tool(pi, { bin = BIN, grace = 10_000 } = {}) {
 			signal?.removeEventListener("abort", stop);
 			clearTimeout(kill);
 			if (error) throw new Error(`couldn't run ${bin}: ${error.message}`);
-			// exit, not close: a background process the check left may keep the pipes open; give the last output a moment
-			await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1000))]);
+			// exit, not close: a background process the check left may keep the pipes open; give the last output a few
+			// seconds (under load the pipes' last data can land well after the exit: 1 s lost a stand-in's whole stderr)
+			await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, DRAIN))]);
 			const tail = out.trim().slice(-TAIL) || "(no output)";
 			const status = code ?? `signal ${sig}`;
 			if (signal?.aborted) throw new Error(`cancelled: roundhouse verify ended (exit ${status})\n${tail}`);
