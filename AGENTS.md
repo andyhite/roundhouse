@@ -78,7 +78,8 @@ the clock. Real git in a temp repo is fine where git's own behaviour is the poin
 The Luau plugin cases (`test/luau/`) run the real `host.luau` and `window.luau`, unchanged, on a fake Tern SDK
 (`fake-tern.luau`: a virtual clock only the case moves, in-memory kv, process runs and spawns the case answers) under a
 standalone `luau`, with no Tern: a new case of what the plugin decides on a known tower answer (a view, a control, a
-poll, a window formatter) goes in `test/luau/cases.luau`, its tower answer real `towerView` output (`fixtures()` in
+poll, a window formatter) goes in the `test/luau/cases-<area>.luau` file for its area (the runner loads every
+`cases*.luau`), its tower answer real `towerView` output (`fixtures()` in the file's sibling `<name>.fixtures.js`, or in
 `test/luau/run.js`). Run them with `bun test/luau/run.js [filter]`; the pinned `luau` comes once from
 `bun test/luau/run.js --install` (a cache outside the repo, sha256-checked), and a missing one fails them. Every `tern.*`
 call the plugin makes must exist in the pinned SDK snapshot `test/luau/tern-0.9.33.d.luau`; a fake member the plugin
