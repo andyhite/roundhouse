@@ -130,6 +130,8 @@ async function status(exec, json, env, alive) {
 		hash: live(owner?.hash),
 		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), held: live(board?.held), waits: live(board?.waits), queue: live(board?.queue), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
+		// issues whose submitted pull request (publish "pr") the loop follows: [{ id, title, pr: { number, url }, state, approvers, since }]
+		merging: live(board?.merging),
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope
 		// the main checkout's .roundhouse.json gives (another repo's too, in machine scope)
 		verify: verifyState(verifyDir(common.out, checkConfig, env), { ...checkConfig, repo: repoName(common.out), alive }),
@@ -162,6 +164,7 @@ async function status(exec, json, env, alive) {
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
 		`Verification: ${v.holders.length ? v.holders.map((h) => `${verifyHolder(h, here)} runs the check · ${verifyTime(h, now)}`).join("; ") : "free"}${v.waiting.map((w) => `; ${verifyHolder(w, here)} waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`).join("")}`,
 		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),
+		...(state.merging ?? []).map((m) => `Merging: ${m.id}  ${m.pr ? `pull request #${m.pr.number}${m.pr.url ? ` ${m.pr.url}` : ""}` : "no pull request"}  ${m.state}${m.approvers?.length ? ` (${m.approvers.join(", ")} can approve)` : ""}`),
 		`Saved sessions: ${state.active.length} active, ${state.pending.length} pending`,
 		...sessions.flatMap((r) => [`  ${r.state}  ${r.role} ${r.id}  ${r.title ?? r.id}${r.reason || r.lockPending ? ` — ${r.reason ?? r.lockPending}` : ""}${model(r)}${retrying(r)}${r.omp?.session ? `  omp ${r.omp.session} (${cost(r.omp)})` : ""}`,
 			...(r.state === "blocked" ? stepLines(clearSteps(r, join(dir, "runs", `${r.runId}.json`))).map((l) => `      ${l}`) : [])]),

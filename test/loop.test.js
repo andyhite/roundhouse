@@ -2544,6 +2544,165 @@ describe("published", () => {
 	}, 60_000);
 });
 
+// ── pull requests: a publish "pr" project's submitted pull request, followed each round with gh ──
+describe("pull requests", () => {
+	const URL = "https://github.com/o/r/pull/7";
+	const open = (over = {}) => ({ state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "", reviewRequests: [], statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }], mergeCommit: null, ...over });
+	// g1's branch, one commit past main, that roundhouse merge submitted as pull request #7 (its record), g1 labelled
+	// `labels`; `children` are acceptance entries under it. gh answers gh.view (a test changes it) and logs each call.
+	const submitted = async (fx, labels, { children = [], view = open() } = {}) => {
+		await gitIn(fx, "checkout", "-q", "-b", "roundhouse/g1");
+		writeFileSync(join(fx.repo, "work.txt"), "work\n");
+		await gitIn(fx, "commit", "-qam", "work");
+		const sha = await gitIn(fx, "rev-parse", "HEAD");
+		await gitIn(fx, "checkout", "-q", "main");
+		fx.r.remote("origin", "https://github.com/o/r.git");
+		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
+		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha } }));
+		setKata(fx, (s) => {
+			Object.assign(s.issues.g1, { labels, metadata: { "intake.done": "done", "work.branch": "roundhouse/g1" } });
+			for (const id of children) s.issues[id] = { short_id: id, title: `Entry ${id}`, status: "open", labels: ["acceptance"], owner: null, parent: "g1", created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } };
+		});
+		const gh = { view };
+		fx.programs.set("gh", (args) => { appendFileSync(fx.f("gh.log"), `${args.join(" ")}\n`); return { code: 0, out: JSON.stringify(gh.view), err: "", signal: null, timedOut: false }; });
+		return { sha, gh };
+	};
+	const record = (fx, sha) => JSON.parse(readFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), "utf8"));
+	// GitHub merged it: a merge commit on the branch's head, which a fetch of origin's main brings
+	const merged = (fx, sha, gh) => {
+		const m = "f".repeat(40);
+		fx.r.commits.set(m, { parent: sha, message: "Merge pull request #7", files: fx.r.files(sha) });
+		fx.r.remoteBranch("origin", "main", m);
+		gh.view = open({ state: "MERGED", mergeCommit: { oid: m } });
+		return m;
+	};
+	const writes = (fx) => fx.lines("kata.log").filter((l) => /^(label|close|comment|meta|claim|reopen|unassign|edit|create) /.test(l));
+	const countersOf = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")); } catch { return {}; } };
+
+	test("a restarted loop follows a merging issue from kata and the records alone, and closes it once merged: main fast-forwarded, acceptance and issue closed with the pull request, worktree and branch removed", async () => {
+		const fx = await fixture();
+		const { sha, gh } = await submitted(fx, ["merging"], { children: ["a1"] });
+		await gitIn(fx, "worktree", "add", "-q", "--detach", join(fx.repo, ".worktrees/g1"), "roundhouse/g1"); // the evaluator's, kept while open
+		let loop = startLoop(fx);
+		const s = await until(fx, "g1 shown merging", (s) => s.merging?.[0]?.state === "checks running");
+		expect(s.merging[0]).toMatchObject({ id: "g1", pr: { number: 7, url: URL } });
+		expect(s.active).toEqual([]); // no slot
+		loop.stop();
+		expect(await exited(fx, loop, "the first loop to exit")).toBe(0);
+		expect(fx.issue()).toMatchObject({ status: "open", labels: ["merging"] });
+
+		const m = merged(fx, sha, gh);
+		loop = startLoop(fx); // no run records: only kata's merging label and published/<sha>.json
+		await waitFor(fx, "g1 closed", () => fx.issue().status === "closed");
+		await waitFor(fx, "the landing in the feed", () => loop.out.includes("pull request #7 (https://github.com/o/r/pull/7) merged: main is at ffffffff and g1 is closed"));
+		loop.stop();
+		expect(await exited(fx, loop, "the second loop to exit")).toBe(0);
+		expect(fx.lines("gh.log")[0]).toBe("pr view 7 --json state,mergeable,mergeStateStatus,reviewDecision,reviewRequests,statusCheckRollup,mergeCommit");
+		expect(await gitIn(fx, "rev-parse", "main")).toBe(m);
+		expect(fx.lines("kata.log").find((l) => l.startsWith("close a1"))).toStartWith(`close a1 --done --commit ${sha} --pr ${URL} -m roundhouse: the evaluator verified this at ${sha}`);
+		expect(fx.lines("kata.log").find((l) => l.startsWith("close g1"))).toStartWith(`close g1 --done --commit ${sha} --pr ${URL} -m roundhouse: pull request #7 (${URL}) merged roundhouse/g1`);
+		expect(fx.issue().labels).toEqual([]);
+		expect(existsSync(join(fx.repo, ".worktrees/g1"))).toBe(false);
+		expect(fx.r.refs.has("roundhouse/g1")).toBe(false);
+		expect(record(fx, sha)).toMatchObject({ push: "merged", merged: m });
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+	}, 60_000);
+
+	test("a pull request waiting for approval for hours holds no slot, files nothing and notifies once; approved and merged, it closes on the next round", async () => {
+		const fx = await fixture({ notify: NOTIFY_LOG });
+		const { sha, gh } = await submitted(fx, ["merging"], { view: open({ reviewDecision: "REVIEW_REQUIRED", reviewRequests: [{ __typename: "User", login: "alice" }], statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }] }) });
+		const loop = startLoop(fx);
+		const s = await until(fx, "g1 waiting for review", (s) => s.merging?.[0]?.state === "waiting for review");
+		expect(s.merging[0]).toMatchObject({ id: "g1", pr: { number: 7, url: URL }, approvers: ["alice"] });
+		expect(s.active).toEqual([]);
+		expect(s.idle).toMatchObject({ slots: 1 });
+		const tower = JSON.parse((await cli(fx, ["tower", "--project", fx.repo])).out);
+		expect(JSON.stringify(tower.rows.find((r) => r.id.startsWith("merging ")))).toContain(`pull request #7 · alice can approve · ${URL}`);
+		expect(await toasts(fx)).toContain("info repo: Issue one waits for review");
+		const before = writes(fx).length, reviewed = () => fx.lines("hook.log").filter((l) => l.includes("waits for review")).length;
+		await fx.assertQuiet(120, "a kata write or a second review notice", () => writes(fx).length === before && reviewed() <= 1);
+		expect(reviewed()).toBe(1);
+		expect(fx.issue()).toMatchObject({ status: "open", labels: ["merging"] });
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+
+		merged(fx, sha, gh); // approved, and auto-merge merged it
+		const from = fx.clock.now();
+		await waitFor(fx, "g1 closed", () => fx.issue().status === "closed");
+		expect(fx.clock.now() - from).toBeLessThanOrEqual(60_000); // the next round
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 120_000);
+
+	test("failed checks send it back for work with each check's name and link and count a failed round toward limits.rounds", async () => {
+		const fx = await fixture({ limits: { rounds: 1 } });
+		const { sha } = await submitted(fx, ["merging"], { view: open({ statusCheckRollup: [
+			{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci.example/1" },
+			{ __typename: "StatusContext", context: "lint", state: "ERROR", targetUrl: "https://ci.example/2" },
+			{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+		] }) });
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 back for work", () => fx.issue().labels.includes("needs-work"));
+		const back = fx.issue().comments.find((c) => c.body.includes("its checks failed")).body;
+		expect(back).toContain("- test: https://ci.example/1\n- lint: https://ci.example/2\n");
+		expect(back).not.toContain("build");
+		expect(back).toContain("This counts as a failed round (limits.rounds).");
+		expect(countersOf(fx).rounds.g1).toBe(1);
+		// one round is limits.rounds here: the generator isn't launched again, you are asked
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		expect(fx.issue().comments.at(-1).body).toContain("1 evaluation rounds sent g1 back for work");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.issue().labels).not.toContain("merging");
+		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "failed" });
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+	}, 60_000);
+
+	test("a conflict sends it back to be rebased, not counted as a failed round", async () => {
+		const fx = await fixture({ limits: { rounds: 1 } });
+		const { sha } = await submitted(fx, ["merging"], { view: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) });
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 back for work", () => fx.issue().labels.includes("needs-work"));
+		expect(fx.issue().comments.at(-1).body).toContain(`can't merge: it conflicts with main. Rebase roundhouse/g1 onto main`);
+		expect(fx.issue().comments.at(-1).body).toContain("This isn't a failed round.");
+		// with limits.rounds 1 the generator still runs: the round wasn't counted
+		await waitFor(fx, "a generator for g1", () => fx.count("tern.log", /^tern new /) === 1);
+		expect(countersOf(fx).rounds?.g1).toBeUndefined();
+		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "conflict" });
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("closed without merging asks you a plain question", async () => {
+		const fx = await fixture();
+		const { sha } = await submitted(fx, ["merging"], { view: open({ state: "CLOSED" }) });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the question", () => fx.issue().labels.includes("needs-human"));
+		expect(fx.issue().comments.at(-1).body).toBe(`roundhouse: pull request #7 (${URL}) was closed without merging, so roundhouse/g1 isn't on main: should it be reworked and submitted again, or should g1 be closed?`);
+		await waitFor(fx, "merging off", () => !fx.issue().labels.includes("merging"));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "closed" });
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+	}, 60_000);
+
+	test("an issue for review whose branch head was submitted goes to merging with no evaluator, and --dry-run says why", async () => {
+		const fx = await fixture();
+		await submitted(fx, ["needs-review"]);
+		const dry = JSON.parse((await cli(fx, ["--dry-run", "--json"], 30_000)).out);
+		expect(dry.launch).toEqual([]);
+		expect(dry.skipped).toEqual([{ id: "g1", title: "Issue one", why: `roundhouse/g1 was submitted as pull request #7 (${URL}): the loop puts it in merging and follows it, without another evaluator` }]);
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 merging", () => fx.issue().labels.join() === "merging");
+		await until(fx, "g1 on the board", (s) => s.merging?.[0]?.state === "checks running");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+		const again = JSON.parse((await cli(fx, ["--dry-run", "--json"], 30_000)).out);
+		expect(again.skipped).toEqual([{ id: "g1", title: "Issue one", why: `merging: pull request #7 (${URL}), submitted 2026-01-02T00:00:00Z; the loop follows it each round, in no slot` }]);
+	}, 60_000);
+});
+
 // ── the evaluator's worktree is the generator's: what it loads from there is checked first ──
 describe("evaluator guard", () => {
 	const review = async (fx, files) => { // g1 is ready for review on a branch that commits `files`

@@ -6,7 +6,8 @@
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
 // still wait for a running one. With a route, neither is each launch's model tier: that needs its judge. An issue for
 // review whose branch main already has, published by roundhouse merge, is skipped: the loop settles it without an
-// evaluator (core publishedWork).
+// evaluator (core publishedWork); so is one whose branch head roundhouse merge submitted as a pull request (publish "pr"):
+// the loop puts it in merging. A merging issue is skipped with its pull request: the loop follows it, in no slot.
 // With no loop running, leftover run records count as the next loop's startup recovery will leave them
 // (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
@@ -14,7 +15,7 @@
 // main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked },
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it).
 import { join, resolve } from "node:path";
-import { budgetReason, claimState, commandOut, commands, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, skipReason, usage, WORKING } from "./core.js";
+import { budgetReason, claimState, commandOut, commands, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, skipReason, submittedWork, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 
@@ -61,12 +62,20 @@ async function report({ args, cwd, env, run, stdout }) {
 		i.labels = (i.labels ?? []).filter((l) => !WORKING.includes(l));
 		return r.id;
 	});
-	// The loop settles these before an evaluator is planned (settlePublished): closed, or asked about their open acceptance.
+	// The loop settles these before an evaluator is planned (settlePublished): closed, or asked about their open acceptance;
+	// or, submitted as a pull request at their branch's head, put in merging.
 	const settled = new Map();
+	const git = (cmd) => run(cmd, { cwd: root, env });
+	const prOf = (sub) => `pull request #${sub.pr.number}${sub.pr.url ? ` (${sub.pr.url})` : ""}`;
 	for (const i of open.filter((i) => i.labels?.includes("needs-review"))) {
-		const p = await publishedWork(dir, i.metadata?.["work.branch"], (cmd) => run(cmd, { cwd: root, env }));
-		if (p) settled.set(i.short_id, `${p.was}: the loop settles it without another evaluator`);
+		const branch = i.metadata?.["work.branch"], p = await publishedWork(dir, branch, git);
+		if (p) { settled.set(i.short_id, `${p.was}: the loop settles it without another evaluator`); continue; }
+		const sub = submittedWork(dir, branch);
+		if (sub && (await git(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha) settled.set(i.short_id, `${branch} was submitted as ${prOf(sub)}: the loop puts it in merging and follows it, without another evaluator`);
 	}
+	// merging: the pull request the loop follows each round (src/loop.js followPulls), from roundhouse merge's record
+	const merging = new Map(open.filter((i) => i.labels?.includes("merging")).map((i) => [i.short_id, submittedWork(dir, i.metadata?.["work.branch"])])
+		.filter(([, sub]) => sub).map(([id, sub]) => [id, `${prOf(sub)}, submitted ${sub.at}`]));
 	const limit = (role, id) => {
 		if (role === "evaluator" && settled.has(id)) return settled.get(id);
 		const spent = budgetReason(config.budget, join(dir, "log.jsonl"), id);
@@ -95,7 +104,7 @@ async function report({ args, cwd, env, run, stdout }) {
 
 	const ready = new Set(list(await kata("ready", "--limit", "0")).map((i) => i.short_id));
 	const title = new Map(open.map((i) => [i.short_id, i.title]));
-	const ctx = { open, ready, gate: checks.gate(), limit, slots, inUse: active.length, paused };
+	const ctx = { open, ready, gate: checks.gate(), limit, slots, inUse: active.length, paused, merging };
 	const picked = new Set(launches.map((l) => l.id));
 	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, title: i.title ?? "", why: skipReason(i, ctx) }));
 	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)"

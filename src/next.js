@@ -1,7 +1,8 @@
 // roundhouse next: prints the role and kata issue the next build session takes, such as "evaluator 4xr6", or
 // nothing when no issue is ready. /roundhouse-next and the loop both pick through it.
 // Highest priority first; within a priority, issues awaiting review come first. Owned issues, ones
-// labelled generating/evaluating, and ones intake hasn't passed yet (no intake.done meta) are skipped.
+// labelled generating/evaluating, merging ones (a submitted pull request the loop follows) and ones intake hasn't
+// passed yet (no intake.done meta) are skipped.
 // kata's project is the one bound at the cwd.
 // --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
 // --only <id> asks what comes next for that one issue (the loop, between sessions);
@@ -38,7 +39,7 @@ export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
 	return issues(ready)
 		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only))
 		.map((i) => (released.includes(i.short_id) ? { ...i, owner: null, labels: (i.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : i))
-		.filter((i) => i.owner == null && !lab(i, "generating") && !lab(i, "evaluating") && i.metadata?.["intake.done"] != null)
+		.filter((i) => i.owner == null && !lab(i, "generating") && !lab(i, "evaluating") && !lab(i, "merging") && i.metadata?.["intake.done"] != null)
 		.sort(rank)
 		.flatMap((i) => {
 			const role = lab(i, "needs-review") ? "evaluator" : lab(i, "acceptance") ? null : "generator";
@@ -57,7 +58,7 @@ export function queue(ready, open, { today, ...opts }) {
 		return by.length ? `blocked by ${by.join(", ")}` : "blocked";
 	};
 	const notReady = issues(open)
-		.filter((i) => !picked.has(i.short_id) && i.owner == null && !["generating", "evaluating", "acceptance", "needs-human"].some((l) => lab(i, l)))
+		.filter((i) => !picked.has(i.short_id) && i.owner == null && !["generating", "evaluating", "acceptance", "needs-human", "merging"].some((l) => lab(i, l)))
 		.sort(rank)
 		.map((i) => ({ id: i.short_id, title: i.title ?? null, priority: i.priority ?? null, why: why(i) }));
 	return { ready: q, notReady };

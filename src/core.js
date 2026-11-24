@@ -1056,6 +1056,9 @@ export function makeCounters(file, limits = LIMITS) {
 				if (role === "evaluator") { if (sentBack) s.rounds[id] = (s.rounds[id] ?? 0) + 1; else delete s.rounds[id]; }
 			});
 		},
+		// A merging issue's pull request whose checks failed went back for work: a failed round, as an evaluator's needs-work
+		// verdict is. key (its pull request and commit) counts it once.
+		failedRound(key, id) { once(key, () => { s.rounds[id] = (s.rounds[id] ?? 0) + 1; }); },
 		// forget: the clear in memory only (roundhouse --dry-run shows a pending reply without writing).
 		forget,
 		clearIssue(id) { forget(id); save(); },
@@ -1385,6 +1388,41 @@ export async function publishedWork(statusDir, branch, git) {
 	const head = (await git(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
 	if (!head || (await git(["git", "merge-base", "--is-ancestor", head, "main"])).code !== 0) return null;
 	return { sha: pub.sha, at: pub.at, was: `${branch} is in main, published at ${pub.sha.slice(0, 8)} (${pub.at})` };
+}
+
+// ── pull requests ───────────────────────────────────────────────────────────────────────────
+// The newest record roundhouse merge left for branch whose pull request is still to follow (push "submitted", publish
+// "pr"; src/merge.js), with file, its path; else null. The loop follows it each round (src/loop.js followPulls) and
+// rewrites push once it ends: "merged", or "returned" (sent back for work, or closed unmerged).
+export function submittedWork(statusDir, branch) {
+	if (!validBranch(branch)) return null;
+	const dir = join(statusDir, "published");
+	return (existsSync(dir) ? readdirSync(dir) : []).filter((n) => n.endsWith(".json"))
+		.map((n) => { try { return { ...readJson(join(dir, n)), file: join(dir, n) }; } catch { return null; } })
+		.filter((p) => p?.branch === branch && p.push === "submitted" && Number.isSafeInteger(p.pr?.number) && typeof p.sha === "string")
+		.sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] ?? null;
+}
+// What `gh pr view <n> --json PR_FIELDS` says of a submitted pull request, as { kind, text, … }; the first that holds:
+// merged (sha: its merge commit), closed (without merging), conflict (conflicts with main, or behind a main the branch
+// must be up to date with: GitHub won't merge it as it is), failed (checks: [{ name, url }], each check run whose
+// conclusion failed and each status that failed or errored), review (a required approval not given, or changes
+// requested; approvers: who was asked, else []), else pending (its checks run, or auto-merge is about to merge it).
+export const PR_FIELDS = "state,mergeable,mergeStateStatus,reviewDecision,reviewRequests,statusCheckRollup,mergeCommit";
+const FAILED_RUN = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+export function prState(v) {
+	if (v?.state === "MERGED") return { kind: "merged", text: "merged", sha: v.mergeCommit?.oid ?? null };
+	if (v?.state === "CLOSED") return { kind: "closed", text: "closed without merging" };
+	if (v?.mergeable === "CONFLICTING" || v?.mergeStateStatus === "DIRTY") return { kind: "conflict", text: "conflicts with main" };
+	if (v?.mergeStateStatus === "BEHIND") return { kind: "conflict", text: "is behind main, which it must be up to date with" };
+	const checks = (Array.isArray(v?.statusCheckRollup) ? v.statusCheckRollup : [])
+		.filter((c) => FAILED_RUN.has(c?.conclusion) || c?.state === "FAILURE" || c?.state === "ERROR")
+		.map((c) => ({ name: c.name ?? c.context ?? "a check", url: c.detailsUrl ?? c.targetUrl ?? null }));
+	if (checks.length) return { kind: "failed", text: `${checks.length} check${checks.length === 1 ? "" : "s"} failed`, checks };
+	if (v?.reviewDecision === "REVIEW_REQUIRED" || v?.reviewDecision === "CHANGES_REQUESTED") {
+		const approvers = (Array.isArray(v.reviewRequests) ? v.reviewRequests : []).map((r) => r?.login ?? (r?.slug ? `team ${r.slug}` : r?.name)).filter(Boolean);
+		return { kind: "review", text: v.reviewDecision === "CHANGES_REQUESTED" ? "waiting for review (changes requested)" : "waiting for review", approvers };
+	}
+	return { kind: "pending", text: "checks running" };
 }
 
 // ── retry ───────────────────────────────────────────────────────────────────────────────────
@@ -2365,6 +2403,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		if (update) notices.push({ key: `update ${dir} ${s.pid}`, dir, level: "info", text: `${name}: an update is installed`, sub: runsIt });
 		if (failedStart) notices.push({ key: `start ${dir} ${failedStart.at}`, dir, level: "error", text: `${name}: the loop failed to start`, sub: String(failedStart.error ?? "").split("\n")[0] });
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
+		// issues whose pull request the loop follows (board merging): one toast each time one comes to wait for review
+		const merging = rowsOf(s.merging).filter((m) => m.pr?.number), inReview = (m) => String(m.state).startsWith("waiting for review");
+		const prLine = (m) => [`pull request #${m.pr.number}`, inReview(m) ? `${m.approvers?.length ? m.approvers.join(", ") : "anyone allowed to approve it"} can approve` : null, m.pr.url].filter(Boolean).join(" · ");
+		for (const m of merging) if (inReview(m)) notices.push({ key: `review ${dir} ${m.id} ${m.pr.number}`, dir, level: "info", text: `${name}: ${m.title ?? m.id} waits for review`, sub: prLine(m) });
 		// Idle slots are a placeholder nothing acts on: disabled (Tern sends nothing for it), the reason its tooltip. Issues held
 		// back by clash detection aren't slots and get no rows: when a hold is why slots are empty, the idle row's reason names it
 		// (one hold: whole; several: counted, the tooltip listing each); with every slot busy, they show nowhere here.
@@ -2382,6 +2424,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
+			] })),
+			// merging: no slot and nothing to act on here (disabled), its pull request's state, who can approve and its link
+			...merging.map((m) => ({ id: `merging ${dir} ${m.id}`, disabled: `${m.id}: ${m.state} · ${prLine(m)}`, cells: [
+				{ dot: stale || partialRepo ? "muted" : inReview(m) ? "warning" : "info", text: String(m.state).startsWith("not followed") ? "not followed" : m.state }, "", "", m.id, full(`${m.title ?? m.id} · ${prLine(m)}`), "", Number.isFinite(m.since) ? mins(now - m.since) : "", "",
 			] })),
 		];
 		// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
@@ -2748,7 +2794,8 @@ export function makeFill(d) {
 }
 
 // roundhouse --dry-run: why an open issue (a kata list entry) wouldn't launch now, first reason wins.
-// c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, paused, slots, inUse }
+// c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, paused, slots, inUse,
+//   merging?: Map id -> what its pull request is (the loop follows it: no slot, no session) }
 // A not-ready issue with no open blocker and no someday flag says "blocked", the word roundhouse next --queue uses (src/next.js).
 export function skipReason(issue, c) {
 	const id = issue.short_id, labels = issue.labels ?? [], has = (l) => labels.includes(l);
@@ -2756,6 +2803,7 @@ export function skipReason(issue, c) {
 	if (issue.owner) return `owned by ${issue.owner}${working.length ? ` (${working.join(", ")})` : ""}`;
 	if (working.length) return `labelled ${working.join(", ")} with no owner`;
 	if (has("needs-human")) return "needs-human: waiting on you";
+	if (has("merging")) return `merging: ${c.merging?.get(id) ?? "its pull request has no submitted record"}; the loop follows it each round, in no slot`;
 	if (has("acceptance") && !has("needs-review")) return "acceptance criterion: its parent's evaluator checks it";
 	if (issue.metadata?.["intake.done"] == null) return "waiting for intake";
 	if (!c.ready.has(id)) {

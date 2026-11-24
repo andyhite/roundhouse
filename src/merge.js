@@ -48,7 +48,8 @@
 // from the kata issue whose work.branch is the branch), and turns on auto-merge with a merge commit pinned to the
 // verified sha (gh pr merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes.
 // Main is untouched. Its record is push "submitted" with pr {number, url, head}, the issue gets a comment, and it
-// prints "SUBMITTED: <sha> …" and exits 0. It never approves a pull request. A failed push or gh step exits 1.
+// prints "SUBMITTED: <sha> …" and exits 0. It never approves a pull request. A failed push or gh step exits 1. The loop
+// follows the pull request from there (src/loop.js followPulls) and rewrites the record's push once it ends.
 // publish and publishMethod in main's copy are checked as readConfig checks them (publishProblem).
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator and `kata list` shows an
 // evaluating issue whose work.branch is <branch>; a human's run has neither check.

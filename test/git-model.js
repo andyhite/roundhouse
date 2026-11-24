@@ -11,6 +11,8 @@
 //   resetting, switching and stashing rewrite the working tree's tracked files and leave untracked ones, as git does.
 // - git config (r.config: branch.main.remote, remote.<name>.url ...), worktrees (r.worktree(), `worktree add`), and
 //   check-ignore [-q] <path>... (the ignore patterns above, a tracked path never ignored).
+// - fetch <remote> <ref> brings nothing (a test writes what it would, r.remoteBranch); merge --ff-only <rev>; update-ref
+//   with an old value compares first.
 // What isn't modelled throws, naming the command, so a test never gets a made-up answer.
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -291,13 +293,30 @@ export function gitModel() {
 			for (const e of status(c, r, {})) if (e.startsWith("?? ")) { const p = join(c.dir, e.slice(3)); if (!existsSync(join(p, ".git"))) rmSync(p, { recursive: true, force: true }); }
 			return answer();
 		}
-		case "update-ref": {
-			if (a.length !== 2) break;
-			const sha = rev(a[1]);
-			if (!sha) return answer(128, "", `fatal: ${a[1]}: not a valid SHA1`);
-			if (a[0] === "HEAD") r.setHead(c, sha);
-			else if (a[0].startsWith("refs/heads/")) r.refs.set(a[0].slice(11), sha);
+		case "update-ref": { // [-m <reason>] <ref> <new> [<old>]: with <old>, only while the ref is at it
+			const x = a[0] === "-m" ? a.slice(2) : a;
+			if (x.length !== 2 && x.length !== 3) break;
+			const sha = rev(x[1]);
+			if (!sha) return answer(128, "", `fatal: ${x[1]}: not a valid SHA1`);
+			if (x.length === 3 && rev(x[0]) !== rev(x[2])) return answer(128, "", `fatal: update_ref failed for ref '${x[0]}': is at ${rev(x[0])} but expected ${x[2]}`);
+			if (x[0] === "HEAD") r.setHead(c, sha);
+			else if (x[0].startsWith("refs/heads/")) r.refs.set(x[0].slice(11), sha);
 			else break;
+			return answer();
+		}
+		case "fetch": { // [--quiet] <remote> <ref>: what it would bring is what the test wrote under refs/remotes (r.remoteBranch)
+			const rest = a.filter((f) => f !== "--quiet" && f !== "-q");
+			if (rest.length !== 2) break;
+			return r.config.has(`remote.${rest[0]}.url`) ? answer() : answer(128, "", `fatal: '${rest[0]}' does not appear to be a git repository`);
+		}
+		case "merge": { // --ff-only [--quiet] <rev>: the checkout's branch (or HEAD) moves to rev only when it is an ancestor
+			const rest = a.filter((f) => f !== "--quiet" && f !== "-q");
+			if (rest[0] !== "--ff-only" || rest.length !== 2) break;
+			const sha = rev(rest[1]), head = r.headOf(c);
+			if (!sha) return answer(1, "", `merge: ${rest[1]} - not something we can merge`);
+			if (!history(sha).includes(head)) return answer(128, "", "fatal: Not possible to fast-forward, aborting.");
+			r.setHead(c, sha);
+			place(c.dir, r.files(head), r.files(sha));
 			return answer();
 		}
 		case "stash": {

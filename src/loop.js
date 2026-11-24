@@ -37,7 +37,8 @@
 // (intake.done) once, giving it a priority if it has none and, with route.judge, checking that it is buildable, not
 // oversized and not a duplicate; roundhouse next skips an issue until intake has marked it (see intake below).
 //
-// Merges aren't the loop's job: the evaluator merges with roundhouse merge. A closed issue whose
+// Merges aren't the loop's job: the evaluator merges with roundhouse merge. With publish "pr" that merge only submits a
+// pull request; the issue waits in merging (no slot) while the loop follows it with gh each round (followPulls). A closed issue whose
 // branch isn't in main is reopened for the evaluator. A closed issue whose branch is (a landing) has the open issues
 // tied to it checked once against what it delivered, beside admission (checkLandings). After main changes, the loop runs the check at
 // that SHA in its pristine .main-check, through roundhouse verify --fresh (src/verify.js), so it takes its
@@ -53,7 +54,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, publishedWork, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, prState, precheckDir, probeModels, publishedWork, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 import { nextRun } from "./next.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
@@ -983,6 +984,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		}
 		void checkMain();
 		void checkLandings();
+		void followPulls();
 		admit().catch((e) => say(red(`${clock()}  ${e.message}`)));
 		finishIfDone();
 	}
@@ -1052,11 +1054,19 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// An issue for review whose work.branch main already contains and that roundhouse merge published from that
 	// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
 	// code on main. It's finalized here instead: closed when every acceptance entry is, else needs-human naming
-	// the open ones. Returns whether it was settled (the claim then goes back through unreserve).
+	// the open ones. One whose branch head roundhouse merge submitted as a pull request goes to merging instead
+	// (followPulls). Returns whether it was settled (the claim then goes back through unreserve).
 	async function settlePublished(id) {
 		const shown = await showIssue(id);
-		const pub = await publishedWork(statusDir, shown.issue.metadata?.["work.branch"], run);
-		if (!pub) return false;
+		const branch = shown.issue.metadata?.["work.branch"];
+		const pub = await publishedWork(statusDir, branch, run);
+		if (!pub) {
+			const sub = await submittedHead(branch);
+			if (!sub) return false;
+			await adoptMerging(id, shown.labels.map((l) => l.label), sub);
+			void followPulls();
+			return true;
+		}
 		const open = shown.children.filter((c) => c.status !== "closed").map((c) => c.short_id);
 		const { was } = pub;
 		if (open.length) {
@@ -1070,6 +1080,139 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			say(`${clock()}  ${green("✓")} ${bold(id)}  ${was}: closed without another evaluator`);
 		}
 		return true;
+	}
+
+	// ── pull requests (publish "pr") ────────────────────────────────────────────────────────────
+	// An evaluator's roundhouse merge in a publish "pr" project submits a pull request (its record's push "submitted",
+	// src/merge.js) and leaves the issue open. The issue then waits labelled merging, which roundhouse next never picks:
+	// no slot, no session. Each round (followPulls: every tick and after each finalize) the loop reads each merging
+	// issue's pull request with gh (prState) and acts on it: merged lands it as a local publish would (landPull);
+	// failed checks send it back for work (needs-work) and count a failed round toward limits.rounds; a conflict, or
+	// behind a main it must be up to date with, sends it back to be rebased, uncounted; closed unmerged asks you
+	// (needs-human); waiting for a required approval stays merging and files nothing, the feed and notify hook told once
+	// (the record's notified). An issue for review that isn't claimed and whose branch head is a submitted record's is
+	// put in merging here and before an evaluator would be planned (settlePublished), so a restart needs only kata and
+	// the records. A failure to read or act is said once per issue and tried again the next round; the board shows each
+	// merging issue with its pull request's state (merging).
+	const merging = new Map(); // id -> { id, title, pr: { number, url }, state, approvers, since }
+	const prWarned = new Map(); // id -> the failure the feed last said for it
+	let followingPulls = false;
+	const prWords = (pub) => `pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}`;
+	const saveRecord = (pub, change) => { const { file, ...rec } = pub; atomicWrite(file, JSON.stringify({ ...rec, ...change })); };
+	const labelOf = (l) => l?.label ?? l;
+	// branch's submitted record, while it is for the branch's head: newer commits are work an evaluator hasn't checked
+	async function submittedHead(branch) {
+		const sub = submittedWork(statusDir, branch);
+		return sub && (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha ? sub : null;
+	}
+	async function adoptMerging(id, labels, pub) {
+		if (!labels.includes("merging")) await kataDo(["label", "add", id, "merging"], "roundhouse");
+		for (const lane of ["needs-review", "needs-work"]) if (labels.includes(lane)) await kataDo(["label", "rm", id, lane], "roundhouse");
+		say(`${clock()}  ${blue("⇡")} ${bold(id)}  ${pub.branch} submitted as ${prWords(pub)}: merging, in no slot, until it merges`);
+	}
+	async function followPulls() {
+		if (followingPulls || draining || gone()) return;
+		followingPulls = true;
+		round("merging");
+		try {
+			const open = await kata("list", "--status", "open", "--limit", "0");
+			prWarned.delete("");
+			const seen = new Set();
+			for (const i of open.issues ?? open) {
+				const id = i.short_id, labels = i.labels ?? [], branch = i.metadata?.["work.branch"];
+				const tracked = labels.includes("merging");
+				if (!tracked && !(labels.includes("needs-review") && !i.owner && !labels.some((l) => WORKING.includes(l) || l === "needs-human"))) continue;
+				let pub = null;
+				try {
+					if (tracked) pub = submittedWork(statusDir, branch);
+					else if ((pub = await submittedHead(branch))) await adoptMerging(id, labels, pub);
+					else continue;
+					seen.add(id);
+					if (!pub) throw new Error(`no submitted pull request is recorded for ${branch ?? "its work.branch"} (${join(statusDir, "published")})`);
+					await followPull(i, pub);
+					prWarned.delete(id);
+				} catch (e) {
+					merging.set(id, { ...(merging.get(id) ?? { id, title: i.title ?? id, pr: pub ? { number: pub.pr.number, url: pub.pr.url ?? null } : null, approvers: null, since: null }), state: `not followed: ${e.message}` });
+					if (prWarned.get(id) !== e.message) say(red(`${clock()}  ✗ ${bold(id)}  merging: ${e.message}; tried again next round`));
+					prWarned.set(id, e.message);
+				}
+			}
+			for (const id of merging.keys()) if (!seen.has(id)) merging.delete(id);
+		} catch (e) {
+			if (prWarned.get("") !== e.message) say(red(`${clock()}  merging: ${e.message}; tried again next round`));
+			prWarned.set("", e.message);
+		} finally { followingPulls = false; saveBoard(); round("merging done"); finishIfDone(); }
+	}
+	async function followPull(i, pub) {
+		const id = i.short_id, n = pub.pr.number, labels = i.labels ?? [];
+		const out = await must(["gh", "pr", "view", String(n), "--json", PR_FIELDS], { env: { ...env, GH_PROMPT_DISABLED: "1" } });
+		let st;
+		try { st = prState(JSON.parse(out)); } catch { throw new Error(`gh pr view ${n} printed no JSON: ${clip(out, 200)}`); }
+		merging.set(id, { id, title: i.title ?? id, pr: { number: n, url: pub.pr.url ?? null }, state: st.text, approvers: st.approvers ?? null, since: Date.parse(pub.at) || null });
+		if (st.kind === "pending") return;
+		if (st.kind === "review") {
+			if (pub.notified === "review") return;
+			const who = st.approvers.length ? st.approvers.join(", ") : "anyone allowed to approve pull requests in the repository";
+			say(`${clock()}  ${yellow("⏸")} ${bold(id)}  ${prWords(pub)} is ${st.text}: ${who} can approve it, and it merges once approved`);
+			notify(`${id} waits for review: ${prWords(pub)}; ${who} can approve it.`);
+			return saveRecord(pub, { notified: "review" });
+		}
+		if (st.kind === "merged") return landPull(i, pub);
+		// back to work: the lane first, so the issue is never in none; the record last, so a retry finds it again
+		const back = async (lane, why) => {
+			if (!labels.includes(lane)) lane === "needs-human" ? await escalate(id, why) : await kataDo(["label", "add", id, lane, "--comment", why], "roundhouse");
+			await kataDo(["label", "rm", id, "merging"], "roundhouse");
+			saveRecord(pub, { push: "returned", outcome: st.kind });
+			merging.delete(id);
+		};
+		if (st.kind === "closed") {
+			await back("needs-human", `roundhouse: ${prWords(pub)} was closed without merging, so ${pub.branch} isn't on main: should it be reworked and submitted again, or should ${id} be closed?`);
+			return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${prWords(pub)} was closed without merging: needs you`);
+		}
+		if (st.kind === "conflict") {
+			await back("needs-work", `roundhouse: ${prWords(pub)} can't merge: it ${st.text}. Rebase ${pub.branch} onto main, resolve what conflicts, check the work again and hand it off; the evaluator submits it again. This isn't a failed round.`);
+			return say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)} ${st.text}: back to rebase`);
+		}
+		counters.failedRound(`pr ${n} ${pub.sha}`, id);
+		await back("needs-work", `roundhouse: ${prWords(pub)} can't merge: its checks failed.\n${st.checks.map((c) => `- ${c.name}${c.url ? `: ${c.url}` : ""}`).join("\n")}\nFix them on ${pub.branch} and hand it off; the evaluator submits it again. This counts as a failed round (limits.rounds).`);
+		say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)}: ${st.checks.map((c) => c.name).join(", ")} failed: needs work`);
+	}
+	// A merged pull request lands as a local publish does: main fetched and fast-forwarded, the acceptance entries (the
+	// evaluator verified each) and the issue closed with the pull request as evidence, the worktree and branch removed
+	// once main has them, and the landing's tied issues checked (checkLandings).
+	async function landPull(i, pub) {
+		const id = i.short_id, url = pub.pr.url ? ["--pr", pub.pr.url] : [];
+		const remote = (await run(["git", "config", "branch.main.remote"])).out || "origin";
+		await must(["git", "fetch", "--quiet", remote, "main"], { env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
+		const tip = await must(["git", "rev-parse", "--verify", `refs/remotes/${remote}/main`]);
+		if ((await run(["git", "merge-base", "--is-ancestor", pub.sha, tip])).code !== 0) throw new Error(`${prWords(pub)} merged, but ${remote}'s main (${tip.slice(0, 8)}) doesn't contain ${pub.sha.slice(0, 8)}`);
+		await fastForward(tip);
+		const shown = await showIssue(id);
+		for (const c of shown.children.filter((c) => c.status !== "closed" && (c.labels ?? []).some((l) => labelOf(l) === "acceptance")))
+			await kataDo(["close", c.short_id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: the evaluator verified this at ${pub.sha}, and ${prWords(pub)} merged it into main.`], "roundhouse");
+		await kataDo(["close", id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), so it's closed.`], "roundhouse");
+		for (const l of ["merging", "needs-review", "needs-work"]) if (shown.labels.some((x) => x.label === l)) await kataDo(["label", "rm", id, l], "roundhouse"); // a closed issue is in no lane
+		saveRecord(pub, { push: "merged", merged: tip });
+		merging.delete(id);
+		const notes = [];
+		const wt = join(wtDir, id);
+		if (existsSync(wt) && ![...running.values(), ...pending.values()].some((r) => r.id === id)) {
+			const kept = (await run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: wt })).code || (await run(["git", "worktree", "remove", wt])).code;
+			notes.push(kept ? `kept ${wt}` : `removed ${wt}`);
+		}
+		if (!(await run(["git", "branch", "-d", pub.branch])).code) notes.push(`deleted ${pub.branch}`);
+		if (landings.add(id, pub.sha)) void checkLandings();
+		say(green(`${clock()}  ✓ ${bold(id)}  ${prWords(pub)} merged: main is at ${tip.slice(0, 8)} and ${id} is closed${notes.length ? `; ${notes.join(", ")}` : ""}`));
+	}
+	// main to tip, fast-forward only: where it's checked out (a clean checkout only, as roundhouse merge asks), else the ref
+	// alone, compare-and-swap. Never switches a checkout's branch.
+	async function fastForward(tip) {
+		if ((await run(["git", "merge-base", "--is-ancestor", tip, "main"])).code === 0) return; // main has it
+		const at = (await must(["git", "worktree", "list", "--porcelain"])).split("\n\n").find((b) => b.split("\n").includes("branch refs/heads/main"))?.match(/^worktree (.+)$/m)?.[1];
+		if (at) {
+			if (await must(["git", "status", "--porcelain"], { cwd: at })) throw new Error(`${at} has main checked out with uncommitted changes, so main can't be fast-forwarded to ${tip.slice(0, 8)}`);
+			await must(["git", "merge", "--ff-only", "--quiet", tip], { cwd: at });
+		} else await must(["git", "update-ref", "-m", "roundhouse: pull request merged", "refs/heads/main", tip, await must(["git", "rev-parse", "--verify", "refs/heads/main"])]);
 	}
 	// The generator and the evaluator share a worktree, and what the evaluator loads from it (omp extensions and
 	// commands, AGENTS.md) and what its merge trusts (.roundhouse.json) must not be the generator's to write: a branch that
@@ -1466,6 +1609,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
 			checking: checkingSha,
 			waitingOnYou: waiting.map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),
+			merging: [...merging.values()], // issues whose submitted pull request the loop follows (followPulls)
 			lock: config.lock ? { holder: holderNow || null } : null,
 			infra: counters.state.infra,
 			done: finished.length,
@@ -1492,7 +1636,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	repeat(() => started && saveBoard(), ms(1000)); // state no say() announced (an alert set after it was said)
 
 	function finishIfDone() {
-		if (draining && !initializing && !admitting && !running.size && !checking && !finalizing.size && !landing) finish();
+		if (draining && !initializing && !admitting && !running.size && !checking && !finalizing.size && !landing && !followingPulls) finish();
 	}
 	function finish() {
 		const counts = {};
@@ -1514,6 +1658,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			void checkWaiting();
 			void checkMain();
 			void checkLandings();
+			void followPulls();
 			for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 			if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
 			await admit();
