@@ -19,7 +19,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSyn
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { runCommand } from "../src/command.js";
-import { LANDING_PROMPT, paneless, parseArgs, pidAlive } from "../src/core.js";
+import { LANDING_PROMPT, paneless, parseArgs, pidAlive, questionWrites } from "../src/core.js";
 import { main as dryMain } from "../src/dry-run.js";
 import { startLoop as start } from "../src/loop.js";
 import { main as nextMain } from "../src/next.js";
@@ -152,8 +152,13 @@ async function agent(fx, block, cwd, command) {
 		if (!open()) return;
 		if (answered) writeFileSync(join(dir, `omp-${id}.answer`), readFileSync(answer));
 		else {
-			await kataCall(["comment", id, "-m", readFileSync(join(dir, `ask-${id}`), "utf8")], env);
-			await kataCall(["label", "add", id, "needs-human"], env);
+			// an ask-<id> holding a question's JSON (core questionProblems' shape) is left as the handoff tool leaves it,
+			// stamped when the fake kata stamps every comment; any other text is a free-prose comment, as before
+			const text = readFileSync(join(dir, `ask-${id}`), "utf8");
+			let q = null;
+			try { q = JSON.parse(text); } catch {}
+			const writes = q?.decision ? questionWrites(env.KATA_AUTHOR, id, q, [], "2026-01-03T00:00:00Z") : [["comment", id, "-m", text], ["label", "add", id, "needs-human"]];
+			for (const w of writes) await kataCall(w, env);
 			return exit(0);
 		}
 	}

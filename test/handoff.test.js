@@ -122,6 +122,30 @@ describe("the handoff tool", () => {
 		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg -- done", "label rm h1 needs-review", "label add h1 needs-work"]);
 	});
 
+	// wqh7: the one shape of a question left for a person
+	const question = { decision: "Call the command sync or pull?", options: [{ answer: "sync", consequence: "matches the docs" }, { answer: "pull", consequence: "matches git" }], recommended: "sync", why: "the README says sync" };
+	test("a question is stored as work.question, posted as a comment and labelled needs-human, attention needs-human", async () => {
+		const fx = fixture({ role: "generator" });
+		await fx.run({ commit: fx.tip, question });
+		const log = fx.calls().join("\n");
+		expect(log).toContain("meta set h1 work.attention needs-human");
+		const stored = JSON.parse(log.match(/meta set h1 work\.question (.*) --json-value/)[1]);
+		expect(stored).toMatchObject({ ...question, context: null, by: "generator" });
+		expect(Date.parse(stored.at)).toBeGreaterThan(0);
+		expect(log).toContain("comment h1 -m Decision: Call the command sync or pull?\n\n1. sync: matches the docs\n2. pull: matches git\n\nRecommended: sync. the README says sync");
+		expect(fx.labelsNow()).toEqual(["generating", "needs-human", "needs-review"]);
+	});
+
+	test("needs-human without a question, a question out of shape, or a question with another attention is refused, and nothing is written", async () => {
+		const fx = fixture({ role: "evaluator", labels: ["needs-review"] });
+		await expect(fx.run({ commit: fx.tip, verdict: "fail", attention: "needs-human" })).rejects.toThrow(/needs-human needs a `question`/);
+		await expect(fx.run({ commit: fx.tip, verdict: "fail", question: { ...question, options: question.options.slice(0, 1) } })).rejects.toThrow(/2 to 4 options/);
+		await expect(fx.run({ commit: fx.tip, verdict: "fail", question: { ...question, recommended: "fetch" } })).rejects.toThrow(/recommended must be one option's answer/);
+		await expect(fx.run({ commit: fx.tip, verdict: "fail", question: { ...question, decision: "two\nlines" } })).rejects.toThrow(/decision must be one sentence/);
+		await expect(fx.run({ commit: fx.tip, verdict: "fail", question, attention: "stuck" })).rejects.toThrow(/attention must be needs-human/);
+		expect(fx.calls()).toEqual([]);
+	});
+
 	test("a passing evaluator writes the handoff and attention and leaves the labels alone", async () => {
 		const fx = fixture({ role: "evaluator", labels: ["needs-review"] });
 		await fx.run({ commit: fx.tip, verdict: "pass" });

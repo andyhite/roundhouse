@@ -2143,9 +2143,25 @@ describe("waiting and reply from another terminal", () => {
 		const r = await cli(fx, ["waiting"]);
 		expect(r.code).toBe(0);
 		expect(JSON.parse(r.out)).toEqual([
-			{ id: "h1", title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" } },
-			{ id: "h2", title: "Issue h2", why: null, question: { author: "roundhouse", at: "2026-01-04T00:00:00Z", body: "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." } },
+			{ id: "h1", title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" }, reason: null, ask: null },
+			{ id: "h2", title: "Issue h2", why: null, question: { author: "roundhouse", at: "2026-01-04T00:00:00Z", body: "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." }, reason: null, ask: null },
 		]);
+	});
+
+	// wqh7: a loop escalation after a session's question never hides it; a question you answered is no longer the one asked.
+	test("after a loop escalation, waiting's question is still the session's, its structured form with it, and roundhouse's comment is its reason", async () => {
+		const fx = await fixture();
+		const q = { decision: "Keep the old flag?", options: [{ answer: "Keep it", consequence: "old scripts still work" }, { answer: "Drop it", consequence: "one way to say it" }], recommended: "Drop it", why: "nothing in the repo uses it", context: null };
+		const escalation = "roundhouse: 3 generator sessions in a row left h1 where it was, so it isn't launched again; read their comments, then reply with what to do next and it runs again.";
+		setKata(fx, (s) => {
+			delete s.issues.g1;
+			s.issues.h1 = asked("h1", [c("generator", "Decision: Keep the old flag? …", 3), c("roundhouse", escalation, 4)], { metadata: { "work.question": JSON.stringify({ ...q, by: "generator", at: "2026-01-03T00:00:00Z" }) } });
+			// h2's session question was answered; the escalation after your reply is what's asked now, and the stored question is stale
+			s.issues.h2 = asked("h2", [c("generator", "Decision: Keep the old flag? …", 2), c("human", "Keep it", 3), c("roundhouse", escalation, 4)], { created_at: "2026-01-03T00:00:00Z", metadata: { "work.question": JSON.stringify({ ...q, by: "generator", at: "2026-01-02T00:00:00Z" }) } });
+		});
+		const out = JSON.parse((await cli(fx, ["waiting"])).out);
+		expect(out[0]).toMatchObject({ id: "h1", question: { author: "generator", body: "Decision: Keep the old flag? …" }, reason: { at: "2026-01-04T00:00:00Z", body: escalation }, ask: q });
+		expect(out[1]).toMatchObject({ id: "h2", question: { author: "roundhouse", body: escalation }, reason: null, ask: null });
 	});
 
 	// g0xz: one kata show per waiting issue, never more than 8 at a time. A fake run counts the shows in flight; each
@@ -3403,6 +3419,22 @@ describe("asking you", () => {
 		expect(fx.issue().labels).toContain("needs-human");
 		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", question]]);
 		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toMatchObject([{ id: "g1", question: { author: "generator", body: question } }]);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("no answer in time, with the question in its fixed shape: waiting's ask has its decision, the same options and the recommendation, and Needs you's reason is the decision", async () => {
+		const fx = await fixture({ ask: { timeoutSeconds: 0 } });
+		const q = { decision: "Should the new command be called sync or pull?", options: [{ answer: "sync", consequence: "matches the other tools' verb" }, { answer: "pull", consequence: "matches git's verb" }], recommended: "sync", why: "the README already says sync", context: "Both names are free." };
+		writeFileSync(fx.f("ask-g1"), JSON.stringify(q));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the session to be finalized", () => fx.jsonl().length === 1);
+		expect(fx.issue().labels).toContain("needs-human");
+		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", "Decision: Should the new command be called sync or pull?\n\n1. sync: matches the other tools' verb\n2. pull: matches git's verb\n\nRecommended: sync. the README already says sync\n\nBoth names are free.\n\nReply with one of these answers, or your own."]]);
+		const [entry] = JSON.parse((await cli(fx, ["waiting"])).out);
+		expect(entry).toMatchObject({ id: "g1", question: { author: "generator" }, reason: null, ask: q });
+		const rows = JSON.parse((await cli(fx, ["tower", "--agents", "{}", "--project", fx.repo])).out).needs;
+		expect(rows.map((r) => [text(r.cells[0].text), text(r.cells[2].text ?? r.cells[2])])).toEqual([["question", q.decision]]);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);

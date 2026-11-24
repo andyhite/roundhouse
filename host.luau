@@ -64,7 +64,8 @@
 -- an `edit` event (the block's `edit` feature). Send (inside the field, or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the repo, which posts it as
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it, which drops
--- it from towerView's needs once its needs-human label is gone.
+-- it from towerView's needs once its needs-human label is gone. A structured question (work.question) shows its decision
+-- and one button per option, the recommended one marked; a click sends that option's answer the same way.
 -- A question's card (towerView's target `unblock`, its project's count of questions) also has Unblock with agent and, from two,
 -- Walk me through all N: `roundhouse unblock <id>` (or `--all`) in the repo opens an omp tab that walks you through them
 -- (src/unblock.js), which the block then shows (roundhouse://focus/<block>); a failure toasts why.
@@ -1482,8 +1483,9 @@ local function answerField(state: any, t: any): { any }
 	return nodes
 end
 
--- key: "ask <repo dir>#<issue id>", the waiting row's id, or a session's "run <run id>" (answerSend).
-local function send(state: any, cx: BlockCx, key: string)
+-- key: "ask <repo dir>#<issue id>", the waiting row's id, or a session's "run <run id>" (answerSend). option: the number of
+-- the structured question's option picked (its answer is the reply), else the draft is.
+local function send(state: any, cx: BlockCx, key: string, option: number?)
 	if string.sub(key, 1, 4) == "run " then
 		return answerSend(state, cx, key)
 	end
@@ -1493,7 +1495,11 @@ local function send(state: any, cx: BlockCx, key: string)
 	if at and at.proposal and not at.question then
 		return
 	end
-	local text = state.drafts[key] or ""
+	local picked = option and at and at.ask and at.ask.options[option]
+	if option and not picked then
+		return
+	end
+	local text = if picked then picked.answer else state.drafts[key] or ""
 	if not dir or not id or not state.data or trim(text) == "" or state.sending[key] then
 		return
 	end
@@ -1616,9 +1622,12 @@ local function selectedLoop(state: any): string?
 	return dir or nil
 end
 
--- An issue waiting on you, in its Needs you card: its question, then the reply editor. A pending proposal adds the files it
--- changes, Approve and Reject in the editor (the draft being Reject's reason) and, under them so the buttons stay in view
--- while the card scrolls, its diff as plain text. key: its row id.
+-- An issue waiting on you, in its Needs you card: its question, then the reply editor. A structured question (towerView's
+-- ask) draws its decision, one button per option (its answer, the recommended one marked; a click sends that answer as
+-- your reply, as Send does) with its consequence, why the session recommends one and its context; any other question
+-- its comment as text. What roundhouse said after it (a loop escalation, towerView's said) follows, muted. A pending
+-- proposal adds the files it changes, Approve and Reject in the editor (the draft being Reject's reason) and, under them
+-- so the buttons stay in view while the card scrolls, its diff as plain text. key: its row id.
 local function replyField(state: any, t: any, key: string): { any }
 	local draft = state.drafts[key] or ""
 	local p = t.proposal
@@ -1628,10 +1637,33 @@ local function replyField(state: any, t: any, key: string): { any }
 	if p then
 		table.insert(nodes, tern.ui.text({ tern.ui.span("Proposes a change to ", "muted"), tern.ui.span(table.concat(p.files, ", "), "code") }))
 	end
-	if t.question then
+	local q = t.ask
+	if q then
+		table.insert(nodes, tern.ui.text(tern.ui.span(q.decision, "strong")))
+		for n, o in q.options do
+			local mine = o.answer == q.recommended
+			table.insert(nodes, tern.ui.node("row", { key = "option" .. n, gap = "sm" }, {
+				tern.ui.button(if mine then o.answer .. " · recommended" else o.answer, {
+					key = "option" .. n,
+					size = "sm",
+					variant = "default",
+					busy = state.sending[key] ~= nil,
+					actions = { click = `option={n} {key}` },
+				}),
+				tern.ui.text(tern.ui.span(o.consequence, "muted")),
+			}))
+		end
+		table.insert(nodes, tern.ui.text({ tern.ui.span("Recommended ", "muted"), tern.ui.span(q.recommended, "strong"), tern.ui.span(": " .. q.why, "muted") }))
+		if type(q.context) == "string" and q.context ~= "" then
+			table.insert(nodes, tern.ui.text(q.context))
+		end
+	elseif t.question then
 		table.insert(nodes, tern.ui.text(t.question))
 	elseif not p then
 		table.insert(nodes, tern.ui.text(tern.ui.span("No question asked", "muted")))
+	end
+	if t.said then
+		table.insert(nodes, tern.ui.text(tern.ui.span(t.said, "muted")))
 	end
 	local buttons = {}
 	if t.question or not p then
@@ -2324,6 +2356,11 @@ tern.block.define("loops", {
 				reveal(state, cx)
 			end
 			cx:render()
+		elseif ev.ev == "action" and ev.act == "option" and type(ev.value) == "string" then
+			local n, key = string.match(ev.value, "^(%d+) (.+)$")
+			if n and key then
+				send(state, cx, key, tonumber(n))
+			end
 		elseif ev.ev == "action" and ev.act == "send" and type(ev.value) == "string" then
 			send(state, cx, ev.value)
 		elseif ev.ev == "action" and (ev.act == "approve" or ev.act == "reject") and type(ev.value) == "string" then

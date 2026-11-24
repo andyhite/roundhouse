@@ -972,9 +972,56 @@ export function makeCounters(file, limits = LIMITS) {
 }
 
 // ── replies ─────────────────────────────────────────────────────────────────────────────────
-// An issue waiting on you asks its newest comment that isn't yours. When your comment is already the
-// newest, an earlier reply went out (needs-human may have stayed): it's never posted again.
-export const questionOf = (comments, human) => comments.findLast((c) => c.author !== human) ?? null;
+// An issue waiting on you asks its newest comment that is neither yours nor roundhouse's (a session's question), with
+// roundhouse's newest comment after it as reason: a loop escalation (limits, budget) says why it stopped there, beside
+// the question that is still open. A question you already replied to is answered: roundhouse's newer comment, when
+// there is one, is the question then. When your comment is the newest (an earlier reply went out but needs-human
+// stayed), the newest comment that isn't yours. Returns the comment, with reason (a comment or null), or null.
+export function questionOf(comments, human) {
+	const last = (f) => comments.findLastIndex(f);
+	const yours = last((c) => c.author === human), real = last((c) => c.author !== human && c.author !== "roundhouse"), ours = last((c) => c.author === "roundhouse");
+	const at = real > yours ? real : ours > yours ? ours : Math.max(real, ours);
+	if (at < 0) return null;
+	return { ...comments[at], reason: at === real && ours > real ? comments[ours] : null };
+}
+// The one shape of a question a session leaves for a person: the handoff tool's `question`, stored as work.question
+// (with by, the role, and at, when it was asked) and posted as questionText. decision: one sentence a person who hasn't
+// read the issue understands; options: 2 to 4 { answer, consequence }, one line each; recommended: one option's answer;
+// why: that recommendation, in one line; context: at most CONTEXT_LINES lines, optional. Its problems, [] when it fits.
+const CONTEXT_LINES = 5;
+export function questionProblems(q) {
+	const line = (s, max) => typeof s === "string" && s.trim() !== "" && !s.includes("\n") && s.length <= max;
+	if (!q || typeof q !== "object") return ["question must be an object"];
+	const bad = [];
+	if (!line(q.decision, 300)) bad.push("question.decision must be one sentence on one line (at most 300 characters)");
+	const options = Array.isArray(q.options) ? q.options : [];
+	if (options.length < 2 || options.length > 4) bad.push("question.options must hold 2 to 4 options");
+	for (const [n, o] of options.entries()) {
+		if (!line(o?.answer, 120)) bad.push(`question.options[${n}].answer must be one line (at most 120 characters)`);
+		if (!line(o?.consequence, 200)) bad.push(`question.options[${n}].consequence must be one line (at most 200 characters)`);
+	}
+	if (new Set(options.map((o) => o?.answer)).size !== options.length) bad.push("question.options must each have a different answer");
+	if (!options.some((o) => o?.answer === q.recommended)) bad.push("question.recommended must be one option's answer, exactly");
+	if (!line(q.why, 200)) bad.push("question.why must say why it is recommended in one line (at most 200 characters)");
+	if (q.context != null && (typeof q.context !== "string" || q.context.trim().split("\n").length > CONTEXT_LINES || q.context.length > 800)) bad.push(`question.context must be at most ${CONTEXT_LINES} lines (800 characters)`);
+	return bad;
+}
+// The readable comment of a question (questionProblems' shape).
+export function questionText(q) {
+	return [`Decision: ${q.decision}`, q.options.map((o, n) => `${n + 1}. ${o.answer}: ${o.consequence}`).join("\n"),
+		`Recommended: ${q.recommended}. ${q.why}`, ...(q.context?.trim() ? [q.context.trim()] : []),
+		"Reply with one of these answers, or your own."].join("\n\n");
+}
+// An issue's work.question, when it is the question waiting on you: it fits the shape and questionOf's question is
+// its comment (by its author, posted no earlier than at, less a second of the timestamps' rounding), not an older or a
+// newer one. Returns { decision, options, recommended, why, context } or null.
+export function storedQuestion(issue, asked) {
+	let q = issue?.metadata?.["work.question"];
+	if (typeof q === "string") try { q = JSON.parse(q); } catch { return null; }
+	if (questionProblems(q).length || !asked || asked.author === "roundhouse" || (q.by && asked.author !== q.by)) return null;
+	if (q.at && !(Date.parse(asked.created_at) >= Date.parse(q.at) - 1000)) return null;
+	return { decision: q.decision, options: q.options.map(({ answer, consequence }) => ({ answer, consequence })), recommended: q.recommended, why: q.why, context: q.context ?? null };
+}
 // A reply from outside the loop (roundhouse reply) puts the issue back in the queue by asking the loop,
 // counters.json's only writer, to clear its retry counters: one empty file per issue in <dir>/replied.
 // The loop applies them before every admission check, so the clear lands before needs-human's removal can count.
@@ -1144,11 +1191,17 @@ export function handoffRefusal(id, start, shown) {
 // tip of work.branch (null: no such branch); exists says whether a path under the worktree does. Nothing is written
 // unless every check passes. guarded: the guarded files the branch changes (guardedFiles); a generator's handoff with any
 // is refused. proposal (input.proposal given): { files: what the patch changes, error: why git can't read or apply it,
-// or null }; a patch that changes anything but guarded files is refused. writes are `kata` argument lists, run in
-// order: the handoff first, the label flip last.
-export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], proposal = null }) {
+// or null }; a patch that changes anything but guarded files is refused. question (input.question): what the session
+// leaves for a person (questionProblems' shape), and the one way attention becomes needs-human: it's stored as
+// work.question with by and at (now, an ISO time), posted as questionText and labelled needs-human. writes are `kata`
+// argument lists, run in order: the handoff first, the label flip last.
+export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], proposal = null, now = new Date().toISOString() }) {
 	const snap = snapshot(shown), bad = [];
-	const { acceptance, evidence, blocker = null, message, verdict } = input;
+	const { acceptance, evidence, blocker = null, message, verdict, question = null } = input;
+	const attention = input.attention ?? (question ? "needs-human" : blocker ? "stuck" : "ok");
+	if (question) bad.push(...questionProblems(question));
+	if (attention === "needs-human" && !question) bad.push("attention needs-human needs a `question`: the decision, 2 to 4 options with their consequences, the one you recommend and why");
+	else if (question && attention !== "needs-human") bad.push(`a \`question\` puts the issue in front of a person: attention must be needs-human, not ${attention}`);
 	if (role === "evaluator" && verdict !== "pass" && verdict !== "fail") bad.push("an evaluator's verdict must be pass or fail");
 	if (!commit) bad.push(`commit ${input.commit} is not a commit in this repository`);
 	else if (!head) bad.push(`work.branch ${snap.branch ? `(${snap.branch}) names no branch` : "is not set"}`);
@@ -1169,17 +1222,26 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 		if (missing.length) bad.push(`a passing evaluator must list every acceptance child; missing: ${missing.join(", ")}`);
 	}
 	if (bad.length) return { error: `handoff refused, nothing was written:\n- ${bad.join("\n- ")}` };
-	const attention = input.attention ?? (blocker ? "stuck" : "ok");
 	const writes = [
 		["meta", "set", id, "work.handoff", JSON.stringify({ commit, acceptance, evidence, blocker }), "--json-value"],
 		["meta", "set", id, "work.attention", attention],
 		["meta", "set", id, "work.attention_msg", "--", message], // `--`: kata reads a message starting with "-" as flags
 	];
+	if (question) writes.push(...questionWrites(role, id, question, snap.labels, now));
 	// the generator hands over for review; a failing evaluator sends it back; a pass leaves the labels (it closes the issue; finalize then drops the lane labels)
 	const [off, on] = role === "generator" ? ["needs-work", "needs-review"] : verdict === "fail" ? ["needs-review", "needs-work"] : [];
 	if (off && snap.labels.includes(off)) writes.push(["label", "rm", id, off]);
 	if (on && !snap.labels.includes(on)) writes.push(["label", "add", id, on]);
 	return { writes };
+}
+// The kata writes that leave a question (questionProblems' shape, already checked) on issue id: work.question with by
+// (role) and at (now), its questionText as a comment, and needs-human unless labels has it.
+export function questionWrites(role, id, question, labels, now) {
+	const { decision, options, recommended, why, context = null } = question;
+	const q = { decision, options: options.map(({ answer, consequence }) => ({ answer, consequence })), recommended, why, context, by: role, at: now };
+	// ponytail: a retry after the comment went out but the label didn't posts the comment again; kata has no idempotent comment
+	return [["meta", "set", id, "work.question", JSON.stringify(q), "--json-value"], ["comment", id, "-m", questionText(q)],
+		...(labels.includes("needs-human") ? [] : [["label", "add", id, "needs-human"]])];
 }
 
 // ── commands ────────────────────────────────────────────────────────────────────────────────
@@ -1851,7 +1913,9 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
 //   alert: what the loop's watch says of the session (ALERT_WHY), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null,
-//   question and from: an issue waiting on you's question (null: none asked) and who asked how long ago,
+//   question and from: an issue waiting on you's question (null: none asked) and who asked how long ago; ask: its
+//   structured form (roundhouse waiting's ask: decision, options, recommended, why, context; the row's reason is its
+//   decision) else null; said: roundhouse's comment after it (a loop escalation's why) else null,
 //   proposal: { files, diff, branch, by } for an issue with a pending proposal (the card shows the files and the diff as text,
 //   with Approve and Reject; absent otherwise),
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
@@ -2026,6 +2090,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		for (const i of waiting) {
 			const from = i.question ? [i.question.author, ago(now, Date.parse(i.question.at))].filter(Boolean).join(" · ") : "";
 			const question = i.question?.body ?? null, id = `ask ${dir}#${i.id}`; // the prefix, not the "#": a project's dir may hold one
+			const ask = Array.isArray(i.ask?.options) && typeof i.ask.decision === "string" ? i.ask : null, said = i.reason?.body ?? null;
 			// a pending proposed change to the guarded files (roundhouse waiting's `proposal`): its row, like a question's, carries
 			// the files and the diff, which the card shows beside its Approve and Reject
 			const p = Array.isArray(i.proposal?.files) && typeof i.proposal.diff === "string" ? i.proposal : null;
@@ -2033,9 +2098,9 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(key)) {
 				questions++;
-				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, issueCell(i.id, i.title), question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), Date.parse(i.question?.at ?? p?.at));
+				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, issueCell(i.id, i.title), ask?.decision ?? question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), Date.parse(i.question?.at ?? p?.at));
 				targets[id] = { dir, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
-					asked: null, alert: null, reason: null, clear: null, question, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null } } : {}),
+					asked: null, alert: null, reason: null, clear: null, question, ask, said, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null } } : {}),
 					detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
 							...(p ? [["Proposes", [{ t: p.files.join(", "), s: "mono" }]], ...(p.branch ? [["Branch", [{ t: p.branch, s: "mono" }]]] : [])] : [])], agent: null,

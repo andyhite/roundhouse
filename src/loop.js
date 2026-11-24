@@ -1094,14 +1094,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (role === "evaluator" && !(await guardEvaluator(id))) return false;
 		const over = budgetReason(config.budget, logFile, id);
 		if (over) {
-			await escalate(id, `roundhouse: ${over}, so it isn't launched again. To let it continue, raise budget.issue in ${CONFIG} and restart the loop, then reply.`);
+			await escalate(id, `roundhouse: ${over}, so it isn't launched again; to let it go on, raise budget.issue in ${CONFIG}, restart the loop and reply.`);
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${over}: needs you`);
 			return false;
 		}
 		applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
 		const why = counters.blockedReason(role, id);
 		if (why && !counters.state.escalated[id]) {
-			await escalate(id, `roundhouse: ${why}. Read their comments, then reply.`);
+			await escalate(id, `roundhouse: ${why}, so it isn't launched again; read their comments, then reply with what to do next and it runs again.`);
 			counters.escalated(id);
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 			return false;

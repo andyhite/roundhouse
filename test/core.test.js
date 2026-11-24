@@ -1989,7 +1989,8 @@ describe("handoffPlan branches", () => {
 			["meta", "set", "x1", "work.attention_msg", "--", "done"],
 		]);
 		expect(handoffPlan("generator", "x1", { ...input, blocker: "main fails" }, env()).writes[1]).toEqual(["meta", "set", "x1", "work.attention", "stuck"]);
-		expect(handoffPlan("generator", "x1", { ...input, blocker: "q", attention: "needs-human" }, env()).writes[1]).toEqual(["meta", "set", "x1", "work.attention", "needs-human"]);
+		const question = { decision: "Which name?", options: [{ answer: "a", consequence: "short" }, { answer: "b", consequence: "long" }], recommended: "a", why: "shorter" };
+		expect(handoffPlan("generator", "x1", { ...input, blocker: "q", question }, env()).writes[1]).toEqual(["meta", "set", "x1", "work.attention", "needs-human"]);
 	});
 	test("a message starting with - is written after --, so kata takes it as the value: every write succeeds and the message is recorded intact", () => {
 		// kata's parser (cobra): an argument before `--` that starts with "-" is a flag, and an unknown one fails the write

@@ -58,16 +58,26 @@ function guard(pi) {
 	pi.registerTool({
 		name: "handoff",
 		label: "Handoff",
-		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse). Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes AGENTS.md, .roundhouse.json or anything under .omp, or the proposal is not a patch to those files alone that applies to this branch's copies.`,
+		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse); with a question, also work.question, the question as a comment and needs-human. Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes AGENTS.md, .roundhouse.json or anything under .omp, the proposal is not a patch to those files alone that applies to this branch's copies, attention is needs-human without a question, or the question does not fit its shape.`,
 		parameters: z.object({
 			commit: z.string().describe("The commit handed off (a sha); it must be the head of work.branch"),
 			acceptance: z.array(z.string()).describe("Ids of the acceptance children this session covered"),
 			evidence: z.array(z.string()).describe("What actually ran or was captured: a command, or a path under .evidence/ (which must exist)"),
 			blocker: z.string().nullable().describe("What stops the work, or null"),
 			message: z.string().describe("work.attention_msg: the handoff in one line"),
-			attention: z.enum(["ok", "stuck", "needs-human"]).optional().describe("work.attention; default ok, or stuck when blocker is set"),
+			attention: z.enum(["ok", "stuck", "needs-human"]).optional().describe("work.attention; default ok, stuck when blocker is set, needs-human when question is set (needs-human needs a question)"),
 			verdict: z.enum(["pass", "fail"]).optional().describe("Evaluator only: whether every acceptance criterion passed"),
 			proposal: z.string().optional().describe("A change to AGENTS.md, .roundhouse.json or paths under .omp, which no branch may make: the path to a patch (what `git diff -- <files>` prints after editing them in place; restore them with `git checkout -- <files>` before committing). It is saved outside the branch for the human to apply to main with `roundhouse approve`, once the branch is in main; it replaces this issue's earlier proposal"),
+			question: z.object({
+				decision: z.string().describe("The decision, in one sentence a person who has not read the issue understands"),
+				options: z.array(z.object({
+					answer: z.string().describe("The option as the person would answer it, one line: the reply the block sends when they pick it"),
+					consequence: z.string().describe("What happens if they pick it, one line"),
+				})).describe("2 to 4 options; after a timed-out ask, the same options its form offered"),
+				recommended: z.string().describe("The answer of the option you recommend, exactly"),
+				why: z.string().describe("Why you recommend it, one line"),
+				context: z.string().optional().describe("At most 5 lines a person needs to decide"),
+			}).optional().describe("A question only a person can answer (the decision rule's kinds), left on the issue: stored as work.question, posted as a comment and labelled needs-human; attention becomes needs-human"),
 		}),
 		async execute(_callId, input, _signal, _update, ctx) {
 			if (ctx.agent?.kind === "sub") throw new Error("handoff is for the main session, not a subagent");
