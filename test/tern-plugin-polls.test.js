@@ -18,9 +18,9 @@ const towerStarts = (name) => {
 };
 
 // kappa runs a loop the plugin didn't start (none is marked to run) and, after a fresh Tern, no block is open: the
-// host's watcher keeps the kv `tower` it sets current (kappa's busy count follows its runs), each change within 1 s at a
-// scale whose backstop is 5 s away, and starts no other tower. Opening the block shows fresh data within 2 s.
-test("with nothing open the host's watcher shows a run's change within a second and starts no other tower; opening the block shows fresh data within 2 s", async () => {
+// host's watcher keeps the kv `tower` it sets current (kappa's busy count follows its runs), each change before the
+// 5 s backstop (at this scale) could show it, and starts no other tower. Opening the block shows fresh data within 2 s.
+test("with nothing open the host's watcher shows a run's change ahead of the backstop and starts no other tower; opening the block shows fresh data within 2 s", async () => {
 	const kappa = repo("kappa");
 	owner(kappa, 2);
 	board(kappa, {});
@@ -38,7 +38,7 @@ test("with nothing open the host's watcher shows a run's change within a second 
 		for (const [n, change] of [[1, () => running(kappa, { runId: "k1", id: "k1", title: "Kappa one" })], [0, () => unlinkSync(kappa.state("runs/k1.json"))]]) {
 			const at = Date.now();
 			change();
-			await poll(`kappa ${n}/2 busy`, () => busy() === `kappa ${n}/2 busy`, 1_000 * slack());
+			await poll(`kappa ${n}/2 busy`, () => busy() === `kappa ${n}/2 busy`, 4_000 * slack()); // not 1 s: a full check's burst outruns the lagging load average (roundhouse#28cc); a backstop pickup still fails it
 			took.push(Date.now() - at);
 		}
 		expect(tower.starts()).toEqual(["--watch"]);
