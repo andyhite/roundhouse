@@ -369,7 +369,7 @@ describe("supervise", () => {
 // ── updates: a loop runs the code it started with until it is stopped ─────────────────────
 describe("updates", () => {
 	// process: the tool's own source files change on disk under a running real loop, which keeps the code it loaded, and a restarted real loop loads the new code
-	test("a change to the tool's own files neither stops nor restarts the loop; the tower says an update waits until Stop and Start runs it", async () => {
+	test("a change to the tool's own files neither stops nor restarts the loop; the tower says an update waits until a restart runs it", async () => {
 		const fx = await fixture({}, { ownTool: true });
 		// the Update fact roundhouse tower (run from the changed tool, as the plugin's install runs it) gives the project's card
 		const update = async () => {
@@ -385,14 +385,14 @@ describe("updates", () => {
 		const f = join(fx.tool, "src/loop.js");
 		writeFileSync(f, `${readFileSync(f, "utf8")}\nconsole.log("new code running");\n`);
 		for (const d of ["bin", "omp", "prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
-		expect(await update()).toBe("installed; Stop, then Start, runs it");
+		expect(await update()).toBe("installed; Restart runs it"); // a listed project's loop: the block's Restart
 		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue g2", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 		fx.release(); // g1's generator ends: this loop finalizes it and admits g2 (and g1's evaluator)
 		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().some((r) => r.id === "g1" && r.role === "generator"));
 		await waitFor(fx, "g2 to launch", () => existsSync(fx.f("omp-g2.started")));
 		expect([fx.loopPid(), loop.p.exitCode]).toEqual([pid, null]);
 		expect(loop.out).not.toContain("new code running");
-		expect(await update()).toBe("installed; Stop, then Start, runs it");
+		expect(await update()).toBe("installed; Restart runs it");
 		loop.stop();
 		fx.release("g2");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
