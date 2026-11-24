@@ -59,7 +59,7 @@ function snapshot(root) {
 // What doctor may run: git, the read-only `kata projects show` and `kata list --status closed`, omp's `config get modelRoles`
 // and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
 const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || cmd.slice(1).join(" ") === "list --status closed --limit 0 --json")) || cmd.join(" ") === "omp config get modelRoles --json"
-	|| (cmd[0] === "gh" && (["auth status", "repo view"].includes(cmd.slice(1, 3).join(" ")) || (cmd[1] === "api" && cmd.length === 3)));
+	|| (cmd[0] === "gh" && (["auth status", "repo view"].includes(cmd.slice(1, 3).join(" ")) || (cmd[1] === "api" && (cmd.length === 3 || cmd[2] === "graphql"))));
 
 // Runs doctor (human, then --json) and proves it changed nothing and called nothing outside that list.
 async function doctor(w, cwd) {
@@ -134,6 +134,23 @@ concurrent('doctor reports a publish "pr" project\'s GitHub setup, each problem 
 	]);
 	gh.protection = "forbidden";
 	expect((await pr()).filter((f) => f.status === "unknown")).toEqual([{ status: "unknown", text: "couldn't read main's branch protection on o/r: whether pull requests wait for a person's approval isn't known.", next: null }]);
+});
+
+concurrent('doctor reports the CI status of main for a publish "pr" project: no status at all is unknown, not a failure', async () => {
+	const { w, r } = healthy();
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, publish: "pr" }));
+	const gh = w.github();
+	const ci = async () => (await doctor(w)).report.findings.filter((f) => f.area === "main CI").map(({ status, text, next }) => ({ status, text, next }));
+	const { oid } = gh.ci, at = oid.slice(0, 12);
+	expect(await ci()).toEqual([{ status: "ok", text: `CI passes on main (${at})`, next: null }]);
+	gh.ci = { oid, statusCheckRollup: null }; // GitHub has the commit and no check run or status for it
+	const none = await ci();
+	expect(none).toHaveLength(1);
+	expect(none[0]).toMatchObject({ status: "unknown", text: expect.stringMatching(/main \(c{12}\) has no CI status on GitHub.*treats main as unchecked, not as failing/), next: expect.stringMatching(/on: push/) });
+	gh.ci = { oid, statusCheckRollup: { state: "FAILURE", contexts: { nodes: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" }, { __typename: "StatusContext", context: "lint", state: "SUCCESS" }] } } };
+	expect(await ci()).toEqual([{ status: "fail", text: `CI fails on main (${at}): test.`, next: "Fix main on a branch and merge it; a running loop files a repair issue." }]);
+	gh.ci = { oid, statusCheckRollup: { state: "PENDING", contexts: { nodes: [{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }] } } };
+	expect((await ci())[0]).toMatchObject({ status: "ok", text: `CI is still running on main (${at})` });
 });
 
 concurrent("doctor from the main checkout fails on a dirty main and names the files", async () => {

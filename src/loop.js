@@ -44,7 +44,10 @@
 // that SHA in its pristine .main-check, through roundhouse verify --fresh (src/verify.js), so it takes its
 // turn with the sessions' and merges' checks and never reuses a pass recorded in another worktree; a wait
 // that gives up runs nothing and records nothing. A failing main admits only its repair issue
-// until a later SHA passes. Finished sessions are logged to .git/roundhouse/log.jsonl with their
+// until a later SHA passes. With publish "pr" the loop's local main follows the remote's (syncMain: fetched and
+// fast-forwarded each round and before a worktree is made, never forced), and CI is main's check: nothing runs in
+// .main-check; the CI status of the remote main head is read with gh (readMainCI): failed files the same repair
+// issue, pending waits, no status at all is unknown. Finished sessions are logged to .git/roundhouse/log.jsonl with their
 // handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in core.js); budget.run drains
@@ -54,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, prState, precheckDir, probeModels, publishedWork, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, prState, precheckDir, probeModels, publishedWork, readCi, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 import { nextRun } from "./next.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
@@ -416,6 +419,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		const wt = join(wtDir, id);
 		const fresh = !existsSync(wt);
 		if (fresh) {
+			await syncMain(); // publish "pr": new work starts from what the remote's main has
 			// -f: a folder deleted while still registered makes a plain add refuse ("missing but already
 			// registered"). It overrides only that for this path; --detach means no branch is in use anywhere.
 			await must(["git", "worktree", "add", "-f", "--detach", wt, "main"]);
@@ -575,9 +579,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		let again = false; // main moved on: check its new tip at once
 		try {
 			const closedRepair = await ensureRepair();
-			const sha = await must(["git", "rev-parse", "main"]);
-			if (!checks.needs(sha)) return;
-			const earlier = await earlierChecks();
+			const ci = config.publish === "pr"; // CI is the check: the remote main head's status is read, and nothing runs here
+			let sha;
+			try { sha = ci ? await remoteMain() : await must(["git", "rev-parse", "main"]); } catch (e) { if (!ci) throw e; return void once("ci", e.message, (t) => say(red(`${clock()}  checking main: ${t}`))); }
+			// a failed CI is read again each round, so a rerun that passes closes the repair issue
+			if (!checks.needs(sha) && !(ci && checks.state.results[sha]?.status === "fail")) return;
+			const earlier = ci ? [] : await earlierChecks();
 			if (earlier.length) { // nothing recorded: this SHA is checked once they're gone, polled every 2 s
 				if (toldEarlier !== String(earlier)) say(yellow(`${clock()}  an earlier main check (roundhouse verify pid ${earlier.join(", ")}) still runs in ${mainCheck}: asked it to stop; checking main at ${sha.slice(0, 8)} waits until it has ended`));
 				toldEarlier = String(earlier);
@@ -585,7 +592,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 				return;
 			}
 			let status = "unknown", detail, check = null, why = "it couldn't run";
-			try {
+			if (ci) {
+				const r = await readMainCI(sha);
+				if (r.status === "pending") return; // nothing recorded: read again next round
+				if (r.status !== "ok" && checks.state.results[sha]?.status === "fail") return; // its repair issue is filed; only a pass changes that
+				({ status, check, detail } = r);
+				why = r.why ?? why;
+			} else try {
 				check = await committedCheck(sha); // missing or invalid is never a pass
 				// Always in the pristine .main-check, even if roundhouse merge just ran it: merge's worktree can hold ignored files (node_modules, .env) that a fresh checkout lacks.
 				// --fresh: verify shares passes by SHA across worktrees, and merge's would otherwise stand in for this one.
@@ -611,14 +624,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 				say(red(`${clock()}  checking main: ${e.message}`));
 			}
 			// A result for a SHA main has left says nothing about main: nothing is recorded, filed or narrowed.
-			const tip = await must(["git", "rev-parse", "main"]);
+			const tip = ci ? await remoteMain() : await must(["git", "rev-parse", "main"]);
 			if (tip !== sha) return void (again = true, say(yellow(`${clock()}  the check at ${sha.slice(0, 8)} ended ${status}, but main is now ${tip.slice(0, 8)}: not recorded; checking ${tip.slice(0, 8)}`)));
 			const wasBroken = !!checks.state.broken, repair = checks.state.repair;
 			checks.record(sha, status, check, detail);
 			if (status === "fail") await ensureRepair(detail);
 			else if (status === "unknown" && closedRepair) alert(`the check couldn't be rerun at ${sha.slice(0, 8)} (${why}); ${closedRepair} is closed, so no work is admitted until it reruns in 5 minutes.`);
 			else {
-				if (status === "ok" && repair?.issue && repair.sha !== sha) await settleRepair(repair, sha).catch((e) => say(red(`${clock()}  settling repair issue ${repair.issue}: ${e.message}`)));
+				if (status === "ok" && repair?.issue && (repair.sha !== sha || ci)) await settleRepair(repair, sha).catch((e) => say(red(`${clock()}  settling repair issue ${repair.issue}: ${e.message}`))); // CI can pass on a rerun of the commit it failed on
 				if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick
 			}
 		} catch (e) {
@@ -1182,9 +1195,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// once main has them, and the landing's tied issues checked (checkLandings).
 	async function landPull(i, pub) {
 		const id = i.short_id, url = pub.pr.url ? ["--pr", pub.pr.url] : [];
-		const remote = (await run(["git", "config", "branch.main.remote"])).out || "origin";
-		await must(["git", "fetch", "--quiet", remote, "main"], { env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
-		const tip = await must(["git", "rev-parse", "--verify", `refs/remotes/${remote}/main`]);
+		const { remote, tip } = await fetchMain();
 		if ((await run(["git", "merge-base", "--is-ancestor", pub.sha, tip])).code !== 0) throw new Error(`${prWords(pub)} merged, but ${remote}'s main (${tip.slice(0, 8)}) doesn't contain ${pub.sha.slice(0, 8)}`);
 		await fastForward(tip);
 		const shown = await showIssue(id);
@@ -1213,6 +1224,53 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			if (await must(["git", "status", "--porcelain"], { cwd: at })) throw new Error(`${at} has main checked out with uncommitted changes, so main can't be fast-forwarded to ${tip.slice(0, 8)}`);
 			await must(["git", "merge", "--ff-only", "--quiet", tip], { cwd: at });
 		} else await must(["git", "update-ref", "-m", "roundhouse: pull request merged", "refs/heads/main", tip, await must(["git", "rev-parse", "--verify", "refs/heads/main"])]);
+	}
+
+	// ── local main follows the remote's (publish "pr") ──────────────────────────────────────────
+	// With "pr" GitHub merges, so main moves on the remote and local main goes stale. Each round (tick) and before a
+	// worktree is made, the remote's main is fetched and local main fast-forwarded to it (fastForward, as landing a
+	// merged pull request does). Local main with commits the remote lacks is never forced: a notice, once per pair.
+	const toldOnce = new Map(); // key -> the text last said under it: what repeats each round is said once
+	const once = (key, text, tell = (t) => say(yellow(`${clock()}  ${t}`))) => { if (toldOnce.get(key) === text) return; toldOnce.set(key, text); tell(text); };
+	const mainRemote = async () => (await run(["git", "config", "branch.main.remote"])).out || "origin";
+	async function fetchMain() {
+		const remote = await mainRemote();
+		await must(["git", "fetch", "--quiet", remote, "main"], { env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
+		return { remote, tip: await must(["git", "rev-parse", "--verify", `refs/remotes/${remote}/main`]) };
+	}
+	// the remote main head as last fetched: what a "pr" project's main check reads CI for
+	const remoteMain = async () => must(["git", "rev-parse", "--verify", `refs/remotes/${await mainRemote()}/main`]);
+	let syncing = null;
+	const syncMain = () => (config.publish === "pr" && !draining ? (syncing ??= syncMainNow().finally(() => { syncing = null; })) : Promise.resolve());
+	async function syncMainNow() {
+		try {
+			const { remote, tip } = await fetchMain();
+			const main = await must(["git", "rev-parse", "--verify", "refs/heads/main"]);
+			if (main !== tip) {
+				if ((await run(["git", "merge-base", "--is-ancestor", main, tip])).code === 0) {
+					await fastForward(tip);
+					say(dim(`${clock()}  main fast-forwarded to ${remote}'s ${tip.slice(0, 8)} (was ${main.slice(0, 8)})`));
+				} else once("ahead", `main (${main.slice(0, 8)}) has commits ${remote}'s main (${tip.slice(0, 8)}) lacks, so it isn't fast-forwarded and nothing is forced: push them or reset main yourself.`, alert);
+			}
+			toldOnce.delete("sync");
+		} catch (e) { once("sync", `syncing main with its remote: ${e.message}`, (t) => say(red(`${clock()}  ${t}`))); }
+	}
+	// The CI status of main's head sha, as a main check's outcome: { status: ok | fail | pending | unknown, check, detail?, why? }.
+	// pending records nothing; none (no status at all) and a failed read are unknown, never fail.
+	async function readMainCI(sha) {
+		const short = sha.slice(0, 8), check = "CI on GitHub";
+		let r;
+		try { r = await readCi({ run, cwd: root, env }, sha); } catch (e) { once("ci", e.message, (t) => say(red(`${clock()}  checking main: ${t}`))); return { status: "unknown", check, why: e.message }; }
+		toldOnce.delete("ci");
+		if (r.kind === "ok") return say(`${clock()}  ${green("✓")} CI passes on main at ${short}`), { status: "ok", check };
+		if (r.kind === "pending") return once("pending", `CI on main at ${short} is still running`, (t) => say(dim(`${clock()}  ${t}`))), { status: "pending" };
+		if (r.kind === "failed") {
+			const list = r.checks.map((c) => `- ${clip(c.name, 200)}${c.url ? `: ${clip(c.url, 300)}` : ""}`).join("\n"); // GitHub's text is untrusted: a name and a link each, bounded
+			return { status: "fail", check, detail: `Failing checks:\n${list || r.text}` };
+		}
+		const why = r.kind === "none" ? `GitHub reports no CI status for main at ${short}` : `${r.text} (${short})`;
+		say(yellow(`${clock()}  ${why}: main isn't known to be red or green, read again in 5 minutes`));
+		return { status: "unknown", check, why };
 	}
 	// The generator and the evaluator share a worktree, and what the evaluator loads from it (omp extensions and
 	// commands, AGENTS.md) and what its merge trusts (.roundhouse.json) must not be the generator's to write: a branch that
@@ -1655,12 +1713,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 		if (ticking) return void (tickAgain = true); // a reply (SIGUSR2) asked for it mid-tick: once more after this one
 		ticking = true;
 		try {
+			await syncMain(); // publish "pr": local main follows the remote's before anything reads it
 			void checkWaiting();
-			void checkMain();
+			const main = checkMain();
 			void checkLandings();
 			void followPulls();
 			for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 			if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
+			if (config.publish === "pr") await main; // CI is a quick read, not a build: admission below sees a red main
 			await admit();
 			if (!running.size && !idle && !draining && !paused && !windowWait && !lockHeld) {
 				idle = true;

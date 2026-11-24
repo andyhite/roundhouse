@@ -6,7 +6,8 @@
 // runs the project's check or lock or tern, and never fetches or pushes. Its outside
 // calls are read-only: git, `kata projects show`, `kata list --status closed` (the leftovers of closed issues)
 // and `omp config get modelRoles` (readModelRoles in src/core.js, for the models findings; it never starts an
-// omp session), and for a publish "pr" project gh's reads (prFindings in src/core.js: auth status, repo view, two GETs).
+// omp session), and for a publish "pr" project gh's reads (prFindings in src/core.js: auth status, repo view, two GETs;
+// readCi: one GraphQL query for the CI status of main).
 // Recovery steps are printed, never run.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH are env's, so tests run it in-process.
@@ -14,7 +15,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, prFindings, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
@@ -181,6 +182,18 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			add("publish", "ok", `main pushes to ${remote} (${shown})`, null, { remote, url: shown });
 			add("publish", "unknown", "push access isn't tested: a configured remote doesn't prove credentials or permission to push.");
 			if (config?.publish === "pr") findings.push(...await prFindings({ run, cwd: root, env, which }));
+		});
+		// publish "pr": CI is main's check, so a main with no CI status at all can't be told green or red (the loop treats it as unknown).
+		await check("main CI", async () => {
+			if (config?.publish !== "pr" || !which("gh")) return;
+			let ci;
+			try { ci = await readCi({ run, cwd: root, env }, "main"); } catch (e) { return add("main CI", "unknown", `couldn't read the CI status of main on GitHub: ${e.message}`); }
+			const at = ci.sha?.slice(0, 12), data = { sha: ci.sha, kind: ci.kind };
+			if (ci.kind === "none") add("main CI", "unknown", `main (${at}) has no CI status on GitHub: no check run or status is reported for it, so whether it is green isn't known. The loop treats main as unchecked, not as failing.`, "Make a workflow run on pushes to main (on: push, not only pull_request), or add the commit status your checks report.", data);
+			else if (ci.kind === "failed") add("main CI", "fail", `CI fails on main (${at}): ${ci.checks.map((c) => c.name).join(", ") || ci.text}.`, "Fix main on a branch and merge it; a running loop files a repair issue.", { ...data, checks: ci.checks });
+			else if (ci.kind === "ok") add("main CI", "ok", `CI passes on main (${at})`, null, data);
+			else if (ci.kind === "pending") add("main CI", "ok", `CI is still running on main (${at})`, null, data);
+			else add("main CI", "unknown", `couldn't read the CI status of main on GitHub: ${ci.text}.`, null, data);
 		});
 
 		await check("lock", () => {

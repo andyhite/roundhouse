@@ -1414,15 +1414,44 @@ export function prState(v) {
 	if (v?.state === "CLOSED") return { kind: "closed", text: "closed without merging" };
 	if (v?.mergeable === "CONFLICTING" || v?.mergeStateStatus === "DIRTY") return { kind: "conflict", text: "conflicts with main" };
 	if (v?.mergeStateStatus === "BEHIND") return { kind: "conflict", text: "is behind main, which it must be up to date with" };
-	const checks = (Array.isArray(v?.statusCheckRollup) ? v.statusCheckRollup : [])
-		.filter((c) => FAILED_RUN.has(c?.conclusion) || c?.state === "FAILURE" || c?.state === "ERROR")
-		.map((c) => ({ name: c.name ?? c.context ?? "a check", url: c.detailsUrl ?? c.targetUrl ?? null }));
+	const checks = failedChecks(v?.statusCheckRollup);
 	if (checks.length) return { kind: "failed", text: `${checks.length} check${checks.length === 1 ? "" : "s"} failed`, checks };
 	if (v?.reviewDecision === "REVIEW_REQUIRED" || v?.reviewDecision === "CHANGES_REQUESTED") {
 		const approvers = (Array.isArray(v.reviewRequests) ? v.reviewRequests : []).map((r) => r?.login ?? (r?.slug ? `team ${r.slug}` : r?.name)).filter(Boolean);
 		return { kind: "review", text: v.reviewDecision === "CHANGES_REQUESTED" ? "waiting for review (changes requested)" : "waiting for review", approvers };
 	}
 	return { kind: "pending", text: "checks running" };
+}
+// The checks in a statusCheckRollup (a pull request's, or a commit's: CheckRun and StatusContext nodes) that failed:
+// [{ name, url }], each check run whose conclusion failed and each status that failed or errored.
+function failedChecks(rollup) {
+	return (Array.isArray(rollup) ? rollup : [])
+		.filter((c) => FAILED_RUN.has(c?.conclusion) || c?.state === "FAILURE" || c?.state === "ERROR")
+		.map((c) => ({ name: c.name ?? c.context ?? "a check", url: c.detailsUrl ?? c.targetUrl ?? null }));
+}
+// What CI says of a commit on GitHub (publish "pr": CI is main's check), from `gh api graphql -F owner='{owner}'
+// -F name='{repo}' -f expr=<sha or branch> -f query=CI_QUERY`: { kind, text, sha, checks? }; the first that holds:
+// unknown (GitHub has no such commit), none (the commit has no check run or status at all: not known to be green or red,
+// so never red), failed (checks: [{ name, url }]; also a rollup that says failed with no check named, as past the
+// first 100), ok (every check passed), else pending (some check still runs or is expected).
+export const CI_QUERY = "query($owner:String!,$name:String!,$expr:String!){repository(owner:$owner,name:$name){object(expression:$expr){oid ... on Commit{statusCheckRollup{state contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}}";
+export function ciState(v) {
+	const obj = v?.data?.repository?.object;
+	if (!obj?.oid) return { kind: "unknown", text: "GitHub has no such commit", sha: null };
+	const sha = obj.oid, rollup = obj.statusCheckRollup;
+	if (!rollup) return { kind: "none", text: "GitHub reports no CI status for it", sha };
+	const checks = failedChecks(rollup.contexts?.nodes);
+	if (checks.length || rollup.state === "FAILURE" || rollup.state === "ERROR") return { kind: "failed", text: checks.length ? `${checks.length} check${checks.length === 1 ? "" : "s"} failed` : "CI failed", sha, checks };
+	return rollup.state === "SUCCESS" ? { kind: "ok", text: "CI passes", sha } : { kind: "pending", text: "CI is still running", sha };
+}
+// ciState of expr (a sha, or a branch name GitHub resolves) in the repo gh finds from cwd. A failed or unreadable
+// answer throws; one with no such commit is { kind: "unknown" }.
+export async function readCi({ run, cwd, env }, expr) {
+	const r = await run(["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `expr=${expr}`, "-f", `query=${CI_QUERY}`], { cwd, env: { ...env, GH_PROMPT_DISABLED: "1" }, timeout: 30_000 });
+	if (r.code) throw new Error(`gh api graphql failed: ${r.err || r.out || `exit ${r.code}`}`);
+	let v;
+	try { v = JSON.parse(r.out); } catch { throw new Error(`gh api graphql printed no JSON: ${r.out.slice(0, 200)}`); }
+	return ciState(v);
 }
 
 // ── retry ───────────────────────────────────────────────────────────────────────────────────

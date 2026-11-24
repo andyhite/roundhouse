@@ -65,9 +65,10 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 
 	// gh on PATH, answering prFindings' reads as GitHub would for repo o/r; the settings returned can change between
 	// runs: signedIn, mergeCommitAllowed, autoMergeAllowed, rules (main's rulesets), protection (main's required
-	// reviews: null is unprotected, gh's 404; "forbidden" is a 403, not an admin).
+	// reviews: null is unprotected, gh's 404; "forbidden" is a 403, not an admin), and ci (main's commit as the CI query
+	// reads it: { oid, statusCheckRollup }, null rollup for a commit with no check run or status at all).
 	w.github = (opts = {}) => {
-		const s = { signedIn: true, mergeCommitAllowed: true, autoMergeAllowed: true, rules: [], protection: null, ...opts };
+		const s = { signedIn: true, mergeCommitAllowed: true, autoMergeAllowed: true, rules: [], protection: null, ci: { oid: "c".repeat(40), statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }] } } }, ...opts };
 		w.onPath("gh");
 		w.override((cmd) => {
 			if (cmd[0] !== "gh") return undefined;
@@ -75,6 +76,7 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 			if (a === "auth status") return s.signedIn ? answer(0, "github.com\n  ✓ Logged in to github.com") : answer(1, "", "You are not logged into any GitHub hosts. To log in, run: gh auth login");
 			if (a === "repo view --json nameWithOwner,mergeCommitAllowed,autoMergeAllowed") return answer(0, JSON.stringify({ nameWithOwner: "o/r", mergeCommitAllowed: s.mergeCommitAllowed, autoMergeAllowed: s.autoMergeAllowed }));
 			if (a === "api repos/o/r/rules/branches/main") return answer(0, JSON.stringify(s.rules));
+			if (cmd[1] === "api" && cmd[2] === "graphql") return answer(0, JSON.stringify({ data: { repository: { object: s.ci } } }));
 			if (a === "api repos/o/r/branches/main/protection/required_pull_request_reviews")
 				return s.protection === null ? answer(1, '{"message":"Branch not protected","status":"404"}', "gh: Branch not protected (HTTP 404)")
 					: s.protection === "forbidden" ? answer(1, "", "gh: Resource not accessible by integration (HTTP 403)") : answer(0, JSON.stringify(s.protection));

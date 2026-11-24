@@ -1793,6 +1793,156 @@ describe("main check", () => {
 	}, 60_000);
 });
 
+// ── publish "pr": local main follows the remote's, and CI is main's check ──────────────────
+describe("publish pr: main", () => {
+	const URL = "https://github.com/o/r.git";
+	// limits.infra: the fake agent of a launched g1 ends at once (exit 99), which a default loop drains on after three
+	const fixture = async (config = {}) => { const fx = await harnessFixture({ publish: "pr", limits: { infra: 1000 }, ...config }); fx.r.remote("origin", URL); return fx; };
+	// kata's create answers fix1 (test/fake-loop-kata.js); needs-human keeps admission from launching it
+	const seedRepair = (fx) => setKata(fx, (s) => { s.issues.fix1 = { short_id: "fix1", title: "Fix main", status: "open", labels: ["harness", "needs-human"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } }; });
+	const mainOf = (fx) => gitIn(fx, "rev-parse", "main");
+	const remoteAt = (fx, sha) => fx.r.remoteBranch("origin", "main", sha);
+	// a commit GitHub's main has that local main lacks (a pull request merged on the remote, by anyone)
+	const mergedOnRemote = (fx, parent, c) => {
+		const sha = c.repeat(40);
+		fx.r.commits.set(sha, { parent, message: "Merge pull request #9", files: fx.r.files(parent) });
+		remoteAt(fx, sha);
+		return sha;
+	};
+	// gh as GitHub answers the CI query: w.reply(sha) is what the commit's statusCheckRollup says; every call is logged
+	const run = (nodes, state) => ({ nodes, state });
+	const ciWorld = (fx) => {
+		const w = { reply: () => run([], "SUCCESS") };
+		fx.programs.set("gh", (args) => {
+			appendFileSync(fx.f("gh.log"), `${args.join(" ")}\n`);
+			const sha = args.find((a) => a.startsWith("expr="))?.slice(5), r = w.reply(sha);
+			const out = { data: { repository: { object: { oid: sha, statusCheckRollup: r && { state: r.state, contexts: { nodes: r.nodes } } } } } };
+			return { code: 0, out: JSON.stringify(out), err: "", signal: null, timedOut: false };
+		});
+		w.reads = (sha) => fx.lines("gh.log").filter((l) => l.startsWith("api graphql") && l.includes(` expr=${sha} `)).length;
+		return w;
+	};
+	const red = () => run([
+		{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci.example/1" },
+		{ __typename: "StatusContext", context: "lint", state: "ERROR", targetUrl: "https://ci.example/2" },
+		{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+	], "FAILURE");
+	const kataIssue = (fx, id) => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues[id];
+	const stopped = async (fx, loop) => { loop.stop(); fx.release(); expect(await exited(fx, loop, "the loop to exit")).toBe(0); };
+
+	test("a commit merged on the remote is on local main within one round, and the worktree g1 gets starts from it", async () => {
+		const fx = await fixture();
+		ciWorld(fx);
+		const was = await mainOf(fx);
+		remoteAt(fx, was);
+		const m = mergedOnRemote(fx, was, "e");
+		const loop = startLoop(fx);
+		await waitFor(fx, "main fast-forwarded", async () => (await mainOf(fx)) === m);
+		await waitFor(fx, "g1's worktree", () => existsSync(join(fx.repo, ".worktrees/g1")));
+		expect(await gitIn(fx, "-C", join(fx.repo, ".worktrees/g1"), "rev-parse", "HEAD")).toBe(m);
+		expect(loop.out).toContain(`main fast-forwarded to origin's ${m.slice(0, 8)} (was ${was.slice(0, 8)})`);
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("main with commits the remote lacks is left alone and said once, however many rounds pass", async () => {
+		const fx = await fixture();
+		ciWorld(fx);
+		const behind = await mainOf(fx);
+		remoteAt(fx, behind);
+		await gitIn(fx, "commit", "-q", "--allow-empty", "-m", "local only");
+		const ahead = await mainOf(fx);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the notice", () => feed(fx).some((e) => e.level === "alert"));
+		await fx.assertQuiet(4, "a second notice", () => feed(fx).filter((e) => e.level === "alert").length === 1);
+		expect(feed(fx).find((e) => e.level === "alert").text).toContain(`main (${ahead.slice(0, 8)}) has commits origin's main (${behind.slice(0, 8)}) lacks`);
+		expect(await mainOf(fx)).toBe(ahead);
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("a red CI run on main files one repair issue with the failing checks and their links, and it closes when CI passes on the next commit", async () => {
+		const fx = await fixture();
+		const w = ciWorld(fx);
+		seedRepair(fx);
+		const x = await mainOf(fx);
+		remoteAt(fx, x);
+		w.reply = (sha) => (sha === x ? red() : run([{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], "SUCCESS"));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
+		expect(checksFile(fx)).toMatchObject({ results: { [x]: { status: "fail" } }, broken: { sha: x, check: "CI on GitHub" } });
+		const body = fx.lines("kata.log").join("\n").match(/\bcreate .* --body ([\s\S]*?) --idempotency-key /)[1];
+		expect(body).toContain("Failing checks:\n- test: https://ci.example/1\n- lint: https://ci.example/2\n");
+		expect(body).not.toContain("build");
+		await fx.rounds("main", 3); // CI is read again while main is red, and files nothing more
+		expect(w.reads(x)).toBeGreaterThan(1);
+		expect(fx.count("kata.log", /^(create|comment|reopen) /)).toBe(1);
+		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0); // admission narrowed to the repair issue
+		expect(loop.out).not.toContain("checking main at"); // the local check's line
+		expect(existsSync(join(fx.repo, ".worktrees/.main-check"))).toBe(false); // no local check ran
+
+		const y = mergedOnRemote(fx, x, "d"); // the fix merged on GitHub, and CI passes on it
+		await waitFor(fx, "fix1 closed", () => kataIssue(fx, "fix1").status === "closed");
+		expect(await mainOf(fx)).toBe(y);
+		expect(checksFile(fx)).toMatchObject({ results: { [y]: { status: "ok" } }, broken: null, repair: null });
+		expect(fx.lines("kata.log").find((l) => /\bclose fix1 /.test(l))).toContain(`--commit ${y}`);
+		await waitFor(fx, "g1 to be claimed", () => fx.count("kata.log", /\bclaim g1\b/) > 0);
+		expect(fx.count("kata.log", /^create /)).toBe(1);
+		await stopped(fx, loop);
+	}, 120_000);
+
+	test("a red CI run that passes on a rerun of the same commit closes its repair issue", async () => {
+		const fx = await fixture();
+		const w = ciWorld(fx);
+		seedRepair(fx);
+		const x = await mainOf(fx);
+		remoteAt(fx, x);
+		w.reply = () => red();
+		const loop = startLoop(fx);
+		await waitFor(fx, "the repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
+		w.reply = () => run([{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], "SUCCESS");
+		await waitFor(fx, "fix1 closed", () => kataIssue(fx, "fix1").status === "closed");
+		expect(checksFile(fx)).toMatchObject({ results: { [x]: { status: "ok" } }, broken: null });
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("CI still running waits: nothing recorded or filed, no local check, and the pass is recorded once it's green", async () => {
+		const fx = await fixture();
+		const w = ciWorld(fx);
+		const x = await mainOf(fx);
+		remoteAt(fx, x);
+		w.reply = () => run([{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }], "PENDING");
+		const loop = startLoop(fx);
+		await waitFor(fx, "CI read twice", () => w.reads(x) >= 2);
+		expect(checksFile(fx)?.results?.[x]).toBeUndefined();
+		expect(fx.count("kata.log", /^(create|reopen) /)).toBe(0);
+		expect(existsSync(join(fx.repo, ".worktrees/.main-check"))).toBe(false);
+		expect(loop.out).toContain(`CI on main at ${x.slice(0, 8)} is still running`);
+		w.reply = () => run([{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], "SUCCESS");
+		await waitFor(fx, "the pass", () => checksFile(fx)?.results?.[x]?.status === "ok");
+		expect(loop.out).toContain(`CI passes on main at ${x.slice(0, 8)}`);
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("no CI status at all on main is unknown, not red: no repair issue, admission open, read again after 5 minutes", async () => {
+		const fx = await fixture();
+		const w = ciWorld(fx);
+		const x = await mainOf(fx);
+		remoteAt(fx, x);
+		w.reply = () => null; // GitHub has the commit and no check run or status for it
+		const loop = startLoop(fx);
+		await waitFor(fx, "unknown recorded", () => checksFile(fx)?.results?.[x]?.status === "unknown");
+		expect(checksFile(fx).broken).toBeNull();
+		expect(loop.out).toContain(`GitHub reports no CI status for main at ${x.slice(0, 8)}`);
+		await waitFor(fx, "g1 to be claimed", () => fx.count("kata.log", /\bclaim g1\b/) > 0);
+		const reads = w.reads(x), from = fx.clock.now();
+		w.reply = () => run([{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], "SUCCESS");
+		await waitFor(fx, "the pass after the backoff", () => checksFile(fx)?.results?.[x]?.status === "ok");
+		expect(fx.clock.now() - from).toBeGreaterThan(4 * 60_000);
+		expect(w.reads(x)).toBe(reads + 1);
+		expect(fx.count("kata.log", /^(create|reopen) /)).toBe(0);
+		await stopped(fx, loop);
+	}, 60_000);
+});
+
 // ── failures while launching ────────────────────────────────────────────────────────────────
 describe("launch failures", () => {
 	test("a tab tern made before tern new tab failed is found and closed", async () => {
