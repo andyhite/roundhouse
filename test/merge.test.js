@@ -707,6 +707,99 @@ test("a later successful push resolves the earlier failures it carries, and only
 	expect(other.main).toBe(sha3);
 });
 
+// publish "pr": a world whose main says so, a remote the branch goes to, GitHub through a fake gh, and a kata that
+// lists the issue owning the branch and takes comments (kata.comments).
+const prWorld = (config = {}, github = {}) => {
+	const w = mergeWorld({ config: { check: "scripts/check", publish: "pr", ...config } });
+	w.addRemote("origin");
+	const g = w.github(github), kata = { comments: [] };
+	w.kata = (args) => {
+		if (args.join(" ") === "list --limit 0 --json") return answer(0, JSON.stringify([{ short_id: "ab12", title: "Ship it", body: "## Problem\nIt isn't shipped.", labels: ["evaluating"], metadata: { "work.branch": "feat" } }]));
+		if (args[0] === "comment") { kata.comments.push(args.slice(1)); return answer(0); }
+		return answer(2, "", "unexpected");
+	};
+	return { w, g, kata };
+};
+
+test('publish "pr": the branch is pushed and a pull request from the kata issue gets auto-merge with a merge commit on the verified sha; no lock, no check, main untouched; a second run for the branch reuses it', async () => {
+	const { w, g, kata } = prWorld(), main = w.refs.get("main"), origin = w.remotes.get("origin");
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect([w.checks, w.locks.size, existsSync(lockOf(w)), w.refs.get("main"), origin.main]).toEqual([[], 0, false, main, null]);
+	expect(m.pushes.map((p) => [p.cmd, p.env.GIT_TERMINAL_PROMPT])).toEqual([[["git", "-C", w.wt.path, "push", "--quiet", "--force", "origin", `${w.sha}:refs/heads/feat`], "0"]]);
+	expect(origin.branches.get("feat")).toBe(w.sha);
+	const url = "https://github.com/o/r/pull/100";
+	expect(g.prs).toEqual([{ number: 100, url, head: "feat", base: "main", title: "ab12: Ship it", body: `## Problem\nIt isn't shipped.\n\n---\nkata issue ab12, verified at ${w.sha}; opened by roundhouse merge.`, state: "OPEN", auto: "merge" }]);
+	expect(g.calls.at(-1)).toEqual(["pr", "merge", "100", "--auto", "--merge", "--match-head-commit", w.sha]);
+	expect(g.calls.some((a) => a.includes("--approve") || a[1] === "review")).toBe(false); // it never approves
+	expect(g.envs.every((e) => e.GH_PROMPT_DISABLED === "1")).toBe(true);
+	expect(w.pub(w.sha)).toEqual({ sha: w.sha, branch: "feat", at: stamp(w), remote: "origin", push: "submitted", pr: { number: 100, url, head: w.sha } });
+	expect(kata.comments).toEqual([["ab12", "-m", `Submitted feat at ${w.sha} as pull request #100 (${url}), auto-merge on with a merge commit: it merges once its checks pass. main is untouched until then.`]]);
+	expect(m.stdout).toBe(`Opened pull request #100 for feat: ${url}\nSUBMITTED: ${w.sha} as pull request #100 (${url}), auto-merge on with a merge commit; main is untouched until it merges.\n`);
+	expect(m.stdout).not.toContain("Published");
+
+	// rework on the branch: the same pull request, now at the new commit
+	const sha2 = w.commit("feat");
+	const again = await w.publish(mergeOf(w, sha2));
+	expect(again.code).toBe(0);
+	expect(again.stdout).toStartWith(`Reusing pull request #100 for feat: ${url}\nSUBMITTED: ${sha2} as pull request #100`);
+	expect(g.prs.length).toBe(1);
+	expect(g.calls.filter((a) => a[1] === "create").length).toBe(1);
+	expect(origin.branches.get("feat")).toBe(sha2);
+	expect(g.calls.at(-1)).toEqual(["pr", "merge", "100", "--auto", "--merge", "--match-head-commit", sha2]);
+	expect(w.pub(sha2).pr).toEqual({ number: 100, url, head: sha2 });
+	expect([w.refs.get("main"), w.checks]).toEqual([main, []]);
+});
+
+test('publish "pr" keeps merge\'s refusals: a branch changing .roundhouse.json, a stale branch, a dirty worktree and a managed generator open no pull request', async () => {
+	const { w, g } = prWorld();
+	w.commit("feat", { config: { check: "true", publish: "pr" } });
+	w.sha = w.refs.get("feat");
+	expect((await w.publish(mergeOf(w))).stdout).toBe("Stopping: feat changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
+	const { w: s, g: gs } = prWorld();
+	s.commit("main");
+	expect((await s.publish(mergeOf(s))).stdout).toBe(`Stopping: main moved past feat (not an ancestor of ${s.sha}). ${rebase("feat")}\n`);
+	const { w: d, g: gd } = prWorld();
+	d.wt.dirty = "?? x";
+	expect((await d.publish(mergeOf(d))).code).toBe(1);
+	const { w: n, g: gn } = prWorld();
+	expect((await n.publish(mergeOf(n), { env: { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: "generator" } })).code).toBe(1);
+	for (const [x, gx] of [[w, g], [s, gs], [d, gd], [n, gn]]) expect([gx.calls, x.pushes, x.checks, existsSync(join(x.common, "roundhouse/published"))]).toEqual([[], [], [], false]);
+});
+
+test('publish "pr": a rejected push opens nothing, and auto-merge GitHub refuses leaves the pull request open; both exit 1 with no record', async () => {
+	const { w, g } = prWorld();
+	w.remotes.get("origin").reject = "protected branch";
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, m.stdout]).toEqual([1, "Stopping: couldn't push feat to origin: remote: protected branch  ! [remote rejected] main -> main (pre-receive hook declined) error: failed to push some refs to '" + join(w.root, "..") + "/origin.git'; no pull request opened, main untouched.\n"]);
+	expect(g.calls).toEqual([]);
+
+	const { w: a, g: ga } = prWorld({}, { autoMergeAllowed: false });
+	const off = await a.publish(mergeOf(a));
+	expect(off.code).toBe(1);
+	expect(off.stdout).toEndWith("Stopping: couldn't turn on auto-merge for pull request #100 (https://github.com/o/r/pull/100): GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge); it stays open, main untouched. roundhouse doctor names the repo setting to change.\n");
+	expect(ga.prs.map((p) => [p.state, p.auto])).toEqual([["OPEN", null]]);
+	for (const x of [w, a]) expect(existsSync(join(x.common, "roundhouse/published"))).toBe(false);
+
+	const { w: l } = prWorld({}, { fail: { "pr list": "gh: To get started with GitHub CLI, please run:  gh auth login" } });
+	const out = await l.publish(mergeOf(l));
+	expect([out.code, out.stdout]).toEqual([1, "Stopping: gh pr list failed: gh: To get started with GitHub CLI, please run:  gh auth login; main untouched. roundhouse doctor checks gh's setup.\n"]);
+});
+
+test("main's .roundhouse.json with publishMethod rebase, squash or unknown, or publish \"pr\" with push false, is refused before anything is pushed", async () => {
+	for (const [config, why] of [
+		[{ publishMethod: "squash" }, 'publishMethod must be "merge", got "squash": "squash" gives main new commit SHAs, so main would never contain the verified sha'],
+		[{ publishMethod: "rebase" }, 'publishMethod must be "merge", got "rebase": "rebase" gives main new commit SHAs, so main would never contain the verified sha'],
+		[{ publish: "github" }, 'publish must be "local" or "pr", got "github"'],
+		[{ push: false }, 'publish "pr" pushes the branch: it needs push true'],
+	]) {
+		const { w, g } = prWorld(config);
+		const m = await w.publish(mergeOf(w));
+		expect([m.code, m.stdout]).toEqual([1, `Stopping: main's .roundhouse.json: ${why}; main untouched.\n`]);
+		expect([g.calls, w.pushes, w.checks]).toEqual([[], [], []]);
+	}
+});
+
 // ── 2. what only a process shows ────────────────────────────────────────────────────────────
 // Each test owns its scratch dir and processes (scratchDir / spawnTracked clean up per test). Spawned processes run
 // detached; their whole groups go even when a test fails first. Their output is drained into p.log from the start.

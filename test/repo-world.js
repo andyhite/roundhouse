@@ -63,6 +63,26 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 		return opts.trim === false ? r : { ...r, out: r.out.trim() };
 	};
 
+	// gh on PATH, answering prFindings' reads as GitHub would for repo o/r; the settings returned can change between
+	// runs: signedIn, mergeCommitAllowed, autoMergeAllowed, rules (main's rulesets), protection (main's required
+	// reviews: null is unprotected, gh's 404; "forbidden" is a 403, not an admin).
+	w.github = (opts = {}) => {
+		const s = { signedIn: true, mergeCommitAllowed: true, autoMergeAllowed: true, rules: [], protection: null, ...opts };
+		w.onPath("gh");
+		w.override((cmd) => {
+			if (cmd[0] !== "gh") return undefined;
+			const a = cmd.slice(1).join(" ");
+			if (a === "auth status") return s.signedIn ? answer(0, "github.com\n  ✓ Logged in to github.com") : answer(1, "", "You are not logged into any GitHub hosts. To log in, run: gh auth login");
+			if (a === "repo view --json nameWithOwner,mergeCommitAllowed,autoMergeAllowed") return answer(0, JSON.stringify({ nameWithOwner: "o/r", mergeCommitAllowed: s.mergeCommitAllowed, autoMergeAllowed: s.autoMergeAllowed }));
+			if (a === "api repos/o/r/rules/branches/main") return answer(0, JSON.stringify(s.rules));
+			if (a === "api repos/o/r/branches/main/protection/required_pull_request_reviews")
+				return s.protection === null ? answer(1, '{"message":"Branch not protected","status":"404"}', "gh: Branch not protected (HTTP 404)")
+					: s.protection === "forbidden" ? answer(1, "", "gh: Resource not accessible by integration (HTTP 403)") : answer(0, JSON.stringify(s.protection));
+			return undefined;
+		});
+		return s;
+	};
+
 	// main({ argv, cwd, env, run, flock, stdout, stderr, ...deps }) on the world: { code, out, err }, each printed line ending
 	// "\n". env adds to the world's; cwd defaults to the first repo; flock (init's lanes.toml lock) is always free here.
 	w.main = async (main, argv, { cwd = w.repos[0]?.dir ?? base, env: extra = {}, ...deps } = {}) => {

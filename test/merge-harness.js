@@ -2,7 +2,8 @@
 // (test/merge.test.js). A world is one repo with no git in it: git is answered from its model (commits with their
 // parents and .roundhouse.json, branches, worktrees, branch.main.remote), the publish lock is a map, roundhouse verify
 // is a check the world's onCheck(c) ends (c.exit(code); by default it passes at once), and the push goes to a remote
-// the test made (w.remote: it takes the push, rejects it, or hangs until killed). The lock's holder line,
+// the test made (w.remote: it takes the push, rejects it, or hangs until killed); gh is GitHub as w.github() models it
+// (publish "pr"). The lock's holder line,
 // published/<sha>.json and the remotes' tracking refs (status reads them) are real files in the world's .git. A
 // merge's pid is a number no process has. No real time passes: until() and ended() let what is due settle, then move
 // the clock to its next timer, until what they wait for is true; with no timer left they fail at once.
@@ -37,6 +38,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		live: new Set(), // the pids of the merges still running (alive)
 		onCheck: (c) => c.exit(0),
 		kata: () => { throw new Error("this world has no kata"); },
+		gh: () => { throw new Error("this world has no gh"); },
 	};
 	let n = 0, pids = 7_000_000;
 
@@ -132,9 +134,10 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		if (s === "config branch.main.remote") return w.remote ? answer(0, w.remote) : answer(1);
 		throw new Error(`the fake git has no answer for: git ${s}`);
 	};
-	const run = async (cmd, { cwd } = {}) => {
+	const run = async (cmd, { cwd, env: e } = {}) => {
 		if (cmd[0] === "kata") return w.kata(cmd.slice(1));
-		if (cmd[0] !== "git") throw new Error(`the fake world runs only git and kata, not: ${cmd.join(" ")}`);
+		if (cmd[0] === "gh") return w.gh(cmd.slice(1), { cwd, env: e });
+		if (cmd[0] !== "git") throw new Error(`the fake world runs only git, kata and gh, not: ${cmd.join(" ")}`);
 		let a = cmd.slice(1), dir = cwd;
 		if (a[0] === "-C") { dir = a[1]; a = a.slice(2); }
 		await w.onGit?.(a, dir);
@@ -144,7 +147,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 	// A remote named name: it takes pushes unless reject (the remote's message: it refuses them) or hang (a push to it
 	// runs until it is killed). Its tracking ref (refs/remotes/<name>/main) follows each push it takes.
 	w.addRemote = (name, { reject = null, hang = false } = {}) => {
-		const r = { name, reject, hang, main: null, tracking: null };
+		const r = { name, reject, hang, main: null, tracking: null, branches: new Map() };
 		w.remotes.set(name, r);
 		return r;
 	};
@@ -154,6 +157,36 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		r.main = r.tracking = refs.get("main");
 		mkdirSync(join(common, "refs/remotes", name), { recursive: true });
 		writeFileSync(join(common, "refs/remotes", name, "main"), `${r.main}\n`);
+	};
+
+	// GitHub, as gh sees it: g.prs ({ number, url, head (branch), base, title, body, state, auto: the merge method
+	// auto-merge is on with }), g.calls (each gh argv) and g.envs (its env). autoMergeAllowed false refuses gh pr merge
+	// --auto as GitHub does; fail: a gh subcommand ("pr list", "pr create", "pr merge") that fails with that message. A
+	// pull request's head commit is what the branch's last push left on the remote (the world's first).
+	w.github = ({ autoMergeAllowed = true, fail = {} } = {}) => {
+		const g = { prs: [], calls: [], envs: [], autoMergeAllowed, fail };
+		const pushed = (branch) => [...w.remotes.values()][0]?.branches.get(branch) ?? null;
+		w.gh = (a, { env: e } = {}) => {
+			g.calls.push(a);
+			g.envs.push(e);
+			const sub = a.slice(0, 2).join(" "), opt = (k) => a[a.indexOf(k) + 1];
+			if (g.fail[sub]) return answer(1, "", g.fail[sub]);
+			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && p.head === opt("--head")).map(({ number, url }) => ({ number, url }))));
+			if (sub === "pr create") {
+				const number = 100 + g.prs.length, url = `https://github.com/o/r/pull/${number}`;
+				g.prs.push({ number, url, head: opt("--head"), base: opt("--base"), title: opt("--title"), body: opt("--body"), state: "OPEN", auto: null });
+				return answer(0, url);
+			}
+			if (sub === "pr merge") {
+				const p = g.prs.find((x) => x.number === Number(a[2]));
+				if (!g.autoMergeAllowed) return answer(1, "", "GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)");
+				if (pushed(p.head) !== opt("--match-head-commit")) return answer(1, "", "GraphQL: Head sha didn't match expected head sha (enablePullRequestAutoMerge)");
+				p.auto = ["--merge", "--rebase", "--squash"].find((m) => a.includes(m)).slice(2);
+				return answer(0);
+			}
+			throw new Error(`the fake gh has no answer for: gh ${a.join(" ")}`);
+		};
+		return g;
 	};
 
 	// roundhouse merge <args>: its output (m.out, both streams in order; m.stdout, m.stderr), its checks and pushes, and
@@ -178,7 +211,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 			return c;
 		};
 		const push = (cmd, opts) => {
-			const name = cmd.at(-2), r = w.remotes.get(name);
+			const name = cmd.at(-2), r = w.remotes.get(name), ref = /^(\w+):refs\/heads\/(.+)$/.exec(cmd.at(-1));
 			let done;
 			const p = { cmd, env: opts.env, signals: [], ended: false, exited: new Promise((res) => { done = res; }) };
 			const end = (result) => { if (!p.ended) { p.ended = true; done(result); } };
@@ -187,6 +220,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 			m.pushes.push(p);
 			if (!r) end({ code: 128, out: name.includes("://") ? `fatal: unable to access '${name}/': Failed to connect to 127.0.0.1 port 1` : `fatal: '${name}' does not appear to be a git repository\nfatal: Could not read from remote repository.` });
 			else if (r.reject) end({ code: 1, out: `remote: ${r.reject}\nTo ${base}/${name}.git\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to '${base}/${name}.git'` });
+			else if (ref && !r.hang) { r.branches.set(ref[2], ref[1]); end({ code: 0, out: "" }); }
 			else if (!r.hang) { w.pushByHand(name); end({ code: 0, out: "" }); }
 			return p;
 		};

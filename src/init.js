@@ -6,7 +6,8 @@
 // repo runs the current version. Outside the repo it also adds the loop's board
 // lanes for the project to tern-kata's lanes.toml (macOS: ~/Library/Application Support/tern-kata/) when neither kata
 // nor that file has them, under flock(2) on lanes.toml.lock beside it, so concurrent inits keep each other's entries.
-// Never overwrites a file; a link that points nowhere (the tool moved) is relinked. Run it on a branch, then commit
+// Never overwrites a file; a link that points nowhere (the tool moved) is relinked. For a publish "pr" project it also
+// reports gh's setup (prFindings), each problem as a step. Run it on a branch, then commit
 // what it wrote.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's, so tests run it in-process. flock(file)
@@ -14,7 +15,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, readJson, toolFindings } from "./core.js";
+import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, prFindings, readJson, toolFindings } from "./core.js";
 import { runCommand } from "./command.js";
 import { lockf } from "./verify.js";
 
@@ -83,7 +84,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			mkdirSync(join(here, ".evidence"), { recursive: true }); // there before the first session; the loop also recreates it when missing
 			done.push(`wrote ${CONFIG} (check: ${check})`);
 		}
-		try { loadConfig(here, env); } catch (e) { fail(e.message); }
+		let config;
+		try { config = loadConfig(here, env); } catch (e) { fail(e.message); }
+		// publish "pr": gh's setup, each problem a step (and the approvals note a line of what's there).
+		if (config.publish === "pr")
+			for (const f of await prFindings({ run, cwd: here, env, which: (name) => Bun.which(name, { PATH: env.PATH ?? "" }) }))
+				if (f.status === "ok") done.push(f.text); else todo.push(f.next ? `${f.text} ${f.next}` : f.text);
 
 		// Board lanes: tern-kata reads project.metadata['tern.lanes'], then the machine lanes.toml table keyed by
 		// the project's uid. Seed the loop's lanes only where neither exists; never touch a table that's there.

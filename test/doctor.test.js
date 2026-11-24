@@ -56,8 +56,10 @@ function snapshot(root) {
 	return out;
 }
 
-// What doctor may run: git, the read-only `kata projects show` and `kata list --status closed`, and omp's `config get modelRoles`.
-const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || cmd.slice(1).join(" ") === "list --status closed --limit 0 --json")) || cmd.join(" ") === "omp config get modelRoles --json";
+// What doctor may run: git, the read-only `kata projects show` and `kata list --status closed`, omp's `config get modelRoles`
+// and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
+const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || cmd.slice(1).join(" ") === "list --status closed --limit 0 --json")) || cmd.join(" ") === "omp config get modelRoles --json"
+	|| (cmd[0] === "gh" && (["auth status", "repo view"].includes(cmd.slice(1, 3).join(" ")) || (cmd[1] === "api" && cmd.length === 3)));
 
 // Runs doctor (human, then --json) and proves it changed nothing and called nothing outside that list.
 async function doctor(w, cwd) {
@@ -108,6 +110,30 @@ concurrent("doctor never shows a password or token from the push remote, in URL 
 		expect(human).not.toContain("s3cret");
 		expect(JSON.stringify(report)).not.toContain("s3cret");
 	}
+});
+
+concurrent('doctor reports a publish "pr" project\'s GitHub setup, each problem with what to change', async () => {
+	const { w, r } = healthy();
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, publish: "pr" }));
+	const pr = async () => (await doctor(w)).report.findings.filter((f) => f.area === "publish" && !/^main pushes to|^push access/.test(f.text)).map(({ status, text, next }) => ({ status, text, next }));
+	expect(await pr()).toEqual([{ status: "fail", text: 'gh isn\'t on PATH: publish "pr" opens pull requests with the GitHub CLI.', next: 'Install it (brew install gh), or set "publish": "local".' }]);
+	const gh = w.github({ signedIn: false });
+	expect(await pr()).toEqual([{ status: "fail", text: "gh isn't signed in to GitHub: roundhouse merge can't open pull requests.", next: "Run gh auth login." }]);
+	Object.assign(gh, { signedIn: true, mergeCommitAllowed: false, autoMergeAllowed: false, rules: [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }], protection: { required_approving_review_count: 2 } });
+	const settings = "Settings → General → Pull Requests of o/r";
+	expect(await pr()).toEqual([
+		{ status: "fail", text: 'o/r doesn\'t allow merge commits, the only method publish "pr" uses (rebase and squash give main new SHAs): auto-merge can\'t be turned on.', next: `Turn on "Allow merge commits" in ${settings}.` },
+		{ status: "fail", text: "o/r has auto-merge disabled: roundhouse merge can't leave a pull request to merge once its checks pass.", next: `Turn on "Allow auto-merge" in ${settings}.` },
+		{ status: "ok", text: "main requires 2 approving reviews: each pull request waits for a person to approve it before auto-merge merges it (roundhouse never approves).", next: null },
+	]);
+	Object.assign(gh, { mergeCommitAllowed: true, autoMergeAllowed: true, rules: [], protection: null });
+	expect(await pr()).toEqual([
+		{ status: "ok", text: "o/r allows merge commits, the method roundhouse merge's pull requests use.", next: null },
+		{ status: "ok", text: "o/r allows auto-merge.", next: null },
+		{ status: "ok", text: "main requires no approving review: auto-merge merges a pull request once its required checks pass.", next: null },
+	]);
+	gh.protection = "forbidden";
+	expect((await pr()).filter((f) => f.status === "unknown")).toEqual([{ status: "unknown", text: "couldn't read main's branch protection on o/r: whether pull requests wait for a person's approval isn't known.", next: null }]);
 });
 
 concurrent("doctor from the main checkout fails on a dirty main and names the files", async () => {

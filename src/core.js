@@ -32,6 +32,38 @@ export function toolFindings({ version, path }, which = Bun.which) {
 	return out;
 }
 
+// The setup a publish "pr" project needs, as doctor's findings (area publish), which init turns into steps: gh on PATH
+// and signed in, the repo allowing merge commits and auto-merge, and whether main's protection or rulesets require
+// approvals (a note: auto-merge then waits for a person). Only gh's reads: auth status, repo view and two GETs.
+export async function prFindings({ run, cwd, env, which = Bun.which }) {
+	const f = (status, text, next = null, data = null) => ({ area: "publish", status, text, next, data });
+	if (!which("gh")) return [f("fail", 'gh isn\'t on PATH: publish "pr" opens pull requests with the GitHub CLI.', 'Install it (brew install gh), or set "publish": "local".')];
+	const gh = (...a) => run(["gh", ...a], { cwd, env: { ...env, GH_PROMPT_DISABLED: "1" }, timeout: 15_000 });
+	if ((await gh("auth", "status")).code) return [f("fail", "gh isn't signed in to GitHub: roundhouse merge can't open pull requests.", "Run gh auth login.")];
+	const view = await gh("repo", "view", "--json", "nameWithOwner,mergeCommitAllowed,autoMergeAllowed");
+	let repo;
+	try { repo = JSON.parse(view.out); } catch {}
+	if (view.code || !repo?.nameWithOwner) return [f("unknown", `couldn't read the GitHub repo's settings with gh repo view: ${view.err || view.out || `exit ${view.code}`}`)];
+	const name = repo.nameWithOwner, settings = `Settings → General → Pull Requests of ${name}`;
+	const out = [repo.mergeCommitAllowed
+		? f("ok", `${name} allows merge commits, the method roundhouse merge's pull requests use.`, null, { repo: name })
+		: f("fail", `${name} doesn't allow merge commits, the only method publish "pr" uses (rebase and squash give main new SHAs): auto-merge can't be turned on.`, `Turn on "Allow merge commits" in ${settings}.`, { repo: name })];
+	out.push(repo.autoMergeAllowed
+		? f("ok", `${name} allows auto-merge.`)
+		: f("fail", `${name} has auto-merge disabled: roundhouse merge can't leave a pull request to merge once its checks pass.`, `Turn on "Allow auto-merge" in ${settings}.`));
+	// Required approvals, from main's rulesets and its classic protection (which only an admin may read: a 403 is unknown).
+	let approvals = 0, unread = null;
+	const rules = await gh("api", `repos/${name}/rules/branches/main`);
+	try { for (const r of JSON.parse(rules.out)) if (r.type === "pull_request") approvals = Math.max(approvals, r.parameters?.required_approving_review_count ?? 0); } catch { unread = "rulesets"; }
+	const prot = await gh("api", `repos/${name}/branches/main/protection/required_pull_request_reviews`);
+	if (!prot.code) try { approvals = Math.max(approvals, JSON.parse(prot.out).required_approving_review_count ?? 0); } catch { unread ??= "branch protection"; }
+	else if (!/HTTP 404/.test(`${prot.err}${prot.out}`)) unread ??= "branch protection";
+	if (approvals) out.push(f("ok", `main requires ${approvals} approving review${approvals === 1 ? "" : "s"}: each pull request waits for a person to approve it before auto-merge merges it (roundhouse never approves).`, null, { approvals }));
+	else if (unread) out.push(f("unknown", `couldn't read main's ${unread} on ${name}: whether pull requests wait for a person's approval isn't known.`, null, { approvals: null }));
+	else out.push(f("ok", "main requires no approving review: auto-merge merges a pull request once its required checks pass.", null, { approvals: 0 }));
+	return out;
+}
+
 // roundhouse's version, plugin.toml's (the package Tern installs; tool is its root), null when unreadable: doctor and
 // `roundhouse --version` print it.
 export const toolVersion = (tool) => { try { return Bun.TOML.parse(readFileSync(join(tool, "plugin.toml"), "utf8")).version ?? null; } catch { return null; } };
@@ -246,6 +278,8 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
+// publish: "local" (merge checks and fast-forwards main itself) or "pr" (merge opens a pull request with auto-merge and
+// CI is the check); publishMethod: how that pull request merges, only "merge" (see publishProblem).
 // holdWhenLocked: whether a locked screen (macOS) holds back new sessions, for repos whose sessions drive an app on screen.
 // budget: { issue?, run? } in USD, see loggedSpend; absent or null means no limit.
 // limits: { noProgress?, rounds?, infra? }, positive integers merged over LIMITS.
@@ -262,8 +296,17 @@ export const verifyTime = (r, now = Date.now()) => `${Math.floor(Math.max(0, now
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify reads main's committed copy.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors"];
-const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
+const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
 const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks"];
+// Why publish/publishMethod (missing: their defaults) are refused, or null. Only "merge" keeps the verified sha in
+// main: GitHub's rebase and squash both give main new commits, so "already published" (main contains the sha) would
+// never hold. "pr" pushes the branch, so it needs push. merge checks main's committed copy the same way.
+export function publishProblem({ publish = "local", publishMethod = "merge", push = true } = {}) {
+	if (publish !== "local" && publish !== "pr") return `publish must be "local" or "pr", got ${JSON.stringify(publish)}`;
+	if (publishMethod !== "merge") return `publishMethod must be "merge", got ${JSON.stringify(publishMethod)}: ${["rebase", "squash"].includes(publishMethod) ? `"${publishMethod}" gives main new commit SHAs, so main would never contain the verified sha` : "it is the only method"}`;
+	if (publish === "pr" && push === false) return 'publish "pr" pushes the branch: it needs push true';
+	return null;
+}
 export const userConfigFile = (env = process.env) =>
 	join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(env.HOME || homedir(), ".config"), "roundhouse/config.json");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -307,6 +350,7 @@ export function readConfig(root, env = process.env) {
 		["lock", c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null"],
 		["model", !validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors"],
 		["push", typeof c.push !== "boolean" && "push must be true or false"],
+		["publish", typeof c.push === "boolean" && publishProblem(c)],
 		["holdWhenLocked", typeof c.holdWhenLocked !== "boolean" && "holdWhenLocked must be true or false"],
 		["budget", !validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD"],
 		["limits", !validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer"],

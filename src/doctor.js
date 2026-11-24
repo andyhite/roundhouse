@@ -3,17 +3,18 @@
 // to fix; next is one manual step) or unknown (couldn't be told from here). The human form prints the
 // same findings as --json, failures first; exit 1 when any fails, 2 on a usage error.
 // Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
-// runs the project's check or lock or tern, and never fetches, pushes or tests credentials. Its outside
+// runs the project's check or lock or tern, and never fetches or pushes. Its outside
 // calls are read-only: git, `kata projects show`, `kata list --status closed` (the leftovers of closed issues)
 // and `omp config get modelRoles` (readModelRoles in src/core.js, for the models findings; it never starts an
-// omp session). Recovery steps are printed, never run.
+// omp session), and for a publish "pr" project gh's reads (prFindings in src/core.js: auth status, repo view, two GETs).
+// Recovery steps are printed, never run.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH are env's, so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, prFindings, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
@@ -179,6 +180,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			const shown = url.out.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/@\s]*@/i, "$1");
 			add("publish", "ok", `main pushes to ${remote} (${shown})`, null, { remote, url: shown });
 			add("publish", "unknown", "push access isn't tested: a configured remote doesn't prove credentials or permission to push.");
+			if (config?.publish === "pr") findings.push(...await prFindings({ run, cwd: root, env, which }));
 		});
 
 		await check("lock", () => {

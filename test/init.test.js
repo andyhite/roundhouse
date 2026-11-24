@@ -134,6 +134,18 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8").split("\n").filter((l) => l === "/.omp/extensions/kata.js")).toHaveLength(1);
 });
 
+test('a publish "pr" project: init lists each GitHub setup problem as a step and notes required approvals', async () => {
+	const f = (await fixture({ commit: true }));
+	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "make test", publish: "pr" }));
+	f.w.github({ mergeCommitAllowed: false, rules: [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }] });
+	const r = (await f.init());
+	expect(r.code).toBe(0);
+	const [done, next] = r.out.split("Next:");
+	expect(done).toContain("✓ o/r allows auto-merge.\n");
+	expect(done).toContain("✓ main requires 1 approving review: each pull request waits for a person to approve it before auto-merge merges it (roundhouse never approves).\n");
+	expect(next).toContain('. o/r doesn\'t allow merge commits, the only method publish "pr" uses (rebase and squash give main new SHAs): auto-merge can\'t be turned on. Turn on "Allow merge commits" in Settings → General → Pull Requests of o/r.\n');
+});
+
 test("a rerun with flags that differ from the kept files fails naming each and changes nothing", async () => {
 	const f = (await fixture());
 	expect((await f.init("--check", "make test")).code).toBe(0);

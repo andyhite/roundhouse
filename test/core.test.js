@@ -1010,14 +1010,14 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, holdWhenLocked: false, budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], caches: [], busy: null, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
 	});
 	test("an unknown top-level key is refused, naming it and the file; every known key still loads", () => {
 		const root = at({ check: "x", budjet: { run: 1 } });
-		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, caches, busy, lock, push, holdWhenLocked, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, caches, busy, lock, push, publish, publishMethod, holdWhenLocked, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
 		expect(() => loadConfig(at({ check: "x", chek: 1, worktree: "y" }))).toThrow(/chek, worktree are not settings/);
 		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], caches: ["b"], busy: "p", lock: "l", push: false, holdWhenLocked: true, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
 		expect(() => loadConfig(at({ check: "x", holdWhenLocked: "yes" }))).toThrow(/holdWhenLocked must be true or false/);
@@ -1027,6 +1027,15 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x" })).precheck).toBeUndefined();
 		for (const precheck of ["", "  ", 3, null, ["a"]]) expect(() => loadConfig(at({ check: "x", precheck }))).toThrow(/precheck must be a command/);
 		expect(() => loadConfig(at({ check: "x" }), withUser({ precheck: "y" }))).toThrow(/precheck is project-only/);
+	});
+	test('publish is "local" or "pr" and publishMethod only "merge": rebase, squash and unknown values are refused when read; both are project-only', () => {
+		expect(loadConfig(at({ check: "x", publish: "pr", publishMethod: "merge" }))).toMatchObject({ publish: "pr", publishMethod: "merge" });
+		expect(loadConfig(at({ check: "x", publish: "local" })).publish).toBe("local");
+		for (const m of ["rebase", "squash"]) expect(() => loadConfig(at({ check: "x", publish: "pr", publishMethod: m }))).toThrow(`publishMethod must be "merge", got "${m}": "${m}" gives main new commit SHAs, so main would never contain the verified sha`);
+		expect(() => loadConfig(at({ check: "x", publishMethod: "fast" }))).toThrow('publishMethod must be "merge", got "fast": it is the only method');
+		for (const publish of ["github", null, true]) expect(() => loadConfig(at({ check: "x", publish }))).toThrow(`publish must be "local" or "pr", got ${JSON.stringify(publish)}`);
+		expect(() => loadConfig(at({ check: "x", publish: "pr", push: false }))).toThrow('publish "pr" pushes the branch: it needs push true');
+		expect(() => loadConfig(at({ check: "x" }), withUser({ publish: "pr" }))).toThrow(/publish is project-only/);
 	});
 	test("a shared or caches entry with a .. segment is refused; nested paths and dotted names are fine", () => {
 		expect(() => loadConfig(at({ check: "x", shared: ["../x"] }))).toThrow(/shared entry "\.\.\/x" must not contain a \.\. segment/);
@@ -1165,7 +1174,7 @@ describe("loadConfig", () => {
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
 			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
-			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", holdWhenLocked: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
+			expect(sources).toEqual({ worktrees: "default", shared: "project", caches: "default", busy: "default", lock: "default", push: "default", publish: "default", publishMethod: "default", holdWhenLocked: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
 		});
 	});
 });
@@ -2087,7 +2096,7 @@ describe("user and project config merge", () => {
 		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", model: "p/m", limits: null, budget: { issue: 1 }, notify: null, push: null }));
 		const { config, sources } = readConfig(root, { HOME: home });
 		expect(config).toMatchObject({ model: "p/m", limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: { run: 9, issue: 1 }, notify: null, push: true, route: { roles: "light" } });
-		expect(sources).toEqual({ worktrees: "default", shared: "default", caches: "default", busy: "default", lock: "default", push: "project", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", authors: "default", holdWhenLocked: "default" });
+		expect(sources).toEqual({ worktrees: "default", shared: "default", caches: "default", busy: "default", lock: "default", push: "project", publish: "default", publishMethod: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", authors: "default", holdWhenLocked: "default" });
 	});
 });
 

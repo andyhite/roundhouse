@@ -33,7 +33,8 @@
 // "disabled". A successful push also marks pushed every earlier failed or pending record for the same remote whose
 // SHA it contains. An already-published SHA with no record gets {sha, branch, at, push: "already"} (no lock: nothing
 // is published, and a real record is never replaced). After a publication's record, only the newest KEEP (200) records
-// by mtime stay, except failed or pending ones, kept until a push resolves them.
+// by mtime stay, except failed or pending ones, kept until a push resolves them, and submitted ones (a pull request
+// still to follow).
 // The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) on a descriptor only this
 // process keeps (the check and the push never inherit it), so the kernel frees it the moment this merge dies, however
 // it dies: no stale lock, nothing to remove by hand. The file holds the holder's line, which a waiting merge prints;
@@ -41,19 +42,27 @@
 // SIGINT, SIGTERM or SIGHUP end a wait at once and a check once verify has stopped it (the check is sent SIGTERM),
 // and publish nothing of their own: exit 130. A waiter a holder has already claimed stays in that holder's train, so
 // its branch may still land after it ended.
+// publish "pr" in main's .roundhouse.json: after the same refusals (snapshot, stale, the managed-session rule, a branch
+// that changes .roundhouse.json) it takes no publish lock and runs no check: it force-pushes the branch (bounded like
+// the main push), finds the branch's open pull request into main or opens one (gh pr create, titled and described
+// from the kata issue whose work.branch is the branch), and turns on auto-merge with a merge commit pinned to the
+// verified sha (gh pr merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes.
+// Main is untouched. Its record is push "submitted" with pr {number, url, head}, the issue gets a comment, and it
+// prints "SUBMITTED: <sha> …" and exits 0. It never approves a pull request. A failed push or gh step exits 1.
+// publish and publishMethod in main's copy are checked as readConfig checks them (publishProblem).
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator and `kata list` shows an
 // evaluating issue whose work.branch is <branch>; a human's run has neither check.
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default 3600: the holder's whole check,
 // including its own wait for the verification lock). ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default
 // 120): then its process group is stopped and the push recorded failed.
 // Output: usage and the managed-session refusals on stderr; every other line on stdout. Exit: 0 published (pushed
-// or not) or already published, 1 refused or failed, 2 usage, 130 a signal.
+// or not), submitted or already published, 1 refused or failed, 2 usage, 130 a signal.
 //
 // startMerge(deps) runs one merge in this process and returns its handle at once, like startVerify: every effect goes
 // through deps, so tests run what merge decides on a fake git, lock, verify, push and clock (test/merge-harness.js);
 // bin/roundhouse passes the real ones and wires the process's signals.
 //   argv: its arguments as after `roundhouse` (merge <branch> --verified <sha>); cwd: where it was started; env: its
-//   environment, which git, kata, verify and the push get; run(cmd, opts): git and kata, with runCommand's options and
+//   environment, which git, kata, gh, verify and the push get; run(cmd, opts): git, kata and gh, with runCommand's options and
 //   result; flock(file): verify's lockf (asks once, without waiting: { code: 0, release } once it is ours, 75 while
 //   another holds it); verify(argv, { cwd }): roundhouse verify's handle (startVerify: exited, signal, cleanup);
 //   push(cmd, { cwd, env, file }): { exited (a promise of { code, out }), kill(signal) (its process group) };
@@ -67,6 +76,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
+import { publishProblem } from "./core.js";
 import { lockf, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
@@ -130,6 +140,13 @@ const owned = (text, branch) => {
 		const list = JSON.parse(text);
 		return (Array.isArray(list) ? list : list.issues).some((i) => (i.labels ?? []).includes("evaluating") && i.metadata?.["work.branch"] === branch);
 	} catch { return false; }
+};
+// The issue in kata's `list --json` whose work.branch is branch (an evaluating one first), or null.
+const issueOf = (text, branch) => {
+	try {
+		const list = JSON.parse(text), mine = (Array.isArray(list) ? list : list.issues).filter((i) => i.metadata?.["work.branch"] === branch);
+		return mine.find((i) => (i.labels ?? []).includes("evaluating")) ?? mine[0] ?? null;
+	} catch { return null; }
 };
 
 async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, pid, alive, stdout, stderr }, handle) {
@@ -266,6 +283,77 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		handle.end(130);
 	};
 
+	// main's committed .roundhouse.json at rev, refused where it can't say how to publish.
+	const policyAt = async (rev) => {
+		const config = await git(root, "show", `${rev}:.roundhouse.json`);
+		if (config.code) fail("main has no .roundhouse.json; merge the branch that adds it by hand.");
+		let policy;
+		try { policy = JSON.parse(config.out); } catch { fail("can't parse main's .roundhouse.json."); }
+		if (policy === null || typeof policy !== "object" || Array.isArray(policy)) fail("can't parse main's .roundhouse.json.");
+		if (typeof policy.check !== "string" || !policy.check) fail("main's .roundhouse.json has no check.");
+		const why = publishProblem(policy);
+		if (why) fail(`main's .roundhouse.json: ${why}; main untouched.`);
+		return policy;
+	};
+	const named = await git(root, "config", "branch.main.remote");
+	const remote = named.code ? "origin" : named.out, rname = clean(remote);
+	// A push, bounded and never interactive: GIT_TERMINAL_PROMPT=0 makes git fail where it would ask for credentials;
+	// past ROUNDHOUSE_PUSH_TIMEOUT its process group is sent SIGTERM, then SIGKILL 2 s on; a signal stops it (step).
+	// ponytail: ssh passphrase prompts on /dev/tty are only bounded by the timeout. { ok } or { ok: false, why }: git's
+	// last lines without its "To <url>" and hint lines, so the remote's own message stays (git's output goes to stderr).
+	const sendPush = async (cmd, file) => {
+		const p = push(cmd, { cwd: start, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, file });
+		step = { push: p };
+		let timedOut = false, killer = null;
+		const timer = after(() => { timedOut = true; p.kill("SIGTERM"); killer = after(() => p.kill("SIGKILL"), 2000); }, Number(pushTo) * 1000);
+		const pushed = up(await p.exited);
+		step = null;
+		cancel(timer);
+		if (killer) cancel(killer);
+		if (timedOut) p.kill("SIGKILL"); // what the group still holds
+		if (pushed.code === 0 && !timedOut) return { ok: true };
+		const text = clean(pushed.out);
+		if (text) stderr(text);
+		let why = text.split("\n").filter((l) => l.trim() && !l.startsWith("To ") && !l.startsWith("hint:")).slice(-3).map((l) => `${l} `).join("").slice(0, 300).replace(/ *$/, "");
+		if (timedOut) why = `stopped after ${pushTo}s (ROUNDHOUSE_PUSH_TIMEOUT)${why ? `: ${why}` : ""}`;
+		return { ok: false, why: why || "git push failed" };
+	};
+
+	// publish "pr": CI is the check and GitHub merges, so no lock and no local check; main stays as it is.
+	if ((await policyAt(base)).publish === "pr") {
+		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", "--force", remote, `${sha}:refs/heads/${branch}`], join(pubs, `${sha}.push.${pid}`));
+		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);
+		const gh = async (...args) => up(await run(["gh", ...args], { cwd: wt, env: { ...env, GH_PROMPT_DISABLED: "1" } }));
+		const said = (r) => r.err || r.out || `exit ${r.code}`;
+		const listed = await gh("pr", "list", "--head", branch, "--base", "main", "--state", "open", "--json", "number,url");
+		let pr;
+		try { pr = listed.code ? undefined : JSON.parse(listed.out)[0] ?? null; } catch {}
+		if (pr === undefined) fail(`gh pr list failed: ${said(listed)}; main untouched. roundhouse doctor checks gh's setup.`);
+		const found = await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env });
+		const issue = up(found).code ? null : issueOf(found.out, branch);
+		if (pr) stdout(`Reusing pull request #${pr.number} for ${branch}: ${pr.url}`);
+		else {
+			const title = issue ? `${issue.short_id}: ${issue.title}` : branch;
+			const body = `${issue?.body ? `${issue.body}\n\n---\n` : ""}${issue ? `kata issue ${issue.short_id}, ` : ""}verified at ${sha}; opened by roundhouse merge.`;
+			const made = await gh("pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body);
+			const num = /\/pull\/(\d+)\s*$/.exec(made.out);
+			if (made.code || !num) fail(`gh pr create failed: ${said(made)}; main untouched.`);
+			pr = { number: Number(num[1]), url: made.out.trim() };
+			stdout(`Opened pull request #${pr.number} for ${branch}: ${pr.url}`);
+		}
+		// --match-head-commit: GitHub merges exactly the verified commit, or refuses if the branch moved meanwhile.
+		const auto = await gh("pr", "merge", String(pr.number), "--auto", "--merge", "--match-head-commit", sha);
+		if (auto.code) fail(`couldn't turn on auto-merge for pull request #${pr.number} (${pr.url}): ${said(auto)}; it stays open, main untouched. roundhouse doctor names the repo setting to change.`);
+		save(sha, { sha, branch, at: stamp(clock.now()), remote: rname, push: "submitted", pr: { number: pr.number, url: pr.url, head: sha } });
+		if (issue) {
+			const c = up(await run(["kata", "comment", issue.short_id, "-m", `Submitted ${branch} at ${sha} as pull request #${pr.number} (${pr.url}), auto-merge on with a merge commit: it merges once its checks pass. main is untouched until then.`], { cwd: start, env }));
+			if (c.code) stdout(`Warning: couldn't comment the pull request on kata issue ${issue.short_id}: ${said(c)}`);
+		}
+		stdout(`SUBMITTED: ${sha} as pull request #${pr.number} (${pr.url}), auto-merge on with a merge commit; main is untouched until it merges.`);
+		prune();
+		quit(0);
+	}
+
 	const lock = join(common, "roundhouse-merge.lock");
 	let isDir = false;
 	try { isDir = statSync(lock).isDirectory(); } catch {}
@@ -313,12 +401,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	writeFileSync(lock, `merge ${branch} at ${sha} (pid ${pid}, since ${stamp(clock.now())})\n`);
 	// Pin main again: a landing while this merge waited is fine; the train rebases the candidate onto it.
 	await current(true);
-	const config = await git(root, "show", `${base}:.roundhouse.json`);
-	if (config.code) fail("main has no .roundhouse.json; merge the branch that adds it by hand.");
-	let policy;
-	try { policy = JSON.parse(config.out); } catch { fail("can't parse main's .roundhouse.json."); }
-	if (policy !== null && (typeof policy !== "object" || Array.isArray(policy))) fail("can't parse main's .roundhouse.json.");
-	if (typeof policy?.check !== "string" || !policy.check) fail("main's .roundhouse.json has no check.");
+	const policy = await policyAt(base);
 
 	// The train: this candidate, then each waiting merge it claims, in arrival order. A member's lines are its own
 	// output: this merge's on stdout, a waiter's into its result.
@@ -478,8 +561,6 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	tell(); // so far: a signal during the push leaves the waiters at least what landed
 	if (!landed.length) quit(me.code);
 
-	const named = await git(root, "config", "branch.main.remote");
-	const remote = named.code ? "origin" : named.out, rname = clean(remote);
 	const at0 = stamp(clock.now());
 	const rec = (m) => ({ sha: m.landAs, branch: m.branch, at: at0, remote: rname });
 	const finish = () => { prune(); tell(); handle.end(me.code); };
@@ -491,20 +572,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		return finish();
 	}
 	for (const m of landed) save(m.landAs, { ...rec(m), push: "pending" });
-	// Bounded and never interactive: the lock is held through this push, so a hung remote or a credential prompt would
-	// stall every other merge. GIT_TERMINAL_PROMPT=0 makes git fail where it would ask for credentials; past the
-	// timeout its process group is sent SIGTERM, then SIGKILL 2 s on. ponytail: ssh passphrase prompts on /dev/tty are
-	// only bounded by the timeout.
-	const p = push(["git", "-C", root, "push", "--quiet", remote, "main"], { cwd: start, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, file: join(pubs, `${base}.push.${pid}`) });
-	step = { push: p };
-	let timedOut = false, killer = null;
-	const timer = after(() => { timedOut = true; p.kill("SIGTERM"); killer = after(() => p.kill("SIGKILL"), 2000); }, Number(pushTo) * 1000);
-	const pushed = up(await p.exited);
-	step = null;
-	cancel(timer);
-	if (killer) cancel(killer);
-	if (timedOut) p.kill("SIGKILL"); // what the group still holds
-	if (pushed.code === 0 && !timedOut) {
+	// The lock is held through this push, so a hung remote or a credential prompt would stall every other merge: bounded.
+	const sent = await sendPush(["git", "-C", root, "push", "--quiet", remote, "main"], join(pubs, `${base}.push.${pid}`));
+	if (sent.ok) {
 		const at = stamp(clock.now()), mine = new Set(landed.map((m) => m.landAs));
 		for (const m of landed) save(m.landAs, { ...rec(m), push: "pushed", pushedAt: at });
 		// Earlier failed or interrupted pushes to this remote that this one carried are resolved now.
@@ -519,15 +589,11 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		}
 		for (const m of landed) say(m, `PUSHED: ${m.landAs}`);
 	} else {
-		const text = clean(pushed.out);
-		if (text) stderr(text);
-		// The diagnostic: git's last lines, without its "To <url>" and hint lines, so the remote's own message stays.
-		let why = text.split("\n").filter((l) => l.trim() && !l.startsWith("To ") && !l.startsWith("hint:")).slice(-3).map((l) => `${l} `).join("").slice(0, 300).replace(/ *$/, "");
-		if (timedOut) why = `stopped after ${pushTo}s (ROUNDHOUSE_PUSH_TIMEOUT)${why ? `: ${why}` : ""}`;
+		const why = sent.why;
 		const retry = `git push ${rname} main`;
 		for (const m of landed) {
-			save(m.landAs, { ...rec(m), push: "failed", error: why || "git push failed", retry });
-			say(m, `UNPUSHED: ${m.landAs} (main is published locally; the push to ${rname} failed: ${why || "git push failed"}). Retry: ${retry} (the next publication also pushes again).`);
+			save(m.landAs, { ...rec(m), push: "failed", error: why, retry });
+			say(m, `UNPUSHED: ${m.landAs} (main is published locally; the push to ${rname} failed: ${why}). Retry: ${retry} (the next publication also pushes again).`);
 		}
 	}
 	finish();
