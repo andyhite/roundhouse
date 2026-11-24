@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
 import { ago, appendFeed, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { checkTimes, dur, selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
@@ -1430,19 +1430,14 @@ describe("askModel", () => {
 		expect(seen).toEqual(["pi/smol", "x/judge"]);
 	});
 	test("A timed-out `omp -p` judge call is reported as a timeout even when omp printed a warning first", async () => {
-		const bin = tmp();
-		const ask = async (script, timeoutMs) => {
-			writeFileSync(join(bin, "omp"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-			const seen = [], old = process.env.PATH;
-			// Bun.spawn finds omp on PATH as it starts, before askModel first yields: PATH is restored before any await
-			let pending;
-			try { process.env.PATH = `${bin}:${old}`; pending = askModel({}, q, { timeoutMs, onExec: (e) => seen.push(e?.message ?? null) }); } finally { process.env.PATH = old; }
-			expect(await pending).toBeNull();
+		// The run is a fake: a real omp stand-in waited on a child's exit, and bun sometimes never reports one under the full check's load (main at 1ab570d: 61 s, then the wrong error)
+		const ask = async (result, timeoutMs) => {
+			const seen = [];
+			expect(await askModel({}, q, { timeoutMs, exec: (prompt, ms, model) => ompPrint(prompt, ms, model, async () => result), onExec: (e) => seen.push(e?.message ?? null) })).toBeNull();
 			return seen;
 		};
-		expect(await ask("echo 'warning: config is old' >&2; exec sleep 30", 300)).toEqual(["no answer within 0.3 s"]);
-		// A generous deadline: this call must end on omp's exit, and a 10 s one was hit when the full check loaded the machine (main at 5ffefed)
-		expect(await ask("echo 'Model pi/smol not found' >&2; exit 1", 60_000)).toEqual(["Model pi/smol not found"]);
+		expect(await ask({ code: 124, timedOut: true, out: "", err: "omp -p --no-session timed out after 300ms; its outcome may be unknown.\nwarning: config is old" }, 300)).toEqual(["no answer within 0.3 s"]);
+		expect(await ask({ code: 1, timedOut: false, out: "", err: "Model pi/smol not found" }, 60_000)).toEqual(["Model pi/smol not found"]);
 	});
 	test("a failing judge warns once with the failure, and again only after a success in between", async () => {
 		let fail = true;
