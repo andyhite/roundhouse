@@ -122,6 +122,7 @@ const test = (name, fn, ms = 30_000) => bunTest(name, async () => {
 		throw e;
 	}
 }, backstop(ms));
+test.skip = bunTest.skip;
 // What else a test leaves for the ones after it (a plugin installed, a fake omp running, a file in HOME): it registers
 // how to undo each with onEnd as it makes it, and ends (each test file's afterEach) runs those after the test, passed,
 // failed or timed out, last first, so one failing test doesn't fail the tests after it.
