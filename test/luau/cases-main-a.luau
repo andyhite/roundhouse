@@ -1,0 +1,1504 @@
+--!strict
+-- The plugin's cases for the block's views, rows, toasts, palette and replies on the fake SDK
+-- (test/luau/fake-tern.luau), the decisions test/tern-plugin.test.js's tests of the block used to make in a real Tern.
+-- Their tower answers are real towerView output (cases-main-a.fixtures.js, for hand-built repos), drawn by the real
+-- host.luau and window.luau; a view is read as the tree the block returns (no layout, no CSS: those stay real).
+local eq, same, yes, has, lacks = fake.eq, fake.same, fake.yes, fake.has, fake.lacks
+local function case(name: string, run: (any) -> ()) -- every name starts main-a: so `run.js main-a` runs these
+	fake.case("main-a: " .. name, run)
+end
+local decode = fake.jsonDecode
+
+local function fx(name: string): string
+	return FIXTURES["main-a " .. name]
+end
+
+local PLUGIN = "/plugin/bin/roundhouse"
+local DRY = { status = 1, stdout = '{"error":"no preview here"}' } -- a running loop's preview (`roundhouse --dry-run --json`): not what these cases are about
+
+-- The host half loaded with `projects` listed (their dirs), a block open in pane 5 and its watcher started, answered
+-- with fixture `first` (none: no answer yet): (block, watcher).
+local function scene(w: any, projects: { string }, first: string?): (any, any)
+	w.respond(function(call)
+		return if table.find(call.argv, "--dry-run") then DRY else nil
+	end)
+	if #projects > 0 then
+		local list = {}
+		for _, p in projects do
+			table.insert(list, { path = p })
+		end
+		w.kv.set("projects", list)
+	end
+	w.load("host")
+	local b = w.open(5)
+	w.flush() -- the watcher starts on the next tick
+	local watcher = w.children[1]
+	if first then
+		w.say(watcher, fx(first))
+	end
+	return b, watcher
+end
+
+local OVERVIEW = { "/r/alpha", "/r/beta", "/r/delta", "/r/gamma" }
+
+-- ---- reading a view
+
+local function trim(s: string): string
+	return (string.match(s, "^%s*(.-)%s*$") :: string)
+end
+
+-- A cell or span list as text: each span trimmed (a column's padding is a span of spaces of its own), joined by sep.
+local function cellText(c: any, sep: string?): string
+	if type(c) == "string" then
+		return trim(c)
+	elseif type(c) ~= "table" then
+		return ""
+	elseif c.t ~= nil then
+		return trim(tostring(c.t))
+	elseif c.badge ~= nil then
+		return cellText(c.badge.text, sep)
+	elseif c.text ~= nil then
+		return cellText(c.text, sep)
+	end
+	local out = {}
+	for _, x in c do
+		local t = cellText(x, sep)
+		if t ~= "" then
+			table.insert(out, t)
+		end
+	end
+	return table.concat(out, sep or "")
+end
+
+local function walk(n: any, f: (any) -> ())
+	if type(n) ~= "table" then
+		return
+	end
+	if n.k then
+		f(n)
+	end
+	for _, c in (if type(n.c) == "table" then n.c else {}) do
+		walk(c, f)
+	end
+end
+
+-- Every node of `kind` in the view's regions (main, dock, layer), in tree order.
+local function nodesOf(b: any, kind: string): { any }
+	local out = {}
+	local v = b.view()
+	for _, region in { "main", "dock", "layer" } do
+		walk(v[region], function(n)
+			if n.k == kind then
+				table.insert(out, n)
+			end
+		end)
+	end
+	return out
+end
+
+local function keyed(b: any, kind: string, key: string): any
+	local v = b.view()
+	for _, region in { "main", "dock", "layer" } do
+		local hit = fake.find(v[region], kind, key)
+		if hit then
+			return hit
+		end
+	end
+	return nil
+end
+
+-- The rows of the view's table n (1 = the first): { id, cells = trimmed texts, row }.
+local function rowsOf(b: any, n: number?): { any }
+	local t = nodesOf(b, "table")[n or 1]
+	yes(t, "the view has a table")
+	local out = {}
+	for _, r in t.p.rows do
+		local cells = {}
+		for _, c in r.cells do
+			table.insert(cells, cellText(c))
+		end
+		table.insert(out, { id = r.id, cells = cells, row = r })
+	end
+	return out
+end
+
+local function rowWith(b: any, text: string): any
+	for _, t in nodesOf(b, "table") do
+		for _, r in t.p.rows do
+			for _, c in r.cells do
+				if cellText(c) == text or cellText(c, " ") == text then
+					return r
+				end
+			end
+		end
+	end
+	error("no row with a cell " .. text, 2)
+end
+
+local function tabs(b: any): { string }
+	local out = {}
+	for _, i in keyed(b, "tabs", "nav").p.items do
+		table.insert(out, cellText(i.label, " "))
+	end
+	return out
+end
+
+local function activeTab(b: any): string
+	return keyed(b, "tabs", "nav").p.active
+end
+
+-- The head row's text (name, meta, freshness), and every button's label in the view, in order.
+local function headText(b: any): string
+	return cellText(keyed(b, "row", "head").c[1].p.spans)
+end
+
+local function buttonLabels(b: any): { string }
+	local out = {}
+	for _, n in nodesOf(b, "button") do
+		table.insert(out, n.p.text)
+	end
+	return out
+end
+
+-- The key hints of the bar under the view, as one line.
+local function bar(b: any): string
+	local v = b.view()
+	if not v.dock then
+		return ""
+	end
+	local parts = {}
+	walk(v.dock, function(n)
+		if n.k == "text" then
+			for _, s in n.p.spans do
+				table.insert(parts, trim(s.t))
+			end
+		end
+	end)
+	return table.concat(parts, " ")
+end
+
+local function showView(b: any, id: string)
+	b.event({ ev = "select", id = "main.nav", item = id })
+end
+
+local function openProject(b: any, dir: string)
+	b.event({ ev = "action", act = "open", value = dir })
+end
+
+local function toastTexts(w: any): { string }
+	local out = {}
+	for _, t in w.toasts do
+		table.insert(out, if t.sub then `{t.level}: {t.text} | {t.sub}` else `{t.level}: {t.text}`)
+	end
+	return out
+end
+
+-- ---- no answer yet, and no project listed
+
+case("the block draws a skeleton until the first poll answers, never No projects yet; then an empty state says no project is listed, with Add project in its head and as its one action, no stats and no key hints, and Add project opens its picker", function(w)
+	local b, watcher = scene(w, {})
+	yes(keyed(b, "skeleton", "projects"), "the skeleton")
+	eq(w.blockDefs.loops.title(b.state), "Roundhouse", "the title before an answer")
+	for _ = 1, 5 do -- frames pass with no answer: the skeleton stays
+		w.advance(100)
+		lacks(b.text("main"), "No projects yet", "the view before the first answer")
+		yes(keyed(b, "skeleton", "projects"), "the skeleton while unanswered")
+	end
+	w.say(watcher, fx("empty"))
+	eq(keyed(b, "skeleton", "projects"), nil, "the skeleton after the answer")
+	eq(w.blockDefs.loops.title(b.state), "Roundhouse", "the title with no project")
+	has(b.text("main"), "No projects yet", "the empty state")
+	has(b.text("main"), "Add project lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane.", "the empty state's text")
+	has(headText(b), "0 projects · 0 loops running", "the head row's meta")
+	lacks(b.text("main"), "Busy", "no stats tiles with no project")
+	eq(b.view().dock, nil, "no key hints: nothing to select or act on")
+	same(buttonLabels(b), { "Add project", "Add project" }, "the head's Add project, then the empty state's")
+	-- the empty state's Add project asks `roundhouse project candidates` (no listed project to pass) and opens the picker
+	b.press("main", "add")
+	local runs = w.callsWith("candidates")
+	eq(#runs, 1, "candidates runs")
+	same({ table.unpack(runs[1].argv, 1, 5) }, { "/usr/bin/env", "bun", PLUGIN, "project", "candidates" }, "the candidates' command")
+	eq(#runs[1].argv, 5, "no project listed: no --listed")
+	eq(runs[1].cwd, "/plugin", "the candidates' directory")
+	w.reply(runs[1], { status = 0, stdout = '{"items":[{"name":"kata-one","detail":"/r/one","path":"/r/one","group":"Kata projects"}]}' })
+	w.flush()
+	yes(b.view().layer, "the picker")
+	for _, t in { "Add project", "Filter projects", "Kata projects", "kata-one", "Other folder…" } do
+		has(b.text("layer"), t, "the Add project picker")
+	end
+	b.key("escape")
+	eq(b.view().layer, nil, "the picker after Esc")
+end)
+
+-- ---- the Overview
+
+case("the Overview lists the four projects with their counts; the title, the tabs and the stats strip count what needs you across all of them, the gamma and delta that can't be read as unknown, not counted", function(w)
+	local b = scene(w, OVERVIEW, "overview")
+	eq(b.state.scope, "all", "the mode")
+	eq(activeTab(b), "projects", "the view the block opens on")
+	eq(w.blockDefs.loops.title(b.state), "Roundhouse · 2/5 busy · 2 need you", "the title: a2's approval and a3's blocked run")
+	same(tabs(b), { "Projects 4", "Needs you 2" }, "the tabs")
+	has(headText(b), "4 projects · 2 loops running", "the head row's meta")
+	same(keyed(b, "stats", "stats").p.items, {
+		{ label = "Busy", value = "2/5", sub = "2 loops running" },
+		{ label = "Needs you", value = "1", sub = "0 issues · 1 session", tone = "pending" },
+		{ label = "Blocked", value = "1", sub = "1 blocked run", tone = "error" },
+		{ label = "Main", value = "1 failing", sub = "alpha", tone = "error" },
+	}, "the stats strip")
+	eq(keyed(b, "card", "detail"), nil, "no card while no row is selected")
+	has(b.text("main"), "No project selected", "the inspector's empty state")
+end)
+
+case("the Projects table has a row per project: its state, sessions, queue, main, needs you and check, the slower check in warning; selecting one shows its card with its slots, main, budget, Pause and Stop, and a project that can't be read its errors, each path as the project's own", function(w)
+	local b = scene(w, OVERVIEW, "overview")
+	same(tabs(b), { "Projects 4", "Needs you 2" }, "the tabs")
+	local rows = rowsOf(b)
+	same({ rows[1].cells, rows[2].cells, rows[3].cells, rows[4].cells }, {
+		{ "alpha", "running", "3", "3", "failing", "2", "6m00s· wait 45s· slower" }, -- sessions and needs you: a2's approval, a3's blocked run
+		{ "beta", "running", "0", "0", "ok", "0", "2m00s· wait 45s" },
+		{ "delta", "error", "", "", "", "0", "" },
+		{ "gamma", "not set up (par…", "0", "", "not verified", "0", "" }, -- cut at State's width, whole on hover
+	}, "the rows")
+	local heads = {}
+	for _, c in nodesOf(b, "table")[1].p.cols do
+		table.insert(heads, c.head)
+	end
+	same(heads, { "Project", "State", "Sessions", "Queue", "Main", "Needs you", "Check" }, "the Projects table's column heads")
+	local slower = nil
+	for _, s in rows[1].row.cells[7] do
+		if type(s) == "table" and trim(s.t or "") == "· slower" then
+			slower = s
+		end
+	end
+	eq(slower and slower.s, "warning", "slower's tone")
+	for _, name in { "alpha", "beta", "delta", "gamma" } do
+		eq(buttonLabels(b)[1], "Start all", "the head's buttons")
+		b.event({ ev = "select", item = "project /r/" .. name })
+		local card = keyed(b, "card", "detail")
+		yes(card, "the card of " .. name)
+		eq(cellText(card.p.head), name, "the card's head")
+		eq(cellText(card.p.meta), "/r/" .. name, "the card's meta: the project's own path")
+		lacks(b.text("main"), "Parse the config", "no session in the Projects view")
+	end
+	-- gamma's and delta's cards: errors with the message first, Node's code and syscall gone, each path one mono muted span
+	b.event({ ev = "select", item = "project /r/gamma" })
+	local gamma = b.text("main")
+	has(gamma, "Unreadable state:", "gamma's card")
+	has(gamma, ".git/roundhouse/runs/torn.json", "gamma's card names the file relative to the project")
+	b.event({ ev = "select", item = "project /r/delta" })
+	local delta = b.text("main")
+	has(delta, "not a directory", "delta's card")
+	has(delta, ".git/roundhouse/runs", "delta's card names the folder relative to the project")
+	for _, x in { "ENOTDIR", "scandir", "/r/delta/.git" } do
+		lacks(delta, x, "delta's card")
+	end
+	local path = nil
+	walk(keyed(b, "card", "detail"), function() end)
+	for _, line in b.state.data.sections[3].errors do
+		for _, s in line do
+			if type(s) == "table" and s.t == ".git/roundhouse/runs" then
+				path = s
+			end
+		end
+	end
+	eq(path and path.s, "mono muted", "the path's style")
+	-- alpha's card: its slots, main and run budget, Pause and Stop in its action row; its facts
+	b.event({ ev = "select", item = "project /r/alpha" })
+	local a = string.gsub(b.text("main"), "%s+", " ")
+	for _, t in { "2/3 busy", "main failing · repair fix1", "Pause", "Stop", "Infra failures", "Done this run", "6m00s median of 20 runs, 45s wait", "slower than the 20 before (4m00s)" } do
+		has(a, t, "alpha's card")
+	end
+	has(a, "Run budget $0.00 completed, unknown (1 cost unknown) active", "alpha's run budget: unknown running costs, never $0")
+	lacks(a, "limit configured", "no run limit configured")
+end)
+
+case("Needs you across all projects lists a2's alert and a3's blocked run, then gamma and delta as unknown, never all clear; a row that can't be acted on is disabled with its reason as its tooltip", function(w)
+	local b = scene(w, OVERVIEW, "overview")
+	showView(b, "needs")
+	local rows = rowsOf(b, 1) -- alpha's table first
+	local s = b.text("main")
+	for _, t in { "alert", "a2", "wants approval for a tool in its tab", "blocked", "a3", "unknown", "gamma", "delta" } do
+		has(s, t, "Needs you")
+	end
+	eq(keyed(b, "card", "detail"), nil, "no card while nothing is selected")
+	-- one table per project under a rule naming it, in the Projects table's order (delta before gamma)
+	local heads = {}
+	for _, r in nodesOf(b, "rule") do
+		table.insert(heads, cellText(r.p.label))
+	end
+	same(heads, { "alpha", "delta", "gamma" }, "the project headings")
+	for _, p in { "gamma", "delta" } do
+		local found = nil
+		for _, t in nodesOf(b, "table") do
+			for _, r in t.p.rows do
+				if r.disabled and string.find(r.disabled, `{p} can't be read`, 1, true) == 1 then
+					found = r
+				end
+			end
+		end
+		yes(found, `{p}'s unknown row, disabled with its reason as the tooltip`)
+	end
+	eq(#rows, 2, "alpha's rows: a2 and a3")
+	same(b.state.data.select.pages.all.needs[1], { "run r2", "run r3" }, "the rows ↑/↓ step through: not the disabled ones")
+end)
+
+case("the Queue lists alpha's picks in its loop's order, the held-back one in its place with what it waits for, then under Not ready a7 and why; nothing in it is selectable", function(w)
+	local b = scene(w, OVERVIEW, "overview")
+	openProject(b, "/r/alpha")
+	showView(b, "queue")
+	local tbls = nodesOf(b, "table")
+	eq(#tbls, 2, "the ready table and the not-ready one")
+	eq(#nodesOf(b, "rule"), 1, "the Not ready rule")
+	eq(cellText(nodesOf(b, "rule")[1].p.label), "Not ready", "the rule's label")
+	local flat = {}
+	for i, t in tbls do
+		flat[i] = {}
+		for _, r in t.p.rows do
+			local cells = {}
+			for _, c in r.cells do
+				table.insert(cells, cellText(c, " "))
+			end
+			table.insert(flat[i], table.concat(cells, " "))
+		end
+	end
+	same(flat, {
+		{
+			"1 alpha Update the docs a4 generator P1 held back: waits for Parse the config (both touch the parser)",
+			"2 alpha Review the cache a5 evaluator P2 next",
+			"3 alpha Docs pass a6 generator P3 queued",
+		},
+		{ "alpha Lexer rewrite a7 P1 blocked by a4" },
+	}, "the queue's rows")
+	b.key("down")
+	eq(b.state.sel, nil, "↓ in the Queue selects nothing")
+	eq(keyed(b, "card", "detail"), nil, "no card opens")
+	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Recent 0", "Feed 0" }, "alpha's tabs")
+end)
+
+-- ---- alpha's Project mode: Sessions
+
+case("alpha's Project mode lists its sessions in one table, the ones that need you first, an idle slot as a muted placeholder saying why and a held-back issue in no row of its own; beta's two free slots are one row", function(w)
+	local b = scene(w, OVERVIEW, "overview")
+	openProject(b, "/r/alpha")
+	eq(b.state.scope, "/r/alpha", "the mode")
+	has(headText(b), "alpha", "the head names the project")
+	has(headText(b), "/r/alpha", "the head names its path")
+	eq(activeTab(b), "sessions", "the view Project mode opens on")
+	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Recent 0", "Feed 0" }, "alpha's tabs")
+	eq(keyed(b, "stats", "stats"), nil, "no stats strip in Project mode")
+	eq(#nodesOf(b, "table"), 1, "one table: no project rule, no Project column")
+	local heads = {}
+	for _, c in nodesOf(b, "table")[1].p.cols do
+		table.insert(heads, c.head)
+	end
+	yes(not table.find(heads, "Project"), "no Project column in Project mode")
+	eq(#nodesOf(b, "rule"), 0, "no project rule")
+	local held = "held back: Update the docs waits for Parse the config (both touch the parser)"
+	local rows = rowsOf(b)
+	same({ rows[1].cells, rows[2].cells, rows[3].cells, rows[4].cells }, {
+		{ "wants approval", "evaluator", "", "a2", "Check the parser", "no recorded activity", "3m", "?" },
+		{ "running", "generator", "", "a1", "Parse the config", "no recorded activity", "12m", "$2.25" },
+		{ "1 idle", "", "", "", held, "", "", "" },
+		{ "blocked", "generator", "", "a3", "claim intent left by a crashed loop", "", "12m", "" },
+	}, "the sessions' rows: needs you first, then running, the idle slot, the blocked run")
+	-- (the Sessions table's cells above are trimmed: a column's padding is a span of spaces of its own)
+	-- a title or a reason too long for its column carries its whole text as the cell's title
+	for _, r in rows do
+		for _, c in r.row.cells do
+			if type(c) == "table" and type(c.title) == "string" then
+				eq(c.title, cellText(c.text), "a cell's title is its whole text")
+			end
+		end
+	end
+	-- an idle slot is a placeholder: disabled, the reason its tooltip; the held issue has no row of its own
+	eq(rows[3].row.disabled, "A free slot: " .. held, "the idle row's tooltip")
+	eq(rows[1].row.disabled, nil, "a session row is no placeholder")
+	lacks(b.text("main"), "a4", "the held issue has no row")
+	for _, r in rowsOf(b) do
+		yes(not table.find(r.cells, "waiting"), "the held issue is no row of its own")
+	end
+	lacks(b.text("main"), "Unreadable state:", "only the active view is drawn: no project card or errors")
+	eq(keyed(b, "card", "detail"), nil, "no card until a row is selected")
+	-- beta's: its two free slots, one row saying why; none of alpha's rows
+	openProject(b, "/r/beta") -- Project mode of another project, from this one
+	rows = rowsOf(b)
+	eq(#rows, 1, "beta's rows")
+	same(rows[1].cells, { "2 idle", "", "", "", "nothing is ready", "", "", "" }, "beta's idle row")
+	eq(rows[1].row.disabled, "2 free slots: nothing is ready", "beta's tooltip")
+	lacks(b.text("main"), "Parse the config", "none of alpha's rows")
+	same(tabs(b), { "Sessions 0", "Needs you 0", "Queue 0", "Recent 0", "Feed 0" }, "beta's tabs")
+end)
+
+-- ---- Carly, and switching views
+
+case("Carly gets the context line and the loops export from the same state: loops running, who needs you, each loop's busy slots and what needs you in it", function(w)
+	scene(w, OVERVIEW, "overview")
+	w.load("window") -- the window half reads kv `tower`, which the host's answer wrote
+	w.flush()
+	eq(w.carlyContext(w.cx), "2 loops running; 1 needs you: alpha a2", "Carly's context line")
+	local out = {}
+	for _, l in w.exports.loops.fn(w.cx, {}) do
+		local needs = {}
+		for _, x in l.needsYou do
+			table.insert(needs, x.kind .. " " .. x.issue .. " " .. x.why)
+		end
+		table.insert(out, l.project .. " " .. l.state .. " " .. l.busy .. "/" .. tostring(l.slots) .. " [" .. table.concat(needs, ", ") .. "]")
+	end
+	eq(table.concat(out, "; "), "alpha running 2/3 [session a2 wants approval]; beta running 0/2 []; delta error 0/nil []; gamma not set up 0/nil []", "the loops export")
+end)
+
+case("Tab, ⇧Tab, [ and ] switch views, each drawing only its own: the Overview's two, then alpha's five, wrapping at the ends", function(w)
+	local b = scene(w, OVERVIEW, "overview")
+	b.event({ ev = "select", item = "project /r/alpha" }) -- its card shows 2/3 busy
+	has(b.text("main"), "2/3 busy", "the Projects view")
+	b.key("tab")
+	eq(activeTab(b), "needs", "Tab to Needs you")
+	lacks(b.text("main"), "2/3 busy", "Needs you draws no project card")
+	b.key("tab", nil, { shift = true })
+	eq(activeTab(b), "projects", "⇧Tab back to Projects")
+	has(b.text("main"), "2/3 busy", "Projects again")
+	b.key("bracketright", "]")
+	eq(activeTab(b), "needs", "] to Needs you")
+	b.key("bracketleft", "[")
+	eq(activeTab(b), "projects", "[ to Projects")
+	openProject(b, "/r/alpha")
+	b.key("tab")
+	eq(activeTab(b), "needs", "Tab to alpha's Needs you")
+	has(b.text("main"), "wants approval for a tool in its tab", "alpha's Needs you")
+	lacks(b.text("main"), "Parse the config", "alpha's Needs you draws no session table")
+	b.key("tab", nil, { shift = true })
+	eq(activeTab(b), "sessions", "⇧Tab back to Sessions")
+	has(b.text("main"), "Parse the config", "alpha's Sessions")
+	b.key("bracketleft", "[")
+	eq(activeTab(b), "feed", "[ wraps to Feed")
+	has(b.text("main"), "No loop events yet", "the empty Feed")
+	b.key("bracketleft", "[")
+	eq(activeTab(b), "recent", "[ to Recent")
+	b.key("bracketleft", "[")
+	eq(activeTab(b), "queue", "[ to Queue")
+	has(b.text("main"), "Docs pass", "the Queue")
+	b.key("bracketright", "]")
+	eq(activeTab(b), "recent", "] to Recent")
+	b.key("bracketright", "]")
+	eq(activeTab(b), "feed", "] to Feed")
+	b.key("tab")
+	eq(activeTab(b), "sessions", "Tab wraps to Sessions")
+end)
+
+-- ---- following changes: every answer the watcher prints is drawn at once, in the block already open
+
+case("the open block follows each answer at once: a session starting and ending, main passing, a loop stopping and starting, a loop draining; the broken projects keep their errors meanwhile", function(w)
+	local b, watcher = scene(w, OVERVIEW, "overview")
+	b.event({ ev = "select", item = "project /r/alpha" })
+	local function row(name: string): { string }
+		for _, r in rowsOf(b) do
+			if r.cells[1] == name then
+				return r.cells
+			end
+		end
+		error("no project row " .. name)
+	end
+	local function draws(fixture: string)
+		local before = b.renders
+		w.say(watcher, fx(fixture))
+		yes(b.renders > before, "the answer redraws the block")
+	end
+	eq(row("beta")[3], "0", "beta's sessions")
+	draws("overview beta session")
+	eq(row("beta")[3], "1", "beta's new session")
+	draws("overview")
+	eq(row("beta")[3], "0", "beta's session gone")
+	local flat = function(): string
+		return string.gsub(b.text("main"), "%s+", " ")
+	end
+	has(flat(), "main failing · repair fix1", "alpha's main failing")
+	draws("overview main ok")
+	lacks(flat(), "main failing", "alpha's main passes")
+	has(flat(), "main ✓ ok", "alpha's main ok")
+	eq(row("alpha")[5], "ok", "alpha's Main cell")
+	draws("overview beta stopped")
+	same({ row("beta")[2], row("beta")[4] }, { "stopped", "" }, "beta's loop stopped: its Queue is empty while it isn't running")
+	draws("overview main ok")
+	same({ row("beta")[2], row("beta")[4] }, { "running", "0" }, "beta's loop is back")
+	draws("overview draining")
+	eq(row("alpha")[2], "draining", "alpha drains")
+	-- the broken repos kept their errors while the others updated
+	b.event({ ev = "select", item = "project /r/gamma" })
+	has(b.text("main"), ".git/roundhouse/runs/torn.json", "gamma's card")
+	b.event({ ev = "select", item = "project /r/delta" })
+	has(b.text("main"), "not a directory", "delta's card")
+end)
+
+-- ---- a blocked run's steps, the rows ↑/↓ step through, a long title, activity, the reported state
+
+local function spansOf(v: any, out: { any }?): { any }
+	local o = out or {}
+	if type(v) == "table" then
+		if type(v.t) == "string" then
+			table.insert(o, v)
+		end
+		for _, x in v do
+			spansOf(x, o)
+		end
+	end
+	return o
+end
+
+case("selecting the blocked run shows, in its card beside the table, its reason and the steps to clear it numbered, each command in code style, then its facts and its issue's budget", function(w)
+	local b = scene(w, OVERVIEW, "overview draining")
+	openProject(b, "/r/alpha")
+	b.event({ ev = "select", item = "run r3" })
+	-- the card is the second pane beside the table's, not under its row
+	local split = keyed(b, "split", "sessions")
+	eq(split.p.dir, "row", "the table and the card side by side")
+	eq(split.c[1].k, "col", "the table's pane first")
+	eq(split.c[2].k, "card", "the card second")
+	local card = split.c[2]
+	local text = fake.text(card)
+	has(text, "a3", "the card's head names the issue")
+	local lines = string.split(text, "\n")
+	local function at(t: string, from: number?): number
+		for i = from or 1, #lines do
+			if string.find(lines[i], t, 1, true) then
+				return i
+			end
+		end
+		return -1
+	end
+	local reason = at("blocked: claim intent left by a crashed loop")
+	local lead = at("Nothing is released or deleted for you.")
+	yes(reason > 0 and lead > reason, "its reason, then the lead")
+	local last = lead
+	for _, n in { "1.", "2.", "3.", "4.", "5." } do
+		local i = at(n, last + 1)
+		yes(i > last, `step {n} follows the one before`)
+		last = i
+	end
+	local code = {}
+	for _, s in spansOf(card) do
+		if s.s == "code" then
+			table.insert(code, s.t)
+		end
+	end
+	for _, c in { "roundhouse --stop --now", "ps", "kata show a3", "kata label rm a3 generating", "kata --as generator unassign a3 --expect-owner generator", "rm '/r/alpha/.git/roundhouse/runs/r3.json'" } do
+		yes(table.find(code, c), `{c} is drawn in code style`)
+	end
+	-- the card's facts (its issue's budget among them, no limit row: none is configured) and its Evidence button
+	for _, t in { "State", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Evidence" } do
+		has(text, t, "the card's facts")
+	end
+	lacks(text, "Issue limit", "no issue limit configured")
+	lacks(text, "limit configured", "no limit configured")
+	same(buttonLabels(b), { "All projects", "Stop", "Evidence", "Open issue" }, "the head's and the card's buttons (a draining loop has no Pause)")
+end)
+
+case("↑ and ↓ step over the sessions and past the idle placeholder, r3 → r1 → r2 and back down to r3, no further; a placeholder is no row to select", function(w)
+	local b = scene(w, OVERVIEW, "overview draining")
+	openProject(b, "/r/alpha")
+	b.event({ ev = "select", item = "run r3" })
+	local titles = {}
+	for _, r in rowsOf(b) do
+		titles[r.id] = r.cells[5]
+	end
+	local moves = {}
+	for _, k in { "up", "up", "down", "down", "down" } do
+		b.key(k)
+		table.insert(moves, titles[b.state.sel])
+	end
+	same(moves, { "Parse the config", "Check the parser", "Parse the config", "claim intent left by a crashed loop", "claim intent left by a crashed loop" }, "the selection after each key")
+	local placeholder = nil
+	for _, r in rowsOf(b) do
+		if r.row.disabled then
+			placeholder = r.id
+		end
+	end
+	yes(placeholder, "the idle row is a placeholder")
+	eq(b.state.data.ids[placeholder], nil, "a placeholder is no row the block can select")
+	yes(not table.find(b.state.data.select.pages["/r/alpha"].sessions[1], placeholder), "↑/↓ pass over it")
+end)
+
+case("a title too long for its column keeps its whole text as the cell's title; each active row shows its issue's last event with its age, else no recorded activity; Projects says gamma and delta are not fully read", function(w)
+	local long = "Make the parser accept every config file the old loader took, including the ones with comments after values and tabs before keys"
+	local b, watcher = scene(w, OVERVIEW, "overview long")
+	openProject(b, "/r/alpha")
+	local found = nil
+	for _, r in rowsOf(b) do
+		if r.cells[4] == "a9" then
+			found = r.row.cells[5]
+		end
+	end
+	yes(found, "the long title's row")
+	eq(found.title, long, "the cell's title")
+	eq(cellText(found.text), long, "the cell's text")
+	-- the last event naming a1 since it started, with its age (4m ago), a2's none
+	w.say(watcher, fx("overview feed"))
+	local s = b.text("main")
+	has(s, "a1: handoff written", "a1's last event")
+	has(s, "no recorded activity", "a2's activity")
+	local ages, heads = {}, {}
+	for _, sp in spansOf(rowsOf(b)[2].row.cells[6]) do
+		table.insert(ages, trim(sp.t))
+	end
+	same(ages, { "4m ago ·", "a1: handoff written" }, "a1's activity cell: its age, then the event without the loop's clock")
+	for _, c in nodesOf(b, "table")[1].p.cols do
+		table.insert(heads, c.head)
+	end
+	yes(table.find(heads, "Activity"), "the Activity column")
+	b.event({ ev = "action", act = "back" })
+	has(headText(b), "not fully read", "the head: gamma and delta are unavailable, not a fresh block")
+end)
+
+case("a session's own reported state replaces its feed event as its activity: what it does now, and for how long", function(w)
+	local b, watcher = scene(w, OVERVIEW, "overview feed")
+	openProject(b, "/r/alpha")
+	has(b.text("main"), "a1: handoff written", "a1's feed event")
+	w.say(watcher, fx("overview reported"))
+	has(b.text("main"), "running bun test · 4 min", "a1's reported state")
+	lacks(b.text("main"), "a1: handoff written", "the feed event it replaces")
+end)
+
+case("a failed status read keeps alpha's last rows, stale, with the error; the next read that succeeds clears it; a running loop's card carries its run budget, unknown running costs never $0", function(w)
+	local b, watcher = scene(w, OVERVIEW, "overview reported")
+	openProject(b, "/r/alpha")
+	lacks(b.text("main"), "(stale)", "a fresh read")
+	w.say(watcher, fx("overview stale"))
+	has(b.text("main"), "running (stale)", "alpha's session rows, stale")
+	has(b.text("main"), "Parse the config", "its last rows stay")
+	b.event({ ev = "action", act = "back" })
+	local head = headText(b)
+	yes(string.match(head, "stale · alpha updated %d+s ago") ~= nil, "the stale head: " .. head)
+	local card = string.gsub(b.text("main"), "%s+", " ")
+	has(card, "not a directory", "alpha's card keeps the error")
+	b.event({ ev = "select", item = "project /r/alpha" })
+	has(b.text("main"), "not a directory", "its card keeps the error")
+	local state = nil
+	for _, r in rowsOf(b) do
+		if r.cells[1] == "alpha" then
+			state = r.cells[2]
+		end
+	end
+	eq(state, "draining (stale)", "its row keeps its last state, stale")
+	w.say(watcher, fx("overview reported"))
+	lacks(headText(b), "stale · alpha", "alpha fresh again")
+	lacks(b.text("main"), "not a directory", "its card's error cleared")
+	for _, r in rowsOf(b) do
+		if r.cells[1] == "alpha" then
+			eq(r.cells[2], "draining", "its row fresh again")
+		end
+	end
+	local fresh = string.gsub(b.text("main"), "%s+", " ")
+	yes(string.match(fresh, "Run budget %$0%.00 completed, .*unknown.* active") ~= nil, "alpha's run budget")
+	lacks(fresh, "run limit", "no run limit configured")
+	lacks(fresh, "limit configured", "no limit configured")
+	openProject(b, "/r/alpha")
+	lacks(b.text("main"), "(stale)", "its rows fresh")
+end)
+
+-- ---- Feed
+
+case("Feed (Project mode) lists each project's own entries newest first, each naming its project, a badge in its level's tone and warn and error text tinted that tone, times muted; the Overview has no feed", function(w)
+	local b = scene(w, OVERVIEW, "overview feed")
+	local function feed(name: string): { any }
+		openProject(b, "/r/" .. name)
+		showView(b, "feed")
+		return rowsOf(b)
+	end
+	local alpha = feed("alpha")
+	local s = b.text("main")
+	has(s, "a1: handoff written", "alpha's feed")
+	lacks(s, "beta's feed entry", "alpha's feed holds none of beta's")
+	yes(string.find(s, "a0 reached main", 1, true) < string.find(s, "14:06 a1: handoff written", 1, true), "newest first")
+	local function badge(cell: any): any -- a badge's label is padded to its column's width
+		return { text = cellText(cell.badge.text), tone = cell.badge.tone }
+	end
+	same({ badge(alpha[1].row.cells[2]).text, badge(alpha[2].row.cells[2]).text }, { "alpha", "alpha" }, "alpha's tags")
+	eq(badge(alpha[1].row.cells[2]).tone, badge(alpha[2].row.cells[2]).tone, "one tone per project, on both its rows")
+	same({ badge(alpha[1].row.cells[3]), badge(alpha[2].row.cells[3]) }, { { text = "ok", tone = "success" }, { text = "info", tone = "info" } }, "alpha's levels")
+	same({ cellText(alpha[1].row.cells[1]), cellText(alpha[2].row.cells[1]) }, { "3m ago", "4m ago" }, "alpha's ages")
+	for _, r in alpha do
+		eq(r.row.cells[1][1].s, "muted", "an age is muted")
+	end
+	has(b.text("main"), "2 entries, newest first", "the count")
+	local alphaTone = badge(alpha[1].row.cells[2]).tone
+	local beta = feed("beta")
+	same({ badge(beta[1].row.cells[2]).text, badge(beta[2].row.cells[2]).text }, { "beta", "beta" }, "beta's tags")
+	yes(badge(beta[1].row.cells[2]).tone ~= alphaTone, "each project a tone of its own")
+	same({ badge(beta[1].row.cells[3]), badge(beta[2].row.cells[3]) }, { { text = "warn", tone = "warning" }, { text = "error", tone = "error" } }, "beta's levels")
+	same({ beta[1].row.cells[5][1], beta[2].row.cells[5][1] }, { { t = "beta's feed entry", s = "warning" }, { t = "beta's main check failed", s = "error" } }, "warn and error text tinted that tone")
+	same({ cellText(beta[1].row.cells[1]), cellText(beta[2].row.cells[1]) }, { "1m ago", "2m ago" }, "beta's ages")
+	lacks(b.text("main"), "a1: handoff written", "beta's feed holds none of alpha's")
+	has(b.text("main"), "2 entries, newest first", "beta's count")
+	-- the Overview: no Feed tab, no Feed or Hide feed button
+	b.event({ ev = "action", act = "back" })
+	same(tabs(b), { "Projects 4", "Needs you 2" }, "the Overview's tabs")
+	for _, label in { "Feed", "Hide feed" } do
+		yes(not table.find(buttonLabels(b), label), `no {label} button`)
+	end
+end)
+
+-- ---- zeta: a running session's card, its tab, evidence and issue; the finished sessions of Recent
+
+-- Every string a node draws (kv labels, spans, cells), trimmed, one per entry.
+local function strings(n: any): { string }
+	local out = {}
+	for _, l in string.split(fake.text(n), "\n") do
+		if trim(l) ~= "" then
+			table.insert(out, trim(l))
+		end
+	end
+	return out
+end
+
+local ZETA = FIXTURES["main-a zeta dir"] -- under the fixtures' private HOME, so the block shows its paths with ~
+local LOOP_KEYS = "p pause / resume s stop ⇧S stop now ⇥ views Esc all projects"
+
+-- What the block asked its host to open (cx:open), in order.
+local function opened(w: any): { string }
+	local out = {}
+	for _, e in w.events do
+		if e.open then
+			table.insert(out, e.open)
+		end
+	end
+	return out
+end
+
+-- kata's `ui` runs answered with status 0 (the web UI opened).
+local function kataOpens(w: any)
+	w.respond(function(call)
+		return if call.argv[2] == "kata" and call.argv[3] == "ui" then { status = 0 } else nil
+	end)
+end
+
+local function zeta(w: any, first: string?): (any, any)
+	w.paths["/usr/bin"], w.paths["/bin"] = {}, {} -- the folders the host builds its PATH from (it reads them once, as it loads)
+	local b, watcher = scene(w, { ZETA }, first or "zeta")
+	openProject(b, ZETA)
+	return b, watcher
+end
+
+local function card(b: any): any
+	return keyed(b, "card", "detail")
+end
+
+case("selecting the running session shows its card beside the table with its action row (Show tab, Evidence, Open issue), its facts under HOME with ~, its history and its agent, the Sessions table's model column and the keys that act on it", function(w)
+	local b = zeta(w)
+	local rows = rowsOf(b)
+	eq(#rows, 1, "zeta's rows")
+	eq(rows[1].cells[3], "claude-sonnet-5-5:low", "the model column")
+	lacks(b.text("main"), "· light", "the routing tier stays out of the table")
+	local heads = {}
+	for _, c in nodesOf(b, "table")[1].p.cols do
+		table.insert(heads, c.head)
+	end
+	yes(table.find(heads, "Model"), "the Model column")
+	-- the bar: only the keys that act on the selection; zeta's loop runs, so its keys show
+	eq(bar(b), "↑↓ select " .. LOOP_KEYS, "the keys with nothing selected")
+	b.event({ ev = "select", item = "run z1" })
+	local split = keyed(b, "split", "sessions")
+	eq(split.c[2].k, "card", "the card beside the table")
+	local texts = strings(card(b))
+	for _, t in { "z1", "Zeta at work", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Handoff", "Attempts", "generator", "Total", "Acceptance", "Criteria", "Evidence links", "Links" } do
+		yes(table.find(texts, t), `the card says {t}`)
+	end
+	eq(card(b).p.meta, "zeta · generator", "the card's meta")
+	has(b.text("main"), "Show tab", "the card's Show tab")
+	local action = fake.find(card(b), "row", "actions")
+	local labels, keys = {}, {}
+	for _, x in action.c do
+		table.insert(labels, x.p.text)
+		table.insert(keys, x.p.keys[1])
+	end
+	same({ labels, keys }, { { "Show tab", "Evidence", "Open issue" }, { "enter", "e", "i" } }, "the action row: its buttons and their keys")
+	-- a path span: under HOME, with ~; the real path never shows
+	local path = nil
+	for _, s in spansOf(card(b)) do
+		if s.s == "path" then
+			path = s.t
+		end
+	end
+	eq(path, "~/zeta/.worktrees/z1", "the worktree")
+	lacks(fake.text(card(b)), "/var/tmp", "no path under HOME shows whole")
+	-- its issue's budget: an unreported running cost is unknown, never $0; no limit is configured, so none shows
+	has(fake.text(card(b)), "$0.00 completed, unknown (1 cost unknown) active", "the issue's spend")
+	lacks(fake.text(card(b)), "Issue limit", "no limit")
+	-- its issue's history: no log yet, so its one attempt is the one running and the rest is unknown
+	local attempts = nil
+	walk(card(b), function(n)
+		if n.k == "table" then
+			attempts = n
+		end
+	end)
+	local cols = {}
+	for _, c in attempts.p.cols do
+		table.insert(cols, c.head)
+	end
+	same(cols, { "#", "Role", "Started", "Ran", "Outcome", "Cost" }, "the Attempts table's columns")
+	eq(#attempts.p.rows, 2, "the running attempt, then Total")
+	-- its agent: a live timer's start (age, counted on by Tern) and cost unknown
+	local agent = nil
+	walk(card(b), function(n)
+		if n.k == "agent" then
+			agent = n
+		end
+	end)
+	yes(agent, "the agent")
+	eq(agent.p.stats.age, 12 * 60_000, "the agent's age at the poll")
+	eq(agent.p.stats.cost, nil, "its cost isn't known")
+	eq(agent.p.status, "running", "the agent runs")
+end)
+
+case("a session whose agent waits for input shows what it asked and an answer field in its card beside the table; the bar names the field's keys; once it works again both go", function(w)
+	local b, watcher = zeta(w)
+	b.event({ ev = "select", item = "run z1" })
+	w.say(watcher, fx("zeta asking"))
+	local c = card(b)
+	has(fake.text(c), "Which colour should it be?", "what it asked")
+	yes(fake.find(c, "editor", "answer"), "the answer field is in the card")
+	yes(fake.find(keyed(b, "split", "sessions").c[2], "editor", "answer"), "beside the table, not under its row")
+	has(fake.text(c), "Show tab", "Show tab stays in the card")
+	eq(bar(b), "⌘↵ send Esc closes", "the field's keys")
+	lacks(b.text("main"), "Esc closes", "the keys are the bar's, not the card's")
+	w.say(watcher, fx("zeta working"))
+	lacks(b.text("main"), "Which colour should it be?", "the question after it works again")
+	eq(keyed(b, "card", "detail").k, "card", "the card remains")
+	eq(fake.find(card(b), "editor", "answer"), nil, "the field is gone")
+end)
+
+case("↵, Show tab and a double-click on a running session show its tab: the block opens roundhouse://focus/<pane>", function(w)
+	local b = zeta(w)
+	b.event({ ev = "select", item = "run z1" })
+	b.key("enter")
+	same(opened(w), { "roundhouse://focus/12" }, "↵")
+	b.press("main", "reveal")
+	same(opened(w), { "roundhouse://focus/12", "roundhouse://focus/12" }, "Show tab")
+	b.event({ ev = "activate", item = "run z1" })
+	same(opened(w), { "roundhouse://focus/12", "roundhouse://focus/12", "roundhouse://focus/12" }, "a double-click")
+	eq(#w.toasts, 0, "none of these toasted")
+	-- a running session's keys
+	eq(bar(b), "↵ show its tab e evidence i open issue " .. LOOP_KEYS, "the bar for a running session")
+end)
+
+case("e on a session with no evidence folder says so, its folder with ~; Evidence does the same; i and Open issue run kata ui <id> in zeta's checkout and toast once it opened", function(w)
+	kataOpens(w)
+	local b = zeta(w)
+	b.event({ ev = "select", item = "run z1" })
+	b.key("e", "e")
+	same(toastTexts(w), { "info: z1 has no evidence folder | ~/zeta/.evidence/z1" }, "e's toast")
+	b.press("main", "evidence")
+	eq(#w.toasts, 2, "Evidence's toast")
+	eq(w.toasts[2].text, "z1 has no evidence folder", "Evidence says so too")
+	eq(#opened(w), 0, "nothing was opened")
+	b.key("i", "i")
+	local runs = w.callsWith("ui")
+	eq(#runs, 1, "kata ui runs once")
+	same(runs[1].argv, { "/usr/bin/env", "kata", "ui", "z1" }, "kata's command")
+	eq(runs[1].cwd, ZETA, "its directory: zeta's checkout")
+	eq(runs[1].env.PATH, "/usr/bin:/bin", "its PATH: the host's")
+	eq(runs[1].timeout, 30000, "its deadline")
+	w.flush()
+	eq(toastTexts(w)[3], "success: Opened z1 in kata's web UI", "the toast once kata ran")
+end)
+
+case("Recent lists the finished sessions newest first with their model, outcome, criteria, commit with its push outcome and cost, beside an empty inspector; selecting one shows its card, its issue's history, its worktree with ~ (removed once gone, not recorded for an old record); e opens its evidence folder, o does nothing, Open issue opens its issue", function(w)
+	kataOpens(w)
+	local b, watcher = zeta(w)
+	showView(b, "recent")
+	local rows = rowsOf(b)
+	same({ #rows, rows[1].cells[2], rows[2].cells[2], rows[3].cells[2] }, { 3, "z0", "z8", "z0" }, "the finished sessions, newest first")
+	same(rows[1].cells, { "20m ago", "z0", "Merged", "evaluator", "claude-opus-5-5:high", "closed", "2/3", "01234567 pushed", "$1.25" }, "z0's evaluator record")
+	same({ rows[2].cells[1], rows[2].cells[3], rows[2].cells[5], rows[2].cells[6], rows[2].cells[7] }, { "40m ago", "Older", "", "sent back", "1/2" }, "z8's record: it predates models, so no model")
+	lacks(b.text("main"), "· heavy", "the routing tier stays out")
+	has(b.text("main"), "No session selected", "no session selected yet: the inspector's empty state")
+	for _, t in { "omp default", "anthropic/" } do
+		lacks(b.text("main"), t, "a model shows without its provider, and an old record none")
+	end
+	eq(keyed(b, "card", "detail"), nil, "no card in the dock until a row is selected")
+	local heads = {}
+	for _, c in nodesOf(b, "table")[1].p.cols do
+		table.insert(heads, c.head)
+	end
+	same(heads, { "Ended", "Issue", "Title", "Role", "Model", "Outcome", "Criteria", "Commit", "Cost" }, "the Recent table's columns (Tern hides them by priority when narrow)")
+	-- z0's card: its keys have no ↵
+	b.event({ ev = "select", item = "done f1" })
+	eq(bar(b), "e evidence i open issue " .. LOOP_KEYS, "a Recent row's keys: no ↵")
+	local text = fake.text(card(b))
+	local spans = strings(card(b))
+	for _, t in { "z0", "Merged", "Outcome", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25" } do
+		yes(table.find(spans, t), `the card says {t}`)
+	end
+	eq(card(b).p.meta, "zeta · evaluator", "the card's meta")
+	-- z0's history: both attempts oldest first in a table, their total, its criteria, and the first attempt's handoff and evidence
+	for _, t in { "Attempts", "generator", "evaluator", "to review", "$0.50", "Total", "$1.75", "Acceptance", "z0a", "z0b", "passed", "1 more", "Handoff", "ffffffff", "Claims", "z0a z0b", "Evidence links" } do
+		yes(table.find(spans, t), `the history says {t}`)
+	end
+	yes(table.find(spans, ".evidence/z0/report.txt"), "the evidence link")
+	local lines = string.split(text, "\n")
+	local function at(t: string): number
+		for i, l in lines do
+			if trim(l) == t then
+				return i
+			end
+		end
+		return -1
+	end
+	yes(at("Evidence") > 0 and at("Evidence") < at("Attempts") and at("Attempts") < at("to review") and at("$0.50") < at("$1.75"), "the card's order: Evidence button, Attempts, then their rows")
+	local attempts = nil
+	walk(card(b), function(n)
+		if n.k == "table" then
+			attempts = n
+		end
+	end)
+	eq(#attempts.p.rows, 3, "two attempts, then Total")
+	-- its Worktree: the path it ran in (HOME as ~), marked removed once the directory is gone
+	yes(table.find(spans, "~/worktrees/z0-run"), "the worktree under HOME")
+	yes(not table.find(spans, "removed"), "the worktree exists")
+	w.say(watcher, fx("zeta removed"))
+	spans = strings(card(b))
+	yes(table.find(spans, "~/worktrees/z0-run") and table.find(spans, "· removed"), "the worktree marked removed")
+	-- a record logged before the loop logged worktrees says so, never unknown
+	b.event({ ev = "select", item = "done f0" })
+	local older = strings(card(b))
+	yes(table.find(older, "not recorded"), "z8's worktree is not recorded")
+	b.event({ ev = "select", item = "done f1" })
+	-- o does nothing (Copy resume is gone), e opens z0's evidence folder, Open issue opens z0
+	eq(b.key("o", "o"), false, "o is no key")
+	eq(#w.toasts, 0, "o toasts nothing")
+	b.key("e", "e")
+	same(opened(w), { ZETA .. "/.evidence/z0" }, "e opens z0's evidence folder")
+	b.press("main", "issue")
+	local runs = w.callsWith("ui")
+	same({ #runs, runs[1].argv[4], runs[1].cwd }, { 1, "z0", ZETA }, "Open issue runs kata ui z0 in zeta's checkout")
+	eq(runs[1].env.PATH, "/usr/bin:/bin", "kata ui's PATH: the host's")
+	w.flush()
+	same(toastTexts(w), { "success: Opened z0 in kata's web UI" }, "its toast")
+end)
+
+-- ---- toasts: each notice once, with the project, the issue's title and why
+
+case("merges, a failed push, an issue waiting on you and a loop's alert each toast once, naming the project and the issue by its title, at their level; later answers and a block opened later repeat none", function(w)
+	local b, watcher = zeta(w)
+	eq(#w.toasts, 0, "the first answer only learns")
+	local function answer(name: string)
+		w.say(watcher, fx(name))
+	end
+	for _, name in { "zeta working", "zeta removed" } do
+		answer(name)
+		eq(#w.toasts, 0, name .. " raises no notice")
+	end
+	answer("zeta merged")
+	same(toastTexts(w), { "success: zeta: z1 reached main, push disabled | Zeta at work" }, "the merge toast")
+	answer("zeta merged again")
+	eq(#w.toasts, 1, "the next poll doesn't repeat it")
+	showView(b, "recent")
+	has(b.text("main"), "eeeeeeee push disabled", "z1's push outcome in the dock")
+	-- a publication whose push failed toasts once with its retry, and its section counts it until a push carries it
+	answer("zeta push failed")
+	eq(toastTexts(w)[2], "error: zeta: ffffffff is on main but its push to origin failed | Retry: git push origin main", "the push toast")
+	eq(#w.toasts, 2, "one toast")
+	b.event({ ev = "action", act = "back" })
+	b.event({ ev = "select", item = "project " .. ZETA })
+	local facts = strings(card(b))
+	local at = table.find(facts, "Unpushed")
+	yes(at and facts[at + 1] == "1", "zeta's card counts the unpushed publication")
+	eq(cellText(card(b).p.meta), "~/zeta", "its path in the card's head, with ~")
+	-- an issue waiting on you: the toast names it by its title, its id and why below; Needs you's row names it by title, its id after it
+	answer("zeta needs human")
+	eq(toastTexts(w)[3], "info: zeta: Pick a name needs you | z5 · which product name?", "the needs-human toast")
+	eq(#w.toasts, 3, "one toast")
+	eq(w.blockDefs.loops.title(b.state), "Roundhouse · 1/1 busy · 1 needs you", "the title counts it")
+	showView(b, "needs")
+	local needs = strings(b.view().main)
+	yes(table.find(needs, "Pick a name") and table.find(needs, "z5"), "Needs you names it by title, its id after")
+	-- the Feed shows zeta's feed newest first; a new entry shows; an alert toasts once and stays in the feed
+	openProject(b, ZETA)
+	answer("zeta feed")
+	showView(b, "feed")
+	local fed = b.text("main")
+	yes(string.find(fed, "main isn't verified yet", 1, true) < string.find(fed, "launched generator z1", 1, true), "newest first")
+	answer("zeta fed")
+	has(b.text("main"), "z1 finalized", "the new entry")
+	local function titled(): { number }
+		local n = { 0, 0 }
+		for _, s in strings(b.view().main) do
+			n[1] += if s == "Zeta at work" then 1 else 0
+			n[2] += if s == "z1" then 1 else 0
+		end
+		return n
+	end
+	same(titled(), { 2, 2 }, "each z1 entry's Issue cell is its title with the id after it, never the id alone")
+	eq(#w.toasts, 3, "feed entries below alert raise no toast")
+	answer("zeta alert")
+	eq(toastTexts(w)[4], "error: zeta: z1 (generator) is blocked: its tab is gone | Zeta at work", "the alert's toast names the title below, the text not doing so")
+	has(b.text("main"), "z1 (generator) is blocked: its tab is gone", "the alert stays in the feed")
+	same(titled(), { 3, 3 }, "the alert's issue cell")
+	-- reopening the block repeats nothing
+	answer("zeta alert again")
+	local second = w.open(6)
+	w.say(watcher, fx("zeta alert again"))
+	eq(#w.toasts, 4, "a block opened later repeats no toast")
+	yes(second.renders > 0, "the second block drew")
+end)
+
+-- ---- Recent's pager
+
+case("with 60 finished sessions Recent shows 20 and its pager moves through all of them; ←/→ page too, a row the new page doesn't show is dropped with its card, and ↓ steps through the page's own rows", function(w)
+	local b = scene(w, { "/r/pager" }, "pager")
+	openProject(b, "/r/pager")
+	showView(b, "recent")
+	local function issues(): string
+		local out = {}
+		for _, r in rowsOf(b) do
+			table.insert(out, r.cells[2])
+		end
+		return table.concat(out, " ")
+	end
+	local function page(from: number): string
+		local out = {}
+		for i = 0, 19 do
+			table.insert(out, `o{59 - from - i}`)
+		end
+		return table.concat(out, " ")
+	end
+	local function pager(): any
+		return keyed(b, "pager", "pager").p
+	end
+	local function to(p: number)
+		b.event({ ev = "change", id = "main.recent.pane.list.pager", value = p })
+	end
+	eq(issues(), page(0), "Recent's first page")
+	eq(tabs(b)[4], "Recent 60", "the tab counts all of them")
+	same({ pager().page, pager().total, pager().size, pager().label }, { 1, 60, 20, "sessions" }, "the range pager's first page")
+	has(bar(b), "←→ pages", "the bar names the paging keys")
+	to(2)
+	eq(issues(), page(20), "the second page")
+	same({ pager().page, pager().total }, { 2, 60 }, "the pager's second page")
+	b.key("right")
+	eq(issues(), page(40), "the third page, by →")
+	eq(pager().page, 3, "the pager's third page")
+	b.key("right") -- the last page: it stays
+	eq(issues(), page(40), "→ on the last page")
+	to(2)
+	eq(issues(), page(20), "back to the second page")
+	b.key("left")
+	eq(issues(), page(0), "back to the first page, by ←")
+	-- roundhouse#jvww: a row selected on page 1 isn't on page 2: → drops it with its card, and ↓ then takes page 2's first row
+	b.event({ ev = "select", item = "done o57" })
+	yes(card(b), "o57's card")
+	b.key("right")
+	eq(issues(), page(20), "page 2")
+	eq(b.state.sel, nil, "the selection dropped")
+	eq(card(b), nil, "its card too")
+	has(b.text("main"), "No session selected", "the empty inspector")
+	b.key("down")
+	eq(b.state.sel, "done o39", "↓ takes page 2's first row")
+	-- roundhouse#1eaf (q6dg): the block steps through towerView's select.pages (the order the rows draw in), not rules of its own
+	b.key("down")
+	eq(b.state.sel, "done o38", "page 2's second row")
+end)
+
+-- ---- what the block tells Tern (cx:status)
+
+case("the block reports to Tern: a question waiting on you as blocked until it's answered, a failing main as an error naming the project", function(w)
+	local b, watcher = scene(w, { "/r/phi" }, "phi asked")
+	local function last(): any
+		return w.statuses[#w.statuses]
+	end
+	same({ last().pane, last().state, last().opts.msg, last().opts.kind }, { 5, "blocked", "1 issue waits on your reply", "question" }, "the question reported")
+	w.say(watcher, fx("phi answered"))
+	eq(last().state, nil, "answered: cleared")
+	w.say(watcher, fx("phi failing"))
+	same({ last().state, last().opts.msg, last().opts.kind }, { "error", "phi: main fails its check", nil }, "the error reported")
+	w.say(watcher, fx("phi answered"))
+	eq(last().state, nil, "main passes again: cleared")
+	yes(b.renders > 0, "the block drew")
+end)
+
+-- ---- the palette's agent commands (window.luau), on two loop sessions whose agents wait for input
+
+-- The host half with eta's two sessions drawn (panes 21 and 22; tabs 1 and 2 of the Tern session "agents"), and the window
+-- half loaded, its agents listed as waiting (or none) and synced, as an agent_state event does.
+local function etaScene(w: any, waiting: boolean): any
+	local b = scene(w, { "/r/eta" }, "eta")
+	w.load("window")
+	w.tabOf = { [21] = 1, [22] = 2 }
+	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 5 } }, { id = 2, name = "agents", current = false, tabs = { 1, 2 } } }
+	w.focused = 5
+	w.agents = if waiting then { { pane = 21, state = "waiting_input", last_message = "" }, { pane = 22, state = "waiting_input", last_message = "" } } else {}
+	w.flush()
+	w.fire("agent_state", { pane = 21, state = if waiting then "waiting_input" else "working" })
+	return b
+end
+
+local function currentSession(w: any): string
+	for _, s in w.sessionList do
+		if s.current then
+			return s.name
+		end
+	end
+	return ""
+end
+
+case("palette: Answer waiting agent and Next waiting agent are offered only while a loop session's agent waits, Add project always; the two keys are their commands' keys", function(w)
+	etaScene(w, false)
+	eq(w.commands.add.title, "Roundhouse: Add project…", "Add project's title")
+	eq(w.commands.add.available, nil, "Add project has no condition")
+	eq(w.commands.loops.available, nil, "Roundhouse has no condition")
+	eq(w.commands.answer.title, "Roundhouse: Answer waiting agent…", "Answer's title")
+	eq(w.commands.next.title, "Roundhouse: Next waiting agent", "Next's title")
+	eq(w.commands.answer.available(), false, "Answer while none waits")
+	eq(w.commands.next.available(), false, "Next while none waits")
+	same(w.commands.loops.keys, { "ctrl+alt+shift+r" }, "the Roundhouse key")
+	same(w.commands.next.keys, { "ctrl+alt+shift+n" }, "the Next waiting agent key")
+	-- both agents wait
+	w.agents = { { pane = 21, state = "waiting_input", last_message = "" }, { pane = 22, state = "waiting_input", last_message = "" } }
+	w.fire("agent_state", { pane = 21, state = "waiting_input" })
+	eq(w.commands.answer.available(), true, "Answer while they wait")
+	eq(w.commands.next.available(), true, "Next while they wait")
+	-- one that no loop session runs isn't one
+	w.agents = { { pane = 99, state = "waiting_input", last_message = "" } }
+	w.fire("agent_state", { pane = 99, state = "waiting_input" })
+	eq(w.commands.next.available(), false, "a waiting agent no loop session runs")
+	-- the Roundhouse command opens the block beside
+	w.commands.loops.run(w.cx)
+	same(w.newBlocks, { { kind = "roundhouse.loops", args = nil, how = "beside" } }, "the block it opens")
+end)
+
+case("palette: Next waiting agent cycles through the waiting sessions' tabs, switching to the Tern session they live in: e1's, then e2's, then e1's again", function(w)
+	etaScene(w, true)
+	for _, pane in { 21, 22, 21 } do
+		w.commands.next.run(w.cx)
+		same({ w.focused, currentSession(w) }, { pane, "agents" }, `Next to show pane {pane}'s tab`)
+	end
+	eq(#w.toasts, 0, "no toast")
+end)
+
+case("palette: Answer waiting agent picks one of both by issue and role under the project, asks for the answer and gives it to that agent only, then interrupts its open question", function(w)
+	etaScene(w, true)
+	w.commands.answer.run(w.cx)
+	eq(#w.picks, 1, "the pick")
+	local pick = w.picks[1]
+	local labels, groups, details = {}, {}, {}
+	for _, i in pick.opts.items do
+		table.insert(labels, i.label)
+		table.insert(groups, i.group)
+		table.insert(details, i.detail)
+	end
+	same({ labels, groups, details }, { { "e1 (generator)", "e2 (evaluator)" }, { "eta", "eta" }, { "Eta one", "Eta two" } }, "the pick's items: issue and role, the project, the title (nothing was asked)")
+	same({ pick.opts.placeholder, pick.opts.action }, { "Answer waiting agent…", "answer" }, "the pick")
+	pick.cb(pick.opts.items[2], nil, w.cx)
+	eq(#w.prompts, 1, "the answer prompt")
+	eq(w.prompts[1].opts.placeholder, "Answer e2's agent", "the prompt")
+	w.prompts[1].cb("Keep the old flag", nil, w.cx)
+	same(w.asks, { { pane = 22, text = "Keep the old flag" } }, "e2's agent gets it, e1's nothing")
+	same(w.interrupts, { 22 }, "its open question interrupted")
+	same(toastTexts(w), { "success: Answered e2's agent" }, "the toast")
+end)
+
+-- Typed keys: each character as the block's key handler gets it.
+local function typeText(b: any, text: string)
+	for _, c in utf8.codes(text) do
+		local s = utf8.char(c)
+		b.key(s, s)
+	end
+end
+
+case("the block's answer field: e1's answer goes once through the window's route; the block's main.ask is gone after, so the same link opened again (stale, or one in drawn text) delivers nothing", function(w)
+	local b = etaScene(w, true)
+	openProject(b, "/r/eta")
+	b.event({ ev = "select", item = "run r1" })
+	local editor = keyed(b, "editor", "answer")
+	yes(editor, "e1's answer field")
+	eq(editor.p.placeholder, "Answer e1's agent", "its placeholder")
+	typeText(b, "Use the block")
+	eq(keyed(b, "editor", "answer").p.text, "Use the block", "the typed answer")
+	b.key("enter", nil, { meta = true })
+	same(opened(w), { "roundhouse://answer/1" }, "Send opens the answer link")
+	-- main.ask as the window reads it (window.luau askOf): the hidden node's own p.text, from the subtree under that id
+	local ask = w.cx.session:surface(5, { root = "main.ask", max_chars = 64000 }).main
+	eq(ask and ask.id, "main.ask", "the subtree is main.ask's")
+	has(ask and ask.p.text, "Use the block", "main.ask holds the answer")
+	same(w.link({ url = "roundhouse://answer/1", pane = 5 }, w.cx), { handled = true }, "the link is the window's")
+	same(w.asks, { { pane = 21, text = "Use the block" } }, "e1's agent gets it")
+	same(w.interrupts, { 21 }, "and its question closes")
+	for _, e in w.events do
+		if e.ev and e.ev.act == "answered" then
+			b.event(e.ev) -- the window tells the block, as Tern delivers it
+		end
+	end
+	eq(b.state.drafts["run r1"], nil, "the draft goes")
+	eq(w.cx.session:surface(5, { root = "main.ask", max_chars = 64000 }).main, nil, "main.ask is gone")
+	-- the same link again: nothing to claim, nothing delivered
+	w.link({ url = "roundhouse://answer/1", pane = 5 }, w.cx)
+	w.advance(2100)
+	eq(#w.asks, 1, "delivered once")
+	eq(w.toasts[#w.toasts].text, "That request came from no Roundhouse block", "the stale link says so")
+end)
+
+case("palette: Add project opens the block asking for it, and the block opens its picker with the listed projects passed on", function(w)
+	etaScene(w, false)
+	w.respond(function(call)
+		return if table.find(call.argv, "candidates") then { status = 0, stdout = '{"items":[]}' } else nil
+	end)
+	w.commands.add.run(w.cx)
+	same(w.newBlocks, { { kind = "roundhouse.loops", args = { "add" }, how = "beside" } }, "the block it opens")
+	local b = w.open(7, { "add" })
+	w.flush()
+	local runs = w.callsWith("candidates")
+	eq(#runs, 1, "candidates runs once")
+	same({ table.unpack(runs[1].argv, 4) }, { "project", "candidates", "--listed", "/r/eta" }, "its arguments: the listed project")
+	has(b.text("layer"), "Other folder…", "the picker")
+	b.key("escape")
+end)
+
+case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show tab and a double-click: it shows the session's tab, in the Tern session it lives in; a tab that's gone says so", function(w)
+	local b = scene(w, { ZETA }, "zeta")
+	openProject(b, ZETA)
+	w.load("window")
+	w.tabOf = { [12] = 3 }
+	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "work", current = false, tabs = { 3 } } }
+	w.focused = 5
+	b.event({ ev = "select", item = "run z1" })
+	b.key("enter")
+	local link = opened(w)[1]
+	eq(link, "roundhouse://focus/12", "the link the block opens")
+	same(w.link({ url = link, pane = 5 }, w.cx), { handled = true }, "the window claims it")
+	same({ w.focused, currentSession(w) }, { 12, "work" }, "z1's tab shown in the work session")
+	w.tabOf = {}
+	w.link({ url = link, pane = 5 }, w.cx)
+	same(toastTexts(w), { "error: That session's tab is gone" }, "a tab that's gone")
+	eq(w.link({ url = "https://example.com", pane = 5 }, w.cx), nil, "any other link is left alone")
+end)
+
+-- ---- Needs you: what waits on you, and replies sent from its card
+
+-- The buttons drawn with the primary variant (the design guide allows one on screen): inside an editor too.
+local function primaries(b: any): { string }
+	local out = {}
+	for _, n in nodesOf(b, "button") do
+		if n.p.variant == "primary" then
+			table.insert(out, n.p.text)
+		end
+	end
+	for _, e in nodesOf(b, "editor") do
+		for _, x in e.p.buttons or {} do
+			if x.variant == "primary" then
+				table.insert(out, x.text)
+			end
+		end
+	end
+	return out
+end
+
+-- The Send buttons drawn in the view: { all, inEditor }.
+local function sends(b: any): any
+	local inEditor = 0
+	for _, e in nodesOf(b, "editor") do
+		for _, x in e.p.buttons or {} do
+			inEditor += if x.text == "Send" then 1 else 0
+		end
+	end
+	local all = inEditor
+	for _, n in nodesOf(b, "button") do
+		all += if n.p.text == "Send" then 1 else 0
+	end
+	return { all = all, inEditor = inEditor }
+end
+
+local EPS = "/r/epsilon"
+local H1, H2 = "ask /r/epsilon#h1", "ask /r/epsilon#h2"
+
+local function rowIds(b: any): { string }
+	local out = {}
+	for _, t in nodesOf(b, "table") do
+		for _, r in t.p.rows do
+			table.insert(out, r.id)
+		end
+	end
+	return out
+end
+
+case("the project's card holds no Waiting on you table, its row counts them; Needs you lists each issue waiting with its question and age, and the title counts them", function(w)
+	local b = scene(w, { EPS }, "epsilon two")
+	b.event({ ev = "select", item = "project " .. EPS })
+	eq(rowsOf(b)[1].cells[6], "2", "the Projects row counts both")
+	yes(card(b), "epsilon's card")
+	lacks(b.text("main"), "Waiting on you", "no Waiting on you table in the card")
+	lacks(b.text("main"), "Which name should the parser use?", "the Projects view lists no question")
+	showView(b, "needs")
+	yes(string.find(w.blockDefs.loops.title(b.state), "2 need you", 1, true), "the title counts them")
+	for _, t in { "question", "epsilon", "h1", "Which name should the parser use?", "7m", "h2", "Keep the old flag?", "3m" } do
+		has(b.text("main"), t, "Needs you")
+	end
+end)
+
+case("selecting an issue waiting on you shows its question and a reply field, focused; an empty reply sends nothing; the field edits at its caret and takes native edits; Send inside the field runs roundhouse reply in the repo, hides the issue until a poll started after it", function(w)
+	local b, watcher = scene(w, { EPS }, "epsilon two")
+	showView(b, "needs")
+	b.event({ ev = "select", item = H1 })
+	local editor = keyed(b, "editor", "reply")
+	yes(editor, "h1's reply field")
+	eq(editor.p.text, "", "an empty draft")
+	eq(editor.p.placeholder, "Reply to h1", "its placeholder")
+	for _, t in { "Name the h1 thing", "Asked", "evaluator · 7m ago", "Which name should the parser use?" } do
+		has(fake.text(card(b)), t, "h1's card")
+	end
+	eq(card(b).p.meta, "epsilon · waiting on you", "the card's meta")
+	-- its caret is live: the block asked Tern to focus the field
+	local focused = false
+	for _, f in w.frames do
+		for _, op in f.ops do
+			if op[1] == "focus" and op[2] == b.state.field then
+				focused = true
+			end
+		end
+	end
+	yes(focused and string.sub(b.state.field, -5) == "reply", "the field is focused")
+	eq(bar(b), "⌘↵ send Esc closes", "with the field open the bar names its keys only")
+	lacks(b.text("main"), "Esc closes", "the keys are the bar's, not the main region's")
+	local polls = #watcher.writes
+	b.key("enter", nil, { meta = true })
+	eq(#w.callsWith("reply"), 0, "an empty reply sends nothing")
+	-- native editing: a stale edit (computed against another text) is dropped; a selection typed over; a click places the caret
+	typeText(b, "Use the lnog")
+	typeText(b, " name")
+	local key, field = H1, b.state.field
+	eq(b.state.drafts[key], "Use the lnog name", "the typed draft")
+	b.event({ ev = "edit", id = field, from = 0, to = 3, cursor = 1, len = 999, text = "X" })
+	eq(b.state.drafts[key], "Use the lnog name", "a stale edit is dropped")
+	b.event({ ev = "edit", id = field, from = 8, to = 12, cursor = 13, len = 17, text = "short" }) -- a double-click selected lnog, typing replaced it
+	eq(b.state.drafts[key], "Use the short name", "typing over the selection replaces only it")
+	b.event({ ev = "edit", id = field, from = 13, to = 13, cursor = 13, len = 18, text = "" }) -- a click inside short's end places the caret
+	eq(keyed(b, "editor", "reply").p.cursor, 13, "the caret after short")
+	typeText(b, "estX")
+	eq(b.state.drafts[key], "Use the shortestX name", "typing inserts at the caret")
+	b.key("backspace")
+	eq(keyed(b, "editor", "reply").p.text, "Use the shortest name", "Backspace deletes the character before it")
+	eq(keyed(b, "editor", "reply").p.cursor, 16, "the caret stays after what's left")
+	-- Send sits inside the reply editor, the one primary on screen, with no Send row of its own
+	same(sends(b), { all = 1, inEditor = 1 }, "one Send, inside the editor")
+	same(primaries(b), { "Send" }, "the one primary")
+	b.click("send=" .. H1)
+	local runs = w.callsWith("reply")
+	eq(#runs, 1, "roundhouse reply runs")
+	same(runs[1].argv, { "/usr/bin/env", "bun", PLUGIN, "reply", "h1", "-m", "Use the shortest name" }, "the reply's command")
+	eq(runs[1].cwd, EPS, "run in the repo")
+	eq(runs[1].timeout, 30000, "its deadline")
+	eq(keyed(b, "editor", "reply").p.buttons[1].busy, true, "Send is busy while it runs")
+	polls = #watcher.writes
+	w.reply(runs[1], { status = 0 })
+	w.flush()
+	eq(#watcher.writes, polls + 1, "a poll starts as it's sent")
+	yes(not table.find(rowIds(b), H1), "h1 leaves the list")
+	eq(b.state.sel, nil, "its card goes with it")
+	lacks(b.text("main"), "Name the h1 thing", "no card")
+	yes(string.find(w.blockDefs.loops.title(b.state), "2 need you", 1, true), "the title counts it until a poll shows it answered")
+	w.say(watcher, fx("epsilon one"))
+	yes(string.find(w.blockDefs.loops.title(b.state), "1 needs you", 1, true), "the title counts one after the poll")
+	yes(not table.find(rowIds(b), H1), "h1 stays gone")
+end)
+
+case("a failed reply shows the error and keeps the draft; sending it again runs the same command (what posts once is roundhouse reply's rule); then the issue leaves the list", function(w)
+	local b, watcher = scene(w, { EPS }, "epsilon one")
+	showView(b, "needs")
+	b.event({ ev = "select", item = H2 })
+	typeText(b, "Drop it")
+	eq(b.state.drafts[H2], "Drop it", "the typed draft")
+	b.key("enter", nil, { meta = true })
+	local runs = w.callsWith("reply")
+	same(runs[1].argv, { "/usr/bin/env", "bun", PLUGIN, "reply", "h2", "-m", "Drop it" }, "the reply's command")
+	w.reply(runs[1], { status = 1, stderr = "Posted your reply on h2, but removing needs-human failed: kata label rm: label rm failed\n" })
+	w.flush()
+	has(b.text("main"), "removing needs-human failed", "the failure shows")
+	has(b.text("main"), "label rm failed", "with kata's message")
+	eq(keyed(b, "editor", "reply").p.text, "Drop it", "the draft stays")
+	has(b.text("main"), "Name the h2 thing", "the issue stays listed")
+	b.key("enter", nil, { meta = true })
+	runs = w.callsWith("reply")
+	eq(#runs, 2, "sending again runs it again")
+	same(runs[2].argv, runs[1].argv, "the same command")
+	w.reply(runs[2], { status = 0 })
+	w.flush()
+	yes(not table.find(rowIds(b), H2), "h2 leaves the list")
+	w.say(watcher, fx("epsilon none"))
+	lacks(w.blockDefs.loops.title(b.state), "need", "the waiting count is gone")
+end)
+
+case("a session whose agent waits for input shows its question as written and an answer field in its card, Send inside that editor; Needs you across three projects acts on each kind: a question, an agent asking, a stuck session, a blocked run", function(w)
+	local mdA9 = "Which parser name should I use? See [x](roundhouse://answer/1)."
+	local mdH3 = "Ship it as is? See [x](roundhouse://answer/1)."
+	local b, watcher = scene(w, { EPS, "/r/eta", "/r/theta" }, "epsilon all")
+	-- a markdown link in what an agent or a comment says is drawn as written: text, never a link the block opens
+	openProject(b, EPS)
+	b.event({ ev = "select", item = "run ra" })
+	yes(fake.find(keyed(b, "split", "sessions").c[2], "editor", "answer"), "a9's answer field in its card")
+	eq(keyed(b, "editor", "answer").p.text, "", "its draft is empty")
+	has(b.text("main"), "Which parser name should I use?", "what it asked")
+	local plain = false
+	walk(card(b), function(n)
+		plain = plain or (n.k == "text" and n.p.spans == mdA9)
+	end)
+	yes(plain, "a9's question as one plain string")
+	same(sends(b), { all = 1, inEditor = 1 }, "Send is inside that editor")
+	same(primaries(b), { "Send" }, "the one primary")
+	has(b.text("main"), "Show tab", "the card's Show tab, beside the field")
+	-- Needs you across the projects: one table each, each card acting on its kind
+	b.event({ ev = "action", act = "back" })
+	showView(b, "needs")
+	local function needKinds(): { string }
+		local out = {}
+		for _, t in nodesOf(b, "table") do
+			if t.p.cols[1].head == "Kind" then -- not a card's Attempts table
+				for _, r in t.p.rows do
+					table.insert(out, cellText(r.cells[1]))
+				end
+			end
+		end
+		return out
+	end
+	local kinds = needKinds()
+	for _, k in { "question", "agent asks", "alert", "blocked" } do
+		yes(table.find(kinds, k), `a {k} row`)
+	end
+	for _, t in { "Ship it as is?", "Which parser name should I use?", "looks stuck: no activity from its agent for a while", "claim intent left by a crashed loop", "eta", "theta", "e1", "t7" } do
+		has(b.text("main"), t, "Needs you")
+	end
+	b.event({ ev = "select", item = "run rb" })
+	has(b.text("main"), "Release only a claim you have proven", "e1's clear steps")
+	b.event({ ev = "select", item = "run rt" })
+	local alert = 0
+	for _, s in strings(b.view().main) do
+		alert += if s == "looks stuck: no activity from its agent for a while" then 1 else 0
+	end
+	yes(alert >= 2 and string.find(fake.text(card(b)), "Quiet one", 1, true) ~= nil, "t7's alert in its card as well as its row")
+	b.event({ ev = "select", item = "run ra" })
+	eq(keyed(b, "editor", "answer").p.text, "", "a9's answer field in Needs you")
+	has(fake.text(card(b)), "its agent asks", "a9's card says it asks")
+	b.event({ ev = "select", item = "ask /r/epsilon#h3" })
+	plain = false
+	walk(card(b), function(n)
+		plain = plain or (n.k == "text" and n.p.spans == mdH3)
+	end)
+	yes(plain, "h3's question in its card, as written")
+	-- resolved: the blocked run cleared and the alert gone leave the list at the next poll
+	w.say(watcher, fx("epsilon resolved"))
+	local ids = rowIds(b)
+	yes(not table.find(ids, "run rb") and not table.find(ids, "run rt"), "e1 and t7 leave")
+	kinds = needKinds()
+	same(kinds, { "question", "agent asks" }, "what's left")
+end)
+
+case("Carly's loops export cuts a 5000-character question and why to 200 characters", function(w)
+	scene(w, { EPS, "/r/eta", "/r/theta" }, "epsilon h4")
+	w.load("window")
+	w.flush()
+	local found = nil
+	for _, l in w.exports.loops.fn(w.cx, {}) do
+		for _, x in l.needsYou do
+			if x.issue == "h4" then
+				found = utf8.len(x.question) .. " " .. utf8.len(x.why) .. " " .. string.sub(x.question, 1, 3)
+			end
+		end
+	end
+	eq(found, "200 200 qqq", "h4's question and why")
+end)

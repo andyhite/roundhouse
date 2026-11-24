@@ -1,0 +1,774 @@
+--!strict
+-- The views cases on the fake SDK (test/luau/fake-tern.luau): what the block shows for a tower answer and what its
+-- dialogs, buttons and keys run: Add project and Set up, the two modes, same-named projects, a kv the plugin can't
+-- use, a proposal's Approve and Reject, a question's options and replies, Unblock with agent. Their fixtures are
+-- cases-views.fixtures.js (towerView answers). Every case name starts with "views:".
+local fake, FIXTURES = ...
+local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
+local find, decode, encode = fake.find, fake.jsonDecode, fake.jsonEncode
+
+local BIN = "/plugin/bin/roundhouse"
+local PLUGIN = "/plugin"
+
+-- ---------------------------------------------------------------- helpers
+
+-- What a process.run call ran: `bun BIN <want>` in cwd, with its deadline when given.
+local function ran(call: any, want: { string }, cwd: string, what: string, timeout: number?)
+	same({ table.unpack(call.argv, 1, 3) }, { "/usr/bin/env", "bun", BIN }, `{what}'s program`)
+	same({ table.unpack(call.argv, 4) }, want, `{what}'s arguments`)
+	eq(call.cwd, cwd, `{what}'s directory`)
+	if timeout then
+		eq(call.timeout, timeout, `{what}'s deadline`)
+	end
+end
+
+-- The host half loaded with `projects` in kv, a block open in pane 5 and its watcher started, which answers
+-- `fixture` (a towerView answer) when given. A running loop's preview (`roundhouse --dry-run --json`) is answered
+-- by `preview` when it returns a reply, else with an error: most cases aren't about it.
+local function scene(w: any, projects: { any }, fixture: string?, preview: ((any) -> any?)?): (any, any)
+	w.respond(function(call)
+		if table.find(call.argv, "--dry-run") then
+			return (if preview then preview(call) else nil) or { status = 1, stdout = '{"error":"no preview here"}' }
+		end
+		return nil
+	end)
+	w.kv.set("projects", projects)
+	w.load("host")
+	local b = w.open(5)
+	w.flush() -- the watcher starts on the next tick
+	eq(#w.children, 1, "watchers started")
+	local watcher = w.children[1]
+	if fixture then
+		w.say(watcher, FIXTURES[fixture])
+	end
+	return b, watcher
+end
+
+local function pick(b: any, id: string)
+	b.event({ ev = "select", item = id })
+end
+local function tab(b: any, id: string)
+	b.event({ ev = "select", id = "main.nav", item = id })
+end
+
+-- Types text into whatever the block takes keys for (an overlay's field, a reply draft), one key a character.
+local function typeText(b: any, text: string)
+	for _, c in utf8.codes(text) do
+		local ch = utf8.char(c)
+		b.key(ch, ch)
+	end
+end
+
+-- ⌘↵, which b.key can't send.
+local function chord(w: any, b: any, name: string): boolean?
+	return w.blockDefs.loops.key(b.state, { name = name, text = nil, ctrl = false, alt = false, shift = false, meta = true }, b.cx)
+end
+
+local function lastCall(w: any): any
+	return w.calls[#w.calls]
+end
+
+-- Answers a pending call with a process result and lets the plugin handle it.
+local function answer(w: any, call: any, status: number, stdout: string?, stderr: string?)
+	w.reply(call, { status = status, stdout = stdout, stderr = stderr })
+	w.flush()
+end
+
+local function kvPaths(w: any): { string }
+	local out = {}
+	for _, p in w.kv.get("projects") do
+		table.insert(out, p.path)
+	end
+	return out
+end
+
+local function lastToast(w: any): any
+	return w.toasts[#w.toasts]
+end
+
+local function trim(s: string): string
+	return (string.gsub(s, "^%s*(.-)%s*$", "%1"))
+end
+
+-- A table cell as drawn: a string, a {dot, text}, a badge or a list of spans, as one string.
+local function flat(c: any): string
+	if type(c) == "string" then
+		return c
+	elseif type(c) ~= "table" then
+		return ""
+	elseif type(c.t) == "string" then
+		return c.t
+	elseif c.text ~= nil then
+		return flat(c.text)
+	elseif c.badge ~= nil then
+		return flat(c.badge.text)
+	end
+	local out = {}
+	for _, x in c do
+		table.insert(out, flat(x))
+	end
+	return table.concat(out)
+end
+
+-- A project's row in the Overview's table: each cell trimmed.
+local function projectCells(s: any): { string }
+	local out = {}
+	for _, c in s.row.cells do
+		table.insert(out, trim(flat(c)))
+	end
+	return out
+end
+
+-- The first node of `kind` (any key) under node.
+local function ofKind(node: any, kind: string): any?
+	if type(node) ~= "table" then
+		return nil
+	elseif node.k == kind then
+		return node
+	end
+	for _, c in (if type(node.c) == "table" then node.c else {}) do
+		local hit = ofKind(c, kind)
+		if hit then
+			return hit
+		end
+	end
+	return nil
+end
+
+-- The reply or answer field's buttons (Send, Approve, Reject): its editor node's `buttons`.
+local function editor(b: any): any
+	local ed = ofKind(b.view().main, "editor")
+	yes(ed, "no editor in the card")
+	return ed
+end
+local function edButton(b: any, text: string): any?
+	for _, x in editor(b).p.buttons do
+		if x.text == text then
+			return x
+		end
+	end
+	return nil
+end
+
+-- The ids of the Needs you rows drawn for dir's table (the Overview's), as the block hides the answered ones.
+local function needIds(b: any, dir: string): { string }
+	local t = find(b.view().main, "table", "rows " .. dir)
+	local ids = {}
+	for _, r in (if t then t.p.rows else {}) do
+		table.insert(ids, r.id)
+	end
+	return ids
+end
+
+-- The window half's palette command "Open this pane's project", run from a window whose focused pane (9) reports `cwd`
+-- and has b's block in its session; the block gets the event the command sends. Returns the pane the command focused.
+local function openProjectFrom(w: any, b: any, cwd: string): number?
+	local focused: number? = nil
+	rawset(w.cx.session, "focused", function(_self: any)
+		return 9
+	end)
+	rawset(w.cx.session, "pane", function(_self: any, pane: number)
+		return { pane = pane, cwd = cwd }
+	end)
+	rawset(w.cx.session, "panes", function(_self: any)
+		return { { pane = b.pane, block = "roundhouse.loops" } }
+	end)
+	rawset(w.cx.session, "event", function(_self: any, pane: number, ev: any)
+		table.insert(w.events, { pane = pane, ev = ev })
+		b.event(ev)
+	end)
+	rawset(w.cx, "layout", {
+		focus = function(_self: any, pane: number)
+			focused = pane
+		end,
+	})
+	w.commands["open-project"].run(w.cx)
+	return focused
+end
+
+-- ---------------------------------------------------------------- Add project and Set up (dialogs)
+
+local KEYS1 = { path = "/r/keys1", name = "keys1", group = "kata projects", detail = "/r/keys1" }
+local KEYS2 = { path = "/r/keys2", name = "keys2", group = "kata projects", detail = "/r/keys2" }
+
+-- Presses Add project and answers `roundhouse project candidates` with items; `listed` is what it must be handed.
+local function openAdd(w: any, b: any, items: { any }, listed: { string })
+	b.press("main", "add-project")
+	local want = { "project", "candidates" }
+	for _, d in listed do
+		table.insert(want, "--listed")
+		table.insert(want, d)
+	end
+	ran(lastCall(w), want, PLUGIN, "the candidates listing", 20000)
+	answer(w, lastCall(w), 0, encode({ items = items }))
+end
+
+local function selectedRow(b: any): string
+	local list = find(b.view().layer, "list", "list")
+	yes(list, "no list in the overlay")
+	return list.p.selected
+end
+
+local function fieldText(b: any): string
+	local input = find(b.view().layer, "input", "field")
+	yes(input, "no field in the overlay")
+	return input.p.text
+end
+
+case("views: Add project's ↓ ↓ ↑ moves the selection to the second row, and ↵ adds that project", function(w)
+	local b, watcher = scene(w, { { path = "/r/keys3" } }, "views_unset")
+	openAdd(w, b, { KEYS1, KEYS2 }, { "/r/keys3" })
+	local layer = b.text("layer")
+	for _, t in { "keys1", "keys2", "Other folder…" } do
+		has(layer, t, "the picker's rows")
+	end
+	eq(selectedRow(b), "layer.ask.list.i1", "the first row selected")
+	b.key("down")
+	b.key("down")
+	eq(selectedRow(b), "layer.ask.list.i3", "Other folder… selected after two ↓")
+	b.key("up")
+	eq(selectedRow(b), "layer.ask.list.i2", "keys2 selected after ↑")
+	b.key("enter")
+	ran(lastCall(w), { "project", "resolve", "/r/keys2" }, PLUGIN, "the resolve", 10000)
+	answer(w, lastCall(w), 0, encode({ path = "/r/keys2", name = "keys2" }))
+	same(kvPaths(w), { "/r/keys3", "/r/keys2" }, "the listed projects")
+	same(lastToast(w), { level = "success", text = "Added keys2", sub = "/r/keys2" }, "the toast")
+	same(decode(watcher.writes[#watcher.writes]).args, { "--agents", "{}", "--asked", "{}", "--project", "/r/keys3", "--project", "/r/keys2" }, "the watcher's inputs once it's listed")
+	eq(b.text("layer"), "", "the overlay once it's added")
+end)
+
+case("views: typing in Add project's filter selects the first row again, and ↵ adds it, not Other folder…", function(w)
+	local b = scene(w, { { path = "/r/keys3" }, { path = "/r/keys2" } }, "views_unset")
+	openAdd(w, b, { KEYS1 }, { "/r/keys3", "/r/keys2" })
+	b.key("down")
+	eq(selectedRow(b), "layer.ask.list.i2", "Other folder… selected after ↓")
+	b.key("k", "k")
+	eq(fieldText(b), "k", "the filter")
+	eq(selectedRow(b), "layer.ask.list.i1", "keys1 selected again after typing")
+	b.key("enter")
+	ran(lastCall(w), { "project", "resolve", "/r/keys1" }, PLUGIN, "the resolve", 10000)
+	answer(w, lastCall(w), 0, encode({ path = "/r/keys1", name = "keys1" }))
+	same(kvPaths(w), { "/r/keys3", "/r/keys2", "/r/keys1" }, "the listed projects")
+	lacks(b.text("layer"), "Full path of the project's checkout", "Other folder…'s path field")
+	eq(b.text("layer"), "", "the overlay")
+end)
+
+case("views: Set up's field starts at the suggested check, ⌫ edits it, ↵ with none runs nothing, and ↵ with one runs project setup and lists what it wrote", function(w)
+	local b, watcher = scene(w, { { path = "/r/keys3" } }, "views_unset")
+	pick(b, "project /r/keys3")
+	b.press("main", "setup")
+	has(b.text("layer"), "Set up keys3", "the overlay's head")
+	eq(fieldText(b), "scripts/check", "the suggested check")
+	eq(find(b.view().layer, "button", "ok").p.disabled, nil, "Set up with a check")
+	for _ = 1, 5 do
+		b.key("backspace")
+	end
+	eq(fieldText(b), "scripts/", "the check cut by 5 ⌫")
+	for _ = 1, 8 do
+		b.key("backspace")
+	end
+	eq(fieldText(b), "", "the check cut to nothing")
+	eq(find(b.view().layer, "button", "ok").p.disabled, "Type a check command first", "Set up with no check")
+	b.key("enter")
+	eq(#w.callsWith("setup"), 0, "setup runs with no check")
+	typeText(b, "true")
+	eq(fieldText(b), "true", "the field, typed in after ↵ with none")
+	eq(#w.callsWith("setup"), 0, "setup runs before ↵")
+	local before = #watcher.writes
+	b.key("enter")
+	ran(lastCall(w), { "project", "setup", "/r/keys3", "--check", "true" }, PLUGIN, "the setup", 90000)
+	eq(b.text("layer"), "", "the overlay once it runs")
+	has(b.text("main"), "Running roundhouse init…", "the card while init runs")
+	answer(w, lastCall(w), 0, '{"ok":true,"wrote":[".roundhouse.json"],"output":"","error":null}')
+	local main = b.text("main")
+	for _, t in { "roundhouse init wrote:", ".roundhouse.json", "Commit them on a branch and merge it to main", "Dismiss" } do
+		has(main, t, "the card after init")
+	end
+	yes(#watcher.writes > before, "the watcher asked again after init")
+end)
+
+case("views: a typed path that isn't a repo's checkout toasts why and lists nothing", function(w)
+	local b = scene(w, { { path = "/r/keys3" } }, "views_unset")
+	openAdd(w, b, {}, { "/r/keys3" })
+	b.click("pick=1") -- Other folder…, the only row
+	has(b.text("layer"), "Full path of the project's checkout", "the path field")
+	typeText(b, "/home/u/not-a-repo")
+	b.key("enter")
+	ran(lastCall(w), { "project", "resolve", "/home/u/not-a-repo" }, PLUGIN, "the resolve", 10000)
+	answer(w, lastCall(w), 1, '{"error":"/home/u/not-a-repo isn\'t in a git repository with a checkout."}')
+	same(lastToast(w), { level = "error", text = "Can't add that project", sub = "/home/u/not-a-repo isn't in a git repository with a checkout." }, "the toast")
+	same(kvPaths(w), { "/r/keys3" }, "the listed projects")
+end)
+
+-- ---------------------------------------------------------------- the window: a roundhouse://answer link no block asked for
+
+case("views: a roundhouse://answer link is looked for again for 2 s before the window says no block asked for it", function(w)
+	w.load("window")
+	local surfaces = 0
+	rawset(w.cx.session, "surface", function(_self: any, _pane: number, _opts: any)
+		surfaces += 1
+		return nil -- no block has the ask
+	end)
+	local r = w.link({ url = "roundhouse://answer/999999", pane = 9 }, w.cx)
+	eq(r.handled, true, "the link handled")
+	eq(surfaces, 1, "looks as the link arrives")
+	w.advance(300)
+	eq(#w.toasts, 0, "toasts at 300 ms")
+	eq(surfaces, 4, "looks every 100 ms")
+	w.advance(1699)
+	eq(#w.toasts, 0, "toasts just before 2 s")
+	w.advance(1)
+	same(w.toasts, { { level = "error", text = "That request came from no Roundhouse block" } }, "the toast at 2 s")
+	eq(surfaces, 21, "looks in all: now and every 100 ms for 2 s")
+	w.advance(5000)
+	eq(#w.toasts, 1, "toasts again")
+	eq(surfaces, 21, "looks after it said")
+end)
+
+-- ---------------------------------------------------------------- notices
+
+case("views: notices new in the same poll share one toast that names each", function(w)
+	local _, watcher = scene(w, { { path = "/r/toasty" } }, "views_toasty_quiet")
+	eq(#w.toasts, 0, "toasts on the first answer")
+	w.say(watcher, FIXTURES.views_toasty_alerts)
+	eq(#w.toasts, 1, "toasts for the two alerts")
+	local t = lastToast(w)
+	has(t.text, "toasty: t1 is blocked: its tab is gone", "the toast")
+	has(t.text, "toasty: t2 looks stuck", "the toast")
+end)
+
+-- ---------------------------------------------------------------- the two modes
+
+local MODES = { { path = "/r/pma" }, { path = "/r/pmb" }, { path = "/r/pmc" } }
+
+case("views: the Overview lists each project once with its counts and controls", function(w)
+	local b = scene(w, MODES, "views_modes")
+	local rows = {}
+	for _, s in b.state.data.sections do
+		table.insert(rows, projectCells(s))
+	end
+	local names = { "pma", "pmb", "pmc" }
+	eq(#rows, 3, "projects listed")
+	for i, name in names do
+		eq(#rows[i], 7, `{name}'s cells (with Check)`)
+		eq(rows[i][1], name, "the first cell")
+	end
+	same({ rows[1][2], rows[2][2], rows[3][2] }, { "running", "running", "stopped" }, "the States")
+	same({ rows[1][3], rows[1][4] }, { "2", "1" }, "pma's Sessions and Queue")
+	same({ rows[2][3], rows[2][4] }, { "1", "1" }, "pmb's Sessions and Queue")
+	local main = b.text("main")
+	for _, name in names do
+		local n = 0
+		for _, r in rows do
+			if r[1] == name then
+				n += 1
+			end
+		end
+		eq(n, 1, `{name}'s rows`)
+	end
+	for _, l in { "Start all", "Stop all", "Restart all" } do
+		has(main, l, "the head's buttons")
+	end
+	-- a row's card has its controls: a running loop's, a stopped one's
+	pick(b, "project /r/pma")
+	for _, key in { "pause", "stop", "open" } do
+		yes(find(b.view().main, "button", key), `pma's {key} button`)
+	end
+	pick(b, "project /r/pmc")
+	yes(find(b.view().main, "button", "start"), "pmc's Start button")
+	eq(find(b.view().main, "button", "pause"), nil, "pmc's Pause button")
+	-- Needs you: both projects' items under their headings, and the title counts them
+	tab(b, "needs")
+	main = b.text("main")
+	has(main, "pma", "the Needs you heading")
+	has(main, "pmb", "the Needs you heading")
+	local total = tonumber(string.match(w.blockDefs.loops.title(b.state), "(%d+) need you"))
+	eq(total, (tonumber(rows[1][6]) :: number) + (tonumber(rows[2][6]) :: number), "the title's needs-you count")
+end)
+
+local function tabCount(b: any, id: string): string?
+	local nav = find(b.view().main, "tabs", "nav")
+	yes(nav, "no tabs")
+	for _, it in nav.p.items do
+		if it.id == id then
+			return it.label[2].t
+		end
+	end
+	return nil
+end
+
+case("views: a project's mode shows only its rows, its tab counts equal the Overview row's, and Esc returns", function(w)
+	local b = scene(w, MODES, "views_modes")
+	local pma = projectCells(b.state.data.sections[1])
+	pick(b, "project /r/pma")
+	b.key("enter")
+	for _, key in { "back", "pause", "stop" } do
+		yes(find(b.view().main, "button", key), `project mode's {key} button`)
+	end
+	eq(find(b.view().main, "button", "open"), nil, "project mode's Open button")
+	has(b.text("main"), "pma", "the head")
+	local mine = {
+		{ "sessions", pma[3], "xa1 session" },
+		{ "needs", pma[6], "xa5 stuck session" },
+		{ "queue", pma[4], "xa3" },
+		{ "recent", nil, "xa2" },
+		{ "feed", nil, "xa feed entry" },
+	}
+	for _, v in mine do
+		tab(b, v[1] :: string)
+		local text = b.text("main")
+		has(text, v[3] :: string, `the {v[1]} rows`)
+		lacks(text, "xb", `the {v[1]} rows`)
+		if v[2] then
+			eq(tabCount(b, v[1] :: string), v[2], `the {v[1]} tab's count`)
+		end
+	end
+	-- the title still counts every project's needs
+	has(w.blockDefs.loops.title(b.state), "3 need you", "the title in a project's mode")
+	eq(b.key("escape"), true, "Esc taken")
+	eq(find(b.view().main, "button", "back"), nil, "All projects button in the Overview")
+	yes(find(b.view().main, "button", "pause"), "the Overview, pma still selected: its Pause")
+	eq(b.state.sel, "project /r/pma", "the selected row")
+end)
+
+case("views: the status line of a pane in pmb's checkout is pmb's loop and counts every project's needs, whichever mode the block is in", function(w)
+	local b = scene(w, MODES, "views_modes")
+	pick(b, "project /r/pma")
+	b.key("enter") -- pma's mode: it narrows the block, not the status line
+	w.load("window")
+	w.flush()
+	local segs = w.status({ pane = 3, cwd = "/r/pmb" })
+	yes(segs, "segments in pmb's checkout")
+	eq(segs[1].text, "pmb 1/2 busy", "the loop segment")
+	eq(segs[3].text, "1 needs you", "the needs segment")
+	has(w.blockDefs.loops.title(b.state), "3 need you", "the title")
+end)
+
+case("views: the palette's Open this pane's project opens the focused pane's project mode", function(w)
+	local b = scene(w, MODES, "views_modes")
+	w.load("window")
+	w.flush()
+	eq(openProjectFrom(w, b, "/r/pmb"), 5, "the pane the command shows")
+	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "project", value = "/r/pmb" } }, "the event it sent")
+	yes(find(b.view().main, "button", "back"), "pmb's mode: All projects")
+	has(b.text("main"), "xb1 session", "pmb's rows")
+	lacks(b.text("main"), "xa1", "pmb's rows")
+end)
+
+-- ---------------------------------------------------------------- projects at the edges
+
+case("views: two projects with the same folder name have distinct Overview rows and Project mode heads", function(w)
+	local b = scene(w, { { path = "/r/work/app" }, { path = "/r/side/app" } }, "views_samename")
+	w.load("window")
+	w.flush()
+	local rows = {}
+	for _, s in b.state.data.sections do
+		table.insert(rows, projectCells(s))
+	end
+	same({ rows[1][1], rows[2][1] }, { "app", "app" }, "the Overview's two rows")
+	-- each Project mode's head tells them apart by path, and lists only its own session
+	for _, x in { { "/r/side/app", "s1 work", "w1 work" }, { "/r/work/app", "w1 work", "s1 work" } } do
+		b.key("escape")
+		openProjectFrom(w, b, x[1])
+		local main = b.text("main")
+		has(main, x[1], "the head")
+		has(main, x[2], `{x[1]}'s session`)
+		lacks(main, x[3], `{x[1]}'s mode`)
+	end
+	b.key("escape")
+	eq(b.state.scope, "all", "the Overview again")
+end)
+
+-- A kv the plugin didn't write: alarm runs a loop whose feed raises a notice, kvs is a set-up project, stopped,
+-- for Start (slotsOf) and Remove. Entries that aren't maps, a path that's a number, kvs's slots a string, a toasted
+-- list that isn't a map.
+local ALARM, KVS = "/r/alarm", "/r/kvs"
+local function junk(): { any }
+	return { 5, "junk", { path = 7 }, { path = ALARM }, { path = KVS, slots = "x" } }
+end
+
+local function malformed(w: any, fixture: string?, preview: ((any) -> any?)?): (any, any)
+	w.kv.set("toasted", "junk")
+	return scene(w, junk(), fixture, preview)
+end
+
+case("views: a feed alert toasts and the loop's slots land in kv past project entries that aren't maps and a toasted list that isn't one", function(w)
+	local _, watcher = malformed(w, "views_alarm_quiet")
+	same({ table.unpack(watcher.argv, 6) }, { "--agents", "{}", "--asked", "{}", "--project", ALARM, "--project", KVS }, "the watcher's inputs: the entries that are maps with a path")
+	eq(#w.toasts, 0, "toasts on the first answer")
+	w.say(watcher, FIXTURES.views_alarm_a1)
+	same(lastToast(w), { level = "error", text = "alarm: a1 looks stuck" }, "the alert's toast")
+	-- alarm's slots: what its loop runs (the poll), the rest as they were
+	same(w.kv.get("projects"), { 5, "junk", { path = 7 }, { path = ALARM, slots = 1 }, { path = KVS, slots = "x" } }, "the kv entries")
+end)
+
+case("views: Start's panel opens at the default 8 slots when the entry's slots isn't a number", function(w)
+	local b = malformed(w, "views_alarm_quiet", function(call)
+		return if call.cwd == KVS then { status = 0, stdout = '{"slots":8,"launch":[],"skipped":[],"inUse":[],"paused":false}' } else nil
+	end)
+	pick(b, "project " .. KVS)
+	b.press("main", "start")
+	w.flush()
+	local run = w.callsWith("--slots")[1]
+	ran(run, { "--dry-run", "--json", "--slots", "8" }, KVS, "Start's preview", 30000)
+	eq(find(b.view().main, "input", "slots " .. KVS).p.text, "8", "the slot count")
+	has(b.text("main"), "With 8 slots it would launch nothing now.", "the panel's preview")
+	b.press("main", "start-cancel")
+	lacks(b.text("main"), "With 8 slots", "the panel once cancelled")
+end)
+
+case("views: Add and Remove leave entries that aren't maps as they were", function(w)
+	local b, watcher = malformed(w, "views_alarm_quiet")
+	w.say(watcher, FIXTURES.views_alarm_a1) -- alarm's slots land in kv
+	openAdd(w, b, {}, { ALARM, KVS })
+	b.click("pick=1")
+	typeText(b, "/r/kvt")
+	b.key("enter")
+	ran(lastCall(w), { "project", "resolve", "/r/kvt" }, PLUGIN, "the resolve", 10000)
+	answer(w, lastCall(w), 0, encode({ path = "/r/kvt", name = "kvt" }))
+	same(w.kv.get("projects"), { 5, "junk", { path = 7 }, { path = ALARM, slots = 1 }, { path = KVS, slots = "x" }, { path = "/r/kvt" } }, "the entries once kvt is added")
+	w.say(watcher, FIXTURES.views_alarm_kvt)
+	pick(b, "project /r/kvt")
+	b.press("main", "remove")
+	ran(lastCall(w), { "tower", "--forget", "/r/kvt" }, PLUGIN, "the snapshot's forget", 10000)
+	answer(w, lastCall(w), 0, "")
+	same(w.kv.get("projects"), { 5, "junk", { path = 7 }, { path = ALARM, slots = 1 }, { path = KVS, slots = "x" } }, "the entries once kvt is removed")
+end)
+
+-- kv.json torn: every kv.get and kv.set raises until it's whole again (the case's w.kv still reads what it was set to).
+-- Returns the keys set was asked for, and the function that makes the file whole.
+local function tear(w: any): ({ string }, () -> ())
+	local kv, sets = w.tern.kv, {}
+	local get, set = rawget(kv, "get"), rawget(kv, "set")
+	local message = "EOF while parsing a list at line 1 column 14"
+	rawset(kv, "get", function(_key: string)
+		error(message, 0)
+	end)
+	rawset(kv, "set", function(key: string, _value: any)
+		table.insert(sets, key)
+		error(message, 0)
+	end)
+	return sets, function()
+		rawset(kv, "get", get)
+		rawset(kv, "set", set)
+	end
+end
+
+case("views: a torn kv.json draws the last answer stale, refuses Add and Remove writing nothing, opens Start at 8 slots, and is whole again with the next alert toasted", function(w)
+	local b, watcher = scene(w, { { path = ALARM }, { path = KVS } }, "views_alarm_a1")
+	w.respond(function(call)
+		return if table.find(call.argv, "--outage") then { status = 1, stderr = "no snapshot kept" } else nil
+	end)
+	local sets, whole = tear(w)
+	-- before a poll draws the block stale, slotsOf reads the torn kv
+	pick(b, "project " .. KVS)
+	b.press("main", "start")
+	w.flush()
+	eq(find(b.view().main, "input", "slots " .. KVS).p.text, "8", "Start's slot count")
+	ran(w.callsWith("--slots")[1], { "--dry-run", "--json", "--slots", "8" }, KVS, "Start's preview")
+	-- the next answer can't be kept: the block keeps what it drew, with the error
+	w.say(watcher, FIXTURES.views_alarm_again)
+	local outage = w.callsWith("--outage")[1]
+	same({ outage.argv[4], outage.argv[5] }, { "tower", "--outage" }, "the outage read")
+	has(outage.argv[6], "EOF while parsing", "the outage read's reason")
+	w.flush()
+	local main = b.text("main")
+	has(main, "Can't read the loops", "the error card")
+	has(main, "EOF while parsing", "the error card's reason")
+	has(main, "alarm", "the last answer, still drawn")
+	-- Remove and Add say they can't
+	pick(b, "project " .. ALARM)
+	b.press("main", "remove")
+	local toast = lastToast(w)
+	same({ toast.level, toast.text }, { "error", "Can't remove that project" }, "Remove's toast")
+	has(toast.sub, "EOF while parsing", "Remove's reason")
+	openAdd(w, b, {}, {})
+	b.click("pick=1")
+	typeText(b, "/r/kvt")
+	b.key("enter")
+	ran(lastCall(w), { "project", "resolve", "/r/kvt" }, PLUGIN, "the resolve", 10000)
+	answer(w, lastCall(w), 0, encode({ path = "/r/kvt", name = "kvt" }))
+	toast = lastToast(w)
+	same({ toast.level, toast.text }, { "error", "Can't add that project" }, "Add's toast")
+	has(toast.sub, "EOF while parsing", "Add's reason")
+	eq(table.find(sets, "projects"), nil, "a write of the project list")
+	-- whole again: fresh, and the next alert toasts
+	whole()
+	w.kv.set("projects", { { path = ALARM }, { path = KVS } })
+	w.say(watcher, FIXTURES.views_alarm_again)
+	lacks(b.text("main"), "EOF while parsing", "the block once the kv is whole")
+	lacks(b.text("main"), "Can't read the loops", "the block once the kv is whole")
+	w.say(watcher, FIXTURES.views_alarm_a2)
+	same(lastToast(w), { level = "error", text = "alarm: a2 looks stuck" }, "the next alert's toast")
+	for _, t in w.toasts do
+		yes(not (string.find(t.text, "failed", 1, true) or string.find(t.text, "attempt to", 1, true)), `a raised error toasted: {t.text}`)
+	end
+end)
+
+-- ---------------------------------------------------------------- a proposed change: Approve and Reject
+
+local SIGMA = "/r/sigma"
+local function ask(dir: string, id: string): string
+	return `ask {dir}#{id}`
+end
+
+case("views: a proposal is a Needs you row whose card shows its files and diff, with Reject disabled until it has a reason and ⌘↵ sending nothing", function(w)
+	local b = scene(w, { { path = SIGMA } }, "views_proposals")
+	tab(b, "needs")
+	local main = b.text("main")
+	for _, t in { "proposal", "proposes a change to AGENTS.md" } do
+		has(main, t, "the proposals' rows")
+	end
+	same(needIds(b, SIGMA), { ask(SIGMA, "a1"), ask(SIGMA, "r1"), ask(SIGMA, "f1") }, "the rows")
+	pick(b, ask(SIGMA, "a1"))
+	main = b.text("main")
+	for _, t in { "Change a1", "AGENTS.md", "-old line", "+new line", "Reason for rejecting a1's proposal" } do
+		has(main, t, "a1's card")
+	end
+	eq(editor(b).p.text, "", "the reason's draft")
+	eq(edButton(b, "Send"), nil, "a Send button")
+	yes(edButton(b, "Approve"), "the Approve button")
+	eq((edButton(b, "Approve") :: any).variant, "primary", "the Approve button's variant")
+	yes((edButton(b, "Reject") :: any).disabled, "Reject, with no reason yet, is disabled")
+	b.click((edButton(b, "Reject") :: any).act) -- a click that gets through anyway runs nothing
+	chord(w, b, "enter")
+	eq(#w.callsWith("approve"), 0, "approve runs for a disabled Reject and ⌘↵")
+	eq(#w.callsWith("reply"), 0, "reply runs for ⌘↵")
+end)
+
+case("views: Approve runs roundhouse approve with the issue id and the row goes; Reject runs it with --reject and the typed reason", function(w)
+	local b, watcher = scene(w, { { path = SIGMA } }, "views_proposals")
+	tab(b, "needs")
+	pick(b, ask(SIGMA, "a1"))
+	local before = #watcher.writes
+	b.click((edButton(b, "Approve") :: any).act)
+	ran(lastCall(w), { "approve", "a1" }, SIGMA, "Approve", 60000)
+	eq((edButton(b, "Approve") :: any).busy, true, "Approve while it runs")
+	answer(w, lastCall(w), 0, "Applied a1's proposal\n")
+	same(needIds(b, SIGMA), { ask(SIGMA, "r1"), ask(SIGMA, "f1") }, "the rows once a1 is approved")
+	has(b.text("main"), "Applied a1's proposal", "the command's message in the card")
+	yes(#watcher.writes > before, "the watcher asked again after it")
+	-- Reject: its reason first
+	pick(b, ask(SIGMA, "r1"))
+	typeText(b, "Too broad")
+	eq(editor(b).p.text, "Too broad", "the typed reason")
+	eq((edButton(b, "Reject") :: any).disabled, nil, "Reject with a reason")
+	b.click((edButton(b, "Reject") :: any).act)
+	ran(lastCall(w), { "approve", "r1", "--reject", "-m", "Too broad" }, SIGMA, "Reject", 60000)
+	answer(w, lastCall(w), 0, "Rejected r1\n")
+	same(needIds(b, SIGMA), { ask(SIGMA, "f1") }, "the rows once r1 is rejected")
+	eq(#w.callsWith("approve"), 2, "approve runs")
+end)
+
+case("views: a failed approve shows its message in the card, keeps the row and can be tried again", function(w)
+	local b = scene(w, { { path = SIGMA } }, "views_proposals")
+	tab(b, "needs")
+	pick(b, ask(SIGMA, "f1"))
+	b.click((edButton(b, "Approve") :: any).act)
+	ran(lastCall(w), { "approve", "f1" }, SIGMA, "Approve", 60000)
+	answer(w, lastCall(w), 1, "", "f1's proposal doesn't apply to main (abc123): AGENTS.md, hunk @@ -1 +1 @@")
+	local main = b.text("main")
+	has(main, "doesn't apply to main (abc123)", "the failure")
+	has(main, "hunk @@ -1 +1 @@", "the failure")
+	yes(table.find(needIds(b, SIGMA), ask(SIGMA, "f1")), "f1's row after the failure")
+	eq((edButton(b, "Approve") :: any).busy, false, "Approve after the failure")
+	b.click((edButton(b, "Approve") :: any).act)
+	ran(lastCall(w), { "approve", "f1" }, SIGMA, "Approve again", 60000)
+	answer(w, lastCall(w), 0, "Applied f1's proposal\n")
+	eq(table.find(needIds(b, SIGMA), ask(SIGMA, "f1")), nil, "f1's row once it's approved")
+	eq(#w.callsWith("approve"), 2, "approve runs")
+end)
+
+-- ---------------------------------------------------------------- a question: options and replies
+
+local KAPPA = "/r/kappa"
+local DECISION = "Should the new command be called sync or pull?"
+local ESCALATION = "roundhouse: 3 generator sessions in a row left q1 where it was, so it isn't launched again; read their comments, then reply with what to do next and it runs again."
+
+case("views: a structured question shows its decision, an option button each with the recommended one marked, and the escalation beside them", function(w)
+	local b = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	has(b.text("main"), DECISION, "q1's row's reason: its decision, not roundhouse's escalation")
+	lacks(b.text("main"), ESCALATION, "the rows")
+	pick(b, ask(KAPPA, "q1"))
+	local main = b.text("main")
+	for _, t in { DECISION, "matches the other tools' verb", "matches git's verb", "Recommended", ": the README already says sync", "Both names are free.", ESCALATION, "Reply to q1" } do
+		has(main, t, "q1's card")
+	end
+	eq(find(b.view().main, "button", "option1").p.text, "sync · recommended", "the first option's button")
+	eq(find(b.view().main, "button", "option2").p.text, "pull", "the second option's button")
+	eq(editor(b).p.text, "", "the reply field")
+end)
+
+case("views: an option's button replies with its answer through roundhouse reply and the row goes", function(w)
+	local b, watcher = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	pick(b, ask(KAPPA, "q1"))
+	local before = #watcher.writes
+	b.press("main", "option2")
+	ran(lastCall(w), { "reply", "q1", "-m", "pull" }, KAPPA, "the reply", 30000)
+	answer(w, lastCall(w), 0, "Posted your reply on q1; removed needs-human.\n")
+	same(needIds(b, KAPPA), { ask(KAPPA, "p1") }, "the rows once q1 is answered")
+	eq(b.state.sel, nil, "the selection")
+	yes(#watcher.writes > before, "the watcher asked again after it")
+end)
+
+case("views: a prose question is answered by typed text: its text and a reply field, no option buttons, ⌘↵ sends", function(w)
+	local b = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	pick(b, ask(KAPPA, "p1"))
+	local main = b.text("main")
+	has(main, "Keep the old flag?", "p1's card")
+	has(main, "Reply to p1", "p1's card")
+	eq(find(b.view().main, "button", "option1"), nil, "an option button")
+	typeText(b, "Drop it")
+	eq(editor(b).p.text, "Drop it", "the typed draft")
+	eq(chord(w, b, "enter"), true, "⌘↵ taken")
+	ran(lastCall(w), { "reply", "p1", "-m", "Drop it" }, KAPPA, "the reply", 30000)
+	answer(w, lastCall(w), 0, "Posted your reply on p1.\n")
+	same(needIds(b, KAPPA), { ask(KAPPA, "q1") }, "the rows once p1 is answered")
+end)
+
+-- ---------------------------------------------------------------- Unblock with agent
+
+local UPSILON = "/r/upsilon"
+
+case("views: a question's card offers Unblock with agent, and Walk me through all 2 for its project's two", function(w)
+	local b = scene(w, { { path = UPSILON } }, "views_unblock")
+	tab(b, "needs")
+	pick(b, ask(UPSILON, "h1"))
+	has(b.text("main"), "Decide h1", "h1's card")
+	eq(find(b.view().main, "button", "unblock").p.text, "Unblock with agent", "the button")
+	eq(find(b.view().main, "button", "unblock-all").p.text, "Walk me through all 2", "the second button")
+end)
+
+case("views: Unblock with agent runs roundhouse unblock <id> in the question's project and the block shows the tab it opened; Walk me through all runs --all", function(w)
+	local b = scene(w, { { path = UPSILON } }, "views_unblock")
+	tab(b, "needs")
+	pick(b, ask(UPSILON, "h1"))
+	b.press("main", "unblock")
+	ran(lastCall(w), { "unblock", "h1" }, UPSILON, "unblock", 30000)
+	same(w.events, {}, "the block shows a tab before the command has opened one")
+	answer(w, lastCall(w), 0, '{"block":7,"issues":["h1"]}')
+	same(w.events, { { pane = 5, open = "roundhouse://focus/7" } }, "the block's open")
+	same(lastToast(w), { level = "success", text = "Opened an agent for h1" }, "the toast")
+	-- all: one tab for the project's two
+	pick(b, ask(UPSILON, "h2"))
+	b.press("main", "unblock-all")
+	ran(lastCall(w), { "unblock", "--all" }, UPSILON, "unblock --all", 30000)
+	answer(w, lastCall(w), 0, '{"block":7,"issues":["h1","h2"]}')
+	eq(#w.events, 2, "tabs the block showed")
+	same(w.events[2], { pane = 5, open = "roundhouse://focus/7" }, "the second open")
+	same(lastToast(w), { level = "success", text = "Opened an agent for 2 issues waiting on you" }, "the second toast")
+	eq(#w.callsWith("reply"), 0, "opening a tab posts nothing")
+end)
+
+case("views: a failed unblock toasts why and shows no tab", function(w)
+	local b = scene(w, { { path = UPSILON } }, "views_unblock")
+	tab(b, "needs")
+	pick(b, ask(UPSILON, "h1"))
+	b.press("main", "unblock")
+	answer(w, lastCall(w), 1, "", "h1 isn't waiting on your reply: no tab opened.")
+	same(lastToast(w), { level = "error", text = "Can't open an agent for h1", sub = "h1 isn't waiting on your reply: no tab opened." }, "the toast")
+	same(w.events, {}, "tabs the block showed")
+end)

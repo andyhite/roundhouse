@@ -12,6 +12,11 @@
 --   events and keys as Tern would deliver them; cx:toast, cx:status and cx:frame are recorded.
 -- - Window: the formatters (tern.chrome.status, tab_title), commands, carly and routes are kept for the case to
 --   call; timers and events get w.cx, whose agents list is w.agents.
+--   The window's cx lists the open blocks in cx.session:panes() and records cx:pick in w.picks; w.kvReadOnly and
+--   w.spawnFails make tern.kv.set and tern.process.spawn raise.
+--   Window cx also has the agents' ask / interrupt (w.asks, w.interrupts), the session's focused / tab_of / sessions
+--   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx:new_block (w.newBlocks), cx:prompt
+--   (w.prompts, like w.picks) and session:surface of an open block (w.blocks[pane]); b.key takes modifiers as a third argument.
 -- Every table the plugin reaches (tern and its members, a cx) is strict: a member the fake lacks raises naming it,
 -- so a call this fake doesn't cover fails the case instead of passing as nil. The members match the pinned SDK
 -- snapshot (test/luau/tern-0.9.33.d.luau); run.js checks the plugin's own tern.* calls against it.
@@ -391,6 +396,17 @@ function M.world(sources: { [string]: (any, any) -> () })
 		panes = {} :: { number }, -- what tern.pane.list reports (each open block's)
 		agents = {}, -- what the window's cx.agents:list reports
 		events = {}, -- every cx.session:event the window sent
+		picks = {}, -- every cx:pick the window asked, { opts, cb }
+		spawnFails = nil, -- fn(argv) -> why: a tern.process.spawn that raises (a program that can't start)
+		kvReadOnly = false, -- tern.kv.set raises while true (a case's own w.kv.set still works)
+		asks = {}, -- every cx.agents:ask the window made, { pane, text }
+		interrupts = {} :: { number }, -- every cx.agents:interrupt
+		prompts = {}, -- every cx:prompt, { opts, cb }
+		newBlocks = {}, -- every cx:new_block, { kind, args, how }
+		blocks = {}, -- the open blocks by pane
+		tabOf = {} :: { [number]: number }, -- cx.session:tab_of: pane -> tab
+		focused = nil :: number?, -- cx.session:focused; cx.layout:focus sets it
+		sessionList = { { id = 1, name = "Default", current = true, tabs = {} } } :: { any }, -- cx.session:sessions; cx.sessions:switch moves current
 	}
 	local queue: { any } = {}
 	local seq = 0
@@ -483,6 +499,10 @@ function M.world(sources: { [string]: (any, any) -> () })
 		end
 	end
 	local function spawn(argv: { string }, opts: any): any
+		local why = if w.spawnFails then w.spawnFails(argv) else nil
+		if why then
+			error(why, 0)
+		end
 		local o = opts or {}
 		local child: any = { pid = 1000 + #w.children + 1, argv = table.clone(argv), cwd = o.cwd, env = o.env, opts = o, writes = {}, killed = nil, ended = false }
 		function child.write(self: any, data: string)
@@ -587,17 +607,107 @@ function M.world(sources: { [string]: (any, any) -> () })
 			transcript = function(_self: any, _pane: number, _opts: any)
 				return {}
 			end,
+			ask = function(_self: any, pane: number, text: string)
+				table.insert(w.asks, { pane = pane, text = text })
+			end,
+			interrupt = function(_self: any, pane: number)
+				table.insert(w.interrupts, pane)
+			end,
 		}, "cx.agents"),
 		session = strict({
 			panes = function(_self: any)
-				return {}
+				local out = {}
+				for _, p in w.panes do
+					table.insert(out, { pane = p, block = "roundhouse.loops" })
+				end
+				return out
 			end,
 			event = function(_self: any, pane: number, ev: any)
 				table.insert(w.events, { pane = pane, ev = ev })
 			end,
+			focused = function(_self: any): number?
+				return w.focused
+			end,
+			tab_of = function(_self: any, pane: number): number?
+				return w.tabOf[pane]
+			end,
+			sessions = function(_self: any)
+				local out = {}
+				for _, s in w.sessionList do
+					table.insert(out, table.clone(s))
+				end
+				return out
+			end,
+			-- the block's main, dock and layer in TSP wire form: each child's id is its parent's, a dot and its key, else its 0-based index;
+			-- opts.root (a node id) reads only that node's subtree, under its region's key, as the SDK says
+			surface = function(_self: any, pane: number, opts: any)
+				local b = w.blocks[pane]
+				if not b then
+					return nil
+				end
+				local function wire(n: any, id: string): any
+					local out: any = { id = id, k = n.k, p = n.p }
+					if n.c then
+						out.c = {}
+						for i, c in n.c do
+							table.insert(out.c, wire(c, id .. "." .. tostring(if c.p and c.p.key ~= nil then c.p.key else i - 1)))
+						end
+					end
+					return out
+				end
+				local v = b.view()
+				local regions = { main = v.main and wire(v.main, "main"), dock = v.dock and wire(v.dock, "dock"), layer = v.layer and wire(v.layer, "layer") }
+				local function find(n: any, id: string): any?
+					if n.id == id then
+						return n
+					end
+					for _, c in n.c or {} do
+						local hit = find(c, id)
+						if hit then
+							return hit
+						end
+					end
+					return nil
+				end
+				local out: any = { surface = { id = "plugin.roundhouse.loops", mode = "block" } }
+				if opts and opts.root then
+					for key, r in regions do
+						out[key] = out[key] or find(r, opts.root)
+					end
+					return out
+				end
+				out.main, out.dock, out.layer = regions.main, regions.dock, regions.layer
+				return out
+			end,
 		}, "cx.session"),
+		sessions = strict({
+			switch = function(_self: any, session: any)
+				for _, s in w.sessionList do
+					s.current = s.id == session or s.name == session
+				end
+			end,
+		}, "cx.sessions"),
+		layout = strict({
+			focus = function(_self: any, pane: number)
+				w.focused = pane
+			end,
+		}, "cx.layout"),
+		new_block = function(_self: any, kind: string, args: { string }?, how: string?): number?
+			table.insert(w.newBlocks, { kind = kind, args = args, how = how })
+			return 100 + #w.newBlocks
+		end,
+		prompt = function(_self: any, opts: any)
+			local rec = { opts = opts }
+			table.insert(w.prompts, rec)
+			return { next = function(_, cb: any) rec.cb = cb end }
+		end,
 		toast = function(_self: any, level: string, text: string, sub: string?)
 			table.insert(w.toasts, { level = level, text = text, sub = sub })
+		end,
+		pick = function(_self: any, opts: any)
+			local rec = { opts = opts }
+			table.insert(w.picks, rec)
+			return { next = function(_, cb: any) rec.cb = cb end }
 		end,
 	}, "WindowCx")
 
@@ -620,7 +730,15 @@ function M.world(sources: { [string]: (any, any) -> () })
 				end,
 			}, "TimerHandle")
 		end,
-		kv = strict({ get = kvGet, set = kvSet }, "tern.kv"),
+		kv = strict({
+			get = kvGet,
+			set = function(key: string, value: any)
+				if w.kvReadOnly then
+					error("Permission denied (os error 13)", 2)
+				end
+				kvSet(key, value)
+			end,
+		}, "tern.kv"),
 		json = strict({
 			encode = function(v: any)
 				return jsonEncode(v)
@@ -778,9 +896,11 @@ function M.world(sources: { [string]: (any, any) -> () })
 			M.yes(not button.p.disabled, `button {key} is disabled`)
 			b.click(button.p.actions.click)
 		end
-		function b.key(name: string, text: string?): boolean?
-			return def.key(b.state, { name = name, text = text, ctrl = false, alt = false, shift = false, meta = false }, cx)
+		function b.key(name: string, text: string?, mods: { [string]: boolean }?): boolean?
+			local m = mods or {}
+			return def.key(b.state, { name = name, text = text, ctrl = m.ctrl or false, alt = m.alt or false, shift = m.shift or false, meta = m.meta or false }, cx)
 		end
+		w.blocks[pane] = b
 		return b
 	end
 

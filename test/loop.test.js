@@ -4376,6 +4376,20 @@ describe("controls of a running loop", () => {
 		expect(existsSync(join(fx.repo, ".git/roundhouse/slots"))).toBe(false);
 	}, 30_000);
 
+	test("--slots and --pause refuse a running loop whose lock names no run: it predates them", async () => {
+		const fx = await fixture();
+		const lock = join(fx.repo, ".git/roundhouse/loop.lock");
+		mkdirSync(lock, { recursive: true });
+		writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: process.pid, protocol: 2, token: "t", slots: 1 })); // a live pid, no run
+		for (const [args, word] of [[["--slots", "2"], "slots"], [["--pause"], "pause"]]) {
+			const r = await cli(fx, args);
+			expect(r).toMatchObject({ code: 1, out: "" });
+			expect(r.err.trim()).toBe(`Loop ${process.pid} predates --${word}; Stop and Start it to use it.`);
+		}
+		expect(existsSync(join(fx.repo, ".git/roundhouse/slots"))).toBe(false);
+		expect(existsSync(join(fx.repo, ".git/roundhouse/paused"))).toBe(false);
+	}, 30_000);
+
 	test("a paused loop finalizes its running generator but launches neither its evaluator nor another ready issue until --resume", async () => {
 		const fx = await fixture();
 		const loop = startLoop(fx, ["--slots", "2"]);

@@ -133,11 +133,6 @@ const ends = async () => {
 		try { await fn(); } catch (e) { console.error(`cleanup: ${e.message}`); }
 	}
 };
-// Holds serve's app clock still (keepTime off) until the test ends: app time passes only by the test's own waits.
-const holdTime = () => {
-	clearInterval(timeKeeper);
-	onEnd(() => { timeKeeper = setInterval(keepTime, 100); });
-};
 // What shows something didn't happen, without a fixed sleep: n of the host half's answers came after now. Each answer of
 // its `roundhouse tower --watch` rewrites tower.json in the plugin's data dir (a rename: a new inode or mtime each time);
 // one comes at least every backstop period (1 s here).
@@ -147,8 +142,6 @@ const polls = async (n = 1) => {
 	let last = stamp(), seen = 0;
 	await until(`${n} poll(s) of the host half`, () => { const s = stamp(); if (s !== last) [last, seen] = [s, seen + 1]; return seen >= n; }, 5_000 * n);
 };
-// The pids of this Tern's `roundhouse tower --watch` (the host half's watcher; its argv names this test's package).
-const watcherPids = () => Bun.spawnSync(["pgrep", "-f", `bun [^ ]*${tmp.replace(/^\/private/, "")}/[^ ]*bin/roundhouse tower --watch`]).stdout.toString().split("\n").filter(Boolean).map(Number);
 const MAIN = /\bsf-(main|dock)\b/;
 // The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
 const nodes = (under = null) => {
@@ -168,12 +161,6 @@ const nodes = (under = null) => {
 const texts = (under = null) => nodes(under).map((n) => n.text).filter(Boolean);
 // A node's text with its descendants' (a badge's label sits below it).
 const textOf = (n) => [n.text ?? "", ...(n.children ?? []).map(textOf)].join("").trim();
-// The project tags (badges) in the block's tables, in order.
-const projectTags = (names) => nodes(MAIN).filter((n) => /\bsf-badge\b/.test(n.class ?? "") && names.includes(textOf(n))).map(textOf);
-// In the focused block: the project headings (rules) over Sessions', Needs you's and Recent's tables, in order, and
-// every table head's column names.
-const groupHeads = () => region(MAIN, true).filter((n) => classed(n, "sf-rule")).map(textOf);
-const heads = () => region(MAIN, true).filter((n) => classed(n, "sf-tbl-h")).map(textOf);
 // The first node in the plugin blocks matching ok.
 const node = (ok) => nodes(MAIN).find(ok) ?? null;
 const click = (n, how = "click") => ctl(how, String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
@@ -192,7 +179,6 @@ const region = (re, all = false) => {
 	return out;
 };
 const bar = () => region(/\bsf-dock\b/).map((n) => n.text);
-const buttonLabels = () => region(/\bsf-(main|dock)\b/).filter((n) => /\bsf-btn-label\b/.test(n.class)).map((n) => n.text);
 // The block's tabs (the Overview's Projects and Needs you; a project's Project mode's Sessions, Needs you, Queue, Recent and
 // Feed): the active one's label, and showView clicks one until it is active. The tabs show once a project is listed.
 // Several blocks can show at once: the focused pane's tabs, else the first block's.
@@ -420,12 +406,6 @@ const focusedNodes = () => region(MAIN, true);
 const headed = (name) => focusedNodes().find((n) => /\bsf-card\b/.test(n.class ?? "") && has(n.children, (h) => /\bsf-card-head\b/.test(h.class ?? "") && has(h, (t) => t.text === name))) ?? null;
 // The focused block's Projects table row whose Project cell is name.
 const projectRow = (name) => (activeView() === "Projects" ? focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.role === "cell" && has(c, (t) => t.text === name))) ?? null : null);
-// Clicks name's row in the focused block's Projects table, selecting it; false, so a wait's predicate can retry.
-const pickProject = (name) => {
-	const r = projectRow(name);
-	if (r) click(r);
-	return false;
-};
 // The card headed name: a confirm strip, or a project's card in the Projects view, whose row a click selects
 // first when another project's card shows.
 const cardOf = (name) => {
@@ -508,27 +488,6 @@ const project = (name, extra = {}, issues = {}) => {
 	return r;
 };
 
-// Closes every Roundhouse block in the session's tabs, whatever earlier tests left open (a failing one leaves its
-// block). One in the background that has something waiting on you puts Tern's banner over the window's top right,
-// where a click meant for the focused block's toolbar lands on the banner and goes to that block's tab instead.
-const closeBlocks = () => {
-	for (let tab = ctl("state").tabs.length; tab > 0; tab--) {
-		ctl("tab", String(tab));
-		// each pane once; a close starts the count again over the panes left
-		for (let left = ctl("state").panes.length; left > 0; left--) {
-			if (!ctl("state").focused.label.startsWith("Roundhouse")) ctl("focus", "next");
-			else left = (ctl("close"), ctl("state").panes.length + 1);
-		}
-	}
-};
-// In tern serve, a session made after start-up stops the blocks already open from polling (see zeta's test):
-// a new block, opened beside the focused shell, takes over. It's the only one: every other is closed first.
-const reopenBlock = async () => {
-	closeBlocks();
-	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await until("the reopened block", () => button("Add project"), 10_000);
-};
-
 // The temp daemon stops once idle with no session (a file's tests before may have used serve's only): start it
 // again if so.
 const daemonUp = async () => {
@@ -539,11 +498,11 @@ const daemonUp = async () => {
 };
 
 export {
-	MAIN, activeView, addTyped, allProjects, bar, block, board, button, buttonLabels, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
-	classed, click, closeBlocks, ctl, daemonUp, ends, env, expectKvColumns, expectTableColumns, focusedNodes, gitEnv,
-	groupHeads, has, headed, heads, holdTime, isButton, isTab, listed, modeProject, node, nodes, onEnd, openProject, overlay, owner, pickProject, picker, plugin, poll,
-	polls, press, pressAdd, primaries, project, projectRow, projectTags, region, reopenBlock, repo, restartTern, run, running, sends, setKv,
-	setProjects, shellIn, shot, shots, shown, shownIn, showView, start, stop, tabOf, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp,
-	until, watcherPids, within,
+	MAIN, activeView, addTyped, bar, block, board, button, cardOf, cardText, cardWith, cardsIn, cardsWithTables, cellOf,
+	classed, click, ctl, daemonUp, ends, env, expectKvColumns, expectTableColumns, focusedNodes, gitEnv,
+	has, isButton, isTab, listed, modeProject, node, nodes, onEnd, overlay, owner, picker, plugin, poll,
+	polls, press, primaries, project, projectRow, region, repo, restartTern, run, running, sends, setKv,
+	setProjects, shellIn, shot, shots, shown, shownIn, showView, start, stop, takenSoFar, tablesIn, test, textOf, texts, textsIn, tmp,
+	until, within,
 };
 
