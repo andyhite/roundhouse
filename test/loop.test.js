@@ -3928,7 +3928,8 @@ describe("roundhouse run (no terminal)", () => {
 
 		v = await tower(false);
 		expect(row(v)[0]).toBe("running");
-		expect([v.head.updated, v.head.stale, v.sections[0].errors, [v.sections[0].row.cells[2]].flat().map((s) => s.t ?? s).join("").trim()]).toEqual(["updated just now", false, [], "1/8"]);
+		const spans = (c) => [c].flat().map((s) => s.t ?? s).join("").trim();
+		expect([v.head.updated, v.head.stale, v.sections[0].errors, spans(v.sections[0].row.cells[2]), spans(v.sections[0].facts.find(([k]) => k === "Slots")[1])]).toEqual(["updated just now", false, [], "1", "1/8 busy"]);
 		expect(v.status[0].segments[1].tone).not.toBe("warning");
 		fx.release("g1");
 		loop.stop();
