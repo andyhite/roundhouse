@@ -1700,10 +1700,13 @@ export function reportedText(r, now) {
 // p: what the plugin knows: own (the loop process it started still runs), exit ({ status, ms, stderr,
 // timedOut } of that process's end, or null: none ended since it last started one, or it can't know, after a
 // reload), since (epoch ms of its last launch, null when it hasn't launched one since Start) and backoff (the
-// delay its last restart waited). repo: what the project's state says: alive (a loop holds its lock: the
-// plugin's or one started by hand), stopped ({ at } the loop wrote when it drained or detached) and
-// startError ({ at, error }, start-error.json). Returns { act } and, by act:
+// delay its last restart waited), restart (the pid of the loop the block's Restart detached, until it's gone). repo:
+// what the project's state says: alive (a loop holds its lock: the plugin's or one started by hand) and pid (that
+// loop's), stopped ({ at } the loop wrote when it drained or detached) and startError ({ at, error }, start-error.json).
+// Returns { act } and, by act:
 // - running: a loop runs; adopt it, never start another. starting: the plugin's process hasn't taken the lock yet.
+// - restarting: the loop a Restart detached still holds the lock (a detach first lets a claim in flight finish); wait.
+//   Once it's gone, the plugin's Restart has cleared since, so it's started at once, its stopped.json no stop.
 // - stopped: it drained, detached or exited 0 (asked to stop): drop it from the projects to keep running.
 // - failed: it failed at startup (start-error.json since the launch, or a nonzero exit in its first seconds
 //   that said why on stderr: `save`, for start-error.json); stopped too, `error` shown, not retried.
@@ -1711,7 +1714,7 @@ export function reportedText(r, now) {
 //   1 s doubling to 60 s, from 1 s again after a run of 60 s.
 export const SUPERVISE = { startupMs: 10_000, healthyMs: 60_000, minDelay: 1_000, maxDelay: 60_000 };
 export function supervision(p, repo) {
-	if (repo.alive) return { act: "running" };
+	if (repo.alive) return p.restart != null && repo.pid === p.restart ? { act: "restarting" } : { act: "running" };
 	if (p.own) return { act: "starting" };
 	if (p.since == null) return { act: "start", delay: 0 };
 	const since = (f) => typeof f?.at === "number" && f.at >= p.since;
@@ -2142,7 +2145,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const projectRow = (busyText, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateCell, busyText, mainCell, needCount ? String(needCount) : ""], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, path: homePath(dir), name, listed, setup, row: projectRow("", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
+			return { dir, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow("", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -2191,10 +2194,13 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			: s.main.status === "ok" ? ["ok", { t: "main ✓ ok", s: "success" }] : ["not verified", { t: "main not verified", s: "muted" }];
 		if (inTotals && main.s === "error") failing.push(name);
 		const run = s.budget?.run;
+		const ctl = s.running ? controls(name, s, active, listed) : [];
+		// tower.js's update: the loop runs older code than this install; it runs the new code only from its next start,
+		// which Restart is for a listed project's loop (towerView's all.update restarts each one that has it)
+		const restartable = ctl.some((c) => c.act === "restart"), runsIt = restartable ? "Restart runs it" : "Stop, then Start, runs it";
 		// the selected project's card: a kv of its loop's facts
 		const facts = [
-			// tower.js's update: the loop runs older code than this install; it runs the new code only from its next Start
-			...(update ? [["Update", [{ t: "installed; Stop, then Start, runs it", s: "warning" }]]] : []),
+			...(update ? [["Update", [{ t: `installed; ${runsIt}`, s: "warning" }]]] : []),
 			...(failedStart ? [["Start failed", [{ t: ago(now, failedStart.at, { secs: true }) || "unknown", s: "error" }]]] : []),
 			["Slots", s.running ? [{ t: `${busyText} busy`, s: "mono" }, ...(shrinking ? [shrinkNote] : [])] : [{ t: s.running === null ? "loop unknown" : "loop not running", s: "muted" }]],
 			// sessions a stopped loop left running: a loop adopts them when it starts
@@ -2244,7 +2250,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		for (const p of s.unpushed ?? []) if (p.push === "failed") {
 			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${p.retry}` });
 		}
-		if (update) notices.push({ key: `update ${dir} ${s.pid}`, dir, level: "info", text: `${name}: an update is installed`, sub: "Stop, then Start, runs it" });
+		if (update) notices.push({ key: `update ${dir} ${s.pid}`, dir, level: "info", text: `${name}: an update is installed`, sub: runsIt });
 		if (failedStart) notices.push({ key: `start ${dir} ${failedStart.at}`, dir, level: "error", text: `${name}: the loop failed to start`, sub: String(failedStart.error ?? "").split("\n")[0] });
 		for (const w of s.waitingOnYou ?? []) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
 		// Idle slots are a placeholder nothing acts on: disabled (Tern sends nothing for it), the reason its tooltip. Issues held
@@ -2266,7 +2272,6 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
 			] })),
 		];
-		const ctl = s.running ? controls(name, s, active) : [];
 		// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
 		const live = s.running && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
 		// the Queue view's rows, a running loop's only (a stopped one's would be a guess): its picks in order, the first
@@ -2282,7 +2287,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			return { id: `queue ${dir} ${i.id}`, dir, cells: [String(n + 1), projectTag(name), queueIssue(i), role(i.role), prio(i.priority), stale || partialRepo ? { ...st, dot: "muted" } : st] };
 		});
 		const notReady = (q?.notReady ?? []).map((i) => ({ id: `later ${dir} ${i.id}`, dir, cells: [projectTag(name), queueIssue(i, "muted"), [{ t: prio(i.priority), s: "muted" }], [{ t: i.why, s: "muted" }]] }));
-		return { dir, path: homePath(dir), name, listed, setup, row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
+		return { dir, path: homePath(dir), name, listed, setup, startable: canStart, update: Boolean(update && restartable), row: projectRow(s.running ? (shrinking ? [{ t: busyText }, shrinkNote] : busyText) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live };
 	});
 	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last
@@ -2327,6 +2332,24 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const waits = questions ? `${count(questions, "issue")} wait${questions === 1 ? "s" : ""} on your reply` : null;
 	const blockStatus = broken.length ? { state: "error", msg: [...broken, waits].filter(Boolean).join(" · ") }
 		: waits ? { state: "blocked", kind: "question", msg: waits } : null;
+	// The head's all-actions (Start all, Stop all, Restart all) and the update notice: each acts on every listed project
+	// it applies to (dirs), and the block runs that project's own action for each (Start loop at its kept slots, the Stop
+	// choice picked, Restart), one at a time per project, so one that fails leaves the others acted on. none: why the
+	// button is disabled when it applies to none. update: the loops running older code than this install that Restart
+	// can restart, null when there are none.
+	const dirsWith = (ok) => sections.filter((s) => s.listed && ok(s)).map((s) => s.dir);
+	const offers = (act) => dirsWith((s) => s.controls.some((c) => c.act === act || c.confirm?.choices.some((x) => x.act === act)));
+	const loopCount = (n) => `${n} loop${n === 1 ? "" : "s"}`;
+	const stops = offers("stop-now"), finishing = dirsWith((s) => s.controls.some((c) => c.confirm?.choices.some((x) => x.act === "stop"))), updates = sections.filter((s) => s.listed && s.update);
+	const all = {
+		start: { act: "start", label: "Start all", dirs: dirsWith((s) => s.startable), none: "No stopped project to start" },
+		stop: { act: "stop", label: "Stop all", dirs: stops, none: "No loop is running", confirm: { head: `Stop ${loopCount(stops.length)}?`, choices: [
+			...(finishing.length ? [{ act: "stop", label: "Let them finish", dirs: finishing, what: "Each starts nothing new, lets its running sessions finish first, then exits." }] : []),
+			{ act: "stop-now", label: "Stop now", dirs: stops, danger: true, what: "Each exits at once; its running sessions keep running without a loop until a loop is started again." },
+		] } },
+		restart: { act: "restart", label: "Restart all", dirs: offers("restart"), none: "No loop is running" },
+		update: updates.length ? { act: "restart", text: `Update ready: restart ${loopCount(updates.length)}`, sub: updates.map((s) => s.name).join(", "), label: "Restart", dirs: updates.map((s) => s.dir) } : null,
+	};
 	// Right-click menus. Tern (0.9.16) takes a table row's menu as action names only, labelled from the name
 	// (show-tab reads Show tab): no keys, disabled rows or danger tone, so an action its key can't run on that row is
 	// left out. menuKeys maps each name to the key the block runs on the row (`reply` selects it, showing its reply or
@@ -2384,7 +2407,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		{ id: "queue", label: "Queue", count: queue.rows.length, counts: countsBy(queue.rows), empty: loops ? "Nothing is ready" : "No loop is running" },
 		{ id: "projects", label: "Projects", count: sections.length }, { id: "recent", label: "Recent", count: dock.length, counts: countsBy(dock), empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: feedRows.length, counts: countsBy(feedRows), empty: "No loop events yet" }];
 	const shown = toastOf([...alerted, ...notices], sections, seen);
-	return { title, head, stats, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen,
+	return { title, head, stats, all, views, filters, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen,
 		select: selection({ sections, rows, needs: needList, dock, recent, feed, targets, filters }), sessions, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 
@@ -2404,7 +2427,7 @@ const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: 
 // A loop state's dot in the Projects table.
 const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", failed: "error", "not set up": "warning", starting: "info", unknown: "muted", error: "error" };
 function hintKeys(sections, dock, targets, tabs) {
-	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act])) : []);
+	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act]).filter(Boolean)) : []); // Restart has no key
 	const running = sections.filter((s) => s.controls.length);
 	const only = loopKeys(running.length === 1 ? running[0] : null);
 	const rowKeys = (id, loop) => {
@@ -2421,8 +2444,11 @@ function hintKeys(sections, dock, targets, tabs) {
 	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" } };
 }
 
-// A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions.
-function controls(name, s, active) {
+// A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions. Restart (a listed
+// project's loop, whose block keeps it running) detaches it as Stop now does and starts it again with the same slots and
+// Tern session: its running sessions run on and the new loop adopts them. It names the loop it detaches (pid), so the
+// block's supervisor waits for that one to go (supervision's restarting) before it starts the next.
+function controls(name, s, active, listed) {
 	const n = active.length, list = active.map((r) => `${r.id} (${r.role})`);
 	const them = n === 1 ? `its running session ${list[0]}` : `its ${n} running sessions ${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
 	const finish = { act: "stop", label: "Let them finish", args: ["--stop"], what: n
@@ -2432,8 +2458,10 @@ function controls(name, s, active) {
 		? `It exits at once; ${them} keep${n === 1 ? "s" : ""} running without a loop until a loop is started again.`
 		: "It exits at once; no session is running." };
 	const stop = { act: "stop", label: "Stop", confirm: { head: `Stop ${name}'s loop?`, choices: s.draining ? [now] : [finish, now] } };
-	if (s.draining) return [stop];
-	return [s.paused ? { act: "resume", label: "Resume", args: ["--resume"] } : { act: "pause", label: "Pause", args: ["--pause"] }, stop];
+	const restart = listed && Number.isSafeInteger(s.pid) && typeof s.session === "string" && s.session && Number.isFinite(s.slots)
+		? [{ act: "restart", label: "Restart", args: ["--stop", "--now"], restart: { pid: s.pid, session: s.session, slots: s.slots } }] : [];
+	if (s.draining) return [...restart, stop];
+	return [s.paused ? { act: "resume", label: "Resume", args: ["--resume"] } : { act: "pause", label: "Pause", args: ["--pause"] }, ...restart, stop];
 }
 const role = (r) => (r ? { badge: { text: r, tone: r === "evaluator" ? "accent" : "info" } } : "");
 // An unknown cost shows as "?", never blank or $0.00.

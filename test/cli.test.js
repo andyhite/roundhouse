@@ -240,16 +240,40 @@ describe("supervise", () => {
 		const a = await ask(fx);
 		expect(a.args).toEqual(["run", "--session", "pane", "--slots", "2"]);
 		rmSync(fx.f("tabs/150"));
+		expect((await ask(fx, { session: "kept" })).args).toEqual(["run", "--session", "kept", "--slots", "2"]); // a Restart keeps the loop's session
 		const loop = headless(fx, a.args);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		expect(await ask(fx, { since: a.now, own: true })).toMatchObject({ act: "running" });
 		expect(await ask(fx, { since: null })).toMatchObject({ act: "running" }); // after a reload, or started by hand
+		expect(await ask(fx, { since: null, restart: fx.loopPid() })).toMatchObject({ act: "restarting" }); // a Restart waits for the loop it detached
+		expect(await ask(fx, { since: null, restart: fx.loopPid() + 1 })).toMatchObject({ act: "running" });
 		await cli(fx, ["--stop", "--now"]);
 		const exit = await ended(fx, loop, "the loop to detach");
 		expect(exit.status).toBe(0);
 		expect(await ask(fx, { since: a.now, exit: { ...exit, ms: 5_000 } })).toMatchObject({ act: "stopped" });
 		expect(await ask(fx, { since: a.now })).toMatchObject({ act: "stopped" }); // what a reload sees: stopped.json
 		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8"))).toMatchObject({ how: "detached" });
+	}, 60_000);
+
+	// process: the block's Restart on real processes: `roundhouse --stop --now` detaches a real headless loop, supervise (the real bin) waits for that pid to let go of the lock, then answers the start in the loop's own session with its slots, and the real loop started from that answer adopts the agent's real process
+	test("Restart: supervise waits for the loop it detached, then starts the next in the same session with the same slots, which adopts the running session", async () => {
+		const fx = await fixture({}, { name: "proj" });
+		const loop = headless(fx, ["run", "--session", "S", "--slots", "2"]);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const old = await until(fx, "the loop's status", (s) => s.running && s.active.length === 1);
+		expect(old).toMatchObject({ session: "S", slots: 2 });
+		// what the block keeps for a Restart (towerView's restart control): the pid it detaches, its session and slots
+		const kept = { since: null, restart: old.pid, session: old.session, slots: old.slots };
+		expect(await ask(fx, kept)).toMatchObject({ act: "restarting" });
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
+		const exit = await ended(fx, loop, "the loop to detach");
+		const next = await ask(fx, { ...kept, exit: { ...exit, ms: 5_000 } }); // its detach wrote stopped.json and exited 0: no stop
+		expect(next).toMatchObject({ act: "start", delay: 0, args: ["run", "--session", "S", "--slots", "2"] });
+		headless(fx, next.args);
+		const now = await until(fx, "the next loop to adopt g1", (s) => s.running && s.pid !== old.pid && s.active.some((r) => r.id === "g1" && r.state === "running"));
+		expect(now).toMatchObject({ session: "S", slots: 2 });
+		expect(pidAlive(Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1); // adopted, not launched again
 	}, 60_000);
 
 	// process: a real loop SIGKILLed under its wrapper exits with a signal status and silent stderr, and real failing starts (a bad model probe, a missing bun) show their stderr to supervise

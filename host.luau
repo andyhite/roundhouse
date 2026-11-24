@@ -74,13 +74,17 @@
 -- <draft>`, the draft being the reason; disabled while it's empty). ⌘↵ sends nothing there. Each shows the command's message in the
 -- card: an error keeps the row, a success hides it as a sent reply does.
 --
--- A running loop's card head has its controls (towerView's `controls`, among its `buttons`): Pause or Resume, and
--- Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
+-- A running loop's card head has its controls (towerView's `controls`, among its `buttons`): Pause or Resume, Restart
+-- (a listed project's loop) and Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
 -- first in a confirm strip in the dock, above the key legend, so it stays in sight while the table scrolls: Let
 -- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
 -- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it, and so does its loop
 -- stopping by itself or its project's removal. A loop
--- stopped from here stays shown, as stopped, until it runs again (`--keep`).
+-- stopped from here stays shown, as stopped, until it runs again (`--keep`). Restart runs `--stop --now`, then keeps
+-- the project running with the loop's slots and session (keepRunning); the supervisor starts the next loop once the
+-- detached one is gone. The head row's Start all, Stop all and Restart all, the update notice's Restart and the
+-- palette's commands (window.luau) run one project's action on each listed project towerView's `all` names
+-- (allAction), Stop all through the same strip; the head lists the projects whose action failed.
 -- A running loop that isn't draining (towerView's `live`) has, in its card, a Slots stepper that only changes the
 -- field; Apply runs `roundhouse --slots N` in the repo once (enabled while the field differs from the count the loop
 -- runs), Revert or Esc puts it back, and the project's kv entry follows the count the loop runs, so a restart
@@ -453,9 +457,10 @@ function supervise()
 		return
 	end
 	supervising = true
-	local ask = {}
+	local ask, restarts = {}, {}
 	for _, p in want do
-		table.insert(ask, { dir = p.path, slots = p.slots, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0, retrying = retrying[p.path] })
+		restarts[p.path] = p.restart or false
+		table.insert(ask, { dir = p.path, slots = p.slots, session = p.session, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0, retrying = retrying[p.path], restart = p.restart })
 	end
 	local ok = pcall(roundhouse, { "supervise", "--projects", tern.json.encode(ask) }, tern.plugin.dir, 15000, function(r)
 		supervising = false
@@ -474,10 +479,13 @@ function supervise()
 		end
 		for _, d in answer.projects do
 			local p = still[d.dir]
-			if not p then
-				continue -- stopped from the block meanwhile
+			if not p or (p.restart or false) ~= restarts[d.dir] then
+				continue -- stopped from the block meanwhile, or restarted: this answer is about the loop before
 			end
 			retrying[d.dir] = if d.act == "retry" then retrying[d.dir] or answer.now else nil
+			if p.restart and d.act ~= "restarting" and d.act ~= "retry" then
+				setEntry(d.dir, { restart = false }) -- the detached loop is gone (or another holds the lock): the restart is done
+			end
 			if d.act == "stopped" or d.act == "failed" then
 				if d.error then
 					tern.log.warn(`roundhouse: {d.dir}: {d.error}`)
@@ -492,7 +500,7 @@ function supervise()
 				if tern.now() >= due[d.dir] then
 					launch(p, d.args, answer.now, d.delay)
 				end
-			elseif d.act ~= "retry" then -- retry: git couldn't answer this round; keep everything, ask again next round
+			elseif d.act ~= "retry" and d.act ~= "restarting" then -- retry: git couldn't answer this round; keep everything, ask again next round. restarting: the detached loop is still going
 				due[d.dir] = nil
 				if d.act == "running" and p.since == nil then
 					setEntry(d.dir, { since = answer.now }) -- adopted before any launch: a stop from now on is a stop
@@ -510,6 +518,15 @@ local function superviseTick()
 	supervise()
 end
 tern.timer(500, superviseTick)
+
+-- Marks dir's loop to keep running from now on (Start loop, Start all, Restart) and supervises at once: with slots and,
+-- for a Restart, the Tern session its next loop runs in and the pid of the loop it detached, which supervise waits
+-- for to go (supervision's restarting). Start clears both: supervise picks the session, as for a first start.
+local function keepRunning(dir: string, slots: number, session: string?, restart: number?)
+	setEntry(dir, { slots = slots, run = true, since = false, session = session or false, restart = restart or false })
+	exits[dir], backoff[dir], due[dir] = nil, nil, nil
+	supervise()
+end
 
 -- A restored block's saved selection and Project filter, checked against the first poll it gets: a row or
 -- project that's gone is dropped without a word.
@@ -529,6 +546,7 @@ local function restored(state: any)
 end
 
 local refreshLives: (any) -> () -- the running loops' previews (below)
+local allAction: (any, BlockCx, string) -> () -- the head's all-actions (below)
 
 local function section(state: any, dir: string): any
 	for _, s in (if state.data then state.data.sections else {}) do
@@ -549,6 +567,16 @@ local function choice(s: any, act: string): any
 		end
 	end
 	return nil
+end
+
+-- Whether Stop all's strip offers choice act on some listed loop (towerView's all.stop).
+local function stopAllOffers(data: any, act: string): boolean
+	for _, x in data.all.stop.confirm.choices do
+		if x.act == act and #x.dirs > 0 then
+			return true
+		end
+	end
+	return false
 end
 
 -- Hands the last poll's answer (latest) to every open block; poll `at` is the one that produced it. Its toast
@@ -586,10 +614,16 @@ local function publish(at: number)
 				if sel and not state.data.ids[sel] and not state.hidden[sel] then
 					state.sel = nil
 				end
-				-- Stop's strip closes once its loop no longer offers its ↵ choice: the loop stopped by itself, or drains
+				-- Stop's strip closes once its loop no longer offers its ↵ choice: the loop stopped by itself, or drains;
+				-- Stop all's once no listed loop offers it
 				local want = state.confirm
-				if want and not choice(section(state, want.dir), want.act) then
+				if want and not (if want.all then stopAllOffers(state.data, want.act) else choice(section(state, want.dir), want.act)) then
 					state.confirm = nil
+				end
+				if state.pendingAll then -- a palette command that opened this block: now there's an answer to act on
+					local act = state.pendingAll
+					state.pendingAll = nil
+					allAction(state, cx, act)
 				end
 				if shown then
 					cx:toast(shown.level, shown.text, shown.sub)
@@ -988,6 +1022,9 @@ local function remove(cx: BlockCx, dir: string)
 	exits[dir], due[dir], backoff[dir], retrying[dir], kept[dir], lives[dir] = nil, nil, nil, nil, nil, nil
 	for _, st in blocks do
 		st.setups[dir], st.starts[dir], st.liveSlots[dir], st.ctlFailed[dir] = nil, nil, nil, nil
+		if st.all then
+			st.all.failed[dir] = nil
+		end
 		if st.startDir == dir then
 			st.startDir = nil
 		end
@@ -1284,10 +1321,8 @@ local function start(state: any, cx: BlockCx, dir: string)
 	if not st then
 		return
 	end
-	setEntry(dir, { slots = st.slots, run = true, since = false })
-	exits[dir], backoff[dir], due[dir] = nil, nil, nil
+	keepRunning(dir, st.slots)
 	state.starts[dir] = nil
-	supervise()
 	pollNow()
 	cx:render()
 end
@@ -1552,8 +1587,11 @@ local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
 	end)
 end
 
--- Runs a control of the loop in dir; one at a time per loop.
-local function control(state: any, cx: BlockCx, dir: string, act: string)
+-- Runs a control of the loop in dir; one at a time per loop. Restart, once its `--stop --now` detached the loop, keeps
+-- the project running with that loop's slots and session (keepRunning): the supervisor waits for it to go, then
+-- starts the next, which adopts its running sessions. fromAll: one project's part of an all-action, whose failure the
+-- head lists too, by project.
+local function control(state: any, cx: BlockCx, dir: string, act: string, fromAll: boolean?)
 	local c = choice(section(state, dir), act)
 	if not c or state.running[dir] then
 		return
@@ -1561,15 +1599,20 @@ local function control(state: any, cx: BlockCx, dir: string, act: string)
 	state.confirm, state.running[dir], state.ctlFailed[dir] = nil, act, nil
 	roundhouse(c.args, dir, 15000, function(r)
 		state.running[dir] = nil
-		pollNow()
 		if r.status == 0 then
 			if act == "stop" or act == "stop-now" then
 				kept[dir] = kept[dir] or false
 				setEntry(dir, { run = false }) -- asked to stop: not started again
+			elseif act == "restart" and c.restart then
+				keepRunning(dir, c.restart.slots, c.restart.session, c.restart.pid)
 			end
 		else
 			state.ctlFailed[dir] = failureText(r, `roundhouse {table.concat(c.args, " ")}`, 15000)
+			if fromAll and state.all then
+				state.all.failed[dir] = state.ctlFailed[dir]
+			end
 		end
+		pollNow()
 		if blocks[cx] then
 			cx:render()
 		end
@@ -1591,10 +1634,74 @@ local function press(state: any, cx: BlockCx, dir: string, act: string)
 	end
 end
 
--- The open confirm strip, for the dock: Stop's question, what each choice does, Cancel and the choices.
+-- The head's all-actions (towerView's all, act one of start, restart, update, stop-all, or a Stop all choice: stop or
+-- stop-now): Start all keeps each stopped project running at its kept slots; Restart all and the update notice's Restart
+-- run each listed loop's Restart; Stop all (stop-all) opens its confirm strip, whose choice runs that Stop on each loop it lists.
+-- Each project gets its own action, so one that fails leaves the others acted on; state.all lists the failures by
+-- project in the head until the next all-action or Dismiss. Before the first answer (a palette command that opened the
+-- block), it waits for it (pendingAll, publish).
+function allAction(state: any, cx: BlockCx, act: string)
+	local all = state.data and state.data.all
+	if not all then
+		state.pendingAll = act
+		return
+	end
+	if act == "stop-all" then
+		if #all.stop.dirs > 0 then
+			state.confirm = { all = true, act = all.stop.confirm.choices[1].act }
+		end
+		cx:render()
+		return
+	end
+	local a = if act == "update" then all.update elseif act == "stop" or act == "stop-now" then all.stop else all[act]
+	if not a or (a == all.stop and not (state.confirm and state.confirm.all)) then
+		return -- a Stop all choice runs only from its open strip
+	end
+	local dirs = a.dirs
+	if a.confirm then
+		dirs = {}
+		for _, x in a.confirm.choices do
+			if x.act == act then
+				dirs = x.dirs
+			end
+		end
+	end
+	state.confirm = nil
+	state.all = { label = a.label, failed = {} }
+	for _, dir in dirs do
+		if act == "start" then
+			local ok, why = pcall(keepRunning, dir, slotsOf(dir))
+			state.starts[dir] = nil
+			if not ok then
+				state.all.failed[dir] = errorLine(why)
+			end
+		else
+			control(state, cx, dir, if act == "update" then "restart" else act, true)
+		end
+	end
+	pollNow()
+	cx:render()
+end
+
+-- The open confirm strip, for the dock: Stop's (or Stop all's) question, what each choice does, Cancel and the choices.
 local function confirmStrip(state: any): any?
 	local want = state.confirm
-	local s = want and section(state, want.dir)
+	local stopAll = want and want.all and state.data and state.data.all.stop.confirm
+	if stopAll then
+		local lines, buttons = {}, { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel=all" } }) }
+		for _, x in stopAll.choices do
+			table.insert(lines, tern.ui.text({ tern.ui.span(x.label .. "  ", "strong"), tern.ui.span(x.what, "muted") }))
+			table.insert(buttons, tern.ui.button(x.label, {
+				key = x.act,
+				variant = if x.act == want.act then "primary" else "default",
+				keys = if x.act == want.act then { "enter" } else nil,
+				actions = { click = "all=" .. x.act },
+			}))
+		end
+		table.insert(lines, 1, tern.ui.node("row", { key = "end", gap = "sm" }, buttons))
+		return tern.ui.card(stopAll.head, lines, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end" })
+	end
+	local s = want and want.dir and section(state, want.dir)
 	for _, c in (if s then s.controls else {}) do
 		if c.confirm and choice(s, want.act) then
 			local lines, buttons = {}, { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel=" .. s.dir } }) }
@@ -2233,6 +2340,11 @@ tern.block.define("loops", {
 				end
 			end)
 		end
+		-- its Restart all, Stop all and Start all open it, when no block is open in that session, with { "all", act }:
+		-- acted on once the first answer is in (publish)
+		if not saved and type(args) == "table" and args[1] == "all" and type(args[2]) == "string" then
+			state.pendingAll = args[2]
+		end
 		return state
 	end,
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
@@ -2252,7 +2364,16 @@ tern.block.define("loops", {
 	view = function(state, cx)
 		local data = state.data
 		state.cols = cx.cols -- beside's split stacks in a narrow block
-		local add = tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } })
+		local headEnd = {}
+		-- Start all, Stop all and Restart all (towerView's all) while a project is listed, each disabled while it applies to none
+		if data and data.all and #data.sections > 0 then
+			for _, a in { data.all.start, data.all.stop, data.all.restart } do
+				local act = if a.act == "stop" then "stop-all" else a.act
+				-- all default: the head stays quiet, and Stop all's strip (error-toned) is where it asks
+				table.insert(headEnd, tern.ui.button(a.label, { key = "all-" .. a.act, size = "md", disabled = if #a.dirs == 0 then a.none else nil, actions = { click = "all=" .. act } }))
+			end
+		end
+		table.insert(headEnd, tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } }))
 		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
 		-- with its error card, and its old freshness isn't drawn
 		local updated, tone = "", "muted"
@@ -2268,9 +2389,27 @@ tern.block.define("loops", {
 					tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
 					tern.ui.span(updated, tone),
 				}),
-				add,
+				tern.ui.node("row", { key = "actions", gap = "sm" }, headEnd),
 			}),
 		}
+		-- the update notice: the loops running older code than this install, and Restart for exactly those
+		local update = data and data.all and data.all.update
+		if update then
+			table.insert(nodes, tern.ui.card({ tern.ui.span(update.text) }, {
+				tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button(update.label, { key = "restart", size = "sm", actions = { click = "all=update" } }) }),
+				tern.ui.text(tern.ui.span(update.sub, "muted")),
+			}, { key = "update", tone = "warning", ["end"] = "main.update.end" }))
+		end
+		-- the last all-action's failures, each naming its project, until the next one or Dismiss
+		local failed = {}
+		for dir, why in (if state.all then state.all.failed else {}) do
+			local s = section(state, dir)
+			table.insert(failed, tern.ui.text({ tern.ui.span((if s then s.name else dir) .. ": ", "strong"), tern.ui.span(why, "error") }))
+		end
+		if #failed > 0 then
+			table.insert(failed, 1, tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button("Dismiss", { key = "dismiss", size = "sm", variant = "quiet", actions = { click = "all-dismiss" } }) }))
+			table.insert(nodes, tern.ui.card({ tern.ui.span(`{state.all.label}: {#failed - 1} project{if #failed == 2 then "" else "s"} failed`) }, failed, { key = "all-failed", tone = "error", ["end"] = "main.all-failed.end" }))
+		end
 		if data and data.stats then
 			table.insert(nodes, tern.ui.node("stats", { key = "stats", items = data.stats }))
 		end
@@ -2384,6 +2523,16 @@ tern.block.define("loops", {
 				control(state, cx, dir, act)
 			end
 			cx:render()
+		elseif ev.ev == "action" and type(ev.act) == "string" and (ev.act == "all" or string.sub(ev.act, 1, 4) == "all=") then
+			-- the head's buttons, Stop all's strip and the update notice (a click splits "all=<act>"), and a palette
+			-- command, whose event (cx.session:event) arrives unsplit
+			local act = if ev.act == "all" then ev.value else string.sub(ev.act, 5)
+			if type(act) == "string" then
+				allAction(state, cx, act)
+			end
+		elseif ev.ev == "action" and ev.act == "all-dismiss" then
+			state.all = nil
+			cx:render()
 		elseif ev.ev == "action" and ev.act == "cancel" then
 			state.confirm = nil
 			cx:render()
@@ -2496,7 +2645,11 @@ tern.block.define("loops", {
 		-- While Stop's strip asks, ↵ runs its ↵ choice and Esc cancels; other keys leave it asking.
 		if state.confirm then
 			if key.name == "enter" then
-				control(state, cx, state.confirm.dir, state.confirm.act)
+				if state.confirm.all then
+					allAction(state, cx, state.confirm.act)
+				else
+					control(state, cx, state.confirm.dir, state.confirm.act)
+				end
 				return true
 			elseif key.name == "escape" then
 				state.confirm = nil

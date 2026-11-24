@@ -943,6 +943,43 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 	expect([kept.name, projectRow(kept), kept.controls]).toEqual(["beta", "beta stopped not verified", []]);
 });
 
+// wny7: Restart keeps a listed loop's slots and session, so it needs both and the pid it detaches; the head's all-actions
+// each list the listed projects they apply to.
+test("a listed running loop's controls add Restart, naming its pid, session and slots; Start all, Stop all and Restart all list the projects each applies to", async () => {
+	const r = root(), now = NOW;
+	const a = await repo(r, "alpha"), b = await repo(r, "beta"), c = await repo(r, "gamma"), d = await repo(r, "delta");
+	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
+	for (const x of [a, b, c, d]) writeFileSync(join(x.dir, ".roundhouse.json"), "{}");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2, session: "work" });
+	board(a, {});
+	a.put("runs/a1.json", { runId: "a1", id: "a1", role: "generator", title: "a1", state: "running", start: now });
+	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, session: "beta" });
+	board(b, { draining: true });
+	// gamma stopped; delta's loop runs from before owner.json named its session: no Restart (it couldn't keep it)
+	d.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	board(d, {});
+	const v = await tower(a.dir, b.dir, c.dir, d.dir);
+	const [sa, sb, sc, sd] = ["alpha", "beta", "gamma", "delta"].map((n) => v.sections.find((s) => s.name === n));
+	expect(sa.controls.map((x) => x.act)).toEqual(["pause", "restart", "stop"]);
+	expect(sa.controls[1]).toEqual({ act: "restart", label: "Restart", args: ["--stop", "--now"], restart: { pid: process.pid, session: "work", slots: 2 } });
+	expect(sa.buttons.map((x) => [x.label, x.variant])).toEqual([["Pause", "default"], ["Restart", "default"], ["Stop", "danger"]]);
+	expect(sb.controls.map((x) => x.act)).toEqual(["restart", "stop"]); // draining: Restart still detaches and starts it again
+	expect([sc.controls, sd.controls.map((x) => x.act)]).toEqual([[], ["pause", "stop"]]);
+	expect(v.keys.rows[sa.row.id].map((k) => k.key)).toEqual(["p", "s", "⇧S", "⇥"]); // Restart has no key
+	const dirs = (x) => x.dirs.map((dir) => v.sections.find((s) => s.dir === dir).name);
+	expect([dirs(v.all.start), dirs(v.all.restart), dirs(v.all.stop)]).toEqual([["gamma"], ["alpha", "beta"], ["alpha", "beta", "delta"]]);
+	expect(v.all.stop.confirm.head).toBe("Stop 3 loops?");
+	expect(v.all.stop.confirm.choices.map((x) => [x.act, x.label, dirs(x)])).toEqual([["stop", "Let them finish", ["alpha", "delta"]], ["stop-now", "Stop now", ["alpha", "beta", "delta"]]]);
+	expect(v.all.update).toBe(null);
+	// nothing to act on: each says why its button is disabled
+	for (const x of [a, b, d]) x.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 1 });
+	const stopped = await tower(a.dir, b.dir, c.dir, d.dir);
+	expect([stopped.all.restart.dirs, stopped.all.stop.dirs, stopped.all.stop.none, stopped.all.restart.none, dirs(stopped.all.start).length]).toEqual([[], [], "No loop is running", "No loop is running", 4]);
+	// a project the block doesn't list isn't acted on: a loop the block stopped, shown again with --keep
+	const kept = await tower("--keep", b.dir);
+	expect([kept.sections.map((s) => s.listed), kept.all.start.dirs]).toEqual([[false], []]);
+});
+
 test("the bar's keys name only those that act on the selection: ↵ for a session with a tab, e and i for a row with a target, the loop keys for the loop they'd act on, then ⇥ for the views", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
@@ -1172,6 +1209,19 @@ test("a running loop on other code than the tower's install shows an Update fact
 	expect(update(await tower(x.dir))).toEqual([null, []]);
 	x.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 3, hash: "older" }); // never alive: stopped
 	expect(update(await tower(x.dir))).toEqual([null, []]);
+	// with the session it runs in (a loop Restart can start again), the fact and notice say Restart, and the head's
+	// update notice counts it and restarts only it
+	const y = await repo(r, "y");
+	x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, session: "S", hash: "older" });
+	y.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1, session: "S", hash: installed });
+	const both = await tower(x.dir, y.dir);
+	expect(update(both)).toEqual(["installed; Restart runs it", ["x: an update is installed · Restart runs it"]]);
+	expect(both.all.update).toEqual({ act: "restart", text: "Update ready: restart 1 loop", sub: "x", label: "Restart", dirs: [x.dir] });
+	expect(both.all.restart.dirs).toEqual([x.dir, y.dir]);
+	y.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1, session: "S", hash: "older" });
+	expect((await tower(x.dir, y.dir)).all.update).toMatchObject({ text: "Update ready: restart 2 loops", sub: "x, y", dirs: [x.dir, y.dir] });
+	for (const z of [x, y]) z.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1, session: "S", hash: installed });
+	expect((await tower(x.dir, y.dir)).all.update).toBe(null);
 });
 
 // A headless loop's feed.jsonl: its latest entries newest first (a torn line skipped), each issue by the title its

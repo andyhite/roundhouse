@@ -17,7 +17,7 @@
 // slash, a linked worktree for its main checkout). --outage WHY
 // (the host passes it, alone or with --project, when this command itself failed) runs nothing: it draws the kept
 // snapshot, every repo stale with WHY as the error. A running loop whose code (status hash, toolHash at its start)
-// isn't this install's gets `update`: an installed update waits for Stop and Start. Prints towerView's JSON (src/core.js).
+// isn't this install's gets `update`: an installed update waits for its restart (towerView's all.update). Prints towerView's JSON (src/core.js).
 // --watch (first) prints that answer for its inputs, then another whenever its inputs or a read repo's state change, until
 // stdin ends. Each stdin line is new inputs, { at, args } (args: the flags above after `tower`), answered at once; each
 // answer carries `at`, that of the last line read before it started (0: the argv's), so the host can tell an answer that

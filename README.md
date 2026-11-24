@@ -78,7 +78,7 @@ An issue's text becomes a session's instructions. The prompt hands each session 
 
 ## The block
 
-The **Roundhouse** block lists every project, its sessions, what needs you, the queue, recent work and the feed, and has the actions to start, pause, stop and reply. Its views, keys, palette commands, status-line segment and toasts are in [docs/block.md](docs/block.md).
+The **Roundhouse** block lists every project, its sessions, what needs you, the queue, recent work and the feed, and has the actions to start, pause, restart, stop and reply, for one project or (Start all, Stop all, Restart all, and Restart on the `Update ready` notice) for all of them. Its views, keys, palette commands, status-line segment and toasts are in [docs/block.md](docs/block.md).
 
 ## `.roundhouse.json`
 

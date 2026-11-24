@@ -1,11 +1,11 @@
 // roundhouse supervise --projects JSON: what the Tern plugin (host.luau) does about each project it keeps
-// running, by supervision() in src/core.js, which says why. JSON: [{ dir (the main checkout), slots, own, exit,
-// since, backoff, retrying }], what the plugin knows (see supervision(); retrying: this clock's `now` on the first
-// of the unbroken run of "retry" answers it's had for dir). Reads each repo's loop lock, stopped.json and
+// running, by supervision() in src/core.js, which says why. JSON: [{ dir (the main checkout), slots, session, own, exit,
+// since, backoff, retrying, restart }], what the plugin knows (see supervision(); retrying: this clock's `now` on the first
+// of the unbroken run of "retry" answers it's had for dir; session: the one a Restart keeps, else none). Reads each repo's loop lock, stopped.json and
 // start-error.json; a failure it finds on stderr is saved as start-error.json, so `status --json` (and the
 // block) show it like the loop's own. Prints { now (epoch ms: the plugin's `since` for a launch it makes on
 // this answer), projects: [{ dir, act, delay?, error?, args? }] }, args being what follows bin/roundhouse for a
-// start: run --session <the Tern session holding a pane in the repo, else one named after it> --slots N.
+// start: run --session <the entry's session, else the Tern session holding a pane in the repo, else one named after it> --slots N.
 // act "retry": git couldn't say where the repo's state is (timed out, or failed other than "not a git
 // repository"), so nothing is known; the plugin changes nothing and asks again next round. Also retry, with its
 // error: an entry without a dir, a project whose state couldn't be read or written (the others are still answered),
@@ -49,10 +49,12 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 			return !r.timedOut && now - (p.retrying ?? now) >= RETRY_MS ? { dir: p.dir, act: "failed", error } : { dir: p.dir, act: "retry", error };
 		}
 		const state = join(r.out, "roundhouse");
-		const d = supervision(p, { alive: ownerAlive(lockOwner(join(state, "loop.lock")), alive), stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
+		const owner = lockOwner(join(state, "loop.lock"));
+		const d = supervision(p, { alive: ownerAlive(owner, alive), pid: owner?.pid ?? null, stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
 		if (d.save) { mkdirSync(state, { recursive: true, mode: 0o700 }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }
 		const { save, ...answer } = d;
 		if (d.act !== "start") return { dir: p.dir, ...answer };
+		if (typeof p.session === "string" && p.session) return { dir: p.dir, ...answer, args: ["run", "--session", p.session, "--slots", String(p.slots ?? 8)] };
 		const list = await sessions();
 		if (!list) return { dir: p.dir, act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
 		const held = list.find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir))));

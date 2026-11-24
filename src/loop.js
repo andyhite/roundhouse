@@ -27,7 +27,7 @@
 // slot count of the running loop: more slots admit work at once; fewer stop or detach nothing, running sessions
 // finish and nothing new starts (hand-offs included) until it is under N. It runs the code it started with
 // until it is stopped: the hash of its own files at start goes into its lock's owner.json, where `roundhouse tower`
-// tells an installed update from it (Stop, then Start, runs it). The lock is its own only while owner.json carries its
+// tells an installed update from it (a restart runs it: the block's Restart, or Stop then Start). The lock is its own only while owner.json carries its
 // token: removed by hand or taken over by another loop, it drains with an alert and writes nothing more into loop.lock.
 // Each start first probes every distinct omp model selector it will use (with a route, every tier's
 // too) and, with route.judge set, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,

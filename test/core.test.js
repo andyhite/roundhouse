@@ -496,6 +496,14 @@ describe("supervision", () => {
 		expect(supervision({ own: false, since: 5, exit: null }, repo({ stopped: { at: 6 } }))).toEqual({ act: "stopped" }); // after a reload
 		expect(supervision({ own: false, since: 5, exit: ran(90_000, { status: 0 }) }, repo())).toEqual({ act: "stopped" });
 	});
+	test("a Restart waits while the loop it detached holds the lock, then starts at once: the detach's stopped.json and exit 0 are no stop", () => {
+		const restart = { own: false, since: null, restart: 41 };
+		expect(supervision(restart, repo({ alive: true, pid: 41 }))).toEqual({ act: "restarting" });
+		expect(supervision({ ...restart, own: true }, repo({ alive: true, pid: 41 }))).toEqual({ act: "restarting" }); // the plugin's own loop, detaching
+		expect(supervision(restart, repo({ alive: true, pid: 42 }))).toEqual({ act: "running" }); // another loop took the lock: adopted
+		expect(supervision({ ...restart, own: true }, repo())).toEqual({ act: "starting" }); // gone, its exit not reported yet
+		expect(supervision({ ...restart, exit: ran(90_000, { status: 0 }) }, repo({ stopped: { at: 9 } }))).toEqual({ act: "start", delay: 0 });
+	});
 	test("a failed start since the launch, or a quick exit that said why, stops it with the error; an older one doesn't", () => {
 		expect(supervision({ own: false, since: 5, exit: ran(300_000) }, repo({ startError: { at: 6, error: "Model bad/x failed its startup probe" } }))).toEqual({ act: "failed", error: "Model bad/x failed its startup probe" });
 		expect(supervision({ own: false, since: 5, exit: ran(200, { status: 127, stderr: "env: bun: No such file or directory\n" }) }, repo({ startError: { at: 4, error: "old" } })))
