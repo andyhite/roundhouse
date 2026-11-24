@@ -456,6 +456,34 @@ test("a waiter the holder has claimed doesn't give up at its lock timeout: it wa
 	expect(w.carries(w.refs.get("main"), sha3)).toBe(true);
 });
 
+test("a waiter a train landed isn't claimed again by the next lock holder before it reads its result, whatever the phase of their polls", async () => {
+	for (const phase of [50, 100, 150]) {
+		const w = quiet();
+		const gates = [];
+		w.onCheck = (c) => { gates.push(c); };
+		const a0 = branchOff(w, "feat-a"), b0 = branchOff(w, "feat-b");
+		const x = w.merge(mergeOf(w));
+		await w.until("feat's check", () => gates.length === 1);
+		const a = w.merge(mergeOf(w, a0, "feat-a"));
+		await waiting(w, a);
+		const b = w.merge(mergeOf(w, b0, "feat-b"));
+		await waiting(w, b);
+		gates[0].exit(0);
+		await w.until("the train's check", () => gates.length === 2);
+		let fired = false;
+		w.clock.setTimeout(() => { fired = true; }, phase);
+		await w.until("the phase", () => fired);
+		const d = w.merge(mergeOf(w, branchOff(w, "feat-d"), "feat-d")); // queues during the train's check
+		await waiting(w, d);
+		w.onCheck = (c) => c.exit(0);
+		w.clock.setTimeout(() => gates[1].exit(0), 210 - phase); // the train lands just before feat-d's next poll, ahead of feat-b's
+		for (const m of [x, a, b, d]) await w.ended(m);
+		expect([phase, x.code, a.code, b.code, d.code]).toEqual([phase, 0, 0, 0, 0]);
+		expect(b.stdout).toContain(`Published feat-b at ${w.refs.get("feat-b")} to main`);
+		expect(w.carries(w.refs.get("main"), w.refs.get("feat-d"))).toBe(true);
+	}
+});
+
 test("a merge waiting for the publish lock gives up after exactly ROUNDHOUSE_MERGE_LOCK_TIMEOUT, naming the holder, main untouched", async () => {
 	const w = quiet();
 	holding(w);

@@ -332,7 +332,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (!q || Number(q[1]) === pid) continue;
 		const p = Number(q[1]);
 		if (!alive(p)) { rmSync(join(queue, n), { force: true }); continue; } // its merge is gone: nobody reads it
-		if (q[2] === ".result") continue;
+		// Settled by an earlier train (its result waits for it to take the lock): never claimed again. Only a claim a
+		// holder died in, which left no result, passes to the next holder.
+		if (q[2] === ".result" || existsSync(qfile(p, ".result"))) continue;
 		let e = null;
 		try { e = JSON.parse(readFileSync(join(queue, n), "utf8")); } catch {}
 		if (e?.pid !== p || typeof e.branch !== "string" || typeof e.sha !== "string" || typeof e.wt !== "string") continue;
