@@ -15,21 +15,23 @@ Bun scripts. No build step, no dependencies to install.
 
 ## Check
 
-`bun test/check.js` (the full check: each Tern plugin test file, `test/tern-plugin*.test.js`, in a `bun test` of its own with a
-Tern of its own, and the Luau plugin cases (`test/luau/run.js`, no Tern) as a group of their own, all at once beside one
-`--parallel` run of the other files, so its run time is the slowest group's; `ROUNDHOUSE_TEST_PARALLEL=1` runs every `bun test`
-file serially in one `bun test`, beside the Luau cases). Its closing `check:` lines give each group's own run
-time (each plugin file's, the Luau cases', the other files'), a failed group's with its failing tests and their errors, then the total. A check
-runs through `roundhouse verify`, which queues it behind this repo's other checks (plus any wait for them). It must pass before
-handoff and is what `roundhouse merge` reruns.
+`bun test/check.js` (the full check: the Tern smoke test, `test/tern-plugin-smoke.test.js`, in a `bun test` of its own with
+the check's one Tern (one `tern daemon`, one `tern serve`), and the Luau plugin cases (`test/luau/run.js`, no Tern) as a group of
+their own, all at once beside one `--parallel` run of the other files, so its run time is the slowest group's;
+`ROUNDHOUSE_TEST_PARALLEL=1` runs every `bun test` file serially in one `bun test`, beside the Luau cases). Its closing `check:`
+lines give each group's own run time (the smoke test's, the Luau cases', the other files'), a failed group's with its failing
+tests and their errors, then the total. A check runs through `roundhouse verify`, which queues it behind this repo's other checks
+(plus any wait for them). It must pass before handoff and is what `roundhouse merge` reruns.
 
 The configured `precheck` in `.roundhouse.json` is `bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'`:
-one `bun test` of every test file except the four Tern plugin files (recorded runs: about 1 to 2 minutes, longer under load or
-when queued), with a failed test tried once more, because under load bun sometimes never reports a child's exit and the test
-waiting on it sits out its timeout. A generator's verify tool runs it (`roundhouse verify --pre`, in a line of its own) and hands
-off on a pass; the full check (`bun test/check.js`, plugin tests included) runs at merge. A change to the plugin (`host.luau`,
-`window.luau`, `styles.css`, `plugin.toml`, `src/tower.js`, `towerView`) MUST still run the plugin test files that cover it
-itself before handoff (`bun test/check.js test/tern-plugin-polls.test.js`, one file at a time).
+one `bun test` of every test file except the Tern smoke test, so it starts no Tern (recorded runs: about 1 to 2 minutes, longer
+under load or when queued), with a failed test tried once more, because under load bun sometimes never reports a child's exit
+and the test waiting on it sits out its timeout. A generator's verify tool runs it (`roundhouse verify --pre`, in a line of its
+own) and hands off on a pass; the full check (`bun test/check.js`, the smoke test included) runs at merge. A change to
+`styles.css`, `plugin.toml` or the layout of the view tree (`host.luau`'s `view`: rows, buttons, what the head row and the strips
+hold) MUST still run the smoke test itself before handoff (`bun test/check.js test/tern-plugin-smoke.test.js`, about 5 s); any
+other change to the plugin (`host.luau`, `window.luau`, `src/tower.js`, `towerView`) runs the Luau cases that cover it
+(`bun test/luau/run.js [filter]`).
 
 ## Verifying behaviour
 
@@ -83,19 +85,14 @@ call the plugin makes must exist in the pinned SDK snapshot `test/luau/tern-0.9.
 reaches and `fake-tern.luau` lacks raises, named: add it there, as the SDK documents it.
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
-plugin the user's own sessions run on. The plugin tests (their host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`)
-are split across `test/tern-plugin.test.js` (the block's views, palette, status line, project setup),
-`test/tern-plugin-loops.test.js` (Pause/Resume/Stop and Start on real loops), `test/tern-plugin-agents.test.js` (Tern's agents:
-banners, kv `agents`, tab titles) and `test/tern-plugin-polls.test.js` (the host's poll cadence and failed polls). Each file
-starts its own Tern through `test/tern-harness.js` (its helpers too) and
-exercises a copy of the package (as `tern plugin install` leaves one) in it, with fake loop state in temp repos listed as its projects and
-zsh panes cd'd into them (zsh, with HOME in the temp dir, is what reports a pane's working directory to
-Tern without the user's rc files); `TERN_SHOTS=.evidence/<id>` keeps its shots and the measured
-update times. A test that needs no earlier test's window state goes in the smallest file, or a new
-`test/tern-plugin-<name>.test.js` (the full check picks it up), so no one file bounds the check. Run single test files, one plugin
-file included, with `bun test/check.js <files>`, not bare `bun test` (it sets the tests' timeout); `roundhouse verify` runs only
-the configured check, so these don't queue: Terns and loops tested side by side slow each other past the tests' waits, so keep
-them short. By hand, from the checkout, in a shell with no `TERN_*`
+plugin the user's own sessions run on. The smoke test (its host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`) is the one
+real-Tern file: what a fake SDK can't show, that the installed copy loads and finds its tool and that the block draws each view
+at an ordinary and a narrow width, a shot each, with no head-row or confirm-strip button clipped. It starts its Tern through
+`test/tern-harness.js` (its helpers too) and exercises a copy of the package (as `tern plugin install` leaves one) in it, with
+fake loop state in temp repos listed as its projects; `TERN_SHOTS=.evidence/<id>` keeps its shots. Everything else about the
+plugin is a Luau case. Keep it to one daemon and one serve: no test in it restarts either, and no other
+`test/tern-plugin*.test.js` file is added. Run it with `bun test/check.js test/tern-plugin-smoke.test.js`, not bare `bun test`
+(it sets the tests' timeout). By hand, from the checkout, in a shell with no `TERN_*`
 variables of the user's:
 
 ```sh
@@ -124,12 +121,12 @@ plugin, so it gets the checkout through `plugins fixtures` (`$STENCIL_FIXTURE_RO
 `$C tree` and `$C state` read what it shows. `tern plugin list` in the user's Tern stays as it was.
 In `serve`, both halves' timers (the host's polls and supervise rounds too) run on its app clock, which passes only
 while something draws or a command lets it (`$C wait MS`, at once): by hand, the block follows nothing while it sits
-idle. The plugin test keeps that clock up with real time (`keepTime`), as a real Tern's daemon clock always is.
+idle. The smoke test keeps that clock up with real time (`keepTime`), as a real Tern's daemon clock always is.
 `$C widgets classic` shows the status line (`$C state` `.widgets.shown`); its plugin segments are the `.wg-status-text` elements.
 A loop's session tab runs omp as its program (`tern new tab … --keep-open -- env … omp …`); Tern lists it as an agent
 under that tab's pane, so the block's rows, Tern's own banner and the needs-you count follow it. `tern serve`'s in-process
-session can't make such a tab (its `tern` CLI reaches no daemon) and lists only a typed `omp` as an agent, so the plugin
-test types a fake `omp` into a tab's shell to stand in for one. To watch the real thing, start a window on the temp
+session can't make such a tab (its `tern` CLI reaches no daemon) and lists only a typed `omp` as an agent. To watch the real
+thing, start a window on the temp
 daemon instead of `serve` (`tern --control $T/win.sock` with the env above, after `tern plugin link`) and make the tab
 with `tern new tab <session> --keep-open -- omp …`: the window's kv `agents` lists its pane.
 
