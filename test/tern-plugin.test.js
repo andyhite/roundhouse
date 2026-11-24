@@ -1067,7 +1067,8 @@ test("the block reports to Tern: a question waiting on you as blocked until it's
 		const reported = () => ctl("state").inbox.entries.filter((e) => e.pane === pane).map((e) => `${e.kind}: ${e.detail}`);
 		// every open block reports the same, so all the Roundhouse tabs agree on busy
 		const busy = () => [...new Set(ctl("state").tabs.filter((t) => t.title.startsWith("Roundhouse")).map((t) => t.busy))];
-		await until("the question reported", () => reported().includes("waiting: 1 issue waits on your reply"), 10_000);
+		// the block's opening and its first poll: 20 s, as the palette test's first delivery wait, for a check that runs every plugin file at once
+		await until("the question reported", () => reported().includes("waiting: 1 issue waits on your reply"), 20_000);
 		expect(busy()).toEqual([true]);
 		shot("status-blocked");
 		relabel([]);
