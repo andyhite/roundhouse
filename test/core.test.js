@@ -1432,7 +1432,8 @@ describe("askModel", () => {
 			return seen;
 		};
 		expect(await ask("echo 'warning: config is old' >&2; exec sleep 30", 300)).toEqual(["no answer within 0.3 s"]);
-		expect(await ask("echo 'Model pi/smol not found' >&2; exit 1", 10_000)).toEqual(["Model pi/smol not found"]);
+		// A generous deadline: this call must end on omp's exit, and a 10 s one was hit when the full check loaded the machine (main at 5ffefed)
+		expect(await ask("echo 'Model pi/smol not found' >&2; exit 1", 60_000)).toEqual(["Model pi/smol not found"]);
 	});
 	test("a failing judge warns once with the failure, and again only after a success in between", async () => {
 		let fail = true;
