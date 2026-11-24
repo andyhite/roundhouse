@@ -350,13 +350,13 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0/1 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "open-issue"] },
-		{ id: `ask ${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "open-issue"] },
+		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"] },
+		{ id: `ask ${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "unblock-with-agent", "open-issue"] },
 		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""] },
 	]);
-	// each question's card: its question and who asked, for the reply field
-	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", detail: { meta: "alpha · waiting on you" } });
-	expect(v.targets[`ask ${a.dir}#h2`]).toMatchObject({ question: null, from: "" });
+	// each question's card: its question and who asked, for the reply field; unblock: its project's questions, for Walk me through all 2
+	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", unblock: 2, detail: { meta: "alpha · waiting on you" } });
+	expect(v.targets[`ask ${a.dir}#h2`]).toMatchObject({ question: null, from: "", unblock: 2 });
 	expect(err(beta)).toBe("");
 	// a restored block keeps a selection only while its row is in ids: the questions are; the unknown row isn't selectable
 	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual([`ask ${a.dir}#h1`, `ask ${a.dir}#h2`]);
@@ -379,10 +379,12 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 
 	const v = await tower(a.dir);
 	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "open-issue"] },
+		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"] },
 		{ id: `ask ${a.dir}#p1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue p1" }, { t: "  p1", s: "muted" }], { text: "proposes a change to AGENTS.md", title: "proposes a change to AGENTS.md" }, "5m"], menu: ["reply", "open-issue"] },
 	]);
 	expect(v.targets[`ask ${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/p1", by: "generator" } });
+	expect(v.targets[`ask ${a.dir}#p1`]).not.toHaveProperty("unblock"); // a proposal alone is approved, not replied to: no agent for it
+	expect(v.targets[`ask ${a.dir}#h1`].unblock).toBe(1);
 	expect(v.targets[`ask ${a.dir}#p1`].detail.facts).toContainEqual(["Proposes", [{ t: "AGENTS.md", s: "mono" }]]);
 	// an issue that also asks keeps its question beside the proposal
 	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], diff: patch } });
@@ -994,13 +996,13 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	const menu = (rows, id) => rows.find((x) => x.id === id).menu;
 	let v = await tower(a.dir, b.dir);
 	// every action names the key it runs on the row
-	expect(v.menuKeys).toEqual({ "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" });
+	expect(v.menuKeys).toEqual({ "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply", "unblock-with-agent": "unblock" });
 	expect(menu(v.rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue", "pause-loop", "stop-loop"]);
 	// what can't run is left out: a blocked run has no tab or evidence folder
 	expect(menu(v.rows, "run r3")).toEqual(["open-issue", "pause-loop", "stop-loop"]);
 	expect(menu(v.dock, "done f1")).toEqual(["open-evidence", "open-issue"]);
-	// Needs you: reply for a question or an agent waiting for input, show-tab with a tab, open-issue for any issue
-	expect(menu(v.needs, `ask ${b.dir}#q1`)).toEqual(["reply", "open-issue"]);
+	// Needs you: reply for a question or an agent waiting for input, unblock-with-agent for a question, show-tab with a tab, open-issue for any issue
+	expect(menu(v.needs, `ask ${b.dir}#q1`)).toEqual(["reply", "unblock-with-agent", "open-issue"]);
 	expect(menu(v.needs, "run r2")).toEqual(["show-tab", "open-issue"]); // an alert: nothing to reply to
 	expect(menu(v.needs, "run r3")).toEqual(["open-issue"]); // blocked: no tab, nothing to reply to
 	// open-issue runs `kata ui <id>` in the issue's repo: its target names both

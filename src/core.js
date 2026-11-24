@@ -53,6 +53,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
        roundhouse waiting       JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff
        roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
+       roundhouse unblock <id>… | --all   open an omp tab (in the Tern session shown) whose agent walks you through those issues waiting on your reply (--all: each one, oldest first) and posts your answer with roundhouse reply
        roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
        roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out
@@ -2021,6 +2022,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const waiting = rowsOf(w);
 		// what this repo's reads call each issue: Needs you and Feed rows and the toasts name an issue by it
 		const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
+		const replyable = []; // this project's question targets: each card's Unblock with agent, and Walk me through all N once there are two
 		for (const i of waiting) {
 			const from = i.question ? [i.question.author, ago(now, Date.parse(i.question.at))].filter(Boolean).join(" · ") : "";
 			const question = i.question?.body ?? null, id = `ask ${dir}#${i.id}`; // the prefix, not the "#": a project's dir may hold one
@@ -2038,8 +2040,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
 							...(p ? [["Proposes", [{ t: p.files.join(", "), s: "mono" }]], ...(p.branch ? [["Branch", [{ t: p.branch, s: "mono" }]]] : [])] : [])], agent: null,
 						history: issueHistory(s?.issues?.[i.id] ?? [], null, now) } };
+				if (question || !p) replyable.push(targets[id]); // a proposal alone is approved, not replied to (src/unblock.js takes the same ones)
 			}
 		}
+		for (const t of replyable) t.unblock = replyable.length;
 		for (const e of entries.slice(0, ALERTS)) {
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "" });
 		}
@@ -2278,10 +2282,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// for a question or an agent waiting for input (its answer field).
 	const needList = byProject([...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => row)).map((row) => {
 		const t = targets[row.id];
-		return withMenu(row, [...(row.id.startsWith("ask ") || t?.asked != null ? ["reply"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
+		return withMenu(row, [...(row.id.startsWith("ask ") || t?.asked != null ? ["reply"] : []), ...(t?.unblock ? ["unblock-with-agent"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
 	});
 	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
-	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply" };
+	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply", "unblock-with-agent": "unblock" };
 	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row)].filter((r) => !r.disabled).map((r) => [r.id, true]));
 	// the Feed view: newest first (an entry with a bad date last)
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));

@@ -2353,6 +2353,68 @@ describe("waiting and reply from another terminal", () => {
 		expect([r.code, r.err.trim()]).toEqual([2, "Empty reply: nothing posted."]);
 		expect(fx.count("kata.log", /^(comment|label)/)).toBe(0);
 	});
+
+	// roundhouse unblock: the block's Unblock with agent (src/unblock.js)
+	const unblockTab = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern new tab --cwd")).at(-1).split(" ");
+	test("unblock opens an omp tab outside the loop's session with the issue's question in its first message; the loop's slots, counters and sessions don't change, and the tab's reply unblocks the issue as the block's does", async () => {
+		const fx = await fixture({ limits: { noProgress: 1 } });
+		writeFileSync(fx.f("exit-g1"), "0");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		rmSync(fx.f("exit-g1")); // the next session waits for release
+		const counters = () => readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8");
+		const seen = (s) => ({ slots: s.slots, active: s.active, pending: s.pending, waitingOnYou: s.waitingOnYou });
+		await fx.rounds("admit", 2, fx.mark()); // the loop has seen g1 wait on you
+		const [before, countersBefore, tabs] = [seen(await status(fx)), counters(), fx.count("tern.log", /^tern new /)];
+		expect(before.waitingOnYou.map((w) => w.id)).toEqual(["g1"]);
+		const r = await cli(fx, ["unblock", "g1"]);
+		expect([r.code, r.err]).toEqual([0, ""]);
+		const { block, issues } = JSON.parse(r.out);
+		expect(issues).toEqual(["g1"]);
+		const argv = unblockTab(fx), tool = join(import.meta.dir, "..");
+		expect(String(block)).toBe(readdirSync(fx.f("tabs")).sort().at(-1));
+		// in the Tern session shown (no session named: not the loop's "pane"), in the checkout, omp with the prompt and read-only tools
+		expect(argv.slice(0, 8)).toEqual(["tern", "new", "tab", "--cwd", fx.repo, "--json", "--", "env"]);
+		expect(argv[8]).toStartWith(`PATH=${join(tool, "bin")}:`); // the tab's `roundhouse reply` is the block's own
+		expect(argv.slice(argv.indexOf("omp"), -1)).toEqual(["omp", "--tools", "read,bash,glob,grep,find", "--append-system-prompt", join(tool, "prompts/roundhouse-unblock.md")]); // PATH may hold spaces: the log splits it
+		expect(argv.some((a) => a.startsWith("ROUNDHOUSE_") || a.startsWith("KATA_"))).toBe(false);
+		const message = readFileSync(argv.at(-1).slice(1), "utf8");
+		const question = fx.issue().comments.at(-1).body;
+		expect(message).toContain("## g1: ");
+		expect(message).toContain(question.split("\n")[0]);
+		expect(fx.count("tern.log", /^tern new /)).toBe(tabs + 1);
+		await fx.rounds("admit", 2, fx.mark());
+		expect(seen(await status(fx))).toEqual(before);
+		expect(counters()).toBe(countersBefore);
+		expect(fx.count("tern.log", /^tern new /)).toBe(tabs + 1); // the loop launched nothing for it
+		// what the prompt has the agent run once you decide
+		const reply = await cli(fx, ["reply", "g1", "-m", "carry on"]);
+		expect(reply.out).toContain("Posted your reply on g1; removed needs-human. It's back in the queue: the running loop picks it up now.");
+		expect(fx.issue().comments.at(-1)).toMatchObject({ author: "human", body: "carry on" });
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new (tab|session) pane /) === 2, 15_000);
+		fx.release();
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("unblock --all takes every issue waiting on your reply, oldest first, in one tab; an issue that isn't waiting opens none", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.h1 = asked("h1", [c("generator", "which one?", 2)]); s.issues.h2 = asked("h2", [c("generator", "red or blue?\nBlue costs a day.", 3)]); });
+		let r = await cli(fx, ["unblock", "--all"]);
+		expect([r.code, r.err]).toEqual([0, ""]);
+		expect(JSON.parse(r.out).issues).toEqual(["h1", "h2"]);
+		const message = readFileSync(unblockTab(fx).at(-1).slice(1), "utf8");
+		expect(message).toStartWith("Walk me through these 2 issues waiting on my reply, one at a time, in this order: h1, h2.");
+		expect(message).toContain("> red or blue?\n> Blue costs a day.");
+		expect(message.indexOf("## h1")).toBeLessThan(message.indexOf("## h2"));
+		const tabs = fx.count("tern.log", /^tern new /);
+		r = await cli(fx, ["unblock", "g1"]);
+		expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on your reply: no tab opened."]);
+		r = await cli(fx, ["unblock"]);
+		expect(r.code).toBe(2);
+		expect(fx.count("tern.log", /^tern new /)).toBe(tabs);
+		expect(fx.count("kata.log", /^(comment|label|claim)/)).toBe(0);
+	});
 });
 
 // ── budget: spend comes from the omp costs the log recorded ─────────────────────────────────

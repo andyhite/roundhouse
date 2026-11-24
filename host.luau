@@ -65,6 +65,9 @@
 -- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
 -- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it, which drops
 -- it from towerView's needs once its needs-human label is gone.
+-- A question's card (towerView's target `unblock`, its project's count of questions) also has Unblock with agent and, from two,
+-- Walk me through all N: `roundhouse unblock <id>` (or `--all`) in the repo opens an omp tab that walks you through them
+-- (src/unblock.js), which the block then shows (roundhouse://focus/<block>); a failure toasts why.
 -- An issue with a pending proposed change to the guarded files (276f) is such a row of kind proposal: its card shows the files and
 -- the diff as text and, in the editor, Approve (`roundhouse approve <id>`) and Reject (`roundhouse approve <id> --reject -m
 -- <draft>`, the draft being the reason; disabled while it's empty). ⌘↵ sends nothing there. Each shows the command's message in the
@@ -1783,6 +1786,30 @@ local function openIssue(state: any, cx: BlockCx): boolean
 	return true
 end
 
+-- Unblock with agent (all = Walk me through all N): `roundhouse unblock <id>` (or `--all`) in the question's project opens an
+-- omp tab that walks you through it (src/unblock.js), then the block shows that tab; a failure says why. Only on a
+-- question there is to reply to (towerView's target `unblock`: that project's count of them).
+local function unblock(state: any, cx: BlockCx, all: boolean): boolean
+	local t = target(state)
+	if not (t and t.unblock) then
+		return false
+	end
+	local what = if all then `{t.unblock} issues waiting on you` else t.id
+	local ok, err = pcall(roundhouse, { "unblock", if all then "--all" else t.id }, t.dir, 30000, function(r: any)
+		local okJson, v = pcall(tern.json.decode, r.stdout or "")
+		if r.status == 0 and okJson and type(v) == "table" and v.block ~= nil then
+			cx:open(`roundhouse://focus/{v.block}`)
+			cx:toast("success", `Opened an agent for {what}`)
+		else
+			cx:toast("error", `Can't open an agent for {what}`, failureText(r, "roundhouse unblock", 30000))
+		end
+	end)
+	if not ok then
+		cx:toast("error", `Can't open an agent for {what}`, tostring(err))
+	end
+	return true
+end
+
 -- ↵ on a project's row in Projects presses its card's primary button as projectsView draws it: Start loop on its
 -- open Start panel, else its own (rowPrimary: Start or Set up). Nothing while another button is primary (a confirm
 -- strip, a field's Send).
@@ -1814,6 +1841,8 @@ local function rowKey(state: any, cx: BlockCx, k: string): boolean
 		return evidence(state, cx)
 	elseif k == "i" then
 		return openIssue(state, cx)
+	elseif k == "unblock" then -- the right-click menu's Unblock with agent (no key of its own)
+		return unblock(state, cx, false)
 	elseif k ~= "p" and k ~= "s" and k ~= "S" then
 		return false
 	end
@@ -1919,7 +1948,16 @@ local function detailCard(state: any, asking: any): any
 	end
 	table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", size = "sm", keys = { "e" }, actions = { click = "evidence" } }))
 	table.insert(buttons, tern.ui.button("Open issue", { key = "issue", size = "sm", keys = { "i" }, actions = { click = "issue" } }))
-	local body = { tern.ui.node("row", { key = "actions", gap = "sm" }, buttons), tern.ui.kv(d.facts) }
+	local body = { tern.ui.node("row", { key = "actions", gap = "sm" }, buttons) }
+	if t.unblock then -- an issue waiting on your reply: an agent to walk you through it, or all of its project's (a row of
+		-- their own: the inspector's 56 columns don't hold them beside the others)
+		local agentButtons = { tern.ui.button("Unblock with agent", { key = "unblock", size = "sm", actions = { click = "unblock" } }) }
+		if t.unblock > 1 then
+			table.insert(agentButtons, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", size = "sm", actions = { click = "unblock-all" } }))
+		end
+		table.insert(body, tern.ui.node("row", { key = "unblock", gap = "sm" }, agentButtons))
+	end
+	table.insert(body, tern.ui.kv(d.facts))
 	if d.agent then
 		local agent = table.clone(d.agent)
 		agent.key = "agent"
@@ -2340,6 +2378,8 @@ tern.block.define("loops", {
 			evidence(state, cx)
 		elseif ev.ev == "action" and ev.act == "issue" then
 			openIssue(state, cx)
+		elseif ev.ev == "action" and (ev.act == "unblock" or ev.act == "unblock-all") then
+			unblock(state, cx, ev.act == "unblock-all")
 		elseif ev.ev == "action" and type(ev.item) == "string" and state.data and state.data.menuKeys and state.data.menuKeys[ev.act] then
 			-- a row's right-click choice (towerView's menu): the row becomes the selection, then its key runs on it
 			if state.data.ids[ev.item] then

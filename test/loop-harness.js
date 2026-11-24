@@ -27,6 +27,7 @@ import { main as replyMain } from "../src/reply.js";
 import { main as approveMain } from "../src/approve.js";
 import { main as statusMain } from "../src/status.js";
 import { main as towerMain } from "../src/tower.js";
+import { main as unblockMain } from "../src/unblock.js";
 import { fakeGateway } from "./fake-gateway.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { answer, gitModel } from "./git-model.js";
@@ -214,7 +215,8 @@ function tern(fx, argv) {
 			mkdirSync(f("where"), { recursive: true });
 			writeFileSync(f(`where/${n}`), argv[2]);
 			if (existsSync(f("fail-new"))) return result(1, "", "timed out"); // the tab exists (a stray one), but tern starts no program for a failed new
-			if (dash >= 0) void agent(fx, n, cwd, argv.slice(dash + 1)).catch((e) => fx.errors.push(e));
+			// a loop session's omp is the fake agent; another program (roundhouse unblock's omp) is a tab nothing runs here
+			if (dash >= 0 && argv.includes("ROUNDHOUSE_MANAGED=1")) void agent(fx, n, cwd, argv.slice(dash + 1)).catch((e) => fx.errors.push(e));
 			fx.event({ event: "pane_spawned", pane: n, by: 3 });
 			return result(0, JSON.stringify({ block: n }));
 		}
@@ -464,7 +466,7 @@ export function startLoop(fx, args = ["--slots", "1"]) {
 // script's `roundhouse` would start it). Each other is a command in flight, so the fake clock stands still under it.
 // merge, init, doctor, project, supervise and run are the real bin/roundhouse process. A control's SIGTERM from --stop
 // would reach this process (the lock names it): the loop tests drain their loops with loop.stop().
-const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, approve: approveMain };
+const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, unblock: unblockMain, approve: approveMain };
 export async function cli(fx, args, ms = 15_000, cwd) {
 	if (args[0] === "verify") {
 		const v = fx.verify(args.slice(1), { cwd: cwd ?? fx.repo });
