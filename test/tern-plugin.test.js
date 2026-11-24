@@ -122,6 +122,10 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	owner(beta, 2);
 	board(beta, { idle: { slots: 2, reason: "nothing is ready" } });
 	beta.put("checks.json", { results: { [beta.sha]: { status: "ok", at: now } } });
+	// alpha's full checks went from 4 to 6 min over its last 40 runs (slower); beta's held at 2 min; gamma and delta ran none
+	const timed = (r, ...spans) => r.put("times.jsonl", spans.flatMap(([n, run]) => Array.from({ length: n }, () => JSON.stringify({ kind: "merge", at: new Date(now - 60_000).toISOString(), wait: 45_000, run, outcome: "pass" }))).join("\n") + "\n");
+	timed(alpha, [20, 240_000], [20, 360_000]);
+	timed(beta, [10, 120_000]);
 	gamma.put("runs/torn.json", "{");
 	delta.put("runs", "not a directory");
 
@@ -217,16 +221,18 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	await showView("Projects");
 	await until("the projects table", () => projectRow("delta") !== null, 5_000);
 	s = shown();
-	for (const t of ["Project", "State", "Sessions", "Queue", "Main", "Needs you"]) expect(s).toContain(t);
+	for (const t of ["Project", "State", "Sessions", "Queue", "Main", "Needs you", "Check"]) expect(s).toContain(t);
 	expect(s).not.toContain("Parse the config");
 	expect([cardsIn(/\bsf-main\b/), tablesIn(/\bsf-main\b/)]).toEqual([1, 1]);
 	expect(cardOf("alpha")).not.toBeNull();
-	const rowCells = (name) => projectRow(name).children.filter((c) => c.role === "cell").map((c) => textsIn(c).join("").trim()); // [Project, State, Sessions, Queue, Main, Needs you]
+	const rowCells = (name) => projectRow(name).children.filter((c) => c.role === "cell").map((c) => textsIn(c).join("").trim()); // [Project, State, Sessions, Queue, Main, Needs you, Check]
 	const rowTexts = (name) => textsIn(projectRow(name)).map((t) => t.trim()).filter(Boolean);
-	expect(rowCells("alpha")).toEqual(["alpha", "running", "3", "3", "failing", "2"]); // its Needs you rows: a2's approval, a3's blocked run
-	expect(rowCells("beta")).toEqual(["beta", "running", "0", "0", "ok", "0"]);
-	expect(rowCells("gamma")).toEqual(["gamma", "not set up (par…", "0", "", "not verified", "0"]); // cut at State's width, whole on hover
-	expect(rowCells("delta")).toEqual(["delta", "error", "", "", "", "0"]);
+	// the Check cell's spans each read trimmed here ("6m00s", " · wait 45s", " · slower"), so they join without their spaces
+	expect(rowCells("alpha")).toEqual(["alpha", "running", "3", "3", "failing", "2", "6m00s· wait 45s· slower"]); // its Needs you rows: a2's approval, a3's blocked run
+	expect(node((n) => n.text?.trim() === "· slower").class).toMatch(/\bsf-t-warning\b/);
+	expect(rowCells("beta")).toEqual(["beta", "running", "0", "0", "ok", "0", "2m00s· wait 45s"]);
+	expect(rowCells("gamma")).toEqual(["gamma", "not set up (par…", "0", "", "not verified", "0", ""]); // cut at State's width, whole on hover
+	expect(rowCells("delta")).toEqual(["delta", "error", "", "", "", "0", ""]);
 	shot("projects-table");
 	for (const b of ["Feed", "Hide feed"]) expect(buttonLabels()).not.toContain(b); // the feed is its own view
 	// selecting a row shows its card: errors with the message first, Node's code and syscall gone, and no
@@ -243,7 +249,7 @@ test("the block shows a section per loop with its slots, sessions, waits and err
 	}
 	// alpha's card: its slots, main and run budget, Pause and Stop in its action row; its facts in two columns
 	const a = cardText("alpha").replace(/\s+/g, " "); // a kv value wraps over several text nodes
-	for (const t of ["2/3 busy", "main failing · repair fix1", "Pause", "Stop", "Infra failures", "Done this run"]) expect(a).toContain(t);
+	for (const t of ["2/3 busy", "main failing · repair fix1", "Pause", "Stop", "Infra failures", "Done this run", "6m00s median of 20 runs, 45s wait slower than the 20 before (4m00s)"]) expect(a).toContain(t);
 	expectKvColumns(cardOf("alpha"));
 	expect(cardsWithTables()).toBe(0);
 	shot("sections");

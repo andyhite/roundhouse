@@ -1107,7 +1107,7 @@ test("a project's Check shows its full check's median run time and wait in line,
 	steady.put("times.jsonl", `${[...runs(20, 240_000), ...runs(20, 250_000, "main")].join("\n")}\n`);
 	none.put("times.jsonl", `${[line("precheck", "pass", 5_000), line("merge", "interrupted", null)].join("\n")}\n`);
 	const by = Object.fromEntries((await tower(slow.dir, steady.dir, none.dir)).sections.map((s) => [s.name, s]));
-	const check = (s) => s.row.cells[5];
+	const check = (s) => s.row.cells[6];
 	expect(cell(check(by.slow))).toBe("6m00s · wait 30s · slower");
 	expect(check(by.slow).find((x) => x.t.includes("slower")).s).toBe("warning");
 	expect(facts(by.slow)).toContain("Check time: 6m00s median of 20 runs, 30s wait  slower than the 20 before (4m00s)");
