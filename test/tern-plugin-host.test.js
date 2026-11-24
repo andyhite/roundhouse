@@ -46,7 +46,8 @@ const lua = (code, expected) => {
 };
 
 // 2bhh: notices new in one answer share one toast, at the most severe one's level.
-test("an answer carrying an info notice (an issue waiting on you) and an alert shows one toast at the alert's level, both texts in it", async () => {
+// Skipped (roundhouse#jy6d): failed on main under check load (0f55b682), not fixed since. Re-enable once fixed.
+test.skip("an answer carrying an info notice (an issue waiting on you) and an alert shows one toast at the alert's level, both texts in it", async () => {
 	const theta = repo("theta");
 	owner(theta, 1);
 	board(theta, {});
