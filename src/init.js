@@ -130,9 +130,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			let st = null;
 			try { st = lstatSync(dest); } catch {}
 			if (st && !(st.isSymbolicLink() && !existsSync(dest))) return done.push(`kept ${dest}`);
-			if (st) rmSync(dest);
+			if (st) rmSync(dest, { force: true });
 			mkdirSync(dirname(dest), { recursive: true });
-			symlinkSync(src, dest);
+			// The prompts are links under HOME, shared by every repo's init: a concurrent init can make one between the
+			// lstat and here. Its link is to this same tool, so it is kept.
+			try { symlinkSync(src, dest); } catch (e) { if (e.code === "EEXIST") return done.push(`kept ${dest}`); throw e; }
 			done.push(`${st ? "relinked" : "linked"} ${dest} → ${src}`);
 		};
 		link(join(tool, "omp/kata.js"), join(here, KATA_EXT));

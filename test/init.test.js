@@ -217,7 +217,7 @@ test("a malformed lanes file is reported and left untouched", async () => {
 });
 
 // Real processes: the race is between inits in separate processes, and the lock is the kernel's. Each repo is its own
-// kata project (the fake kata's uid-<name>), all with one HOME and so one lanes.toml.
+// kata project (the fake kata's uid-<name>), all with one HOME and so one lanes.toml and one set of prompt links.
 test("concurrent inits of different projects in separate processes each keep their board lanes", async () => {
 	const root = scratchDir("init-race-"), home = join(root, "home"), bin = join(root, "bin");
 	for (const d of [home, bin]) mkdirSync(d);
