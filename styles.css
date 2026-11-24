@@ -7,6 +7,19 @@
 	min-height: 0;
 	overflow: hidden;
 }
+/* the head row: the title and meta, then Start all, Stop all, Restart all and Add project. In a block too narrow
+   for all of it the buttons wrap onto more lines at the right, never off the block's right edge, where nothing can
+   click them; wrap-reverse keeps the last line (Add project's) at the top, beside the title */
+.sf-main[data-surface='plugin.roundhouse.loops'] > [data-id='main.head'] {
+	align-items: flex-start;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] > [data-id='main.head'] > [data-id='main.head.actions'] {
+	flex-wrap: wrap-reverse;
+	justify-content: flex-end;
+	row-gap: 6px;
+	min-width: 0;
+	flex-shrink: 1;
+}
 /* the Feed's entries and the Queue's tables under their toolbar */
 .sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.feed'], [data-id='main.queue']) > .sf-scroll {
 	flex: 1 1 0px;
