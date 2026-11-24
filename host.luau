@@ -108,7 +108,7 @@
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
 -- one being sent) and their cursors, its mode, view and selected row. Its first poll drops a selection or project that's gone.
 
--- The tower watcher's periods here (see "the tower watcher" below), scaled down by the tests (test/tern-plugin.test.js) as
+-- The tower watcher's periods here (see "the tower watcher" below), scaled down by the tests (test/tern-harness.js) as
 -- the loop's are. Every BACKSTOP_MS the watcher gets its inputs again and answers; one that exits starts again
 -- RESTART_MS later, the delay doubling up to RESTART_MAX_MS while each exits before a usable answer.
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1

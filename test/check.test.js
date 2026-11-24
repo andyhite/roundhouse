@@ -9,14 +9,12 @@ import { pidAlive } from "../src/core.js";
 import { runCommand } from "../src/command.js";
 import { concurrent as test, onCleanup, patient, until } from "./loop-fixture.js";
 
-const PLUGINS = ["plugin", "plugin2"];
-// Scratch tests: tern-plugin.test.js ("plugin"), tern-plugin-2.test.js ("plugin2"), other.test.js ("other") and one
-// more file per name in `more` (a path under test/). Each logs "<name> start"/"<name> end" to events and
-// "<name> <pid> <ppid>" to procs, and writes <name>.started. overlap: plugin, plugin2 and other each wait for the
-// others' .started; hang: each then sleeps on; git: each records `git config` of core.fsmonitor and roundhouse.preset
-// in <name>.git. env: added to the suite's env, which starts with no GIT_CONFIG_COUNT entries (this test's own check
-// gave it some). The Luau cases' runner (test/luau/run.js) is a stub that logs "ran" to luau, and fails a case named
-// "luau" when fail is "luau".
+// Scratch tests: tern-plugin-smoke.test.js ("smoke"), other.test.js ("other") and one more file per name in `more` (a
+// path under test/). Each logs "<name> start"/"<name> end" to events and "<name> <pid> <ppid>" to procs, and writes
+// <name>.started. overlap: smoke and other each wait for the other's .started; hang: each then sleeps on; git: each
+// records `git config` of core.fsmonitor and roundhouse.preset in <name>.git. env: added to the suite's env, which
+// starts with no GIT_CONFIG_COUNT entries (this test's own check gave it some). The Luau cases' runner
+// (test/luau/run.js) is a stub that logs "ran" to luau, and fails a case named "luau" when fail is "luau".
 async function suite({ overlap = false, fail = null, hang = false, git = false, more = [], env: extra = {} } = {}) {
 	const cwd = mkdtempSync("/tmp/roundhouse-check-"); // not tmpdir(): see the fixtures' base in test/loop-fixture.js
 	onCleanup(() => rmSync(cwd, { recursive: true, force: true }));
@@ -27,7 +25,7 @@ async function suite({ overlap = false, fail = null, hang = false, git = false, 
 	mkdirSync(join(cwd, "test"));
 	const check = join(cwd, "test", "check.js");
 	copyFileSync(join(import.meta.dir, "check.js"), check);
-	const base = { plugin: "tern-plugin.test.js", plugin2: "tern-plugin-2.test.js", other: "other.test.js" };
+	const base = { smoke: "tern-plugin-smoke.test.js", other: "other.test.js" };
 	const files = { ...base, ...Object.fromEntries(more.map((name) => [name, `${name}.test.js`])) };
 	for (const [name, file] of Object.entries(files)) {
 		const peers = Object.keys(base).filter((n) => n !== name), path = join(cwd, "test", file), flat = name.replaceAll("/", "-");
@@ -72,20 +70,20 @@ ${fail === "luau" ? 'console.error("error: intentional failure"); console.error(
 	};
 }
 
-test("parallel check runs each plugin file and the Luau cases in runners of their own beside the worker suite, and prints each one's run time", async () => {
+test("parallel check runs the smoke file and the Luau cases in runners of their own beside the worker suite, and prints each one's run time", async () => {
 	const fx = await suite({ overlap: true });
 	const result = await fx.run(2);
 	expect(result.code).toBe(0);
 	const events = fx.events();
-	expect(events.slice(0, 3).sort()).toEqual(["other start", "plugin start", "plugin2 start"]);
-	expect(events.slice(3).sort()).toEqual(["other end", "plugin end", "plugin2 end"]);
+	expect(events.slice(0, 2).sort()).toEqual(["other start", "smoke start"]);
+	expect(events.slice(2).sort()).toEqual(["other end", "smoke end"]);
 	expect(fx.luau()).toEqual(["ran"]);
 	const times = result.err.split("\n").filter((l) => l.startsWith("check: ")).map((l) => l.replace(/^check: \d+\.\d s, /, ""));
-	expect(times).toEqual(["tern-plugin-2.test.js", "tern-plugin.test.js", "the Luau plugin cases", "the other files on 2 workers", "2 plugin test files and the Luau cases beside 2 workers"]);
+	expect(times).toEqual(["the Tern smoke test", "the Luau plugin cases", "the other files on 2 workers", "the Tern smoke test and the Luau cases beside 2 workers"]);
 	// every other line names the runner that printed it
 	const lines = result.err.split("\n").filter((l) => l && !l.startsWith("check: "));
-	expect(lines.filter((l) => !/^\[(tern-plugin\.test\.js|tern-plugin-2\.test\.js|luau|workers)\] /.test(l))).toEqual([]);
-	expect(new Set(lines.map((l) => l.slice(0, l.indexOf("]") + 1)))).toEqual(new Set(["[tern-plugin.test.js]", "[tern-plugin-2.test.js]", "[luau]", "[workers]"]));
+	expect(lines.filter((l) => !/^\[(smoke|luau|workers)\] /.test(l))).toEqual([]);
+	expect(new Set(lines.map((l) => l.slice(0, l.indexOf("]") + 1)))).toEqual(new Set(["[smoke]", "[luau]", "[workers]"]));
 });
 
 test("serial fallback finishes one file before starting the next, beside the Luau cases", async () => {
@@ -94,12 +92,12 @@ test("serial fallback finishes one file before starting the next, beside the Lua
 	expect(result.code).toBe(0);
 	const events = fx.events();
 	for (let i = 0; i < events.length; i += 2) expect(events[i + 1]).toBe(events[i].replace("start", "end"));
-	expect(events).toHaveLength(6);
+	expect(events).toHaveLength(4);
 	expect(fx.luau()).toEqual(["ran"]);
 	expect(result.err).toMatch(/^check: \d+\.\d s, one bun test beside the Luau cases$/m);
 });
 
-test("a name filter can select only the non-plugin suite without manufacturing an empty runner failure", async () => {
+test("a name filter can select only the non-smoke suite without manufacturing an empty runner failure", async () => {
 	const fx = await suite();
 	const result = await fx.run(2, "-t", "other");
 	expect(result.code).toBe(0);
@@ -107,8 +105,8 @@ test("a name filter can select only the non-plugin suite without manufacturing a
 	expect(fx.luau()).toEqual([]); // arguments are one bun test's
 });
 
-const GROUP = { plugin: ["tern-plugin\\.test\\.js", "tern-plugin\\.test\\.js"], other: ["the other files on 2 workers", "workers"], luau: ["the Luau plugin cases", "luau"] };
-for (const fail of ["plugin", "other", "luau"]) test(`${fail} failure fails the check after every runner finishes`, async () => {
+const GROUP = { smoke: ["the Tern smoke test", "smoke"], other: ["the other files on 2 workers", "workers"], luau: ["the Luau plugin cases", "luau"] };
+for (const fail of ["smoke", "other", "luau"]) test(`${fail} failure fails the check after every runner finishes`, async () => {
 	const fx = await suite({ fail });
 	const result = await fx.run(2);
 	expect(result.code).not.toBe(0);
@@ -118,7 +116,7 @@ for (const fail of ["plugin", "other", "luau"]) test(`${fail} failure fails the 
 	expect(result.err).toMatch(new RegExp(`check: \\d+\\.\\d s, ${name} \\(failed: ${fail}: ${why}\\)`));
 	expect(result.err).toMatch(new RegExp(`^\\[${label}\\] \\(fail\\) ${fail}\\b`, "m"));
 	expect(result.err).toMatch(new RegExp(`^\\[${label}\\] .*intentional failure`, "m"));
-	expect(fx.events().sort()).toEqual(["other end", "other start", "plugin end", "plugin start", "plugin2 end", "plugin2 start"]);
+	expect(fx.events().sort()).toEqual(["other end", "other start", "smoke end", "smoke start"]);
 	expect(fx.luau()).toEqual(["ran"]);
 });
 
@@ -130,16 +128,15 @@ for (const value of ["0", "abc", "2.5", ""]) test(`ROUNDHOUSE_TEST_PARALLEL=${JS
 	expect(fx.events()).toEqual([]);
 });
 
-test("every non-plugin file runs once in the worker group, each plugin file once in a runner of its own", async () => {
-	const fx = await suite({ more: ["third", "sub/deep"] });
+test("every other file runs once in the worker group, the smoke file once in a runner of its own", async () => {
+	const fx = await suite({ more: ["third", "sub/deep", "tern-plugin-x"] });
 	expect((await fx.run(2)).code).toBe(0);
-	const procs = fx.procs(), plugins = procs.filter((p) => PLUGINS.includes(p.name)), workers = procs.filter((p) => !PLUGINS.includes(p.name));
-	expect(procs.map((p) => p.name).sort()).toEqual(["other", "plugin", "plugin2", "sub/deep", "third"]);
-	expect(new Set(plugins.map((p) => p.pid)).size).toBe(2);
-	// the worker group: processes of one `bun test --parallel` coordinator, which is neither a plugin runner nor its parent
+	const procs = fx.procs(), [smoke] = procs.filter((p) => p.name === "smoke"), workers = procs.filter((p) => p.name !== "smoke");
+	expect(procs.map((p) => p.name).sort()).toEqual(["other", "smoke", "sub/deep", "tern-plugin-x", "third"]);
+	// the worker group: processes of one `bun test --parallel` coordinator, which is neither the smoke runner nor its parent
 	expect(new Set(workers.map((p) => p.ppid)).size).toBe(1);
-	for (const w of workers) for (const p of plugins) expect([p.pid, p.ppid]).not.toContain(w.ppid);
-	for (const p of plugins) expect(workers.map((w) => w.pid)).not.toContain(p.pid);
+	for (const w of workers) expect([smoke.pid, smoke.ppid]).not.toContain(w.ppid);
+	expect(workers.map((w) => w.pid)).not.toContain(smoke.pid);
 });
 
 test("SIGTERM to the check ends every runner and fails the check", async () => {
@@ -147,9 +144,9 @@ test("SIGTERM to the check ends every runner and fails the check", async () => {
 	const p = fx.spawn(2);
 	let code;
 	p.exited.then((c) => { code = c; });
-	await until("every runner's test to start", () => ["plugin", "plugin2", "other"].every(fx.started));
-	// each plugin runner, the worker running other.test.js and that worker's coordinator, the other runner
-	const pids = fx.procs().flatMap((p) => (PLUGINS.includes(p.name) ? [p.pid] : [p.pid, p.ppid]));
+	await until("every runner's test to start", () => ["smoke", "other"].every(fx.started));
+	// the smoke runner, the worker running other.test.js and that worker's coordinator, the other runner
+	const pids = fx.procs().flatMap((p) => (p.name === "smoke" ? [p.pid] : [p.pid, p.ppid]));
 	onCleanup(() => { for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch {} });
 	p.kill("SIGTERM");
 	await until("the check to exit", () => code !== undefined);
@@ -161,5 +158,5 @@ test("SIGTERM to the check ends every runner and fails the check", async () => {
 test("a runner's git sees core.fsmonitor=false beside a GIT_CONFIG_COUNT entry the caller already set", async () => {
 	const fx = await suite({ git: true, env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "roundhouse.preset", GIT_CONFIG_VALUE_0: "kept" } });
 	expect((await fx.run(2)).code).toBe(0);
-	for (const name of ["plugin", "plugin2", "other"]) expect(fx.git(name)).toBe("false kept");
+	for (const name of ["smoke", "other"]) expect(fx.git(name)).toBe("false kept");
 });

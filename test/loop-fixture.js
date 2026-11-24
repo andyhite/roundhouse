@@ -1,5 +1,5 @@
 // The loop's test fixture: a scratch git repo and fake kata, tern, omp and macOS commands on PATH, for
-// child-process tests that run the real bin/roundhouse (test/cli.test.js, test/tern-plugin.test.js).
+// child-process tests that run the real bin/roundhouse (test/cli.test.js, test/tern-plugin-smoke.test.js).
 // cleanup() kills what tests left running and removes their fixtures. concurrent() runs a test alongside
 // others (each fixture is its own temp repo) and cleans up only the fixtures that test made.
 import { test } from "bun:test";
