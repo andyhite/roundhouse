@@ -54,11 +54,12 @@
 // the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { constants, tmpdir } from "node:os";
+import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
 import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, prState, precheckDir, probeModels, publishedWork, readCi, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 import { nextRun } from "./next.js";
+import { lockf } from "./verify.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -71,13 +72,15 @@ import { nextRun } from "./next.js";
 //   spawn(cmd, opts): what it starts and doesn't wait for, or waits for as long as a session runs (the notify hook,
 //     caffeinate, the gateway, `tern events`, each session's `tern wait`), as Bun.spawn;
 //   clock: { now, setTimeout, clearTimeout, setInterval, clearInterval, sleep }; pid: the pid its lock names;
+//   flock(file): verify's lockf (asks once, without waiting: { code: 0, release } once it is ours, 75 while another
+//     holds it), for the machine's startup lock;
 //   exit(code): called once when it ends, after its cleanup (the script's process exits with that code);
 //   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default.
 // The handle: exited (a promise of that code), ready (settles once startup is done or failed), signal(name)
 // (SIGTERM/SIGHUP drain, SIGINT interrupts, SIGUSR1 detaches, SIGUSR2 is a reply), stop() (drain), pause(),
 // resume(), tick(), state() (what it holds now) and cleanup() (what an exit releases: the lock, start-error.json).
 export const realClock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval, sleep: (n) => Bun.sleep(n) };
-export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = lockf, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
@@ -90,7 +93,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 		resolveExit(code);
 		exit(code);
 	};
-	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, stdout, stderr }, handle).catch((e) => {
+	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, stdout, stderr }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		handle.error = e;
 		stderr(e);
@@ -100,7 +103,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 }
 const STOPPED = Symbol("stopped"); // what a startup exit throws, so nothing after it runs (process.exit doesn't return)
 
-async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout, stderr }, handle) {
+async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr }, handle) {
 	// Once it has exited nothing more happens, as with a process that's gone: no output, timers or commands.
 	const gone = () => handle.code !== undefined;
 	const exit = (code) => handle.end(code);
@@ -291,6 +294,23 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 	// Startup awaits probes of up to 60 s with the lock already held: a Stop, hangup or Ctrl-C there has nothing to drain
 	// (nothing is claimed), so it is a clean exit a supervisor reads as asked-for, not a crash. Replaced below once startup's awaits are done.
 	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) handle.handlers[signal] = () => { stopped("drained"); exit(0); };
+	// The startup check below starts omps (a probe per model, the judge's gateway), each a few seconds of CPU alone. Loops
+	// started together (Start all, Restart all, Tern starting the kept ones) ran them all at once and timed out long
+	// before an answer (seven loops: 35 omps, the gateway up after about 95 s, past the judge's 30 s). So one loop on this
+	// machine checks at a time: flock(2) on a file in the state home, which the kernel frees if its holder dies, asked
+	// again every 200 ms (lockf -t would block where no signal or fake clock reaches it). The checks' deadlines start
+	// once it is this loop's.
+	const startupLock = join(env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local/state"), "roundhouse/startup.lock");
+	mkdirSync(dirname(startupLock), { recursive: true });
+	let startup = await flock(startupLock);
+	while (startup.code === 75) {
+		await new Promise((r) => after(r, ms(200)));
+		startup = await flock(startupLock);
+	}
+	if (startup.code !== 0) fail(`Couldn't take the startup lock ${startupLock} (lockf exit ${startup.code}${startup.error ? `: ${startup.error}` : ""}). Nothing was claimed.`);
+	let releaseStartup = startup.release;
+	const startupDone = () => { const r = releaseStartup; releaseStartup = null; r?.(); }; // once: its fd number may be reused after
+	handle.cleanups.push(startupDone);
 	{
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel]))
 			: subagentTier ? { [`tier ${subagentTier}`]: config.route.tiers[subagentTier] } : {};
@@ -316,6 +336,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, stdout
 			+ "\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.");
 		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model) => ompPrint(prompt, timeoutMs, model, run), s1);
 	}
+	startupDone();
 	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
 
 	const records = makeRecords(join(statusDir, "runs"));

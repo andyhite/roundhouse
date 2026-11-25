@@ -167,7 +167,7 @@ const tabs = () => focusedNodes().filter((n) => /\bsf-tab\b/.test(n.class ?? "")
 const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
 const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
 // Project mode's way back to the Overview: the head's title button.
-const BACK = "← Roundhouse";
+const BACK = "Roundhouse";
 // The project whose Project mode the focused block shows (the head's text after "›"), else null in the Overview.
 const modeProject = () => {
 	const texts = focusedNodes().map((n) => n.text?.trim()).filter(Boolean);
@@ -178,7 +178,7 @@ const modeProject = () => {
 const projectRow = (name) => (activeView() === "Projects" ? focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.role === "cell" && has(c, (t) => t.text === name))) ?? null : null);
 // A click is hit-tested against what the window last drew, which on a loaded machine can still be tabs a poll's
 // redraw is about to move: such a click is lost, so each of these repeats it, where its target is now, until it shows.
-// Back to the Overview from Project mode (the head's ← Roundhouse), until its Projects tab shows.
+// Back to the Overview from Project mode (the head's Roundhouse button), until its Projects tab shows.
 const allProjects = async () => {
 	if (!button(BACK)) return;
 	let clicked = 0;

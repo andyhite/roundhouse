@@ -147,7 +147,7 @@ local function activeTab(b: any): string
 	return keyed(b, "tabs", "nav").p.active
 end
 
--- The head row's text (name, meta, freshness; in Project mode the text after its ← Roundhouse button), and every
+-- The head row's text (name, meta, freshness; in Project mode the text after its Roundhouse button), and every
 -- button's label in the view, in order.
 local function headText(b: any): string
 	local first = keyed(b, "row", "head").c[1]
@@ -591,7 +591,7 @@ case("selecting the blocked run shows, in its card beside the table, its reason 
 	end
 	lacks(text, "Issue limit", "no issue limit configured")
 	lacks(text, "limit configured", "no limit configured")
-	same(buttonLabels(b), { "← Roundhouse", "Stop", "Evidence", "Open issue" }, "the head's and the card's buttons (a draining loop has no Pause)")
+	same(buttonLabels(b), { "Roundhouse", "Stop", "Evidence", "Open issue" }, "the head's and the card's buttons (a draining loop has no Pause)")
 end)
 
 case("↑ and ↓ step over the sessions and past the idle placeholder, r3 → r1 → r2 and back down to r3, no further; a placeholder is no row to select", function(w)

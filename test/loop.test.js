@@ -222,6 +222,22 @@ describe("worker model", () => {
 		}, 30_000);
 	}
 
+	test("a loop's startup check waits while another loop on this machine holds the startup lock, and lets it go once checked", async () => {
+		const fx = await fixture({});
+		const lock = join(fx.env.XDG_STATE_HOME || join(fx.env.HOME, ".local/state"), "roundhouse/startup.lock");
+		fx.locks = new Map([[lock, "another loop"]]);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the loop to hold its own lock", () => existsSync(fx.lockDir));
+		await fx.assertQuiet(1, "a startup probe", () => fx.lines("probe.log").length === 0);
+		fx.locks.delete(lock); // the other loop's check is done
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
+		probedOnce(fx, [JUDGE]);
+		expect(fx.locks.has(lock)).toBe(false); // checked: the next loop's turn while this one runs
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	// The Tern block shows a stopped project's failed start from status --json; a lock held elsewhere is one too.
 	test("a failed start leaves its error for status --json until a loop gets through startup", async () => {
 		const fx = await fixture({ model: "bad/typo" });

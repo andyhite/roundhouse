@@ -12,7 +12,7 @@
 --   card, its buttons under its head; and Needs you, every project's questions, waiting agents, alerts and blocked runs
 --   (and a project that can't be read, as unknown) beside the selected one's card, one table per project under a rule
 --   naming it. ↵, a double-click or Open on a project's row opens its Project mode (as does the block's project
---   argument, or window.luau's Go to project): `← Roundhouse` (a button back to the Overview, as Esc is), its name
+--   argument, or window.luau's Go to project): `Roundhouse` with a back arrow (a button back to the Overview, as Esc is), its name
 --   and path in the head, its own buttons, then its tabs, each with only that project's rows (towerView's views and scoped
 --   lists): Sessions, its sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you; Queue,
 --   its loop's ready issues in the order it picks them (towerView's queue, which the loop's own next-issue --queue
@@ -2469,7 +2469,7 @@ tern.block.define("loops", {
 			tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
 				if here then tern.ui.node("row", { key = "crumbs", align = "baseline" }, {
 					-- the title takes you back to the Overview (Esc does too), its arrow saying you're inside a project
-					tern.ui.button("← Roundhouse", { key = "back", size = "md", variant = "quiet", title = "All projects (Esc)", actions = { click = "back" } }),
+					tern.ui.button("Roundhouse", { key = "back", icon = "back", size = "md", variant = "quiet", title = "All projects (Esc)", actions = { click = "back" } }),
 					tern.ui.text({
 						tern.ui.span(" ›  ", "muted"),
 						tern.ui.span(here.name, "title"),

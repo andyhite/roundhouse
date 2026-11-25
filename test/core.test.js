@@ -480,6 +480,23 @@ describe("degraded Tern and omp", () => {
 			expect(n).toBeGreaterThanOrEqual(2);
 		} finally { gw.close(); }
 	});
+	test("a request's timeout starts once the gateway is up: a slow start leaves the answer its own time", async () => {
+		let say;
+		const out = new ReadableStream({ start(c) { say = (t) => c.enqueue(new TextEncoder().encode(t)); } });
+		const gw = makeGateway({
+			readyMs: 5000, after: (fn) => setTimeout(fn, 5),
+			spawn: () => ({
+				stdout: out, stderr: new ReadableStream({ start(c) { c.close(); } }), exited: new Promise(() => {}), kill() {},
+				stdin: { write(line) { const { id } = JSON.parse(line); setTimeout(() => say(`${JSON.stringify({ id, status: 200, body: "ok" })}\n`), 100); }, flush() {} },
+			}),
+		});
+		try {
+			const answer = gw.request("/x", {}, { timeoutMs: 150 });
+			await Bun.sleep(300); // starting: longer than the request's whole timeout
+			say(`${JSON.stringify({ ready: true })}\n`);
+			expect(await answer).toMatchObject({ status: 200, body: "ok" });
+		} finally { gw.close(); }
+	});
 });
 
 describe("supervision", () => {

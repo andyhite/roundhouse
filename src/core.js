@@ -612,7 +612,8 @@ const ROUTE_QUESTION = { tier: { type: "choice", instructions: "How capable a co
 // reply, in any order. When it exits, requests fail at once (their callers fall back) until it is started
 // again, after a backoff that doubles from 1 s to 60 s and resets once one is ready. spawn has Bun.spawn's
 // shape; after(fn, ms) schedules the restart (the loop's timers, so none outlives it). request() times out
-// on real time, as the fetch it replaced did.
+// on real time, as the fetch it replaced did, counted from when the gateway is up: its start is readyMs's
+// (a loaded machine's omp can take most of 30 s to start, which used to leave a judgment none of its own).
 export const OMP_JUDGE_MIN = "18.18.8"; // the first omp whose stdio gateway serves judge models (can1357/oh-my-pi#18740)
 export function makeGateway({ spawn, env, cwd, after = setTimeout, readyMs = 30_000 }) {
 	const pending = new Map(); // id → settle(reply | Error)
@@ -658,10 +659,12 @@ export function makeGateway({ spawn, env, cwd, after = setTimeout, readyMs = 30_
 		if (!child) return Promise.reject(new Error(`${down}; it is being started again`));
 		const p = child, id = ++seq;
 		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => settle(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
+			let timer;
 			const settle = (m) => { clearTimeout(timer); pending.delete(id); (m instanceof Error ? reject : resolve)(m); };
 			pending.set(id, settle);
 			ready.then(() => {
+				if (!pending.has(id)) return; // settled while it started (it exited)
+				timer = setTimeout(() => settle(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
 				try { p.stdin.write(`${JSON.stringify({ id, method, path, body })}\n`); p.stdin.flush(); } catch (e) { settle(e); }
 			}, settle);
 		});
