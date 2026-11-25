@@ -160,9 +160,11 @@ local function needIds(b: any, dir: string): { string }
 	return ids
 end
 
--- The window half's palette command "Open this pane's project", run from a window whose focused pane (9) reports `cwd`
--- and has b's block in its session; the block gets the event the command sends. Returns the pane the command focused.
+-- The window half's palette command "Go to project", run from a window whose focused pane (9) reports `cwd` and has
+-- b's block in a tab of its session; the block gets the event the command sends. Returns the pane the command focused.
 local function openProjectFrom(w: any, b: any, cwd: string): number?
+	w.tabOf[b.pane] = 1
+	w.sessionList[1].tabs = { 1 }
 	local focused: number? = nil
 	rawset(w.cx.session, "focused", function(_self: any)
 		return 9
@@ -444,12 +446,37 @@ case("views: the status line of a pane in pmb's checkout is pmb's loop and count
 	has(w.blockDefs.loops.title(b.state), "3 need you", "the title")
 end)
 
-case("views: the palette's Open this pane's project opens the focused pane's project mode", function(w)
+case("views: the palette's Go to project opens the focused pane's project mode in the open block", function(w)
 	local b = scene(w, MODES, "views_modes")
 	w.load("window")
 	w.flush()
 	eq(openProjectFrom(w, b, "/r/pmb"), 5, "the pane the command shows")
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "project", value = "/r/pmb" } }, "the event it sent")
+	eq(#w.newBlocks, 0, "blocks it opened")
+	yes(find(b.view().main, "button", "back"), "pmb's mode: All projects")
+	has(b.text("main"), "xb1 session", "pmb's rows")
+	lacks(b.text("main"), "xa1", "pmb's rows")
+end)
+
+case("views: the palette's Go to project with no block open opens one, which opens the pane's project mode once its first answer is in", function(w)
+	w.respond(function(call)
+		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
+	end)
+	w.kv.set("projects", MODES)
+	w.load("host")
+	w.load("window")
+	rawset(w.cx.session, "focused", function(_self: any)
+		return 9
+	end)
+	rawset(w.cx.session, "pane", function(_self: any, pane: number)
+		return { pane = pane, cwd = "/r/pmb" }
+	end)
+	w.commands["open-project"].run(w.cx)
+	same(w.newBlocks, { { kind = "roundhouse.loops", args = { "project", "/r/pmb" }, how = "beside" } }, "the block it opens")
+	local b = w.open(6, w.newBlocks[1].args)
+	w.flush()
+	eq(b.state.scope, "all", "the mode before an answer")
+	w.say(w.children[1], FIXTURES.views_modes)
 	yes(find(b.view().main, "button", "back"), "pmb's mode: All projects")
 	has(b.text("main"), "xb1 session", "pmb's rows")
 	lacks(b.text("main"), "xa1", "pmb's rows")

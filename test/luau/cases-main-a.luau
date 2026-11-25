@@ -147,9 +147,11 @@ local function activeTab(b: any): string
 	return keyed(b, "tabs", "nav").p.active
 end
 
--- The head row's text (name, meta, freshness), and every button's label in the view, in order.
+-- The head row's text (name, meta, freshness; in Project mode the text after its ← Roundhouse button), and every
+-- button's label in the view, in order.
 local function headText(b: any): string
-	return cellText(keyed(b, "row", "head").c[1].p.spans)
+	local first = keyed(b, "row", "head").c[1]
+	return cellText((if first.k == "row" then first.c[2] else first).p.spans)
 end
 
 local function buttonLabels(b: any): { string }
@@ -589,7 +591,7 @@ case("selecting the blocked run shows, in its card beside the table, its reason 
 	end
 	lacks(text, "Issue limit", "no issue limit configured")
 	lacks(text, "limit configured", "no limit configured")
-	same(buttonLabels(b), { "All projects", "Stop", "Evidence", "Open issue" }, "the head's and the card's buttons (a draining loop has no Pause)")
+	same(buttonLabels(b), { "← Roundhouse", "Stop", "Evidence", "Open issue" }, "the head's and the card's buttons (a draining loop has no Pause)")
 end)
 
 case("↑ and ↓ step over the sessions and past the idle placeholder, r3 → r1 → r2 and back down to r3, no further; a placeholder is no row to select", function(w)
@@ -1143,12 +1145,14 @@ case("palette: Answer waiting agent and Next waiting agent are offered only whil
 	etaScene(w, false)
 	eq(w.commands.add.title, "Roundhouse: Add project…", "Add project's title")
 	eq(w.commands.add.available, nil, "Add project has no condition")
-	eq(w.commands.loops.available, nil, "Roundhouse has no condition")
+	eq(w.commands.loops.available, nil, "Open overview has no condition")
+	eq(w.commands.loops.title, "Roundhouse: Open overview", "Open overview's title")
+	eq(w.commands["open-project"].title, "Roundhouse: Go to project", "Go to project's title")
 	eq(w.commands.answer.title, "Roundhouse: Answer waiting agent…", "Answer's title")
 	eq(w.commands.next.title, "Roundhouse: Next waiting agent", "Next's title")
 	eq(w.commands.answer.available(), false, "Answer while none waits")
 	eq(w.commands.next.available(), false, "Next while none waits")
-	same(w.commands.loops.keys, { "ctrl+alt+shift+r" }, "the Roundhouse key")
+	same(w.commands.loops.keys, { "ctrl+alt+shift+r" }, "the Open overview key")
 	same(w.commands.next.keys, { "ctrl+alt+shift+n" }, "the Next waiting agent key")
 	-- both agents wait
 	w.agents = { { pane = 21, state = "waiting_input", last_message = "" }, { pane = 22, state = "waiting_input", last_message = "" } }
@@ -1159,9 +1163,19 @@ case("palette: Answer waiting agent and Next waiting agent are offered only whil
 	w.agents = { { pane = 99, state = "waiting_input", last_message = "" } }
 	w.fire("agent_state", { pane = 99, state = "waiting_input" })
 	eq(w.commands.next.available(), false, "a waiting agent no loop session runs")
-	-- the Roundhouse command opens the block beside
+	-- Open overview with no block shown (the scene's is parked: no tab) opens one beside
 	w.commands.loops.run(w.cx)
 	same(w.newBlocks, { { kind = "roundhouse.loops", args = nil, how = "beside" } }, "the block it opens")
+	-- with the block in a tab of another Tern session: it shows that block, back on its Overview, and opens none
+	local pane = w.cx.session:panes()[1].pane
+	w.tabOf = { [pane] = 3 }
+	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "work", current = false, tabs = { 3 } } }
+	w.commands.loops.run(w.cx)
+	same({ w.focused, currentSession(w), #w.newBlocks }, { pane, "work", 1 }, "the block shown, in its session, and blocks opened")
+	same(w.events[#w.events], { pane = pane, ev = { ev = "action", act = "back" } }, "the event it sent")
+	-- Add project there asks the open block for its picker
+	w.commands.add.run(w.cx)
+	same({ w.events[#w.events], #w.newBlocks }, { { pane = pane, ev = { ev = "action", act = "add" } }, 1 }, "Add project's event, and blocks opened")
 end)
 
 case("palette: Next waiting agent cycles through the waiting sessions' tabs, switching to the Tern session they live in: e1's, then e2's, then e1's again", function(w)

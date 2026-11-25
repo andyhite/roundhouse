@@ -16,7 +16,7 @@ The **Roundhouse** block is the control tower for every loop on this Mac. From i
 ## Quickstart
 
 1. Install the plugin: `tern plugin install github.com/andyhite/roundhouse` (needs the [requirements](#requirements)).
-2. In Tern, open **Roundhouse** from the command palette (⌃⌥⇧R) and choose **Add project**.
+2. In Tern, run **Roundhouse: Open overview** from the command palette (⌃⌥⇧R) and choose **Add project**.
 3. Pick the project's checkout, then **Set up**: enter its check command (exits 0 when it builds and its tests pass).
 4. Commit the files `init` and `kata init` wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) and merge them to `main`.
 5. File kata issues, with children labelled `acceptance` for what the evaluator checks.
@@ -50,7 +50,7 @@ ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 
 ## Set up a project
 
-Open **Roundhouse** from Tern's command palette, or press ⌃⌥⇧R.
+Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥⇧R. A window has one Roundhouse block: every Roundhouse palette command goes to the open one (switching Tern session if needed) and opens one only when none is open. The loops don't depend on it: they keep running with the block closed.
 
 1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`). It opens over the block: type to filter it, ↑↓ and ↵ or a click to choose, Other folder… to type a path, Esc to close. Its field (and Set up's) edits at the caret, which ←→, Home, End and a click move.
 2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.roundhouse.json`, creates the `.evidence` folder, adds the loop's board lanes and keeps the kata link out of git through `.git/info/exclude`; it runs `kata init` for `.kata.toml` and `.gitignore` when they are missing. Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
@@ -78,7 +78,7 @@ An issue's text becomes a session's instructions. The prompt hands each session 
 
 ## The block
 
-The **Roundhouse** block has two modes. The **Overview** (what it opens on) answers "what is happening across all loops": one row per project with its loop state, sessions, queue depth, main and what needs you, its card holding that project's Start, Pause, Restart and Stop, the head holding Start all, Stop all and Restart all (and Restart on the `Update ready` notice), and one Needs you inbox across every project. **Project mode** (↵ or a double-click on a project's row, or the palette's **Roundhouse: Open this pane's project**) answers "what is happening in this project, and what does it need from me": its Sessions, Needs you, Queue, Recent and Feed with only its rows, and its own controls in the head; Esc goes back. Its views, keys, palette commands, status-line segment and toasts are in [docs/block.md](docs/block.md).
+The **Roundhouse** block has two modes. The **Overview** (what it opens on) answers "what is happening across all loops": one row per project with its loop state, sessions, queue depth, main and what needs you, its card holding that project's Start, Pause, Restart and Stop, the head holding Start all, Stop all and Restart all (and Restart on the `Update ready` notice), and one Needs you inbox across every project. **Project mode** (↵ or a double-click on a project's row, or the palette's **Roundhouse: Go to project**) answers "what is happening in this project, and what does it need from me": its Sessions, Needs you, Queue, Recent and Feed with only its rows, and its own controls in the head; Esc goes back. Its views, keys, palette commands, status-line segment and toasts are in [docs/block.md](docs/block.md).
 
 ## `.roundhouse.json`
 

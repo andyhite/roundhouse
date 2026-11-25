@@ -12,8 +12,8 @@
 --   card, its buttons under its head; and Needs you, every project's questions, waiting agents, alerts and blocked runs
 --   (and a project that can't be read, as unknown) beside the selected one's card, one table per project under a rule
 --   naming it. ↵, a double-click or Open on a project's row opens its Project mode (as does the block's project
---   argument, or window.luau's Open this pane's project): its name and path in the head with All projects (Esc, back to
---   the Overview) and its own buttons, then its tabs, each with only that project's rows (towerView's views and scoped
+--   argument, or window.luau's Go to project): `← Roundhouse` (a button back to the Overview, as Esc is), its name
+--   and path in the head, its own buttons, then its tabs, each with only that project's rows (towerView's views and scoped
 --   lists): Sessions, its sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you; Queue,
 --   its loop's ready issues in the order it picks them (towerView's queue, which the loop's own next-issue --queue
 --   gives) and, muted, what isn't ready yet and why; Recent, its latest finished sessions (a range pager under them)
@@ -628,7 +628,7 @@ local function publish(at: number)
 					state.pendingAll = nil
 					allAction(state, cx, act)
 				end
-				if state.pendingProject then -- opened with a project (its argument, or the palette's Open project)
+				if state.pendingProject then -- opened with a project (its argument, or the palette's Go to project)
 					local path = state.pendingProject
 					state.pendingProject = nil
 					openProject(state, cx, path)
@@ -1903,7 +1903,7 @@ local function switch(state: any, to: string)
 	dropHidden(state)
 end
 
--- Project mode for dir (↵ or a double-click on its Overview row, the block's project argument, the palette's Open
+-- Project mode for dir (↵ or a double-click on its Overview row, the block's project argument, the palette's Go to
 -- project): its Sessions first, Recent and Feed on their first page. Nothing for a dir no scope names.
 local function enter(state: any, dir: string): boolean
 	if not (state.data and state.data.views[dir]) or state.scope == dir then
@@ -1926,7 +1926,7 @@ local function leave(state: any): boolean
 	return true
 end
 
--- The project a path is in (a pane's working directory: the palette's Open project, the block's project argument): the
+-- The project a path is in (a pane's working directory: the palette's Go to project, the block's project argument): the
 -- section with the deepest of its dirs (towerView's: the main checkout and its worktrees) at or above it, else nil.
 local function projectOf(state: any, path: string): string?
 	local best, len = nil, 0
@@ -2442,8 +2442,7 @@ tern.block.define("loops", {
 		local here = if overview then nil else section(state, state.scope)
 		local headEnd = {}
 		if here then
-			-- Project mode: back to the Overview, then the project's own buttons (its Overview card's)
-			table.insert(headEnd, tern.ui.button("All projects", { key = "back", size = "md", variant = "quiet", keys = { "Esc" }, actions = { click = "back" } }))
+			-- Project mode: the project's own buttons (its Overview card's); the way back is the head's title (below)
 			for _, b in projectButtons(state, here, primary(state)) do
 				table.insert(headEnd, b)
 			end
@@ -2468,13 +2467,16 @@ tern.block.define("loops", {
 		-- then the active view (only it is drawn)
 		local nodes = {
 			tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
-				tern.ui.text(if here then {
-					tern.ui.span("Roundhouse", "title"),
-					tern.ui.span("  ›  ", "muted"),
-					tern.ui.span(here.name, "title"),
-					tern.ui.span("   " .. here.path, "muted"),
-					tern.ui.span(updated, tone),
-				} else {
+				if here then tern.ui.node("row", { key = "crumbs", align = "baseline" }, {
+					-- the title takes you back to the Overview (Esc does too), its arrow saying you're inside a project
+					tern.ui.button("← Roundhouse", { key = "back", size = "md", variant = "quiet", title = "All projects (Esc)", actions = { click = "back" } }),
+					tern.ui.text({
+						tern.ui.span(" ›  ", "muted"),
+						tern.ui.span(here.name, "title"),
+						tern.ui.span("   " .. here.path, "muted"),
+						tern.ui.span(updated, tone),
+					}),
+				}) else tern.ui.text({
 					tern.ui.span("Roundhouse", "title"),
 					tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
 					tern.ui.span(updated, tone),
@@ -2601,7 +2603,9 @@ tern.block.define("loops", {
 			leave(state) -- Project mode's All projects
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "project" and type(ev.value) == "string" then
-			openProject(state, cx, ev.value) -- window.luau's Open project, in a block open already
+			openProject(state, cx, ev.value) -- window.luau's Go to project, in a block open already
+		elseif ev.ev == "action" and ev.act == "add" then
+			addProject(state, cx) -- window.luau's Add project…, in a block open already
 		elseif ev.ev == "action" and ev.act == "option" and type(ev.value) == "string" then
 			local n, key = string.match(ev.value, "^(%d+) (.+)$")
 			if n and key then

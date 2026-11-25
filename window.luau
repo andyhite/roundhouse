@@ -1,9 +1,9 @@
 --!strict
 -- Window half (runs in the UI):
--- - palette commands: Roundhouse (ctrl+alt+shift+r) opens the host's `loops` block; Add project… opens it
---   asking for Add project (its init starts it); Open this pane's project opens it (or the one open in this session) in
---   the focused pane's project's Project mode; Start all, Stop all and Restart all run the block's head action in
---   the block open in this session, else in one they open; Answer waiting agent… and Next waiting agent
+-- - palette commands, all going to the window's one Roundhouse block (the host's `loops`; shown, switching Tern session
+--   if needed), else opening it: Roundhouse: Open overview (ctrl+alt+shift+r) shows its Overview; Add project… asks
+--   for Add project; Go to project opens the focused pane's project's Project mode; Start all, Stop all and Restart all
+--   run the block's head action; Answer waiting agent… and Next waiting agent
 --   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input, answer it from a pick and
 --   prompt, or show its tab, cycling through the waiting ones;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
@@ -152,15 +152,48 @@ tern.chrome.tab_title(function(tab: any)
 	return nil
 end)
 
+-- Shows pane's tab, switching to the Tern session it lives in first; false when its tab is gone.
+local function focus(cx: WindowCx, pane: number): boolean
+	local tab = cx.session:tab_of(pane)
+	if not tab then
+		return false
+	end
+	for _, s in cx.session:sessions() do
+		if table.find(s.tabs, tab) then
+			if not s.current then
+				cx.sessions:switch(s.id)
+			end
+			break
+		end
+	end
+	cx.layout:focus(pane)
+	return true
+end
+
+-- One Roundhouse block per window: every palette command that shows it goes to the first one with a tab (a parked one
+-- can't be shown), sends it ev and shows it, switching Tern session if needed; with none, it opens one with args, which
+-- its init acts on once its first answer is in. Loops don't depend on it: they run in the host whatever blocks are open.
+local function toBlock(cx: WindowCx, ev: any?, args: { string }?)
+	for _, p in cx.session:panes() do
+		if p.block == "roundhouse.loops" and focus(cx, p.pane) then
+			if ev then
+				pcall(cx.session.event, cx.session, p.pane, ev)
+			end
+			return
+		end
+	end
+	if not cx:new_block("roundhouse.loops", args, "beside") then
+		cx:toast("error", "The roundhouse plugin is not loaded on this host")
+	end
+end
+
 tern.command({
 	id = "loops",
-	title = "Roundhouse",
+	title = "Roundhouse: Open overview",
 	icon = "repeat",
 	keys = { "ctrl+alt+shift+r" },
 	run = function(cx)
-		if not cx:new_block("roundhouse.loops", nil, "beside") then
-			cx:toast("error", "The roundhouse plugin is not loaded on this host")
-		end
+		toBlock(cx, { ev = "action", act = "back" })
 	end,
 })
 
@@ -169,14 +202,11 @@ tern.command({
 	title = "Roundhouse: Add project…",
 	icon = "repeat",
 	run = function(cx)
-		if not cx:new_block("roundhouse.loops", { "add" }, "beside") then
-			cx:toast("error", "The roundhouse plugin is not loaded on this host")
-		end
+		toBlock(cx, { ev = "action", act = "add" }, { "add" })
 	end,
 })
 
--- Roundhouse: Restart all, Stop all and Start all: the block's head actions, run in the first Roundhouse block open in
--- this session (shown), else in one they open (its init takes { "all", act }). Stop all opens its confirm strip there,
+-- Roundhouse: Restart all, Stop all and Start all: the block's head actions. Stop all opens its confirm strip there,
 -- as the button does; which projects each acts on is the host's (towerView's all).
 local function allCommand(id: string, title: string, act: string)
 	tern.command({
@@ -184,15 +214,7 @@ local function allCommand(id: string, title: string, act: string)
 		title = title,
 		icon = "repeat",
 		run = function(cx)
-			for _, p in cx.session:panes() do
-				if p.block == "roundhouse.loops" and pcall(cx.session.event, cx.session, p.pane, { ev = "action", act = "all=" .. act }) then
-					cx.layout:focus(p.pane)
-					return
-				end
-			end
-			if not cx:new_block("roundhouse.loops", { "all", act }, "beside") then
-				cx:toast("error", "The roundhouse plugin is not loaded on this host")
-			end
+			toBlock(cx, { ev = "action", act = "all=" .. act }, { "all", act })
 		end,
 	})
 end
@@ -200,12 +222,11 @@ allCommand("restart-all", "Roundhouse: Restart all", "restart")
 allCommand("stop-all", "Roundhouse: Stop all", "stop-all")
 allCommand("start-all", "Roundhouse: Start all", "start")
 
--- Roundhouse: Open project: the focused pane's project in Project mode, in the first Roundhouse block open in this session
--- (shown), else in one it opens (its init takes { "project", cwd }). Which project the directory is in is the host's
--- (a listed project's checkout or one of its worktrees); none says so there.
+-- Roundhouse: Go to project: the focused pane's project in the block's Project mode. Which project the directory is in
+-- is the host's (a listed project's checkout or one of its worktrees); none says so there.
 tern.command({
 	id = "open-project",
-	title = "Roundhouse: Open this pane's project",
+	title = "Roundhouse: Go to project",
 	icon = "repeat",
 	run = function(cx)
 		local focused = cx.session:focused()
@@ -215,15 +236,7 @@ tern.command({
 			cx:toast("info", "The focused pane has no working directory")
 			return
 		end
-		for _, p in cx.session:panes() do
-			if p.block == "roundhouse.loops" and pcall(cx.session.event, cx.session, p.pane, { ev = "action", act = "project", value = cwd }) then
-				cx.layout:focus(p.pane)
-				return
-			end
-		end
-		if not cx:new_block("roundhouse.loops", { "project", cwd }, "beside") then
-			cx:toast("error", "The roundhouse plugin is not loaded on this host")
-		end
+		toBlock(cx, { ev = "action", act = "project", value = cwd }, { "project", cwd })
 	end,
 })
 
@@ -245,24 +258,6 @@ end
 
 local function anyWaiting(): boolean
 	return #waiting() > 0
-end
-
--- Shows pane's tab, switching to the Tern session it lives in first; false when its tab is gone.
-local function focus(cx: WindowCx, pane: number): boolean
-	local tab = cx.session:tab_of(pane)
-	if not tab then
-		return false
-	end
-	for _, s in cx.session:sessions() do
-		if table.find(s.tabs, tab) then
-			if not s.current then
-				cx.sessions:switch(s.id)
-			end
-			break
-		end
-	end
-	cx.layout:focus(pane)
-	return true
 end
 
 -- The first waiting session after the focused pane, else the first: each press shows the next in turn.

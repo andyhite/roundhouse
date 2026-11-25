@@ -85,7 +85,7 @@ test("the block draws each view at an ordinary and a narrow width with no head-r
 				ctl("wait", "300");
 				return same;
 			}, 10_000);
-			expect(buttons("head")).toContain(project ? "All projects" : "Add project");
+			expect(buttons("head")).toContain(project ? "← Roundhouse" : "Add project");
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
 			seen.push(...clipped().map((c) => `${name}: ${c}`));

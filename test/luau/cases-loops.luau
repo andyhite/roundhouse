@@ -1230,6 +1230,12 @@ local function palette(S: any, id: string, panes: { any }): { any }
 				table.insert(did, { event = ev, pane = pane })
 				return true
 			end,
+			tab_of = function(_self, _pane)
+				return 1
+			end,
+			sessions = function(_self)
+				return { { id = 1, name = "Default", current = true, tabs = { 1 } } }
+			end,
 		},
 		layout = {
 			focus = function(_self, pane)
@@ -1306,7 +1312,7 @@ case("Stop all names a project whose stop failed and stops the others", function
 	eq(S.entry(RHO).run, nil, "rho kept running")
 end)
 
-case("the palette's Start all, Restart all and Stop all run the head's action in the block open in the session, else in one they open, once its first answer is in", function(w)
+case("the palette's Start all, Restart all and Stop all run the head's action in the open block, else in one they open, once its first answer is in", function(w)
 	local S = fleetScene(w, nil, running(RHO, SIGMA))
 	-- Start all, no block of the session open: one opens with { all, start }, and acts on its first answer
 	local did = palette(S, "start-all", {})
@@ -1323,15 +1329,16 @@ case("the palette's Start all, Restart all and Stop all run the head's action in
 	-- Restart all, a block open: its pane gets the event and the focus; every running loop restarts
 	S.answer("loops-fleet-four")
 	did = palette(S, "restart-all", { { pane = 5, block = "roundhouse.loops" } })
-	same({ did[1].event, did[1].pane, did[2] }, { { ev = "action", act = "all=restart" }, 5, { focus = 5 } }, "what Restart all did")
-	S.b.event(did[1].event)
+	same({ did[1], did[2].event, did[2].pane }, { { focus = 5 }, { ev = "action", act = "all=restart" }, 5 }, "what Restart all did")
+	eq(#did, 2, "what Restart all did: no block opened")
+	S.b.event(did[2].event)
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		eq(#ranIn(w, dir, "--stop"), 1, `runs of --stop --now in {dir}`)
 	end
 	-- Stop all opens its strip there, as its button does
 	did = palette(S, "stop-all", { { pane = 5, block = "roundhouse.loops" } })
-	same(did[1].event, { ev = "action", act = "all=stop-all" }, "what Stop all did")
-	S.b.event(did[1].event)
+	same(did[2].event, { ev = "action", act = "all=stop-all" }, "what Stop all did")
+	S.b.event(did[2].event)
 	has(S.b.text("dock"), "Stop 4 loops?", "Stop all's strip")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		w.reply(ranIn(w, dir, "--stop")[1], { status = 0 })
