@@ -446,6 +446,9 @@ describe("routing", () => {
 			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
 			probedOnce(fx, ["cfg/fallback", "p/heavy", "p/light", "p/std"]);
 			expect(fx.lines("probe.log")).not.toContain(JUDGE); // route.judge answers the judge's questions
+			// each selector probed through the gateway, a line each: no `omp -p` started for one
+			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model).sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std"]);
+			expect(ran.filter((c) => c[0] === "omp" && c.at(-1) === "Reply with OK.")).toEqual([]);
 			const st = (await cli(fx, ["status"])).out;
 			expect(st).toMatch(/generator g1 .*model p\/light(?!  tier)/);
 			expect(st).toMatch(/evaluator g2 .*model p\/heavy(?!  tier)/);
@@ -461,6 +464,17 @@ describe("routing", () => {
 			expect(history).not.toContain("tier");
 		} finally { fx.stopServer(); }
 	}, 60_000);
+
+	test("with route.judge, a tier selector the gateway can't resolve refuses the start with the gateway's message, nothing claimed", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { ...tiers, heavy: "bad/typo" } } });
+		judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+			expect(loop.err).toContain('Model bad/typo (tier heavy) failed its startup probe: No available model matches "bad/typo"');
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 30_000);
 
 	test("route.judge goes to the gateway as the model unchanged: omp resolves any selector", async () => {
 		const judge = "@judge,openrouter/typesafe/jev-1.14";

@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, prState, precheckDir, probeModels, publishedWork, readCi, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, gatewayProbe, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, prState, precheckDir, probeModels, publishedWork, readCi, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 import { nextRun } from "./next.js";
 import { lockf } from "./verify.js";
 
@@ -247,9 +247,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 
 	const config = (() => { try { return loadConfig(root, env); } catch (e) { return fail(e.message); } })();
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
-	// The small model: the startup probe, and every judge call unless route.judge answers them, through core.js's
-	// ompPrint on this loop's run.
-	const probe = (model) => ompProbe(model, 60_000, run);
+	// Without route.judge, the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
 	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/one-shot.js)
 	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
@@ -294,7 +292,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// Startup awaits probes of up to 60 s with the lock already held: a Stop, hangup or Ctrl-C there has nothing to drain
 	// (nothing is claimed), so it is a clean exit a supervisor reads as asked-for, not a crash. Replaced below once startup's awaits are done.
 	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) handle.handlers[signal] = () => { stopped("drained"); exit(0); };
-	// The startup check below starts omps (a probe per model, the judge's gateway), each a few seconds of CPU alone. Loops
+	// The startup check below starts omps (the judge's gateway, or without it a probe per model), each a few seconds of CPU alone. Loops
 	// started together (Start all, Restart all, Tern starting the kept ones) ran them all at once and timed out long
 	// before an answer (seven loops: 35 omps, the gateway up after about 95 s, past the judge's 30 s). So one loop on this
 	// machine checks at a time: flock(2) on a file in the state home, which the kernel frees if its holder dies, asked
@@ -315,10 +313,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel]))
 			: subagentTier ? { [`tier ${subagentTier}`]: config.route.tiers[subagentTier] } : {};
 		const warn = (line) => say(yellow(line));
-		// With route.judge set, one `omp auth-gateway stdio` child serves every judgment (routing's and intake's) and
-		// askModel's questions for the loop's life (it ends with the loop). Before anything is claimed, its omp has to
-		// serve judge models and the judge has to answer one tiny judgment. Without it the judge model (pi/smol) answers
-		// askModel through omp -p.
+		// With route.judge set, one `omp auth-gateway stdio` child serves every judgment (routing's and intake's),
+		// askModel's questions and the startup probes for the loop's life (it ends with the loop). Before anything is
+		// claimed, its omp has to serve judge models and the judge has to answer one tiny judgment. Without it each probe
+		// is an omp -p and the judge model (pi/smol) answers askModel through omp -p.
 		const s1 = config.route?.judge ? { judge: config.route.judge, gateway: makeGateway({ spawn, env, cwd: tmpdir(), after }) } : null;
 		if (s1) handle.cleanups.push(() => s1.gateway.close());
 		gateway = s1?.gateway ?? null;
@@ -330,6 +328,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				return null;
 			} catch (e) { return e.message; }
 		})();
+		const probe = s1 ? (model) => gatewayProbe(s1.gateway, model, { timeoutMs: 60_000 }) : (model) => ompProbe(model, 60_000, run);
 		const [failed, judgeWhy] = await Promise.all([probeModels({ generator: models.generator, evaluator: models.evaluator, judge: s1 ? null : models.judge, ...tiers }, { exec: probe }), judged]);
 		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`Routing judge ${config.route.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")

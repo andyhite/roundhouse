@@ -2942,6 +2942,12 @@ export async function probeModels(roles, { exec = ompProbe } = {}) {
 	return failed.filter(Boolean);
 }
 export const ompProbe = async (model, timeoutMs = 60_000, run = runCommand) => { await ompPrint("Reply with OK.", timeoutMs, model, run); };
+// The same probe through a loop's gateway (route.judge's): one tiny chat completion, so a loop's startup starts one omp
+// (the gateway) rather than one more per selector. A selector omp can't resolve answers 404 at once, its message as why.
+export async function gatewayProbe(gateway, model, opts) {
+	const r = await gateway.request("/v1/chat/completions", { model, max_tokens: 8, messages: [{ role: "user", content: "Reply with OK." }] }, opts);
+	if (r.status < 200 || r.status > 299) throw new Error(r.body?.error?.message ?? failure(r));
+}
 
 // ── main checks, by SHA ─────────────────────────────────────────────────────────────────────
 // results[sha] = { status: ok | fail | unknown, at }. A failing main restricts admission to its
