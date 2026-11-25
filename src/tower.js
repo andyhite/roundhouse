@@ -254,10 +254,11 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 			if (old) { next[dir] = old; return { ...fromSnapshot(old, error), ...base, feed: feedOf(), ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }; }
 			if (!partial) return { ...base, feed: feedOf(), status: null, error, ...w };
 		}
-		// a running loop's status line shows in its repo and every worktree of it wherever those are, in the spellings panes report
-		const wt = s.running ? await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) }) : { out: "" };
+		// a repo's dirs (its checkout and every worktree, in the spellings panes report): a running loop's status line shows in
+		// them, and the palette's Open this pane's project finds the project from them, running or not
+		const wt = await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) });
 		const resolved = [dir, ...wt.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))];
-		const dirs = s.running ? [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])] : [];
+		const dirs = [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])];
 		if (!partial) next[dir] = { at: started, common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
 		const update = Boolean(s.running && s.hash && installed && s.hash !== installed);
 		return { ...base, feed: feedOf(), dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };

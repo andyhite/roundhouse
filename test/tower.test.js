@@ -327,6 +327,8 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	// the repo, its worktree, and on macOS the /var spelling an agent's pane reports for /private/var
 	const unresolved = (p) => (p.startsWith("/private/") ? [p.slice(8)] : []);
 	expect(v.status[0].dirs.toSorted()).toEqual([a.dir, join(r, "alpha-w1"), ...unresolved(a.dir), ...unresolved(join(r, "alpha-w1"))].toSorted());
+	// a stopped loop's section still names its dirs: Open this pane's project finds it from a pane there
+	expect(v.sections[1].dirs).toContain(b.dir);
 	// the agent working again stops counting; exited or unknown falls back to the record's state
 	v = await view({ 13: "working", 14: "exited" }, { 13: "Pick one" });
 	expect(v.targets["run r3"].asked).toBe(null);
