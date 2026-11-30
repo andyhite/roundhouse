@@ -38,17 +38,17 @@ case("Needs you lists the answer's question and waiting agent, each with its kin
 	end
 end)
 
--- ---- a control: Stop's confirm strip
+-- ---- a control: Stop's confirm modal
 
--- Selects alpha's card and picks Stop… in its "…" menu: the strip opens in the dock with both choices and Cancel.
+-- Selects alpha's card and picks Stop… in its "…" menu: the modal opens in the layer with both choices and Cancel.
 local function openStop(w: any, b: any)
 	local row = b.state.data.sections[1].row.id
 	b.event({ ev = "select", item = row })
-	lacks(b.text("dock"), "Let them finish", "the dock before Stop")
+	lacks(b.text("layer"), "Let them finish", "the layer before Stop")
 	b.choose("main", "stop", row)
-	local dock = b.text("dock")
+	local dock = b.text("layer")
 	for _, t in { "Stop alpha's loop?", "Let them finish", "Stop now", "Cancel" } do
-		has(dock, t, "Stop's strip")
+		has(dock, t, "Stop's modal")
 	end
 	eq(#w.callsWith("--stop"), 0, "runs before a choice")
 end
@@ -64,20 +64,20 @@ local function stopRan(w: any, b: any, watcher: any, want: { string })
 	w.reply(runs[1], { status = 0 })
 	w.flush()
 	eq(#watcher.writes, before + 1, "the watcher asked again after the stop")
-	lacks(b.text("dock"), "Let them finish", "the dock after the choice")
+	lacks(b.text("layer"), "Let them finish", "the layer after the choice")
 end
 
 case("Stop's Let them finish runs roundhouse --stop in the project", function(w)
 	local b, watcher = hostScene(w, "running")
 	openStop(w, b)
-	b.press("dock", "stop")
+	b.press("layer", "stop")
 	stopRan(w, b, watcher, { "--stop" })
 end)
 
 case("Stop's Stop now runs roundhouse --stop --now in the project", function(w)
 	local b, watcher = hostScene(w, "running")
 	openStop(w, b)
-	b.press("dock", "stop-now")
+	b.press("layer", "stop-now")
 	stopRan(w, b, watcher, { "--stop", "--now" })
 end)
 

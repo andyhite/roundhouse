@@ -2185,9 +2185,9 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   while its last start failed. `path` is dir as the card shows it (homePath). A stopped, unwanted loop's failed start (status startError: state "failed") is among its `errors`: one Tern span list per error (see
 //   problem). A running loop's section has `controls`, its
 //   loop buttons ({act, label, args?: the roundhouse flags it runs, confirm?}): Pause or Resume, then Stop, which
-//   runs nothing itself but asks in a confirm strip (`confirm`: {head, choices: [{act, label, args, what: what
-//   the choice does to the running sessions, danger?}]}): Let them finish (act stop) and Stop now (act stop-now);
-//   while it drains, only Stop, offering only Stop now. `live`, for a running loop that isn't draining: { slots, paused,
+//   runs nothing itself but asks in a modal (`confirm`: {head, lead: how many sessions run, running: that count, choices:
+//   [{act, label, args, what: what the choice does to the running sessions, danger?}]}): Stop now (act stop-now, the
+//   default) and Let them finish (act stop); while it drains, only Stop, offering only Stop now. `live`, for a running loop that isn't draining: { slots, paused,
 //   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
 //   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
 //   positive count. An unknown cost cell reads "?". Each row also carries `agent`: the props of the `agent` node a
@@ -2273,8 +2273,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys (scoped: { [dir]: the same in that
 //   project's Project mode, its own loop's keys }); field (an open reply or
 //   answer field): ⌘↵ send, Esc closes (proposal: Esc closes alone, for a proposal row with no question, where ⌘↵ sends nothing); rows: per row id, ↵ (a running session with a tab), e, o and i (a row with
-//   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the selected row's own
-//   project's running loop, none when that project has none; a project's row: ↵ open, then its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
+//   a target), then the loop keys. The loop keys are those of the loop p and s act on (the selected row's own
+//   project's running loop, none when that project has none; a project's row: ↵ open, then its own loop only): p pause / resume, s stop (its modal, Stop now on ↵), as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page; more: the Feed's
 //   (←→ fewer or more), while it has more entries than a page; back: Esc's
@@ -2825,11 +2825,13 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const offers = (act) => dirsWith((s) => s.controls.some((c) => c.act === act || c.confirm?.choices.some((x) => x.act === act)));
 	const loopCount = (n) => `${n} loop${n === 1 ? "" : "s"}`;
 	const stops = offers("stop-now"), finishing = dirsWith((s) => s.controls.some((c) => c.confirm?.choices.some((x) => x.act === "stop"))), updates = sections.filter((s) => s.listed && s.update);
+	const stopping = stops.reduce((n, dir) => n + (sections.find((s) => s.dir === dir).controls.find((c) => c.confirm)?.confirm.running ?? 0), 0);
 	const all = {
 		start: { act: "start", label: "Start all", dirs: dirsWith((s) => s.startable), none: "No stopped project to start" },
-		stop: { act: "stop", label: "Stop all", dirs: stops, none: "No loop is running", confirm: { head: `Stop ${loopCount(stops.length)}?`, choices: [
+		stop: { act: "stop", label: "Stop all", dirs: stops, none: "No loop is running", confirm: { head: `Stop ${loopCount(stops.length)}?`,
+			lead: stopping ? `${stopping === 1 ? "1 session is" : `${stopping} sessions are`} running across them.` : "No session is running.", running: stopping, choices: [
+			{ act: "stop-now", label: "Stop now", dirs: stops, danger: true, what: "Each exits at once; its running sessions keep running without a loop, and its next start picks them up." },
 			...(finishing.length ? [{ act: "stop", label: "Let them finish", dirs: finishing, what: "Each starts nothing new, lets its running sessions finish first, then exits." }] : []),
-			{ act: "stop-now", label: "Stop now", dirs: stops, danger: true, what: "Each exits at once; its running sessions keep running without a loop until a loop is started again." },
 		] } },
 		restart: { act: "restart", label: "Restart all", dirs: offers("restart"), none: "No loop is running" },
 		update: updates.length ? { act: "restart", text: `Update ready: restart ${loopCount(updates.length)}`, sub: updates.map((s) => s.name).join(", "), label: "Restart", dirs: updates.map((s) => s.dir) } : null,
@@ -2945,7 +2947,8 @@ function carlyContext(loops) {
 	return head.slice(0, CARLY_MAX);
 }
 
-const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, stop: { key: "s", what: "stop" }, "stop-now": { key: "⇧S", what: "stop now" } };
+// s opens Stop's modal, Stop now its default (↵), Let them finish its other choice: one key, listed on Stop now
+const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, "stop-now": { key: "s", what: "stop" } };
 // A loop state's dot in the Projects table.
 const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", failed: "error", "not set up": "warning", starting: "info", unknown: "muted", error: "error", "update ready": "warning" };
 function hintKeys(sections, dock, targets, tabs) {
@@ -2972,20 +2975,22 @@ function hintKeys(sections, dock, targets, tabs) {
 	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "reply" }, { key: "Esc", what: "closes" }], proposal: [{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" }, more: { key: "←→", what: "more" }, back: { key: "Esc", what: "rail" }, rail };
 }
 
-// A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions. Restart (a listed
+// A running loop's buttons. Stop asks first, in a modal: how many sessions run (lead), then its choices, Stop now first
+// (the default, on ↵): the loop exits and its sessions run on, and the next loop picks them up, as Restart does; Let
+// them finish only winds a project down (it starts nothing new and exits once they're done). Restart (a listed
 // project's loop, whose block keeps it running) detaches it as Stop now does and starts it again with the same slots and
 // Tern session: its running sessions run on and the new loop adopts them. It names the loop it detaches (pid), so the
 // block's supervisor waits for that one to go (supervision's restarting) before it starts the next.
 function controls(name, s, active, listed) {
 	const n = active.length, list = active.map((r) => `${r.id} (${r.role})`);
-	const them = n === 1 ? `its running session ${list[0]}` : `its ${n} running sessions ${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
+	const lead = n ? `${n === 1 ? "1 session is" : `${n} sessions are`} running: ${list.join(", ")}.` : "No session is running.";
 	const finish = { act: "stop", label: "Let them finish", args: ["--stop"], what: n
-		? `It starts nothing new, lets ${them} finish first, then exits.`
-		: "It starts nothing new and exits; no session is running." };
+		? `It starts nothing new, lets ${n === 1 ? "it" : "them"} finish first, then exits.`
+		: "It starts nothing new and exits." };
 	const now = { act: "stop-now", label: "Stop now", args: ["--stop", "--now"], danger: true, what: n
-		? `It exits at once; ${them} keep${n === 1 ? "s" : ""} running without a loop until a loop is started again.`
-		: "It exits at once; no session is running." };
-	const stop = { act: "stop", label: "Stop", confirm: { head: `Stop ${name}'s loop?`, choices: s.draining ? [now] : [finish, now] } };
+		? `It exits at once; ${n === 1 ? "it keeps" : "they keep"} running without a loop, and the next start picks ${n === 1 ? "it" : "them"} up.`
+		: "It exits at once." };
+	const stop = { act: "stop", label: "Stop", confirm: { head: `Stop ${name}'s loop?`, lead, running: n, choices: s.draining ? [now] : [now, finish] } };
 	const restart = listed && Number.isSafeInteger(s.pid) && typeof s.session === "string" && s.session && Number.isFinite(s.slots)
 		? [{ act: "restart", label: "Restart", args: ["--stop", "--now"], restart: { pid: s.pid, session: s.session, slots: s.slots } }] : [];
 	if (s.draining) return [...restart, stop];

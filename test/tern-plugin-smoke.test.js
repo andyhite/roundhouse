@@ -1,7 +1,7 @@
 // What only a real Tern shows of the plugin, in the full check's one Tern (test/tern-harness.js: one `tern daemon`, one
 // `tern serve`): the installed copy loads and finds its tool, and the block draws each of its pages, shot at an
 // ordinary and a narrow width, reached through the rail (ordinary) or the dropdown that stands in for it (narrow), with
-// no head-row, rail or confirm-strip control clipped (a head row too wide for its block once pushed Add project off
+// no head-row, rail or confirm-modal control clipped (a head row too wide for its block once pushed Add project off
 // its right edge, where no click reaches it). What a view shows and what a control runs are the Luau cases'
 // (test/luau/cases-*.luau). Its tests run in order and share one window.
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
@@ -30,7 +30,7 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 }, 30_000);
 
 // The focused block's regions: its main region, the page's head row and the rail (null in a narrow block) in it, and
-// its dock (the bar, and an open confirm strip above it). `tree SEL` lists a match without its children: the node is
+// its dock (the bar). `tree SEL` lists a match without its children: the node is
 // the full tree's with the same class and rect.
 const regions = () => {
 	const pane = within(ctl("tree").tree, "tn-pane").find((n) => classed(n, "on"));
@@ -99,9 +99,9 @@ const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 // question and a proposal waiting on you, so Needs you's inbox has items. Each page, at each width, reached through the
 // rail (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and rail show clipped; on Needs
 // you's pages, a shot more with the question and with the proposal selected beside the list; then the session sheet
-// (its buttons whole inside it) and Stop's confirm strip in the dock, the same. Every clipped control, at every width
+// (its buttons whole inside it) and Stop's confirm modal over the block, the same. Every clipped control, at every width
 // and view, is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
-test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-strip control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
+test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-modal control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
 	const a = await project("alpha"), g = await project("gamma");
 	owner(a, 2);
 	board(a, {});
@@ -218,14 +218,23 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		expect(within(card, "sf-btn-label").map((n) => n.text)).toEqual(["Evidence", "Stop session", "Open tab"]);
 		ctl("key", "Escape");
 		await until("the sheet closed", () => !sheet(), 5_000);
-		// Stop's confirm strip in the dock, from the Overview (`s` on its one running loop)
+		// Stop's confirm modal over the block, from the Overview (`s` on its one running loop): every button whole inside
+		// its card, Stop now its one primary; Esc closes it
 		await showView("Projects");
 		ctl("type", '"s"');
-		await until("Stop's strip in the dock", () => buttons("dock").includes("Let them finish"), 5_000);
-		shot(`${width}-stop-strip`);
-		seen.push(...clipped().map((c) => `${width}-stop-strip: ${c}`));
+		const modal = () => within(ctl("tree").tree, "sf-ov-card").find((c) => within(c, "sf-btn-label").some((n) => n.text === "Let them finish")) ?? null;
+		await until("Stop's modal", () => modal(), 5_000);
+		ctl("wait", "400"); // it fades in
+		shot(`${width}-stop-modal`);
+		const box = modal();
+		for (const b of within(box, "sf-button")) {
+			const label = within(b, "sf-btn-label")[0];
+			if (!inside(b.rect, box.rect)) seen.push(`${width}-stop-modal: ${label?.text ?? "?"} at ${b.rect} outside the modal ${box.rect}`);
+			else if (label && !inside(label.rect, b.rect)) seen.push(`${width}-stop-modal: ${label.text}'s label at ${label.rect} outside its button at ${b.rect}`);
+		}
+		expect(within(box, "sf-btn-label").map((n) => n.text)).toEqual(["Cancel", "Let them finish", "Stop now"]);
 		ctl("key", "Escape");
-		await until("the strip gone", () => !buttons("dock").includes("Let them finish"), 5_000);
+		await until("the modal gone", () => !modal(), 5_000);
 	}
 	// a block narrower still: the bar drops its lowest-priority segs first, keeping the ? and spend (full: the
 	// Overview's bar at the narrow width, where every seg shows)

@@ -238,18 +238,18 @@ case("overview: Start all in the split's menu starts each stopped project (obeta
 	same({ table.unpack(w.children[2].argv, 4) }, { "run", "--session", "obeta", "--slots", "8" }, "its command")
 end)
 
-case("overview: Stop all in the split's menu opens Stop all's strip in the dock; Cancel runs nothing and Let them finish runs --stop in every running loop", function(w)
+case("overview: Stop all in the split's menu opens Stop all's modal in the layer; Cancel runs nothing and Let them finish runs --stop in every running loop", function(w)
 	local b = scene(w)
 	b.choose("main", "stop-all")
-	local dock = b.text("dock")
+	local dock = b.text("layer")
 	for _, t in { "Stop 3 loops?", "Cancel", "Let them finish", "Stop now" } do
-		has(dock, t, "Stop all's strip")
+		has(dock, t, "Stop all's modal")
 	end
-	b.press("dock", "cancel")
-	lacks(b.text("dock"), "Stop 3 loops?", "the dock after Cancel")
+	b.press("layer", "cancel")
+	lacks(b.text("layer"), "Stop 3 loops?", "the layer after Cancel")
 	eq(#w.callsWith("--stop"), 0, "runs while only asking")
 	b.choose("main", "stop-all")
-	b.press("dock", "stop")
+	b.press("layer", "stop")
 	eq(#w.callsWith("--stop"), 3, "one --stop per running loop")
 	local dirs = {}
 	for _, c in w.callsWith("--stop") do
@@ -330,15 +330,15 @@ case("overview: a card's menu Pause runs roundhouse --pause in that project", fu
 	eq(#w.callsWith("--pause"), 1, "no other loop paused")
 end)
 
-case("overview: a card's menu Stop opens Stop's strip in the dock and Cancel runs nothing", function(w)
+case("overview: a card's menu Stop opens Stop's modal in the layer and Cancel runs nothing", function(w)
 	local b = scene(w)
 	b.choose("main", "stop", "project " .. ALPHA)
-	local dock = b.text("dock")
+	local dock = b.text("layer")
 	for _, t in { "Stop oalpha's loop?", "a1 (generator)", "a2 (evaluator)", "Cancel", "Let them finish", "Stop now" } do
-		has(dock, t, "Stop's strip")
+		has(dock, t, "Stop's modal")
 	end
-	b.press("dock", "cancel")
-	lacks(b.text("dock"), "Stop oalpha's loop?", "the dock after Cancel")
+	b.press("layer", "cancel")
+	lacks(b.text("layer"), "Stop oalpha's loop?", "the layer after Cancel")
 	eq(#w.callsWith("--stop"), 0, "runs")
 end)
 

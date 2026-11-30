@@ -142,10 +142,10 @@ local function walk(n: any, f: (any) -> ())
 	end
 end
 
--- The label of the button on ↵ in the dock (a strip's primary choice), else nil.
+-- The label of the button on ↵ in the layer (a modal's default choice), else nil.
 local function enterLabel(b: any): string?
 	local label = nil
-	walk(b.view().dock, function(n)
+	walk(b.view().layer, function(n)
 		if n.k == "button" and type(n.p.keys) == "table" and table.find(n.p.keys, "enter") then
 			label = n.p.text
 		end
@@ -176,7 +176,7 @@ case("Pause and Resume run roundhouse --pause and --resume in the project, one a
 	S.select()
 	has(b.text("main"), "Pause", "the running loop's card")
 	lacks(b.text("main"), "Resume", "the running loop's card")
-	lacks(b.text("main"), "Stop now", "the card (Stop's choices are in the dock's strip)")
+	lacks(b.text("main"), "Stop now", "the card (Stop's choices are in the layer's modal)")
 
 	b.choose("main", "pause")
 	local pause = S.ran("--pause", { "--pause" })
@@ -208,31 +208,31 @@ case("a failed Pause shows roundhouse's error in the card and runs again on the 
 	lacks(S.b.text("main"), "No loop is running here.", "the card once a control runs")
 end)
 
--- ---- Stop's strip
+-- ---- Stop's modal
 
-case("Stop opens its strip in the dock with what each choice does to the running sessions; Cancel runs nothing; Let them finish runs --stop and the project is no longer kept running", function(w)
+case("Stop opens its modal in the layer with what each choice does to the running sessions; Cancel runs nothing; Let them finish runs --stop and the project is no longer kept running", function(w)
 	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true } } })
 	local b = S.b
 	S.select()
 	eq(S.entry(DIR).run, true, "kept running before Stop")
 	b.choose("main", "stop")
-	local dock = b.text("dock")
-	for _, t in { "Stop alpha's loop?", "g1 (evaluator)", "g2 (generator)", "finish first, then exits", "keep running without a loop", "Cancel", "Let them finish", "Stop now" } do
-		has(dock, t, "Stop's strip")
+	local dock = b.text("layer")
+	for _, t in { "Stop alpha's loop?", "2 sessions are running: g1 (evaluator), g2 (generator).", "they keep running without a loop", "lets them finish first, then exits", "Cancel", "Let them finish", "Stop now" } do
+		has(dock, t, "Stop's modal")
 	end
-	lacks(b.text("main"), "loop?", "the card (the strip is in the dock)")
-	eq(enterLabel(b), "Let them finish", "the choice on ↵")
+	lacks(b.text("main"), "loop?", "the card (the modal is in the layer)")
+	eq(enterLabel(b), "Stop now", "the choice on ↵")
 	eq(#w.callsWith("--stop"), 0, "runs before a choice")
 
-	b.press("dock", "cancel")
-	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after Cancel")
+	b.press("layer", "cancel")
+	lacks(b.text("layer"), "Stop alpha's loop?", "the layer after Cancel")
 	eq(#w.callsWith("--stop"), 0, "runs after Cancel")
 	eq(S.entry(DIR).run, true, "kept running after Cancel")
 
 	b.choose("main", "stop")
-	b.press("dock", "stop")
+	b.press("layer", "stop")
 	local stop = S.ran("--stop", { "--stop" })
-	lacks(b.text("dock"), "Stop alpha's loop?", "the dock once a choice runs")
+	lacks(b.text("layer"), "Stop alpha's loop?", "the layer once a choice runs")
 	eq(S.entry(DIR).run, true, "kept running until the stop succeeds")
 	yes(S.finish(stop, { status = 0 }) >= 1, "the watcher asked again after the stop")
 	eq(S.entry(DIR).run, nil, "kept running after the stop")
@@ -244,7 +244,7 @@ case("Stop now runs roundhouse --stop --now with its 15 s limit, and a stop that
 	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true } } })
 	S.select()
 	S.b.choose("main", "stop")
-	S.b.press("dock", "stop-now")
+	S.b.press("layer", "stop-now")
 	local call = S.ran("--stop", { "--stop", "--now" })
 	S.finish(call, { status = 1, stderr = "Couldn't signal loop 4242: EPERM\n" })
 	eq(S.entry(DIR).run, true, "kept running after a failed stop")
@@ -255,7 +255,7 @@ case("a stopped project's kept state follows the polls: kept while stopped, drop
 	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true } } })
 	S.select()
 	S.b.choose("main", "stop")
-	S.b.press("dock", "stop")
+	S.b.press("layer", "stop")
 	S.finish(S.ran("--stop", { "--stop" }), { status = 0 })
 	S.answer("loops-draining")
 	w.advance(10000)
@@ -268,60 +268,55 @@ case("a stopped project's kept state follows the polls: kept while stopped, drop
 	lacks(table.concat(S.lastArgs(), " "), "--keep", "the watcher's inputs after the loop runs again")
 end)
 
-case("while a loop drains, Stop's strip offers only Stop now: s opens nothing, ⇧S and the Stop button do; Esc cancels", function(w)
+case("while a loop drains, Stop's modal offers only Stop now: s and the Stop button open it, Stop now on ↵; Esc cancels", function(w)
 	local S = scene(w, "loops-draining")
 	local b = S.b
 	b.event({ ev = "select", item = "run r2" })
-	eq(b.key("s", "s"), false, "s on a draining loop")
-	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after s")
-	eq(b.key("S", "S"), true, "⇧S on a draining loop")
-	has(b.text("dock"), "Stop alpha's loop?", "the dock after ⇧S")
+	eq(b.key("s", "s"), true, "s on a draining loop")
+	has(b.text("layer"), "Stop alpha's loop?", "the layer after s")
+	eq(b.key("S", "S"), false, "⇧S does nothing")
 	eq(enterLabel(b), "Stop now", "the choice on ↵")
-	lacks(b.text("dock"), "Let them finish", "the draining strip")
-	eq(b.key("escape"), true, "Esc on the strip")
-	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after Esc")
+	lacks(b.text("layer"), "Let them finish", "the draining modal")
+	eq(b.key("escape"), true, "Esc on the modal")
+	lacks(b.text("layer"), "Stop alpha's loop?", "the layer after Esc")
 	S.select()
 	b.choose("main", "stop")
 	eq(enterLabel(b), "Stop now", "the Stop button's choice on ↵")
-	lacks(b.text("dock"), "Let them finish", "the Stop button's strip")
+	lacks(b.text("layer"), "Let them finish", "the Stop button's modal")
 	eq(#w.callsWith("--stop"), 0, "runs while only asking")
 end)
 
-case("Stop's strip closes once its loop no longer offers its ↵ choice: the loop drained or exited by itself", function(w)
+case("Stop's modal drops Let them finish once its loop drains, keeping Stop now on ↵, and closes once the loop exited by itself", function(w)
 	local S = scene(w, "loops-running")
 	S.select()
 	S.b.choose("main", "stop")
-	has(S.b.text("dock"), "Let them finish", "the strip")
-	S.answer("loops-draining") -- Let them finish is no longer a choice
-	lacks(S.b.text("dock"), "Stop alpha's loop?", "the strip once the loop drains")
-	S.b.choose("main", "stop")
-	has(S.b.text("dock"), "Stop alpha's loop?", "the draining strip")
+	has(S.b.text("layer"), "Let them finish", "the modal")
+	S.answer("loops-draining") -- Let them finish is no longer a choice; Stop now still is
+	has(S.b.text("layer"), "Stop alpha's loop?", "the modal once the loop drains")
+	lacks(S.b.text("layer"), "Let them finish", "the modal once the loop drains")
+	eq(enterLabel(S.b), "Stop now", "the choice on ↵")
 	S.answer("loops-stopped")
-	lacks(S.b.text("dock"), "Stop alpha's loop?", "the strip once the loop exited")
+	lacks(S.b.text("layer"), "Stop alpha's loop?", "the modal once the loop exited")
 end)
 
 -- ---- keys and a session row's right-click menu: what s, S and p do on the selected row's loop
 
-case("s on a selected session row opens Stop's strip with Let them finish on ↵, which ↵ runs as --stop; Esc cancels it", function(w)
+case("s on a selected session row opens Stop's modal with Stop now on ↵, which ↵ runs as --stop --now; Esc cancels it", function(w)
 	local S = scene(w, "loops-running")
 	local b = S.b
 	b.event({ ev = "select", item = "run r2" })
 	eq(b.key("s", "s"), true, "s on a session row")
-	has(b.text("dock"), "Stop alpha's loop?", "the dock after s")
-	eq(enterLabel(b), "Let them finish", "the choice on ↵")
-	eq(b.key("escape"), true, "Esc on the strip")
-	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after Esc")
+	has(b.text("layer"), "Stop alpha's loop?", "the layer after s")
+	eq(enterLabel(b), "Stop now", "the choice on ↵")
+	eq(b.key("escape"), true, "Esc on the modal")
+	lacks(b.text("layer"), "Stop alpha's loop?", "the layer after Esc")
 	eq(#w.callsWith("--stop"), 0, "runs while only asking")
 	eq(b.key("s", "s"), true, "s again")
-	eq(b.key("enter"), true, "↵ on Let them finish")
-	S.finish(S.ran("--stop", { "--stop" }), { status = 0 })
-	eq(b.key("S", "S"), true, "⇧S on a session row")
-	eq(enterLabel(b), "Stop now", "⇧S's choice on ↵")
-	eq(b.key("enter"), true, "↵ on the strip")
+	eq(b.key("enter"), true, "↵ on Stop now")
 	local runs = w.callsWith("--stop")
-	eq(#runs, 2, "runs of --stop")
-	same({ table.unpack(runs[2].argv, 4) }, { "--stop", "--now" }, "⇧S's arguments")
-	w.reply(runs[2], { status = 0 })
+	eq(#runs, 1, "runs of --stop")
+	same({ table.unpack(runs[1].argv, 4) }, { "--stop", "--now" }, "s's arguments")
+	w.reply(runs[1], { status = 0 })
 	w.flush()
 end)
 
@@ -334,9 +329,9 @@ case("p pauses and resumes the selected row's loop; the right-click menu's Pause
 	has(encode(b.view().main), "stop-loop", "a session row's menu")
 	-- a choice selects the row (not selected) and runs what its key does
 	b.event({ ev = "action", act = "stop-loop", item = "run r2" })
-	has(b.text("dock"), "Stop alpha's loop?", "the dock after Stop loop")
-	eq(enterLabel(b), "Let them finish", "Stop loop's choice on ↵")
-	eq(b.key("escape"), true, "Esc on the strip")
+	has(b.text("layer"), "Stop alpha's loop?", "the layer after Stop loop")
+	eq(enterLabel(b), "Stop now", "Stop loop's choice on ↵")
+	eq(b.key("escape"), true, "Esc on the modal")
 	b.event({ ev = "action", act = "pause-loop", item = "run r2" })
 	S.finish(S.ran("--pause", { "--pause" }), { status = 0 })
 	S.answer("loops-paused")
@@ -348,7 +343,7 @@ case("p pauses and resumes the selected row's loop; the right-click menu's Pause
 	w.reply(resume[1], { status = 0 })
 	w.flush()
 	b.event({ ev = "action", act = "stop-loop", item = "run r1" })
-	eq(enterLabel(b), "Let them finish", "Stop loop on another session")
+	eq(enterLabel(b), "Stop now", "Stop loop on another session")
 end)
 
 -- ---- Start's panel: the dry run behind the slot count
@@ -672,7 +667,7 @@ case("Stop now stops a project for good: it isn't started again and no round ask
 	S.answer("loops-running")
 	S.select()
 	S.b.choose("main", "stop")
-	S.b.press("dock", "stop-now")
+	S.b.press("layer", "stop-now")
 	S.finish(S.ran("--stop", { "--stop", "--now" }), { status = 0 })
 	eq(S.entry(DIR).run, nil, "kept running after Stop now")
 	eq(S.entry(DIR).slots, 2, "the kept slots")
@@ -694,11 +689,11 @@ case("Remove drops the project: its kv entry, the card, and what the watcher is 
 	S.answer("loops-running")
 	S.select()
 	S.b.choose("main", "stop") -- Stop's strip asks about it
-	has(S.b.text("dock"), "Stop alpha's loop?", "the strip")
+	has(S.b.text("layer"), "Stop alpha's loop?", "the modal")
 	S.b.choose("main", "remove")
 	w.flush()
 	eq(S.entry(DIR), nil, "the kv entry")
-	lacks(S.b.text("dock"), "Stop alpha's loop?", "the strip goes with the project")
+	lacks(S.b.text("layer"), "Stop alpha's loop?", "the modal goes with the project")
 	local forget = w.callsWith("--forget")
 	eq(#forget, 1, "tower --forget runs")
 	same({ table.unpack(forget[1].argv, 4) }, { "tower", "--forget", DIR }, "tower --forget's arguments")
@@ -1323,25 +1318,25 @@ local function palette(S: any, id: string, panes: { any }): { any }
 	return did
 end
 
-case("Stop all opens its strip with each choice's effect, Let them finish runs --stop in every running loop, Stop now --stop --now, and the strip closes; Cancel and Esc run nothing", function(w)
+case("Stop all opens its modal with each choice's effect, Let them finish runs --stop in every running loop, Stop now --stop --now, and the modal closes; Cancel and Esc run nothing", function(w)
 	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
 	local b = S.b
 	b.choose("main", "stop-all")
-	local dock = b.text("dock")
-	for _, t in { "Stop 4 loops?", "Cancel", "Let them finish", "Stop now", "Each starts nothing new, lets its running sessions finish first, then exits.", "Each exits at once" } do
-		has(dock, t, "Stop all's strip")
+	local dock = b.text("layer")
+	for _, t in { "Stop 4 loops?", "No session is running.", "Cancel", "Let them finish", "Stop now", "Each starts nothing new, lets its running sessions finish first, then exits.", "Each exits at once" } do
+		has(dock, t, "Stop all's modal")
 	end
-	eq(enterLabel(b), "Let them finish", "the choice on ↵")
-	b.press("dock", "cancel")
-	lacks(b.text("dock"), "Stop 4 loops?", "the dock after Cancel")
+	eq(enterLabel(b), "Stop now", "the choice on ↵")
+	b.press("layer", "cancel")
+	lacks(b.text("layer"), "Stop 4 loops?", "the layer after Cancel")
 	b.choose("main", "stop-all")
-	eq(b.key("escape"), true, "Esc on the strip")
-	lacks(b.text("dock"), "Stop 4 loops?", "the dock after Esc")
+	eq(b.key("escape"), true, "Esc on the modal")
+	lacks(b.text("layer"), "Stop 4 loops?", "the layer after Esc")
 	eq(#w.callsWith("--stop"), 0, "runs while only asking")
 
 	b.choose("main", "stop-all")
-	b.press("dock", "stop-now")
-	lacks(b.text("dock"), "Stop 4 loops?", "the dock once a choice runs")
+	b.press("layer", "stop-now")
+	lacks(b.text("layer"), "Stop 4 loops?", "the layer once a choice runs")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		same({ table.unpack(ranIn(w, dir, "--stop")[1].argv, 4) }, { "--stop", "--now" }, `{dir}'s command`)
 		eq(#ranIn(w, dir, "--stop"), 1, `runs in {dir}`)
@@ -1356,10 +1351,10 @@ case("Stop all opens its strip with each choice's effect, Let them finish runs -
 	S.answer("loops-fleet-stopped")
 	eq(menuItem(b, "more", "start").disabled, nil, "Start all once every loop stopped")
 
-	-- Let them finish, on ↵: --stop in each
+	-- Let them finish: --stop in each
 	S.answer("loops-fleet-four")
 	b.choose("main", "stop-all")
-	eq(b.key("enter"), true, "↵ on the strip")
+	b.press("layer", "stop")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		eq(#ranIn(w, dir, "--stop"), 2, `runs in {dir}`)
 		same({ table.unpack(ranIn(w, dir, "--stop")[2].argv, 4) }, { "--stop" }, `{dir}'s command`)
@@ -1368,52 +1363,52 @@ case("Stop all opens its strip with each choice's effect, Let them finish runs -
 	w.flush()
 end)
 
--- ---- A press outside a strip, the Start panel or an edited Slots field closes it as Esc does, in the same click as what it lands on
+-- ---- A press outside a modal, the Start panel or an edited Slots field closes it as Esc does, in the same click as what it lands on
 
-case("a press outside Stop's strip closes it and runs nothing; a press on its own choice still runs that choice; a press on another control also acts on it", function(w)
+case("a press outside Stop's modal closes it and runs nothing; a press on its own choice still runs that choice; a press on another control also acts on it", function(w)
 	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true } } })
 	local b = S.b
 	S.select()
 	b.choose("main", "stop")
 	local before = #w.calls
 	b.outside()
-	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after a press outside")
+	lacks(b.text("layer"), "Stop alpha's loop?", "the layer after a press outside")
 	eq(#w.calls, before, "commands run by a press outside")
 	eq(S.entry(DIR).run, true, "kept running after a press outside")
 
-	-- its own choice: inside the strip, so the strip stays until the choice runs it
+	-- its own choice: inside the modal, so the modal stays until the choice runs it
 	b.choose("main", "stop")
-	b.outside("dock", "stop")
-	has(b.text("dock"), "Stop alpha's loop?", "the strip after a press on its own choice")
-	b.press("dock", "stop")
+	b.outside("layer", "stop")
+	has(b.text("layer"), "Stop alpha's loop?", "the modal after a press on its own choice")
+	b.press("layer", "stop")
 	S.finish(S.ran("--stop", { "--stop" }), { status = 0 })
-	lacks(b.text("dock"), "Stop alpha's loop?", "the dock once the choice runs")
+	lacks(b.text("layer"), "Stop alpha's loop?", "the layer once the choice runs")
 end)
 
-case("a press elsewhere, with Stop's strip open, closes the strip, and a pick in the card menu then runs as one click", function(w)
+case("a press elsewhere, with Stop's modal open, closes the modal, and a pick in the card menu then runs as one click", function(w)
 	local S = scene(w, "loops-running")
 	local b = S.b
 	S.select()
 	b.choose("main", "stop")
-	b.outside() -- a press on the card menu is outside the strip
-	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after the press")
+	b.outside() -- a press on the card menu is outside the modal
+	lacks(b.text("layer"), "Stop alpha's loop?", "the layer after the press")
 	eq(#w.callsWith("--stop"), 0, "stops run")
 	b.choose("main", "pause")
 	S.finish(S.ran("--pause", { "--pause" }), { status = 0 })
 end)
 
-case("a press outside Stop all's strip closes it and runs nothing; a press on its own choice still runs that choice", function(w)
+case("a press outside Stop all's modal closes it and runs nothing; a press on its own choice still runs that choice", function(w)
 	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
 	local b = S.b
 	b.choose("main", "stop-all")
 	b.outside()
-	lacks(b.text("dock"), "Stop 4 loops?", "the dock after a press outside")
+	lacks(b.text("layer"), "Stop 4 loops?", "the layer after a press outside")
 	eq(#w.callsWith("--stop"), 0, "stops run")
 
 	b.choose("main", "stop-all")
-	b.outside("dock", "stop-now")
-	has(b.text("dock"), "Stop 4 loops?", "the strip after a press on its own choice")
-	b.press("dock", "stop-now")
+	b.outside("layer", "stop-now")
+	has(b.text("layer"), "Stop 4 loops?", "the modal after a press on its own choice")
+	b.press("layer", "stop-now")
 	eq(#ranIn(w, RHO, "--stop"), 1, "the choice runs in rho")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		answerIn(w, dir, "--stop")
@@ -1467,7 +1462,7 @@ end)
 case("Stop all names a project whose stop failed and stops the others", function(w)
 	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
 	S.b.choose("main", "stop-all")
-	S.b.press("dock", "stop-now")
+	S.b.press("layer", "stop-now")
 	answerIn(w, PHI, "--stop", { status = 1, stderr = "Couldn't signal loop 1: EPERM\n" })
 	for _, dir in { RHO, SIGMA, TAU } do
 		answerIn(w, dir, "--stop")
@@ -1500,11 +1495,11 @@ case("the palette's Start all, Restart all and Stop all run the head's action in
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		eq(#ranIn(w, dir, "--stop"), 1, `runs of --stop --now in {dir}`)
 	end
-	-- Stop all opens its strip there, as its button does
+	-- Stop all opens its modal there, as its button does
 	did = palette(S, "stop-all", { { pane = 5, block = "roundhouse.loops" } })
 	same(did[2].event, { ev = "action", act = "all=stop-all" }, "what Stop all did")
 	S.b.event(did[2].event)
-	has(S.b.text("dock"), "Stop 4 loops?", "Stop all's strip")
+	has(S.b.text("layer"), "Stop 4 loops?", "Stop all's modal")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		w.reply(ranIn(w, dir, "--stop")[1], { status = 0 })
 	end

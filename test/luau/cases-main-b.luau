@@ -481,7 +481,7 @@ end)
 
 -- ---- the head row, stats and bar
 
-case("main-b: the head row shows the title, its meta and Add project at its right, the stats strip under it in no card, the tabs then the table; the bar holds the key hints and an open Stop strip above them", function(w)
+case("main-b: the head row shows the title, its meta and Add project at its right, the stats strip under it in no card, the tabs then the table; the bar holds the key hints and an open Stop modal is in the layer", function(w)
 	local paths = {}
 	for i = 0, 23 do
 		table.insert(paths, string.format("/r/many%02d", i))
@@ -505,17 +505,17 @@ case("main-b: the head row shows the title, its meta and Add project at its righ
 	lacks(fake.text(pg.c[2]), "Blocked", "no Blocked tile")
 	eq(find(pg, "tabs", "nav"), nil, "the Overview has no tabs strip: the rail's entries are its pages")
 	eq(#find(pg, "col", "cards").c, 24, "every project has a card")
-	for _, t in { "select", "pause / resume", "stop", "stop now", "views" } do
+	for _, t in { "select", "pause / resume", "stop", "views" } do
 		has(b.text("dock"), t, "the key hints")
 	end
-	-- s: the only running loop's Stop strip, in the bar above the key hints; Esc closes it
+	-- s: the only running loop's Stop modal, in the layer (the bar holds only the key hints); Esc closes it
 	b.key("s", "s")
-	local dock = b.text("dock")
-	has(dock, "Stop many00's loop?", "Stop's strip")
-	has(dock, "Let them finish", "Stop's strip")
-	before(dock, "Stop many00's loop?", "pause / resume", "the strip above the key hints")
+	local layer = b.text("layer")
+	has(layer, "Stop many00's loop?", "Stop's modal")
+	has(layer, "Let them finish", "Stop's modal")
+	lacks(b.text("dock"), "Stop many00's loop?", "the bar")
 	b.key("escape")
-	lacks(b.text("dock"), "Stop many00's loop?", "the strip closed")
+	lacks(b.text("layer"), "Stop many00's loop?", "the modal closed")
 	-- Add project in the head row opens the picker
 	b.press("main", "add-project")
 	local call = w.callsWith("candidates")[1]
@@ -757,21 +757,21 @@ end)
 
 -- ---- p, s and ⇧S
 
-case("main-b: p, s and ⇧S act only on the selected row's own project's loop: a stopped project's Recent or Needs you row never reaches another project's running loop", function(w)
+case("main-b: p and s act only on the selected row's own project's loop, ⇧S nothing: a stopped project's Recent or Needs you row never reaches another project's running loop", function(w)
 	local b = scene(w, { "/r/pga", "/r/pgb" }, "mainb-pskeys")
 	local function asks(name: string): boolean
-		return string.find(b.text("dock"), `Stop {name}'s loop?`, 1, true) ~= nil
+		return string.find(b.text("layer"), `Stop {name}'s loop?`, 1, true) ~= nil
 	end
-	-- positive control: a pga row's s opens pga's Stop strip, ⇧S its Stop now one (its ↵ choice)
+	-- positive control: a pga row's s opens pga's Stop modal with Stop now on ↵; ⇧S opens nothing
 	open(b, "/r/pga")
 	pick(b, "run pga1r")
 	b.key("s", "s")
-	yes(asks("pga"), "pga's Stop strip")
+	yes(asks("pga"), "pga's Stop modal")
+	eq(find(b.view().layer, "button", "stop-now").p.variant, "primary", "Stop now on ↵")
 	b.key("escape")
-	yes(not asks("pga"), "the strip closed")
+	yes(not asks("pga"), "the modal closed")
 	b.key("S", "S")
-	yes(asks("pga"), "pga's Stop now strip")
-	eq(find(b.view().dock, "button", "stop-now").p.variant, "primary", "Stop now on ↵")
+	yes(not asks("pga"), "⇧S opens nothing")
 	b.key("escape")
 	b.event({ ev = "action", act = "back" })
 	-- pgb's Recent row, then its Needs you row: no pause, no strip for pga's loop, none for pgb's own
@@ -1022,7 +1022,7 @@ case("main-b: Stop's strip closes when its loop stops by itself or its project i
 	local dir = "/r/hm"
 	local b, watcher = scene(w, { dir }, "mainb-hm-running")
 	local function asks(): boolean
-		return string.find(b.text("dock"), "Stop hm's loop?", 1, true) ~= nil
+		return string.find(b.text("layer"), "Stop hm's loop?", 1, true) ~= nil
 	end
 	pick(b, "project " .. dir)
 	b.choose("main", "stop")

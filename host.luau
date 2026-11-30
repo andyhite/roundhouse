@@ -67,7 +67,7 @@
 -- selected row a poll no longer lists is dropped, its card with it.
 -- The selected session's sheet (towerView's target detail; sessionSheet) shows its facts, its lifecycle and its recent tool
 -- steps, Evidence, Stop session and Open tab in its footer; Esc or its close button closes it, ↑/↓ move to the next
--- session. Stop session asks in the dock's confirm strip, then closes the session's tab (`tern close`, as the loop does).
+-- session. Stop session asks in a modal, then closes the session's tab (`tern close`, as the loop does).
 -- A Needs you row's card shows, under its head, its Show tab, Evidence and Open issue buttons (every card has its action
 -- row there), then its facts. ↵, Open tab, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
@@ -94,16 +94,14 @@
 --
 -- A running loop's card head has its controls (towerView's `controls`, among its `buttons`): Pause or Resume, Restart
 -- (a listed project's loop) and Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
--- first in a confirm strip in the dock, above the status bar, so it stays in sight while the table scrolls: Let
--- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
--- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it, and so does its loop
--- stopping by itself or its project's removal, or a press outside it (`actions.outside`, as on the Start panel, an edited
--- Slots field and the Add project and Set up overlays' backdrop: each closes as Esc does and the same press acts on what it lands on). A loop
+-- first in a modal over the block, saying how many of its sessions run: Stop now (`--stop --now`, the default on ↵:
+-- they run on and its next start picks them up), Let them finish (`--stop`) and Cancel. Stop and `s` open it; Esc or
+-- Cancel closes it, and so does its loop stopping by itself or its project's removal. A loop
 -- stopped from here stays shown, as stopped, until it runs again (`--keep`). Restart runs `--stop --now`, then keeps
 -- the project running with the loop's slots and session (keepRunning); the supervisor starts the next loop once the
 -- detached one is gone. The head row's Start all, Stop all and Restart all, the update notice's Restart and the
 -- palette's commands (window.luau) run one project's action on each listed project towerView's `all` names
--- (allAction), Stop all through the same strip; the head lists the projects whose action failed.
+-- (allAction), Stop all through the same modal; the head lists the projects whose action failed.
 -- A running loop that isn't draining (towerView's `live`) has Slots… in its Overview card's menu, which opens in the card a Slots stepper that only changes the
 -- field; Apply runs `roundhouse --slots N` in the repo once (enabled while the field differs from the count the loop
 -- runs), Revert puts it back, Close or Esc closes it, and the project's kv entry follows the count the loop runs, so a restart
@@ -120,7 +118,7 @@
 -- A loop's alerts toast once, as error toasts naming the project, like the other notices (towerView's toast: notices
 -- new at once share one, at the most severe one's level).
 --
--- One button on screen is primary (the design guide's rule; primary below): an open overlay's, else an open confirm strip's, else
+-- One button on screen is primary (the design guide's rule; primary below): an open overlay's (a confirm modal's too), else
 -- the selected field's Send, else Start loop on the panel opened or stepped last, else the selected project's
 -- Start or Set up. The rest draw default. ↵ on a project's card in the Overview opens its Project mode (Start loop while its
 -- Start panel's button is the primary).
@@ -597,7 +595,7 @@ local function choice(s: any, act: string): any
 	return nil
 end
 
--- Whether Stop all's strip offers choice act on some listed loop (towerView's all.stop).
+-- Whether Stop all's modal offers choice act on some listed loop (towerView's all.stop).
 local function stopAllOffers(data: any, act: string): boolean
 	for _, x in data.all.stop.confirm.choices do
 		if x.act == act and #x.dirs > 0 then
@@ -643,7 +641,7 @@ local function publish(at: number)
 				if sel and not state.data.ids[sel] and not state.hidden[sel] then
 					state.sel = nil
 				end
-				-- Stop's strip closes once its loop no longer offers its ↵ choice: the loop stopped by itself, or drains;
+				-- Stop's modal closes once its loop no longer offers its ↵ choice: the loop stopped by itself, or drains;
 				-- Stop all's once no listed loop offers it; Stop session's once its session has no tab
 				local want = state.confirm
 				local t = want and want.session and state.data.targets[want.session]
@@ -1044,7 +1042,7 @@ local function choose(state: any, cx: BlockCx, i: number)
 end
 
 -- Remove: the project's kv entry goes, and with it what this VM keeps for it: the supervisor's (a project listed
--- again starts afresh, no restart of the old one due) and every open block's (its Start panel, Stop's strip, a
+-- again starts afresh, no restart of the old one due) and every open block's (its Start panel, Stop's modal, a
 -- running loop's preview and Slots field; the others redraw on the poll that follows). A loop this VM started runs
 -- on (procs), untouched.
 local function remove(cx: BlockCx, dir: string)
@@ -1531,7 +1529,7 @@ end
 
 -- What the one primary button is: "dialog" (an open overlay's own), "confirm", "send" (the selected reply or
 -- answer field's), "sheet" (the session sheet's Open tab, while its session has a tab) or "start=<dir>" (the Start panel opened or stepped last); nil
--- leaves it to the selected project's card (towerView's buttons). An overlay or a strip covers everything under it; the
+-- leaves it to the selected project's card (towerView's buttons). An overlay (a confirm modal too) covers everything under it; the
 -- rest is rowPrimary's.
 local function primary(state: any): string?
 	if state.dialog then
@@ -1716,7 +1714,7 @@ local function control(state: any, cx: BlockCx, dir: string, act: string, fromAl
 	end)
 end
 
--- A click on a control: Stop opens its confirm strip with its first choice on ↵; the others run.
+-- A click on a control: Stop opens its confirm modal with its first choice (Stop now) on ↵; the others run.
 local function press(state: any, cx: BlockCx, dir: string, act: string)
 	local s = section(state, dir)
 	for _, c in (if s then s.controls else {}) do
@@ -1733,7 +1731,7 @@ end
 
 -- The head's all-actions (towerView's all, act one of start, restart, update, stop-all, or a Stop all choice: stop or
 -- stop-now): Start all keeps each stopped project running at its kept slots; Restart all and the update notice's Restart
--- run each listed loop's Restart; Stop all (stop-all) opens its confirm strip, whose choice runs that Stop on each loop it lists.
+-- run each listed loop's Restart; Stop all (stop-all) opens its confirm modal, whose choice runs that Stop on each loop it lists.
 -- Each project gets its own action, so one that fails leaves the others acted on; state.all lists the failures by
 -- project in the head until the next all-action or Dismiss. Before the first answer (a palette command that opened the
 -- block), it waits for it (pendingAll, publish).
@@ -1752,7 +1750,7 @@ function allAction(state: any, cx: BlockCx, act: string)
 	end
 	local a = if act == "update" then all.update elseif act == "stop" or act == "stop-now" then all.stop else all[act]
 	if not a or (a == all.stop and not (state.confirm and state.confirm.all)) then
-		return -- a Stop all choice runs only from its open strip
+		return -- a Stop all choice runs only from its open modal
 	end
 	local dirs = a.dirs
 	if a.confirm then
@@ -1780,50 +1778,50 @@ function allAction(state: any, cx: BlockCx, act: string)
 	cx:render()
 end
 
--- The open confirm strip, for the dock: Stop's (or Stop all's) question, what each choice does, Cancel and the choices;
--- the session sheet's Stop session asks the same way, its one choice closing that session's tab.
-local function confirmStrip(state: any): any?
+-- The open confirmation, a modal in the block's layer: Stop's (or Stop all's) question, how many sessions run, what
+-- each choice does, then Cancel and the choices (the default, Stop now, the primary on ↵); the session sheet's Stop
+-- session asks the same way, its one choice closing that session's tab. Esc, Cancel or a press on its backdrop
+-- (`actions.outside`, as on the Add project overlay) closes it, running nothing.
+local function confirmModal(head: string, icon: string, lead: string?, choices: { any }, cancel: string, default: string, click: (string) -> string): any
+	local body = {}
+	if lead then
+		table.insert(body, keyed(tern.ui.text(tern.ui.span(lead)), "lead"))
+	end
+	local foot, last = { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = cancel } }) }, nil
+	for _, x in choices do
+		table.insert(body, keyed(tern.ui.text({ tern.ui.span(x.label .. "  ", "strong"), tern.ui.span(x.what, "muted") }), "what " .. x.act))
+		local on = x.act == default
+		local b = tern.ui.button(x.label, {
+			key = x.act,
+			variant = if on then "primary" else "default",
+			keys = if on then { "enter" } else nil,
+			actions = { click = click(x.act) },
+		})
+		if on then last = b else table.insert(foot, b) end
+	end
+	-- the default (primary) button last, in the corner
+	if last then
+		table.insert(foot, last)
+	end
+	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, foot))
+	return tern.ui.node("overlay", { key = "confirm", icon = icon, head = head, size = "sm", modal = true, tone = "error", foot = "layer.confirm.foot", actions = { outside = cancel } }, body)
+end
+local function confirmOverlay(state: any): any?
 	local want = state.confirm
 	local session = want and want.session and state.data and state.data.targets[want.session]
 	if session then
-		return tern.ui.card({ tern.ui.span(`Stop {session.id}'s session?`) }, {
-			tern.ui.node("row", { key = "end", gap = "sm" }, {
-				tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel=session" } }),
-				tern.ui.button("Stop session", { key = "stop-session-ok", variant = "primary", keys = { "enter" }, actions = { click = "stop-session-ok" } }),
-			}),
-			tern.ui.text({ tern.ui.span("Stop session  ", "strong"), tern.ui.span("Closes its tab, ending its agent; the loop records the run as tab closed, as when you close the tab yourself.", "muted") }),
-		}, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end", actions = { outside = "cancel=session" } })
+		return confirmModal(`Stop {session.id}'s session?`, "terminal", nil, {
+			{ act = "stop-session-ok", label = "Stop session", what = "Closes its tab, ending its agent; the loop records the run as tab closed, as when you close the tab yourself." },
+		}, "cancel=session", "stop-session-ok", function(act: string): string return act end)
 	end
 	local stopAll = want and want.all and state.data and state.data.all.stop.confirm
 	if stopAll then
-		local lines, buttons = {}, { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel=all" } }) }
-		for _, x in stopAll.choices do
-			table.insert(lines, tern.ui.text({ tern.ui.span(x.label .. "  ", "strong"), tern.ui.span(x.what, "muted") }))
-			table.insert(buttons, tern.ui.button(x.label, {
-				key = x.act,
-				variant = if x.act == want.act then "primary" else "default",
-				keys = if x.act == want.act then { "enter" } else nil,
-				actions = { click = "all=" .. x.act },
-			}))
-		end
-		table.insert(lines, 1, tern.ui.node("row", { key = "end", gap = "sm" }, buttons))
-		return tern.ui.card(stopAll.head, lines, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end", actions = { outside = "cancel=all" } })
+		return confirmModal(stopAll.head, "warn", stopAll.lead, stopAll.choices, "cancel=all", want.act, function(act: string): string return "all=" .. act end)
 	end
 	local s = want and want.dir and section(state, want.dir)
 	for _, c in (if s then s.controls else {}) do
 		if c.confirm and choice(s, want.act) then
-			local lines, buttons = {}, { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel=" .. s.dir } }) }
-			for _, x in c.confirm.choices do
-				table.insert(lines, tern.ui.text({ tern.ui.span(x.label .. "  ", "strong"), tern.ui.span(x.what, "muted") }))
-				table.insert(buttons, tern.ui.button(x.label, {
-					key = x.act,
-					variant = if x.act == want.act then "primary" else "default",
-					keys = if x.act == want.act then { "enter" } else nil,
-					actions = { click = `confirm={x.act} {s.dir}` },
-				}))
-			end
-			table.insert(lines, 1, tern.ui.node("row", { key = "end", gap = "sm" }, buttons))
-			return tern.ui.card(c.confirm.head, lines, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end", actions = { outside = "cancel=" .. s.dir } })
+			return confirmModal(c.confirm.head, "warn", c.confirm.lead, c.confirm.choices, "cancel=" .. s.dir, want.act, function(act: string): string return `confirm={act} {s.dir}` end)
 		end
 	end
 	return nil
@@ -2172,7 +2170,7 @@ local function reveal(state: any, cx: BlockCx): boolean
 	return true
 end
 
--- Stop session's strip, confirmed: `tern close <pane>` closes the session's tab, as the loop closes its own tabs; the loop
+-- Stop session's modal, confirmed: `tern close <pane>` closes the session's tab, as the loop closes its own tabs; the loop
 -- then records the run as tab closed, as it does when you close the tab yourself. A failure toasts why.
 local function stopSession(state: any, cx: BlockCx)
 	local want = state.confirm
@@ -2251,7 +2249,7 @@ local function unblock(state: any, cx: BlockCx, all: boolean): boolean
 end
 
 -- ↵ on a project's row in the Overview opens its Project mode, but presses Start loop while its card's Start panel is
--- open and that button is the primary. Nothing while another button is primary (a confirm strip, a field's Send).
+-- open and that button is the primary. Nothing while another button is primary (a confirm modal, a field's Send).
 local function pressProject(state: any, cx: BlockCx): boolean
 	local s = state.view == "projects" and picked(state)
 	if not s then
@@ -2269,7 +2267,7 @@ local function pressProject(state: any, cx: BlockCx): boolean
 end
 
 -- What a row key does on the selection: ↵ (enter) shows its tab, e its evidence, i opens the issue, p
--- pauses or resumes, s and ⇧S (S) open Stop's strip with Let them finish or Stop now on ↵, when Stop offers it.
+-- pauses or resumes, s opens Stop's modal with Stop now on ↵, when Stop offers it.
 -- The keys and the rows' right-click menus (towerView's `row=<key>` items) both run it.
 local function rowKey(state: any, cx: BlockCx, k: string): boolean
 	if k == "enter" then
@@ -2280,7 +2278,7 @@ local function rowKey(state: any, cx: BlockCx, k: string): boolean
 		return openIssue(state, cx)
 	elseif k == "unblock" then -- the right-click menu's Unblock with agent (no key of its own)
 		return unblock(state, cx, false)
-	elseif k ~= "p" and k ~= "s" and k ~= "S" then
+	elseif k ~= "p" and k ~= "s" then
 		return false
 	end
 	local dir = selectedLoop(state)
@@ -2292,11 +2290,10 @@ local function rowKey(state: any, cx: BlockCx, k: string): boolean
 		press(state, cx, s.dir, if s.controls[1].act == "resume" then "resume" else "pause")
 		return true
 	end
-	local act = if k == "s" then "stop" else "stop-now"
-	if not choice(s, act) then
+	if not choice(s, "stop-now") then
 		return false
 	end
-	state.confirm = { dir = s.dir, act = act }
+	state.confirm = { dir = s.dir, act = "stop-now" }
 	return true
 end
 
@@ -2458,7 +2455,7 @@ end
 -- same). Its body: towerView's facts, what the watch alerts about it, a blocked run's clear steps, a waiting agent's
 -- answer field, its lifecycle as a checklist (detail.lifecycle), its recent tool steps as a trace (detail.trace: none
 -- without a readable transcript), then its issue's history. Its footer: Evidence (e), Stop session (danger: asks in
--- the dock's confirm strip, then closes its tab) and Open tab (↵, primary), the last two only while it has a tab.
+-- a confirm modal, then closes its tab) and Open tab (↵, primary), the last two only while it has a tab.
 local function sessionSheet(state: any, asking: any): any
 	local t = sheetTarget(state)
 	if not t then
@@ -2766,7 +2763,7 @@ end
 
 -- A project's action buttons (towerView's buttons: the one primary, its loop controls, Add or Cancel start, Stop last),
 -- in its Project mode's head and, its loop controls left to its menu (noControls), in its Overview card's. The primary
--- stays the screen's only one: it yields to an open confirm strip or Start panel (other, primary's).
+-- stays the screen's only one: it yields to an open confirm modal or Start panel (other, primary's).
 local function projectButtons(state: any, s: any, other: string?, noControls: boolean?): { any }
 	local buttons = {}
 	for _, b in s.buttons do
@@ -3085,7 +3082,7 @@ tern.block.define("loops", {
 			table.insert(headEnd, inboxFilter(state))
 		else
 			-- Restart all as a split button whose menu holds Start all and Stop all (towerView's all) while a project is
-			-- listed, each disabled while it applies to none; all default: the head stays quiet, and Stop all's strip
+			-- listed, each disabled while it applies to none; all default: the head stays quiet, and Stop all's modal
 			-- (error-toned) is where it asks
 			if data and data.all and #data.sections > 0 then
 				local r = data.all.restart
@@ -3207,7 +3204,7 @@ tern.block.define("loops", {
 			table.insert(mainNodes, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
 		local main = tern.ui.col(mainNodes)
-		-- the layer: the selected session's sheet, under an open Add project or Set up overlay
+		-- the layer: the selected session's sheet, under an open Add project or Set up overlay, under an open confirmation
 		local overlays = {}
 		local sheet = sessionSheet(state, answering(state))
 		if sheet then
@@ -3215,6 +3212,10 @@ tern.block.define("loops", {
 		end
 		if state.dialog then
 			table.insert(overlays, dialogOverlay(state.dialog))
+		end
+		local confirm = confirmOverlay(state)
+		if confirm then
+			table.insert(overlays, confirm)
 		end
 		local layer = if #overlays > 0 then tern.ui.col(overlays) else nil
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live (a session's
@@ -3229,16 +3230,8 @@ tern.block.define("loops", {
 		end
 		-- while an overlay holds the focus, forget it so the field takes it back when the overlay closes
 		state.focused = if state.dialog then nil else want
-		-- the confirm strip, while one is open, sits above the status bar
-		local strip, bar = confirmStrip(state), statusBar(state)
-		local docked = {}
-		if strip then
-			table.insert(docked, strip)
-		end
-		if bar then
-			table.insert(docked, bar)
-		end
-		return { main = main, dock = if #docked > 0 then tern.ui.col(docked) else nil, layer = layer }
+		local bar = statusBar(state)
+		return { main = main, dock = if bar then tern.ui.col({ bar }) else nil, layer = layer }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
 		if ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then
@@ -3328,7 +3321,7 @@ tern.block.define("loops", {
 			-- the head's split menu: Start all or Stop all, as their own buttons did
 			allAction(state, cx, ev.act)
 		elseif ev.ev == "action" and type(ev.act) == "string" and type(ev.id) == "string" and cardOf(state, ev.id) then
-			-- a project card's "…" menu or its right-click: a loop control (Stop asks in its strip), Open or Remove
+			-- a project card's "…" menu or its right-click: a loop control (Stop asks in its modal), Open or Remove
 			local s = cardOf(state, ev.id)
 			if ev.act == "open" then
 				enter(state, s.dir)
@@ -3410,7 +3403,7 @@ tern.block.define("loops", {
 			end
 			cx:render()
 		elseif ev.ev == "action" and type(ev.act) == "string" and (ev.act == "all" or string.sub(ev.act, 1, 4) == "all=") then
-			-- the head's buttons, Stop all's strip and the update notice (a click splits "all=<act>"), and a palette
+			-- the head's buttons, Stop all's modal and the update notice (a click splits "all=<act>"), and a palette
 			-- command, whose event (cx.session:event) arrives unsplit
 			local act = if ev.act == "all" then ev.value else string.sub(ev.act, 5)
 			if type(act) == "string" then
@@ -3426,7 +3419,7 @@ tern.block.define("loops", {
 			state.sel = nil -- the session sheet's close button, as Esc
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "stop-session" then
-			-- the sheet's Stop session asks first, in the dock's confirm strip
+			-- the sheet's Stop session asks first, in a confirm modal
 			local t = sheetTarget(state)
 			if t and t.pane then
 				state.confirm = { session = state.sel }
@@ -3545,7 +3538,7 @@ tern.block.define("loops", {
 		if state.dialog then
 			return dialogKey(state, key, cx)
 		end
-		-- While Stop's (or Stop session's) strip asks, ↵ runs its ↵ choice and Esc cancels; other keys leave it asking.
+		-- While Stop's (or Stop session's) modal asks, ↵ runs its ↵ choice and Esc cancels; other keys leave it asking.
 		if state.confirm then
 			if key.name == "enter" then
 				if state.confirm.all then

@@ -103,7 +103,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(Object.keys(v.ids).sort()).toEqual([...projects, "run r1", "run r2", "run r3", "run r9"]);
 	expect(Object.keys(v.keys.rows).sort()).toEqual([...projects, "run r1", "run r2", "run r3", "run r9"]);
 	// a project's row names its own loop's keys only: beta's is stopped
-	expect([v.keys.rows[projects[0]].map((k) => k.key), v.keys.rows[projects[1]].map((k) => k.key)]).toEqual([["↵", "p", "s", "⇧S", "⇥"], ["↵", "⇥"]]);
+	expect([v.keys.rows[projects[0]].map((k) => k.key), v.keys.rows[projects[1]].map((k) => k.key)]).toEqual([["↵", "p", "s", "⇥"], ["↵", "⇥"]]);
 	expect(err(alpha)).toBe("");
 	expect(projectRow(beta)).toBe("beta stopped 1 not verified 0"); // no Queue while its loop isn't running; Needs you is "0", not empty
 	expect(facts(beta)).toBe("Slots: loop not running · Without a loop: 1 running · Main: main not verified · Infra failures: 0");
@@ -812,9 +812,9 @@ test("the rail lists Overview, Needs you and each project with busy/slots, state
 	expect(v.scoped[a.dir].rows.map((x) => x.agent.name)).toEqual(["a2", "a1", "1 idle", "a3"]);
 	// Esc on the page goes to the rail; the rail's keys: move, page, then the project's own loop keys
 	expect(v.keys.back).toEqual({ key: "Esc", what: "rail" });
-	expect(v.keys.rail[a.dir].map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s", "⇧S", "⇥"]);
+	expect(v.keys.rail[a.dir].map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s", "⇥"]);
 	expect(v.keys.rail[b.dir].map((k) => k.key)).toEqual(["↑↓", "↵", "⇥"]);
-	expect(v.keys.rail.all.map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s", "⇧S"]);
+	expect(v.keys.rail.all.map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s"]);
 });
 
 test("carly: the context names running loops and what needs you in at most 400 characters; loops lists each listed project's state, busy/slots and its waiting items", async () => {
@@ -1140,17 +1140,19 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 	const shape = (s) => s.controls.map((c) => [c.act, c.label, c.args?.join(" ") ?? null, c.confirm ? [c.confirm.head, ...c.confirm.choices.map((x) => `${x.act} ${x.label} ${x.args.join(" ")}${x.danger ? " danger" : ""}`)] : null]);
 	expect(shape(sa)).toEqual([
 		["pause", "Pause", "--pause", null],
-		["stop", "Stop", null, ["Stop alpha's loop?", "stop Let them finish --stop", "stop-now Stop now --stop --now danger"]],
+		["stop", "Stop", null, ["Stop alpha's loop?", "stop-now Stop now --stop --now danger", "stop Let them finish --stop"]],
 	]);
+	expect(sa.controls[1].confirm.lead).toBe("2 sessions are running: a1 (generator), a2 (evaluator).");
 	expect(sa.controls[1].confirm.choices.map((x) => x.what)).toEqual([
-		"It starts nothing new, lets its 2 running sessions a1 (generator) and a2 (evaluator) finish first, then exits.",
-		"It exits at once; its 2 running sessions a1 (generator) and a2 (evaluator) keep running without a loop until a loop is started again.",
+		"It exits at once; they keep running without a loop, and the next start picks them up.",
+		"It starts nothing new, lets them finish first, then exits.",
 	]);
 	expect(projectRow(sb)).toBe("beta paused 0 0 not verified 0");
 	// beta has no .roundhouse.json: Set up stays its card's primary while its loop runs
 	expect(sb.buttons.map((b) => [b.label, b.variant])).toEqual([["Set up", "primary"], ["Resume", "default"], ["Stop", "danger"]]);
 	expect(sb.controls.map((c) => c.act)).toEqual(["resume", "stop"]);
-	expect(sb.controls[1].confirm.choices.map((x) => x.what)).toEqual(["It starts nothing new and exits; no session is running.", "It exits at once; no session is running."]);
+	expect(sb.controls[1].confirm.lead).toBe("No session is running.");
+	expect(sb.controls[1].confirm.choices.map((x) => x.what)).toEqual(["It exits at once.", "It starts nothing new and exits."]);
 	expect(sg.controls).toEqual([]);
 	expect(projectRow(sg)).toBe("gone stopped 1 not verified 0");
 	expect(sg.buttons.map((b) => [b.label, b.variant])).toEqual([["Start", "primary"]]);
@@ -1186,11 +1188,11 @@ test("a listed running loop's controls add Restart, naming its pid, session and 
 	expect(sa.buttons.map((x) => [x.label, x.variant])).toEqual([["Pause", "default"], ["Restart", "default"], ["Stop", "danger"]]);
 	expect(sb.controls.map((x) => x.act)).toEqual(["restart", "stop"]); // draining: Restart still detaches and starts it again
 	expect([sc.controls, sd.controls.map((x) => x.act)]).toEqual([[], ["pause", "stop"]]);
-	expect(v.keys.rows[sa.row.id].map((k) => k.key)).toEqual(["↵", "p", "s", "⇧S", "⇥"]); // Restart has no key
+	expect(v.keys.rows[sa.row.id].map((k) => k.key)).toEqual(["↵", "p", "s", "⇥"]); // Restart has no key
 	const dirs = (x) => x.dirs.map((dir) => v.sections.find((s) => s.dir === dir).name);
 	expect([dirs(v.all.start), dirs(v.all.restart), dirs(v.all.stop)]).toEqual([["gamma"], ["alpha", "beta"], ["alpha", "beta", "delta"]]);
 	expect(v.all.stop.confirm.head).toBe("Stop 3 loops?");
-	expect(v.all.stop.confirm.choices.map((x) => [x.act, x.label, dirs(x)])).toEqual([["stop", "Let them finish", ["alpha", "delta"]], ["stop-now", "Stop now", ["alpha", "beta", "delta"]]]);
+	expect(v.all.stop.confirm.choices.map((x) => [x.act, x.label, dirs(x)])).toEqual([["stop-now", "Stop now", ["alpha", "beta", "delta"]], ["stop", "Let them finish", ["alpha", "delta"]]]);
 	expect(v.all.update).toBe(null);
 	// nothing to act on: each says why its button is disabled
 	for (const x of [a, b, d]) x.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 1 });
@@ -1211,7 +1213,7 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
 	const keys = (list) => list.map((k) => `${k.key} ${k.what}`);
-	const loop = ["p pause / resume", "s stop", "⇧S stop now"], tab = "⇥ views", acts = ["e evidence", "i open issue"];
+	const loop = ["p pause / resume", "s stop"], tab = "⇥ views", acts = ["e evidence", "i open issue"];
 	let v = await tower(a.dir, b.dir);
 	expect(keys(v.keys.none)).toEqual(["↑↓ select", ...loop, tab]);
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
@@ -1221,19 +1223,19 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	expect(v.keys.rows[`idle ${a.dir}`]).toBeUndefined(); // a placeholder: nothing selects it
 	expect(keys(v.keys.field)).toEqual(["⌘↵ reply", "Esc closes"]);
 
-	// two running loops: nothing selected names no loop; a finished row names its own project's, a draining loop's only ⇧S
+	// two running loops: nothing selected names no loop; a finished row names its own project's, a draining loop's only s (Stop now)
 	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	board(b, { draining: true });
 	v = await tower(a.dir, b.dir);
 	expect(keys(v.keys.none)).toEqual(["↑↓ select", tab]);
-	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, "⇧S stop now", tab]);
+	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, "s stop", tab]);
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
 	board(a, { paused: true });
 	expect(keys((await tower(a.dir)).keys.none)).toEqual(["↑↓ select", ...loop, tab]);
 	b.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 1 }); // beta's loop exited, unkept
 	expect(keys((await tower(b.dir)).keys.none)).toEqual(["↑↓ select", tab]);
 	board(a, { draining: true });
-	expect(keys((await tower(a.dir)).keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, "⇧S stop now", tab]);
+	expect(keys((await tower(a.dir)).keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, "s stop", tab]);
 	expect((await tower()).keys.none).toEqual([]); // nothing listed: nothing to select
 });
 

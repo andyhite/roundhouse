@@ -892,7 +892,7 @@ local function strings(n: any): { string }
 end
 
 local ZETA = FIXTURES["main-a zeta dir"] -- under the fixtures' private HOME, so the block shows its paths with ~
-local LOOP_KEYS = "p pause / resume s stop ⇧S stop now ⇥ views Esc rail"
+local LOOP_KEYS = "p pause / resume s stop ⇥ views Esc rail"
 
 -- What the block asked its host to open (cx:open), in order.
 local function opened(w: any): { string }

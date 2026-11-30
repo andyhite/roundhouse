@@ -207,7 +207,7 @@ tern.command({
 	end,
 })
 
--- Roundhouse: Restart all, Stop all and Start all: the block's head actions. Stop all opens its confirm strip there,
+-- Roundhouse: Restart all, Stop all and Start all: the block's head actions. Stop all opens its confirm modal there,
 -- as the button does; which projects each acts on is the host's (towerView's all).
 local function allCommand(id: string, title: string, act: string)
 	tern.command({
