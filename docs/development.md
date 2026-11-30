@@ -3,7 +3,9 @@
 Part of the [Roundhouse README](../README.md).
 
 ```sh
+bun test/luau/run.js --install   # once: the pinned luau the plugin's Luau cases run on
 roundhouse verify
+bun test/check.js test/tern-plugin-smoke.test.js   # the one real-Tern test: after a styles.css, plugin.toml or view-layout change
 ```
 
 A full check runs the Tern smoke test (`test/tern-plugin-smoke.test.js`, the check's one real Tern: one `tern daemon` and one `tern serve`, through `test/tern-harness.js`) in a `bun test` process of its own and the Luau plugin cases (`test/luau/run.js`, no Tern) as a group of their own, both beside one `bun test --parallel=N` of every other file: N workers, half the cores up to 4, each file in one. Any of them failing fails the check; its closing `check:` lines give each group's own run time (a failed group's with its failing tests and their errors), then the total. `ROUNDHOUSE_TEST_PARALLEL=N` sets N; `ROUNDHOUSE_TEST_PARALLEL=1 bun test/check.js` runs every `bun test` file serially in one `bun test`, as before, beside the Luau cases. Arguments pass through to a single `bun test --no-orphans --timeout 60000`, so `bun test/check.js test/cli.test.js` checks one file under the same guard.

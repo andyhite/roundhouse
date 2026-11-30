@@ -288,10 +288,4 @@ Start with `roundhouse doctor` in the project's checkout: it is read-only and pr
 
 ## Development
 
-```sh
-bun test/luau/run.js --install   # once: the pinned luau the plugin's Luau cases run on
-roundhouse verify
-bun test/check.js test/tern-plugin-smoke.test.js   # the one real-Tern test: after a styles.css, plugin.toml or view-layout change
-```
-
-The full check starts one real Tern (the smoke test's `tern daemon` and `tern serve`); the precheck starts none. Running the check, how its tests are laid out and how to exercise changes without touching a real loop are in [docs/development.md](docs/development.md) and [AGENTS.md](AGENTS.md).
+The full check starts one real Tern (the smoke test's `tern daemon` and `tern serve`); the precheck starts none. Running the check and the smoke test, how the tests are laid out and how to exercise changes without touching a real loop are in [docs/development.md](docs/development.md) and [AGENTS.md](AGENTS.md).
