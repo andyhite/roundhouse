@@ -5,7 +5,7 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 
@@ -51,7 +51,7 @@ const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` 
 const model = (r) => { const s = modelShown(r, { bare: false }); return s ? `  model ${s}` : ""; };
 // A running session omp is retrying: its provider is failing, not the agent.
 const retrying = (r) => (r.reported?.state === "retrying" ? `  retrying ${retryLabel(r.reported.retry)} since ${r.reported.since}` : "");
-const retryOf = (p) => p.retry ?? `git push ${p.remote} main`;
+const retryOf = () => PUSH_RETRY; // records from before roundhouse push name `git push`: the one command is the retry
 const pushText = (p) => !p ? "" : `  on main, ${{
 	pushed: `pushed to ${p.remote}`, disabled: "push disabled", already: "already published",
 	failed: `push to ${p.remote} failed: ${p.error}. Retry: ${retryOf(p)}`,
@@ -61,7 +61,7 @@ const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.interrupted 
 
 // roundhouse merge's outcome per published SHA (published/<sha>.json; see src/merge.js), by SHA.
 // A failed or pending push counts as pushed once that remote's tracking ref contains the SHA: a
-// `git push` by hand (the printed retry) updates it, and a ref without the SHA never clears it.
+// `git push` by hand updates it (roundhouse push records it itself), and a ref without the SHA never clears it.
 // git runs only for a remote that has the ref, all at once: the block polls status on a short deadline.
 async function publications(dir, unreadable, exec) {
 	const pubDir = join(dir, "published"), common = dirname(dir);

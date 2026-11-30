@@ -13,7 +13,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import { startMerge } from "../src/merge.js";
+import { main as pushMain } from "../src/push.js";
 import { main as statusMain } from "../src/status.js";
 import { fakeClock } from "./loop-harness.js";
 import { scratchDir } from "./loop-fixture.js";
@@ -160,6 +162,40 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		writeFileSync(join(common, "refs/remotes", name, "main"), `${r.main}\n`);
 	};
 
+	// The push a remote takes, rejects or hangs on (see addRemote), as startMerge's and push.main's deps see it; sink
+	// collects each push it was asked for, reads each ls-remote.
+	const fakePush = (sink, reads = []) => (cmd, opts) => {
+		const read = cmd.includes("ls-remote"), name = cmd.at(-2), r = w.remotes.get(name), ref = /^(\w+):refs\/heads\/(.+)$/.exec(cmd.at(-1));
+		const lease = cmd.find((x) => x.startsWith("--force-with-lease="))?.slice("--force-with-lease=".length).split(":");
+		let done;
+		const p = { cmd, env: opts.env, signals: [], ended: false, exited: new Promise((res) => { done = res; }) };
+		const end = (result) => { if (!p.ended) { p.ended = true; done(result); } };
+		p.kill = (sig) => { p.signals.push(sig); end({ code: 128 + constants.signals[sig], out: "" }); };
+		(read ? reads : w.pushes).push(p);
+		if (!read) sink.push(p);
+		if (read && r && !r.hang) {
+			const at = r.branches.get(cmd.at(-1).slice("refs/heads/".length));
+			end({ code: 0, out: at ? `${at}\t${cmd.at(-1)}` : "" });
+			r.onRead?.(); // a push that lands between the read and the push
+		} else if (!r) end({ code: 128, out: name.includes("://") ? `fatal: unable to access '${name}/': Failed to connect to 127.0.0.1 port 1` : `fatal: '${name}' does not appear to be a git repository\nfatal: Could not read from remote repository.` });
+		else if (r.reject) end({ code: 1, out: `remote: ${r.reject}\nTo ${base}/${name}.git\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to '${base}/${name}.git'` });
+		else if (ref && lease && (r.branches.get(ref[2]) ?? "") !== lease[1]) end({ code: 1, out: `To ${base}/${name}.git\n ! [rejected] ${ref[1].slice(0, 7)} -> ${ref[2]} (stale info)\nerror: failed to push some refs to '${base}/${name}.git'` });
+		else if (ref && !r.hang) { r.branches.set(ref[2], ref[1]); end({ code: 0, out: "" }); }
+		else if (!r.hang) { w.pushByHand(name); end({ code: 0, out: "" }); }
+		return p;
+	};
+
+	// roundhouse push <args>, in-process on the world's git and remotes: its output (r.out, r.stdout, r.stderr), the pushes
+	// it made and r.code once it ended. env adds to the world's.
+	w.pushRetry = (args = [], { env: extra = {} } = {}) => {
+		const r = { out: "", stdout: "", stderr: "", pushes: [], code: undefined };
+		pushMain({
+			argv: ["push", ...args], cwd: root, env: { ...env, ...extra }, run, push: fakePush(r.pushes), clock, pid: ++pids, signals: new EventEmitter(),
+			stdout: (t) => { r.stdout += `${t}\n`; r.out += `${t}\n`; }, stderr: (t) => { r.stderr += `${t}\n`; r.out += `${t}\n`; },
+		}).then((code) => { r.code = code; });
+		return clock.until("roundhouse push to end", () => r.code !== undefined).then(() => r);
+	};
+
 	// GitHub, as gh sees it: g.prs ({ number, url, head (branch), base, title, body, state, auto: the merge method
 	// auto-merge is on with }), g.calls (each gh argv) and g.envs (its env). autoMergeAllowed false refuses gh pr merge
 	// --auto as GitHub does; fail: a gh subcommand ("pr list", "pr create", "pr merge") that fails with that message. A
@@ -211,26 +247,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 			w.onCheck(c);
 			return c;
 		};
-		const push = (cmd, opts) => {
-			const read = cmd.includes("ls-remote"), name = cmd.at(-2), r = w.remotes.get(name), ref = /^(\w+):refs\/heads\/(.+)$/.exec(cmd.at(-1));
-			const lease = cmd.find((x) => x.startsWith("--force-with-lease="))?.slice("--force-with-lease=".length).split(":");
-			let done;
-			const p = { cmd, env: opts.env, signals: [], ended: false, exited: new Promise((res) => { done = res; }) };
-			const end = (result) => { if (!p.ended) { p.ended = true; done(result); } };
-			p.kill = (sig) => { p.signals.push(sig); end({ code: 128 + constants.signals[sig], out: "" }); };
-			(read ? m.reads : w.pushes).push(p);
-			if (!read) m.pushes.push(p);
-			if (read && r && !r.hang) {
-				const at = r.branches.get(cmd.at(-1).slice("refs/heads/".length));
-				end({ code: 0, out: at ? `${at}\t${cmd.at(-1)}` : "" });
-				r.onRead?.(); // a push that lands between the read and the push
-			} else if (!r) end({ code: 128, out: name.includes("://") ? `fatal: unable to access '${name}/': Failed to connect to 127.0.0.1 port 1` : `fatal: '${name}' does not appear to be a git repository\nfatal: Could not read from remote repository.` });
-			else if (r.reject) end({ code: 1, out: `remote: ${r.reject}\nTo ${base}/${name}.git\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to '${base}/${name}.git'` });
-			else if (ref && lease && (r.branches.get(ref[2]) ?? "") !== lease[1]) end({ code: 1, out: `To ${base}/${name}.git\n ! [rejected] ${ref[1].slice(0, 7)} -> ${ref[2]} (stale info)\nerror: failed to push some refs to '${base}/${name}.git'` });
-			else if (ref && !r.hang) { r.branches.set(ref[2], ref[1]); end({ code: 0, out: "" }); }
-			else if (!r.hang) { w.pushByHand(name); end({ code: 0, out: "" }); }
-			return p;
-		};
+		const push = fakePush(m.pushes, m.reads);
 		w.live.add(m.pid);
 		m.handle = startMerge({
 			argv: ["merge", ...args], cwd: root, env: { ...env, ...extra }, run, flock, verify, push, clock, pid: m.pid, alive: (p) => w.live.has(p), exit: () => {},

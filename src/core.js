@@ -69,6 +69,8 @@ export async function prFindings({ run, cwd, env, which = Bun.which }) {
 export const toolVersion = (tool) => { try { return Bun.TOML.parse(readFileSync(join(tool, "plugin.toml"), "utf8")).version ?? null; } catch { return null; } };
 
 // ── args ────────────────────────────────────────────────────────────────────────────────────
+// The command that retries a publication whose push failed or never finished (status, merge's output and records name it).
+export const PUSH_RETRY = "roundhouse push";
 export const usage = `usage: roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]   run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl
        roundhouse --stop [--now]   ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop
        roundhouse --pause       the running loop starts no new sessions or hand-offs; running ones finish and are finalized
@@ -91,6 +93,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse unblock <id>… | --all   open an omp tab (in the Tern session shown) whose agent walks you through those issues waiting on your reply (--all: each one, oldest first) and posts your answer with roundhouse reply
        roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
+       roundhouse push   push main again when roundhouse merge's push failed or never finished, and record the publications it carried as pushed
        roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out
        --model, --generator-model, --evaluator-model, --judge-model <selector>   the argument parser takes them in any of the forms above, but only \`run\` uses them: the model for new sessions (--model: both roles) and for the judge
        roundhouse --version     the version of this roundhouse (plugin.toml's, as doctor reports it)
@@ -2461,7 +2464,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			if (landedOf(r)) notices.push({ key: `main ${dir} ${r.runId}`, dir, level: "success", text: `${name}: ${r.id} reached main, ${pushOf(r.publish)[0]}`, sub: r.title ?? "" });
 		}
 		for (const p of s.unpushed ?? []) if (p.push === "failed") {
-			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${p.retry}` });
+			notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${PUSH_RETRY}` });
 		}
 		if (update) notices.push({ key: `update ${dir} ${s.pid}`, dir, level: "info", text: `${name}: an update is installed`, sub: runsIt });
 		if (failedStart) notices.push({ key: `start ${dir} ${failedStart.at}`, dir, level: "error", text: `${name}: the loop failed to start`, sub: String(failedStart.error ?? "").split("\n")[0] });

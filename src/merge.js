@@ -26,7 +26,7 @@
 // each member's HEAD and working state and main did not change and fast-forwards main to exactly the tip. Unless main's config says
 // "push": false, it then pushes, bounded by ROUNDHOUSE_PUSH_TIMEOUT and never prompting for credentials
 // (GIT_TERMINAL_PROMPT=0); a failed or timed-out push only warns (main stays published, the lock is released) and the
-// output says "UNPUSHED: <sha>" with the command that retries it; the next publication pushes again.
+// output says "UNPUSHED: <sha>" with the retry, `roundhouse push` (src/push.js); the next publication pushes again.
 // Each publication's outcome is saved in .git/roundhouse/published/<sha>.json (one file per SHA, written under the
 // lock, so no publication overwrites another's): {sha, branch, at, remote, push} with push "pending" until the push
 // returns (an interrupted push stays pending, never success), then "pushed", "failed" (plus error and retry) or
@@ -79,7 +79,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { publishProblem, readJsonSafe, sessionRunId } from "./core.js";
+import { publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
 import { lockf, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
@@ -90,7 +90,7 @@ const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 const STOPPED = Symbol("stopped"); // what an exit throws, so nothing after it runs (process.exit doesn't return)
 const KEEP = 200; // publish records kept, newest by mtime (plus every unresolved push)
 // Credentials in a URL (scheme://user:token@host) never reach a record or the output.
-const clean = (s) => s.replace(/:\/\/[^/@\s]*@/g, "://");
+export const clean = (s) => s.replace(/:\/\/[^/@\s]*@/g, "://");
 const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
 // The push: git in a process group of its own, stdin /dev/null and its output in a file, so a hook or ssh the push
@@ -113,6 +113,28 @@ export function pushCommand(cmd, { cwd, env, file }) {
 	});
 	closeSync(fd);
 	return { exited, kill: (signal) => { try { process.kill(-p.pid, signal); } catch {} } };
+}
+
+// A push, bounded and never interactive: GIT_TERMINAL_PROMPT=0 makes git fail where it would ask for credentials;
+// past `seconds` its process group is sent SIGTERM, then SIGKILL 2 s on. started(p) is told the push as it starts, so a
+// signal can stop it. after(fn, ms) and cancel(timer) are the caller's timers. { ok: true, out } or { ok: false, why, text }:
+// text is git's output, why its last lines without the "To <url>" and hint lines, so the remote's own message stays
+// (git's output goes to stderr).
+// ponytail: ssh passphrase prompts on /dev/tty are only bounded by the timeout.
+export async function runPush(push, cmd, { cwd, env, file, seconds, after, cancel, started = () => {} }) {
+	const p = push(cmd, { cwd, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, file });
+	started(p);
+	let timedOut = false, killer = null;
+	const timer = after(() => { timedOut = true; p.kill("SIGTERM"); killer = after(() => p.kill("SIGKILL"), 2000); }, seconds * 1000);
+	const pushed = await p.exited;
+	cancel(timer);
+	if (killer) cancel(killer);
+	if (timedOut) p.kill("SIGKILL"); // what the group still holds
+	if (pushed.code === 0 && !timedOut) return { ok: true, out: pushed.out };
+	const text = clean(pushed.out);
+	let why = text.split("\n").filter((l) => l.trim() && !l.startsWith("To ") && !l.startsWith("hint:")).slice(-3).map((l) => `${l} `).join("").slice(0, 300).replace(/ *$/, "");
+	if (timedOut) why = `stopped after ${seconds}s (ROUNDHOUSE_PUSH_TIMEOUT)${why ? `: ${why}` : ""}`;
+	return { ok: false, why: why || `git ${cmd[3]} failed`, text };
 }
 
 export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = lockf, verify, push = pushCommand, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = isAlive, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
@@ -311,26 +333,13 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	};
 	const named = await git(root, "config", "branch.main.remote");
 	const remote = named.code ? "origin" : named.out, rname = clean(remote);
-	// A push, bounded and never interactive: GIT_TERMINAL_PROMPT=0 makes git fail where it would ask for credentials;
-	// past ROUNDHOUSE_PUSH_TIMEOUT its process group is sent SIGTERM, then SIGKILL 2 s on; a signal stops it (step).
-	// ponytail: ssh passphrase prompts on /dev/tty are only bounded by the timeout. { ok } or { ok: false, why }: git's
-	// last lines without its "To <url>" and hint lines, so the remote's own message stays (git's output goes to stderr).
+	// A push, bounded and never interactive (runPush); a signal stops it (step).
 	const sendPush = async (cmd, file) => {
-		const p = push(cmd, { cwd: start, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, file });
-		step = { push: p };
-		let timedOut = false, killer = null;
-		const timer = after(() => { timedOut = true; p.kill("SIGTERM"); killer = after(() => p.kill("SIGKILL"), 2000); }, Number(pushTo) * 1000);
-		const pushed = up(await p.exited);
+		const r = await runPush(push, cmd, { cwd: start, env, file, seconds: Number(pushTo), after, cancel, started: (p) => { step = { push: p }; } });
 		step = null;
-		cancel(timer);
-		if (killer) cancel(killer);
-		if (timedOut) p.kill("SIGKILL"); // what the group still holds
-		if (pushed.code === 0 && !timedOut) return { ok: true, out: pushed.out };
-		const text = clean(pushed.out);
-		if (text) stderr(text);
-		let why = text.split("\n").filter((l) => l.trim() && !l.startsWith("To ") && !l.startsWith("hint:")).slice(-3).map((l) => `${l} `).join("").slice(0, 300).replace(/ *$/, "");
-		if (timedOut) why = `stopped after ${pushTo}s (ROUNDHOUSE_PUSH_TIMEOUT)${why ? `: ${why}` : ""}`;
-		return { ok: false, why: why || `git ${cmd[3]} failed` };
+		up();
+		if (!r.ok && r.text) stderr(r.text);
+		return r;
 	};
 
 	// publish "pr": CI is the check and GitHub merges, so no lock and no local check; main stays as it is.
@@ -612,10 +621,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		for (const m of landed) say(m, `PUSHED: ${m.landAs}`);
 	} else {
 		const why = sent.why;
-		const retry = `git push ${rname} main`;
 		for (const m of landed) {
-			save(m.landAs, { ...rec(m), push: "failed", error: why, retry });
-			say(m, `UNPUSHED: ${m.landAs} (main is published locally; the push to ${rname} failed: ${why}). Retry: ${retry} (the next publication also pushes again).`);
+			save(m.landAs, { ...rec(m), push: "failed", error: why, retry: PUSH_RETRY });
+			say(m, `UNPUSHED: ${m.landAs} (main is published locally; the push to ${rname} failed: ${why}). Retry: ${PUSH_RETRY} (the next publication also pushes again).`);
 		}
 	}
 	finish();
