@@ -8,7 +8,7 @@
 // (above the loop, for a test a loop generates): a real signal reaching a real process, --stop and --stop --now
 // delivered to another process by the lock's pid, a hard kill and the kernel's view of it, a change to the tool's own
 // files under a running loop, supervise, lock takeover from a dead process, a Tern relaunch across restarts.
-// What the loop decides is tested in-process in test/loop.test.js, on test/loop-harness.js, which starts no process.
+// What the loop decides is tested in-process in test/loop-*.test.js, on test/loop-harness.js, which starts no process.
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -486,7 +486,7 @@ test("tower --project, --keep or --wanted with no value is a usage error: exit 2
 // A Tern restart runs a live tab's omp again in the same block (the fake tern's relaunch), as tern 0.9.40 does: omp's own
 // arguments and --restore, without the env or the prompt (.evidence/1g2z). The loop adopts it: the session goes on there,
 // managed again (the env omp/one-shot.js reads back), the loop starts no other omp, and the run's status is what that omp
-// exits with. (A restarted loop adopting a session's tab is in-process: test/loop.test.js.)
+// exits with. (A restarted loop adopting a session's tab is in-process: test/loop-*.test.js.)
 describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH
 	// The relaunched omp's own arguments, as Tern runs them: the first omp's from `omp` on, its prompt dropped, then --restore.

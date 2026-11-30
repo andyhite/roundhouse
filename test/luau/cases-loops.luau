@@ -3,7 +3,7 @@
 -- what it shows for towerView's and `roundhouse --dry-run --json`'s answers, and what the host does about a loop
 -- process's start and exit (supervise's answers, the process_exit event). The tower answers are real towerView output
 -- (test/luau/cases-loops.fixtures.js); supervise's and the dry run's answers are the case's (the CLI's own decisions are
--- core.test.js's supervision, loop.test.js's dry-run tests and cli.test.js's Restart).
+-- core.test.js's supervision, loop-*.test.js's dry-run tests and cli.test.js's Restart).
 local fake, FIXTURES = ...
 local eq, same, yes, has, lacks = fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 -- every case name starts with `loops: `, the filter that runs this file's cases alone

@@ -1,0 +1,858 @@
+// What the loop decides, run in-process: Config and models: the worker model's choice, user config, routing and `.roundhouse.json`, and what status --json says of them.
+// Run on test/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts); the shared
+// helpers are test/loop-helpers.js's. What only a process shows is test/cli.test.js's.
+import { afterAll, describe, expect } from "bun:test";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { towerView } from "../src/core.js";
+import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
+import { arrives, JUDGE, probedOnce, until } from "./loop-helpers.js";
+import { checksFile, cleanup, exited, concurrent as test, onCleanup, setKata, waitFor } from "./loop-fixture.js";
+
+afterAll(() => cleanup());
+
+// ── the user config: ~/.config/roundhouse/config.json (or $XDG_CONFIG_HOME's) under every project's ────────
+describe("user config", () => {
+	const userConfig = (fx, config, dir = join(fx.env.HOME, ".config")) => {
+		mkdirSync(join(dir, "roundhouse"), { recursive: true });
+		writeFileSync(join(dir, "roundhouse/config.json"), JSON.stringify(config));
+		return join(dir, "roundhouse/config.json");
+	};
+	const launchedModel = async (fx, loop) => {
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
+		const argv = fx.lines("omp-g1.argv");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		return argv[argv.indexOf("--model") + 1];
+	};
+
+	test("a project without model or notify runs with the user's, and status --json says where each key came from", async () => {
+		const fx = await fixture();
+		userConfig(fx, { model: "user/model", notify: NOTIFY_LOG });
+		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("user/model");
+		await waitFor(fx, "the user's notify hook", () => fx.lines("hook.log").includes("The loop stopped."));
+		const { config } = await status(fx);
+		expect(config.effective).toMatchObject({ check: "exit 0", model: "user/model", push: true });
+		expect(config.sources).toMatchObject({ check: "project", model: "user", notify: "user", push: "default", route: "default" });
+	}, 60_000);
+
+	test("a project's own model wins, and XDG_CONFIG_HOME is where the user config lives when set: its model reaches a generator", async () => {
+		const fx = await fixture({ model: "proj/model" });
+		userConfig(fx, { model: "user/model" });
+		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("proj/model");
+		const xdg = join(fx.dir, "xdg");
+		userConfig(fx, { model: "xdg/model" }, xdg);
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+		fx.env.XDG_CONFIG_HOME = xdg;
+		rmSync(fx.f("omp-g1.argv"));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], owner: null })); // back to a generator's turn, not review's
+		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("xdg/model");
+		expect(fx.jsonl().at(-1)).toMatchObject({ id: "g1", role: "generator", model: "xdg/model" });
+	}, 60_000);
+
+	test("a project-only key in it stops the loop at startup, naming the key and the file", async () => {
+		const fx = await fixture();
+		const file = userConfig(fx, { check: "make test" });
+		const loop = startLoop(fx, ["--slots", "1"]);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain(`${file}: check is project-only`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
+	test("a bad merged value stops the loop at startup, naming the file it came from", async () => {
+		const fx = await fixture();
+		const file = userConfig(fx, { notify: " " });
+		const loop = startLoop(fx, ["--slots", "1"]);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain(`${file}: notify must be a command or null`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+});
+
+
+// ── routing: a SystemOne judge, through omp's gateway, picks each session's model ──────────
+describe("routing", () => {
+	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
+	// A fake SystemOne provider behind the fake gateway (test/fake-gateway.js, in-process): answer(state) → { choice, p } or a
+	// Response for the tier question; nouls(questions) → { id: p } or a Response for askModel's noul questions
+	// (default: 503). Every request kept.
+	const judgeServer = (fx, answer, nouls = () => new Response("{}", { status: 503 })) => {
+		const seen = [];
+		const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) { // see test/core.test.js's serve
+			const body = await req.json();
+			seen.push({ path: new URL(req.url).pathname, model: body.model, state: body.state, questions: body.questions });
+			if (!body.questions.tier) {
+				const a = await nouls(body.questions);
+				return a instanceof Response ? a : Response.json({ answers: Object.fromEntries(Object.entries(a).map(([k, p]) => [k, { type: "noul", noul: p }])) });
+			}
+			const a = await answer(body.state);
+			return a instanceof Response ? a : Response.json({ answers: { tier: { type: "choice", choice: a.choice, confidence: a.p, probabilities: { [a.choice]: a.p } } } });
+		} });
+		fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${server.port}`;
+		fx.stopServer = () => server.stop(true);
+		onCleanup(fx.stopServer); // a test that times out never reaches its finally
+		return seen;
+	};
+	const gatewayLog = (fx) => fx.lines("gateway.log");
+	const requests = (fx, path) => gatewayLog(fx).filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)).filter((r) => r.path === path);
+	const byTitle = (s) => ({ choice: s.title === "Issue two" ? "heavy" : "light", p: s.title === "Issue two" ? 0.99 : 1 });
+	const modelOf = (fx, id) => { const argv = fx.lines(`omp-${id}.argv`); return argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : null; };
+	// g1 waits for a generator, g2 for an evaluator: only generators clash, so both launch at once.
+	const twoIssues = (fx) => setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", labels: ["needs-review"], created_at: "2026-01-02T00:00:00Z" }; });
+
+	test("each launch runs the tier the judge picks, every judgment a line to one omp gateway; log.jsonl records the tier; status and history text leave it out", async () => {
+		const fx = await fixture({ model: "cfg/fallback", route: { judge: "typesafe/jev-1.14.0", tiers } });
+		twoIssues(fx);
+		setKata(fx, (s) => { s.issues.g2.metadata = { "intake.done": "done", "work.branch": "g2-branch" }; });
+		await gitIn(fx, "checkout", "-q", "-b", "g2-branch");
+		writeFileSync(join(fx.repo, "feature.txt"), "x\n");
+		await gitIn(fx, "add", "feature.txt");
+		await gitIn(fx, "commit", "-qm", "feature");
+		await gitIn(fx, "checkout", "-q", "main");
+		const seen = judgeServer(fx, byTitle);
+		const ran = [], run = fx.loopRun;
+		fx.loopRun = (cmd, opts) => { ran.push(cmd); return run(cmd, opts); };
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/heavy"]);
+			// One child, started once; the startup judgment and both launches' are its lines, each with its own id,
+			// and every request the provider saw came through it.
+			expect(gatewayLog(fx).filter((l) => l.startsWith("start "))).toHaveLength(1);
+			const judged = requests(fx, "/v1/systemone");
+			expect(judged.map((r) => r.body.state.title).sort()).toEqual(["Issue one", "Issue two", "Rename a variable"].sort());
+			expect(new Set(judged.map((r) => r.id)).size).toBe(3);
+			expect(new Set(judged.map((r) => `${r.method} ${r.body.model}`))).toEqual(new Set(["POST typesafe/jev-1.14.0"]));
+			expect(seen).toHaveLength(judged.length);
+			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p")).toEqual([]); // never `omp token`
+			const g2 = seen.find((r) => r.state.title === "Issue two").state;
+			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
+			probedOnce(fx, ["cfg/fallback", "p/heavy", "p/light", "p/std"]);
+			expect(fx.lines("probe.log")).not.toContain(JUDGE); // route.judge answers the judge's questions
+			// each selector probed through the gateway, a line each: no `omp -p` started for one
+			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model).sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std"]);
+			expect(ran.filter((c) => c[0] === "omp" && c.at(-1) === "Reply with OK.")).toEqual([]);
+			const st = (await cli(fx, ["status"])).out;
+			expect(st).toMatch(/generator g1 .*model p\/light(?!  tier)/);
+			expect(st).toMatch(/evaluator g2 .*model p\/heavy(?!  tier)/);
+			expect(st).not.toContain("tier"); // the tier is for --json and log.jsonl, not the text
+			expect(JSON.parse((await cli(fx, ["status", "--json"])).out).active.map((r) => [r.id, r.tier, r.tierP]).sort()).toEqual([["g1", "light", 1], ["g2", "heavy", 0.99]]);
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl().map((r) => [r.id, r.model, r.tier, r.tierP]).sort()).toEqual([["g1", "p/light", "light", 1], ["g2", "p/heavy", "heavy", 0.99]]);
+			const history = (await cli(fx, ["history"])).out;
+			expect(history).toMatch(/generator g1 .*model p\/light/);
+			expect(history).toMatch(/evaluator g2 .*model p\/heavy/);
+			expect(history).not.toContain("tier");
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("with route.judge, a tier selector the gateway's model list lacks refuses the start naming it, its tier and its file, with no chat request for it; nothing claimed", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { ...tiers, heavy: "p/hevy" } } });
+		judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+			expect(loop.err).toContain(`Model p/hevy (tier heavy, from ${join(fx.repo, ".roundhouse.json")}) is not in the gateway's model list`);
+			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model)).not.toContain("p/hevy");
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 30_000);
+
+	test("a listed selector with a thinking suffix counts as found: the start goes on to its chat probe", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { ...tiers, heavy: "p/heavy:low" } } });
+		judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
+			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model)).toContain("p/heavy:low");
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("--dry-run with route.judge shows each tier as found, not found or not checked from the gateway's model list, and sends no chat request", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { light: "p/light:low", standard: "p/std,p/light", heavy: "p/hevy" } } });
+		judgeServer(fx, byTitle);
+		try {
+			const json = JSON.parse((await cli(fx, ["--dry-run", "--json"])).out);
+			expect(json.tiers).toEqual([
+				{ tier: "light", selector: "p/light:low", listed: "found" },
+				{ tier: "standard", selector: "p/std,p/light", listed: "not checked" },
+				{ tier: "heavy", selector: "p/hevy", listed: "not found" },
+			]);
+			const text = (await cli(fx, ["--dry-run"])).out;
+			expect(text).toMatch(/light\s+p\/light:low\s+found/);
+			expect(text).toMatch(/heavy\s+p\/hevy\s+not found/);
+			expect(requests(fx, "/v1/chat/completions")).toEqual([]);
+		} finally { fx.stopServer(); }
+	}, 30_000);
+
+	test("--dry-run with route.judge shows every tier as not checked when the gateway can't start", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers } });
+		writeFileSync(fx.f("gateway-down"), "");
+		const json = JSON.parse((await cli(fx, ["--dry-run", "--json"])).out);
+		expect(json.tiers.map((t) => t.listed)).toEqual(["not checked", "not checked", "not checked"]);
+	}, 30_000);
+
+	test("route.judge goes to the gateway as the model unchanged: omp resolves any selector", async () => {
+		const judge = "@judge,openrouter/typesafe/jev-1.14";
+		const fx = await fixture({ route: { judge, tiers } });
+		const seen = judgeServer(fx, () => ({ choice: "standard", p: 0.7 }));
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
+			expect(modelOf(fx, "g1")).toBe("p/std");
+			expect(new Set(seen.map((r) => `${r.path} ${r.model}`))).toEqual(new Set([`/v1/systemone ${judge}`]));
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("a gateway that dies is started again: judgments fall back meanwhile with one warning, then route through it again", async () => {
+		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // generators side by side
+		let issue;
+		setKata(fx, (s) => { issue = structuredClone(s.issues.g1); });
+		const add = (id, title, at) => setKata(fx, (s) => { s.issues[id] = { ...structuredClone(issue), short_id: id, title, created_at: at }; });
+		judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await waitFor(fx, "g1", () => existsSync(fx.f("omp-g1.argv")));
+			expect(modelOf(fx, "g1")).toBe("p/light");
+			fx.release("g1"); // sessions end as they come: the gateway's backoff moves the fake clock past a held agent's patience
+			writeFileSync(fx.f("gateway-down"), "");
+			fx.gateways.at(-1).kill("SIGKILL");
+			await waitFor(fx, "a failed restart", () => gatewayLog(fx).filter((l) => l.startsWith("start ")).length >= 2);
+			add("g2", "Issue two", "2026-01-02T00:00:00Z");
+			await waitFor(fx, "g2", () => existsSync(fx.f("omp-g2.argv")));
+			expect(modelOf(fx, "g2")).toBe("cfg/gen");
+			fx.release("g2");
+			await waitFor(fx, "the warning", () => loop.out.includes("The routing judge typesafe/j failed (omp auth-gateway exited"));
+			rmSync(fx.f("gateway-down"));
+			await waitFor(fx, "the gateway to start again", () => gatewayLog(fx).filter((l) => l.startsWith("ready ")).length === 2);
+			add("g3", "Issue three", "2026-01-03T00:00:00Z");
+			await waitFor(fx, "g3", () => existsSync(fx.f("omp-g3.argv")));
+			expect(modelOf(fx, "g3")).toBe("p/light");
+			expect(requests(fx, "/v1/systemone").map((r) => r.body.state.title)).toContain("Issue three");
+			loop.stop();
+			for (const id of ["g1", "g2", "g3"]) fx.release(id);
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(loop.out.split("The routing judge typesafe/j failed").length - 1).toBe(1);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("rounds the evaluator sent the issue back raise the judged tier", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 1 }, counted: [], escalated: {} }));
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
+			expect(modelOf(fx, "g1")).toBe("p/std");
+			expect(seen.at(-1).state.rounds).toBe(1);
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl()[0]).toMatchObject({ model: "p/std", tier: "standard", tierP: 1 });
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	// Seed the counters, start the loop, and return the first launch's model (or null when g1 is held for you).
+	const firstLaunch = async (fx, noProgress, escalated = {}) => {
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress, rounds: {}, counted: [], escalated }));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
+		const model = modelOf(fx, "g1");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		return model;
+	};
+
+	test("each no-progress session in a row raises the judged tier one step, up to heavy; a reply's clear starts from the judged tier again", async () => {
+		for (const [noProgress, escalated, want] of [[1, {}, "p/std"], [2, {}, "p/heavy"], [3, { g1: true }, "p/light"]]) { // 3 + escalated: needs-human was taken off, so the count clears
+			const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+			judgeServer(fx, () => ({ choice: "light", p: 1 }));
+			try {
+				expect(await firstLaunch(fx, { "generator g1": noProgress }, escalated)).toBe(want);
+				expect(fx.jsonl()[0]).toMatchObject({ model: want, tier: { "p/light": "light", "p/std": "standard", "p/heavy": "heavy" }[want] });
+			} finally { fx.stopServer(); }
+		}
+	}, 120_000);
+
+	test("a pinned role stays on its tier after no-progress sessions", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles: { generator: "light" } } });
+		judgeServer(fx, () => ({ choice: "heavy", p: 1 }));
+		try {
+			expect(await firstLaunch(fx, { "generator g1": 2 })).toBe("p/light");
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("the third no-progress session is not launched: the issue gets needs-human", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator g1": 3 }, rounds: {}, counted: [], escalated: {} }));
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+			expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
+			loop.stop();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("the generator relaunched after a send-back runs a raised tier", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		writeFileSync(fx.f("evaluate-g1"), "back");
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		try {
+			const loop = startLoop(fx);
+			const next = async (role) => { await waitFor(fx, `a ${role} on g1`, () => fx.lines("omp-g1.argv").at(-1)?.endsWith(`/roundhouse-next ${role} g1`)); };
+			await next("generator");
+			expect(modelOf(fx, "g1")).toBe("p/light");
+			fx.release("g1");
+			await next("evaluator");
+			fx.release("g1");
+			await waitFor(fx, "the second generator", () => fx.jsonl().length === 2 && fx.lines("omp-g1.argv").at(-1)?.endsWith("/roundhouse-next generator g1"));
+			expect(modelOf(fx, "g1")).toBe("p/std"); // the judge says light; the round raises it
+			expect(seen.at(-1).state).toMatchObject({ role: "generator", rounds: 1 });
+			loop.stop();
+			fx.release("g1");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("a role flag skips routing for that role only", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		twoIssues(fx);
+		const seen = judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx, ["--slots", "2", "--generator-model", "gen/X"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["gen/X", "p/heavy"]);
+			expect(seen.filter((r) => r.state.title !== "Rename a variable").map((r) => r.state.role)).toEqual(["evaluator"]);
+			expect((await cli(fx, ["status"])).out).toMatch(/generator g1 .*model gen\/X  \S/); // no tier
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl().find((r) => r.id === "g1")).not.toHaveProperty("tier");
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("a drain while a launch's issue is read for routing skips the judgment and says no error", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		const real = fx.loopRun;
+		let loop, shows = 0;
+		// the first read of g1 is plan()'s, just before its judgment: the drain lands while it's in flight
+		fx.loopRun = (cmd, opts) => { if (basename(cmd[0]) === "kata" && cmd[1] === "show" && cmd[2] === "g1" && !shows++) loop.stop(); return real(cmd, opts); };
+		try {
+			loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+			expect(shows).toBeGreaterThan(0);
+			expect(seen.filter((r) => r.questions?.tier && r.state.title !== "Rename a variable")).toEqual([]); // only startup's judgment
+			expect(loop.out).not.toContain("can't start");
+			expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("judgments failing mid-run launch on the fallback model and warn once", async () => {
+		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
+		twoIssues(fx);
+		judgeServer(fx, (s) => (s.title === "Rename a variable" ? { choice: "light", p: 1 } : new Response("{}", { status: 503 })));
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["cfg/gen", "cfg/eval"]);
+			await waitFor(fx, "the warning", () => loop.out.includes("The routing judge typesafe/j failed (HTTP 503)"));
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(loop.out.split("The routing judge typesafe/j failed").length - 1).toBe(1);
+			expect(fx.jsonl().map((r) => r.tier)).toEqual([undefined, undefined]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	// g2 is a second generator, so it is checked for a clash with g1; h1 is a generator's question, which comes to wait on
+	// you once the loop runs (the returned function: the first list only learns what already waits).
+	const clashAndQuestion = (fx) => {
+		let h1;
+		setKata(fx, (s) => {
+			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
+			h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], created_at: "2026-01-03T00:00:00Z", labelBy: { "needs-human": "generator" },
+				comments: [{ author: "generator", body: "Should the cache use lru-cache or a Map?", created_at: "2026-01-03T00:00:00Z" }] };
+		});
+		return () => arrives(fx, (s) => { s.issues.h1 = h1; });
+	};
+	const nouls = (seen) => seen.filter((r) => !r.questions.tier);
+	test("with route.judge, the clash check and question triage each ask one SystemOne request of noul questions, acted on by the thresholds; no omp -p judge runs", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const question = clashAndQuestion(fx);
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.9 } : { technical: 0.95, product: 0.1, money: 0, physical: 0, contract: 0, review: 0.2 }));
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await question();
+			await waitFor(fx, "the question sent back", () => loop.out.includes("question sent back to the agent"));
+			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
+			expect(s.waits).toContainEqual({ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "the model expects overlap (0.90)" }); // h1, sent back, may wait for g1 too
+			const asked = nouls(seen);
+			const clashReq = asked.find((r) => r.questions.overlap), triageReq = asked.find((r) => r.questions.technical);
+			expect(Object.keys(clashReq.questions)).toEqual(["overlap"]);
+			expect(clashReq.questions.overlap).toEqual({ type: "noul", instructions: expect.stringContaining("Two coding agents would build") });
+			expect(Object.keys(clashReq.state).sort()).toEqual(["work A (in progress)", "work B"]);
+			expect(Object.keys(triageReq.questions).sort()).toEqual(["contract", "money", "physical", "product", "review", "technical"]);
+			expect(Object.values(triageReq.questions).every((q) => q.type === "noul" && typeof q.instructions === "string")).toBe(true);
+			expect(triageReq.state).toEqual({ "question from a coding agent": "Should the cache use lru-cache or a Map?" });
+			expect(new Set(asked.map((r) => `${r.path} ${r.model}`))).toEqual(new Set(["/v1/systemone typesafe/j"]));
+			expect(fx.lines("judge.models")).toEqual([]);
+			expect(fx.lines("probe.log")).not.toContain(JUDGE);
+			loop.stop();
+			fx.release("g1");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("below the thresholds the SystemOne judge's answers change nothing: no clash, the question stays yours", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const question = clashAndQuestion(fx);
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.1 } : { technical: 0.95, product: 0.6, money: 0, physical: 0, contract: 0, review: 0 }));
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await question();
+			await waitFor(fx, "both generators and the triage", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")) && nouls(seen).some((r) => r.questions.technical));
+			expect((await status(fx)).waits).toEqual([]);
+			expect(loop.out).not.toContain("question sent back to the agent");
+			expect(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1.labels).toContain("needs-human");
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	for (const [name, answer, why] of [
+		["an HTTP error", () => new Response("{}", { status: 503 }), "HTTP 503"],
+		["an answer missing a question", () => ({}), "answered out of shape"],
+		["an answer out of 0..1", () => ({ overlap: 1.5, technical: 2, product: 0, money: 0, physical: 0, contract: 0, review: 0 }), "answered out of shape"],
+	]) test(`${name} from the SystemOne judge falls back to plain rules and warns once`, async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const question = clashAndQuestion(fx);
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), answer);
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await question();
+			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
+			expect(s.waits).toEqual([{ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "no changed files to compare and the model didn't answer" }]);
+			await waitFor(fx, "the triage", () => nouls(seen).some((r) => r.questions.technical));
+			await waitFor(fx, "the warning", () => loop.out.includes(`The judge model typesafe/j failed (${why}`));
+			expect(loop.out).not.toContain("question sent back to the agent");
+			expect(fx.lines("judge.models")).toEqual([]);
+			loop.stop();
+			fx.release("g1");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(nouls(seen).length).toBeGreaterThan(1);
+			expect(loop.out.split("The judge model typesafe/j failed").length - 1).toBe(1);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	// [what breaks, setup, what the error names]
+	const refused = {
+		"a gateway that won't start": [(fx) => writeFileSync(fx.f("gateway-down"), ""), "Routing judge typesafe/j failed its startup judgment: omp auth-gateway exited 1: fake gateway is down"],
+		"an omp without judge models": [(fx) => writeFileSync(fx.f("gateway-no-judges"), ""), "Routing judge typesafe/j failed its startup judgment: omp 0.0.0-fake serves no judge models: routing needs omp 18.18.8 or newer"],
+		"a refused key": [(fx) => judgeServer(fx, () => Response.json({ error: { message: "invalid API key" } }, { status: 401 })), "Routing judge typesafe/j failed its startup judgment: HTTP 401: invalid API key"],
+		"an unreachable judge": [(fx) => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = s.port; s.stop(true); fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${port}`; }, "Routing judge typesafe/j failed its startup judgment: HTTP 502"],
+		"a bad tier selector": [(fx) => judgeServer(fx, () => ({ choice: "light", p: 1 })), "Model bad/typo (tier heavy, from "],
+	};
+	for (const [name, [setup, why]] of Object.entries(refused)) {
+		test(`${name} stops the loop at startup before it claims anything`, async () => {
+			const fx = await fixture({ route: { judge: "typesafe/j", tiers: { ...tiers, heavy: "bad/typo" } } });
+			if (name !== "a bad tier selector") writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", route: { judge: "typesafe/j", tiers } }));
+			setup(fx);
+			try {
+				const loop = startLoop(fx);
+				expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+				expect(loop.err).toContain(why);
+				expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+				expect(fx.count("tern.log", /^tern /)).toBe(0);
+				expect((await status(fx)).startError.error).toContain(why);
+			} finally { fx.stopServer?.(); }
+		}, 30_000);
+	}
+
+	test("a bad route shape stops the loop at startup, naming it", async () => {
+		const fx = await fixture({ route: { judge: " ", tiers } });
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain("route.judge must be a non-blank omp selector");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
+	test("route.roles pins the evaluator to heavy: no judgment, no send-back raise; generators still judged", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles: { evaluator: "heavy" } } });
+		twoIssues(fx);
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g2: 1 }, counted: [], escalated: {} }));
+		const seen = judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/heavy"]);
+			expect(seen.filter((r) => r.state.title !== "Rename a variable").map((r) => r.state.role)).toEqual(["generator"]);
+			expect((await cli(fx, ["status"])).out).toMatch(/evaluator g2 .*model p\/heavy  omp/); // pinned: no tier in the text
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl().find((r) => r.id === "g2")).toMatchObject({ model: "p/heavy", tier: "heavy" });
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("route.roles \"light\" with no judge: the loop starts with no judge probe, both roles on light, sent-back rounds not raised", async () => {
+		const fx = await fixture({ route: { tiers, roles: "light" } });
+		twoIssues(fx);
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 2, g2: 1 }, counted: [], escalated: {} }));
+		const seen = judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/light", "p/light"]);
+			expect(seen).toEqual([]);
+			probedOnce(fx, ["p/heavy", "p/light", "p/std", JUDGE]);
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(fx.jsonl().map((r) => [r.id, r.model, r.tier]).sort()).toEqual([["g1", "p/light", "light"], ["g2", "p/light", "light"]]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	for (const [roles, why] of [["medium", 'route.roles "medium" must be auto, light, standard, heavy'], [{ planner: "heavy" }, "route.roles has unknown key planner"]]) {
+		test(`route.roles ${JSON.stringify(roles)} stops the loop at startup, naming it`, async () => {
+			const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles } });
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+			expect(loop.err + loop.out).toContain(why);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		}, 30_000);
+	}
+
+	const launchLines = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern new "));
+	test("route.subagents puts that tier's selector on every launch line; without it the line has no such variable", async () => {
+		for (const [route, has] of [[{ judge: "typesafe/j", tiers, roles: "light", subagents: "heavy" }, true], [{ judge: "typesafe/j", tiers, roles: "light" }, false]]) {
+			const fx = await fixture({ route });
+			twoIssues(fx);
+			judgeServer(fx, byTitle);
+			try {
+				const loop = startLoop(fx, ["--slots", "2"]);
+				await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+				const lines = launchLines(fx);
+				expect(lines).toHaveLength(2);
+				for (const line of lines) {
+					expect(line).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 ");
+					if (has) expect(line).toContain(" ROUNDHOUSE_SUBAGENT_MODEL=p/heavy omp --model p/light ");
+					else expect(line).not.toContain("ROUNDHOUSE_SUBAGENT_MODEL");
+				}
+				loop.stop();
+				fx.release("g1"); fx.release("g2");
+				expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			} finally { fx.stopServer(); }
+		}
+	}, 60_000);
+
+	test("route.subagents that is no tier stops the loop at startup naming the key and file", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers, subagents: "medium" } });
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+		expect(loop.err + loop.out).toContain('route.subagents "medium" must be light, standard, heavy');
+		expect(loop.err + loop.out).toContain(".roundhouse.json");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+});
+
+
+// ── status --json: the running loop's board, saved for readers ─────────────────────────────
+describe("status --json", () => {
+	const board = ["slots", "session", "draining", "paused", "idle", "waitingForWindow", "held", "waits", "queue", "checking", "waitingOnYou", "lock", "infra", "done"];
+
+	test("reports slots, session, waits, a main check, issues waiting on you, the lock holder and draining while running; null once stopped", async () => {
+		const check = "a check that runs while hold-check exists";
+		const fx = await fixture({ check });
+		fx.checks.set(check, async () => { while (existsSync(fx.f("hold-check"))) await fx.clock.sleep(100); return 0; });
+		const lock = fx.f("lock");
+		fx.programs.set(lock, ([verb]) => ({ code: 0, out: verb === "holder" && existsSync(fx.f("holder")) ? readFileSync(fx.f("holder"), "utf8") : "", err: "", signal: null, timedOut: false }));
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check, lock }));
+		await gitIn(fx, "commit", "-qam", "lock");
+		writeFileSync(fx.f("holder"), "g1-run");
+		writeFileSync(fx.f("hold-check"), "");
+		setKata(fx, (s) => {
+			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
+			s.issues.h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], metadata: { "work.attention_msg": "pick a name" } };
+		});
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const loop = startLoop(fx, ["--slots", "3"]);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const s = await until(fx, "the board", (s) => s.waits?.length && s.queue?.ready[0]?.held && s.idle?.slots === 2 && s.checking && s.waitingOnYou?.length); // once g2's claim is given back
+		expect(s).toMatchObject({
+			running: true, slots: 3, session: "pane", draining: false, paused: false, checking: sha, lock: { holder: "g1-run" }, infra: 0, done: 0,
+			idle: { slots: 2, reason: null }, // g2 waits for g1, so two slots are free with something still to admit
+			waits: [{ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "no changed files to compare and the model didn't answer" }],
+			// what the loop picks next, in order: g2, held back in its place (g1 is running, h1 waits on you)
+			queue: { ready: [{ role: "generator", id: "g2", title: "Issue two", held: { with: "g1", why: "no changed files to compare and the model didn't answer" } }], notReady: [] },
+			waitingOnYou: [{ id: "h1", title: "Question", why: "pick a name" }],
+		});
+		// what the block draws from it: the hold has no row, the free slots' idle row names it
+		const [section] = towerView([{ dir: fx.repo, name: "fx", status: s }], Date.now()).sections;
+		expect(section.rows.filter((r) => r.id.startsWith("wait ") || r.cells[0].text === "waiting")).toEqual([]);
+		expect(section.rows.find((r) => r.id.startsWith("idle "))).toMatchObject({ cells: [{ text: "2 idle" }, "", "", "", { text: "held back: Issue two waits for Issue one (no changed files to compare and the model didn't answer)" }, "", "", ""] });
+		expect(s.active.find((a) => a.id === "g1")).toMatchObject({ alert: null }); // g2's record may still be on disk while its claim is given back
+
+		loop.stop();
+		const d = await until(fx, "draining", (s) => s.draining);
+		expect(d).toMatchObject({ draining: true, idle: null });
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const after = await status(fx);
+		expect(after.running).toBe(false);
+		for (const k of board) expect(after[k]).toBeNull();
+	}, 150_000); // the backstop (x4) must outlast the sum of its patient waits (x3 each: 20 + 20 + 20 + 25 s, 255 s quiet), which the default 60 s x4 didn't
+
+	test("the queue is read again only once kata shows a change: an added issue moves it, unchanged rounds cost no kata calls", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
+		writeFileSync(fx.f("linger-g1"), ""); // g1 runs until released: kata changes only when the test changes it
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		await until(fx, "g2 queued", (s) => s.queue?.ready[0]?.id === "g2");
+		const reads = () => fx.lines("kata.log").filter((l) => l === "list --limit 0 --json").length; // roundhouse next --queue's second call
+		await fx.rounds("admit", 1); // the round the claim's list predates reads once more
+		const settled = reads();
+		await fx.rounds("admit", 3);
+		expect(reads()).toBe(settled);
+		setKata(fx, (s) => { s.issues.g3 = { short_id: "g3", title: "Issue three", status: "open", labels: [], owner: null, priority: 0, created_at: "2026-01-03T00:00:00Z", metadata: { "intake.done": "done" } }; });
+		const s = await until(fx, "g3 first", (s) => s.queue?.ready[0]?.id === "g3");
+		expect(s.queue.ready.map((i) => i.id)).toEqual(["g3", "g2"]);
+		expect(reads()).toBe(settled + 1);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("says free slots are idle because nothing is ready", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });
+		const loop = startLoop(fx, ["--slots", "2"]);
+		const s = await until(fx, "nothing ready", (s) => s.idle?.reason && !s.checking && s.waitingOnYou?.length); // the startup main check and the waiting list settle on their own schedule
+		expect(s).toMatchObject({ running: true, slots: 2, session: "pane", idle: { slots: 2, reason: "nothing is ready" }, waits: [], checking: null, waitingOnYou: [{ id: "g1" }], lock: null });
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 30_000);
+
+	test("holdWhenLocked: a locked screen launches nothing and says so; unlocking lets the next admission launch", async () => {
+		const fx = await fixture({ holdWhenLocked: true });
+		writeFileSync(fx.f("screen-locked"), "");
+		const loop = startLoop(fx);
+		const s = await until(fx, "the hold on the board", (s) => s.held === "screen locked");
+		expect(s.idle).toMatchObject({ slots: 1, reason: "screen locked" });
+		await fx.rounds("admit", 2);
+		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		expect(fx.count("kata.log", /^claim\b/)).toBe(0); // held before the claim, so the issue is untouched
+		expect((await status(fx)).running).toBe(true);
+		rmSync(fx.f("screen-locked"));
+		await waitFor(fx, "g1 to launch once unlocked", () => existsSync(fx.f("omp-g1.started")));
+		expect((await status(fx)).held).toBeNull();
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("without holdWhenLocked a locked screen doesn't stop launches", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("screen-locked"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		expect((await status(fx)).held).toBeNull();
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+});
+
+
+// ── config ──────────────────────────────────────────────────────────────────────────────────
+describe("config", () => {
+	test("sessions start in the configured worktrees folder with the session's identity", async () => {
+		const fx = await fixture({ worktrees: "../wt", shared: [".evidence"] });
+		mkdirSync(join(fx.repo, ".evidence")); // as init leaves it
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const token = fx.issue().metadata["work.run"];
+		expect(readFileSync(fx.f("omp-g1.env"), "utf8").trim()).toBe(`${join(fx.dir, "wt/g1")} 1 g1-${token} ${join(import.meta.dir, "../bin/roundhouse")}`); // the loop's own tool, not one on PATH
+		expect(existsSync(join(fx.dir, "wt/g1/.evidence"))).toBe(true); // shared from the main checkout
+		expect(readlinkSync(join(fx.dir, "wt/g1/.omp/extensions/kata.js"))).toBe(join(import.meta.dir, "../omp/kata.js"));
+		const wt = join(fx.dir, "wt/g1"); // ../wt is outside the repo: only what the loop put in the worktree needs ignoring
+		expect((await gitIn(fx, "-C", wt, "check-ignore", ".evidence", ".omp/extensions/kata.js")).split("\n")).toEqual([".evidence", ".omp/extensions/kata.js"]);
+		expect(await gitIn(fx, "-C", wt, "status", "--porcelain")).toBe(""); // the session starts on a clean tree
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a worktrees folder inside the repo is git-ignored: the session's worktree leaves main's status clean", async () => {
+		const fx = await fixture();
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(await gitIn(fx, "check-ignore", ".worktrees/g1")).toBe(".worktrees/g1");
+		expect(await gitIn(fx, "status", "--porcelain")).not.toContain(".worktrees");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a dangling shared link in an existing worktree is relinked on launch", async () => {
+		const fx = await fixture({ shared: [".evidence"] });
+		mkdirSync(join(fx.repo, ".evidence"));
+		const wt = join(fx.repo, ".worktrees/g1");
+		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		symlinkSync(join(fx.dir, "gone"), join(wt, ".evidence")); // its target was removed
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(readlinkSync(join(wt, ".evidence"))).toBe(join(fx.repo, ".evidence"));
+		expect(existsSync(join(wt, ".evidence"))).toBe(true);
+		expect(loop.out + loop.err).not.toContain("EEXIST");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	for (const [name, shared, link, setup] of [
+		["a nested shared path under an untracked folder links into a new worktree", ["bench/repos"], "bench/repos",
+			(fx) => mkdirSync(join(fx.repo, "bench/repos"), { recursive: true })],
+		["a glob shared path whose matches sit in untracked folders links into a new worktree", ["spikes/*/.work"], "spikes/a/.work",
+			(fx) => mkdirSync(join(fx.repo, "spikes/a/.work"), { recursive: true })], // only in the main checkout
+	]) {
+		test(name, async () => {
+			const fx = await fixture({ shared });
+			setup(fx);
+			const loop = startLoop(fx);
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+			expect(readlinkSync(join(fx.repo, ".worktrees/g1", link))).toBe(join(fx.repo, link));
+			expect(existsSync(join(fx.repo, ".worktrees/g1", link))).toBe(true);
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		}, 60_000);
+	}
+
+	test("a glob shared path's match created after the loop started is linked into the next new worktree", async () => {
+		const fx = await fixture({ shared: ["spikes/*/.work"] });
+		const g1 = fx.issue();
+		setKata(fx, (s) => { delete s.issues.g1; }); // nothing to launch until the match exists
+		const loop = startLoop(fx);
+		await fx.rounds("admit", 2);
+		mkdirSync(join(fx.repo, "spikes/a/.work"), { recursive: true });
+		setKata(fx, (s) => { s.issues.g1 = g1; });
+		loop.p.kill("SIGUSR2");
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(readlinkSync(join(fx.repo, ".worktrees/g1/spikes/a/.work"))).toBe(join(fx.repo, "spikes/a/.work"));
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("an existing shared file starts the loop and is linked into a new worktree", async () => {
+		const fx = await fixture({ shared: [".env"] });
+		writeFileSync(join(fx.repo, ".env"), "KEY=1\n");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const link = join(fx.repo, ".worktrees/g1/.env");
+		expect(readlinkSync(link)).toBe(join(fx.repo, ".env"));
+		expect(readFileSync(link, "utf8")).toBe("KEY=1\n");
+		expect(existsSync(join(fx.repo, ".git/roundhouse/start-error.json"))).toBe(false);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a missing shared path isn't made a folder: a file created later is what worktrees link to", async () => {
+		const fx = await fixture({ shared: [".env"] });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(existsSync(join(fx.repo, ".env"))).toBe(false);
+		writeFileSync(join(fx.repo, ".env"), "KEY=1\n"); // the dangling link now reaches the file
+		expect(readFileSync(join(fx.repo, ".worktrees/g1/.env"), "utf8")).toBe("KEY=1\n");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a missing .evidence (as after a fresh clone) is created, so a worktree can mkdir -p into it", async () => {
+		const fx = await fixture({ shared: [".evidence"] });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const wt = readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[0];
+		mkdirSync(join(wt, ".evidence/x"), { recursive: true }); // mkdir -p through the shared link
+		writeFileSync(join(wt, ".evidence/x/f"), "");
+		expect(existsSync(join(fx.repo, ".evidence/x/f"))).toBe(true);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a cache copy that fails leaves no partial cache in the new worktree", async () => {
+		const fx = await fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
+		mkdirSync(join(fx.repo, ".build"));
+		writeFileSync(join(fx.repo, ".build/object"), "");
+		fx.programs.set("cp", (args) => { // copies part of the cache, then fails
+			appendFileSync(fx.f("cp.log"), `${args.join(" ")}\n`);
+			mkdirSync(args.at(-1), { recursive: true });
+			writeFileSync(join(args.at(-1), "partial"), "");
+			return { code: 1, out: "", err: "cp: failed", signal: null, timedOut: false };
+		});
+		const wt = join(fx.repo, ".worktrees/g1");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(fx.lines("cp.log").some((l) => l.endsWith(` ${join(wt, ".build.partial")}`))).toBe(true); // seeded from the main checkout or .main-check
+		expect(existsSync(join(wt, ".build"))).toBe(false);
+		expect(existsSync(join(wt, ".build.partial"))).toBe(false);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a cache copy a killed loop left half done (<cache>.partial) is removed and copied again, even into an existing worktree", async () => {
+		const fx = await fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
+		mkdirSync(join(fx.repo, ".build"));
+		writeFileSync(join(fx.repo, ".build/object"), "");
+		const wt = join(fx.repo, ".worktrees/g1");
+		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		mkdirSync(join(wt, ".build.partial")); // what a loop killed mid-copy leaves
+		writeFileSync(join(wt, ".build.partial/half"), "");
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(readdirSync(join(wt, ".build"))).toEqual(["object"]);
+		expect(existsSync(join(wt, ".build.partial"))).toBe(false);
+		await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]);
+		const mc = join(fx.repo, ".worktrees/.main-check"); // a new worktree: copied whole, nothing partial left
+		expect(readdirSync(join(mc, ".build"))).toEqual(["object"]);
+		expect(existsSync(join(mc, ".build.partial"))).toBe(false);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a missing config refuses to start and points at init", async () => {
+		const fx = await fixture();
+		rmSync(join(fx.repo, ".roundhouse.json"));
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain("run roundhouse init");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+});

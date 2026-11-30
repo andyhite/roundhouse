@@ -1,5 +1,5 @@
 // A bun test preload that makes starting a process throw, for checking that a test file starts none:
-// `bun test --preload ./test/no-spawn.js test/loop.test.js`. Every test that would start one fails, naming the command.
+// `bun test --preload ./test/no-spawn.js test/loop-*.test.js`. Every test that would start one fails, naming the command.
 import childProcess from "node:child_process";
 
 const refuse = (what) => function (cmd, args) {

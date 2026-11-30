@@ -1,7 +1,7 @@
 // roundhouse waiting and roundhouse reply (src/reply.js) in-process on test/repo-world.js: the exit codes (0, 1 a failure,
 // 2 a bad invocation or refusal), what each refusal says and what a success prints and writes. kata is the world's fake: its
 // state is fake-kata.json in the repo, its log fake-kata.log beside it. What a running loop does with a reply (it wakes, launches
-// the issue again) is test/loop.test.js's.
+// the issue again) is test/loop-*.test.js's.
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

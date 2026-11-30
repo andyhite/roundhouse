@@ -1,7 +1,7 @@
 // roundhouse --dry-run (src/dry-run.js) in-process: its exit codes (0 a report, 1 a failure with its message or { error } for
 // --json, 2 a bad invocation), what it lists and why it skips each other issue, and that it only reads. Run on the loop harness
 // (test/loop-harness.js): kata, git and the saved state are the fixture's. Previews beside a running loop (its slots, Pause,
-// recovery of its records while it runs) are test/loop.test.js's.
+// recovery of its records while it runs) are test/loop-*.test.js's.
 import { afterAll, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

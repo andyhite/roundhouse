@@ -1,5 +1,5 @@
 // The loop in-process: src/loop.js's startLoop with fake commands and a fake clock, for the tests of what the
-// loop decides (test/loop.test.js). It starts no process. A fixture is test/loop-fixture.js's (its temp repo and fake
+// loop decides (test/loop-*.test.js). It starts no process. A fixture is test/loop-fixture.js's (its temp repo and fake
 // dir), its repo made in a git model (test/git-model.js) instead of by git, plus: fx.clock, the loop's fake clock;
 // fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
 // test/fake-loop-kata.js on the fixture's files (so does roundhouse next, src/next.js, which the loop runs in-process);
