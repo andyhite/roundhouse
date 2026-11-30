@@ -24,6 +24,8 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse unblock <id>… \| --all` | Open an omp tab running `/roundhouse-unblock` on those `needs-human` issues (`--all`: every one waiting on your reply, oldest first); its agent walks you through them and posts your answers. [Details](#roundhouse-unblock). |
 | `roundhouse approve <id> [--now]` | Apply the change a session proposed to `AGENTS.md`, `.roundhouse.json` or `.omp` (its handoff's `proposal`, kept in `.git/roundhouse/proposals/`) to main as one commit naming the issue, once the issue's branch is in main (or, the branch deleted, the issue is closed); `--now` applies it before. [Details](#roundhouse-approve). |
 | `roundhouse approve <id> --reject -m <why>` | Drop the proposal and comment the reason on the issue. |
+| `roundhouse config [--user] [--json]` | Every setting, one row per leaf (`limits.rounds`, `route.tiers.light`): with `--json`, its schema (type, enum or range, default, a doc line, whether the user config takes it), the user value, the project value, the effective value and its source (`user`, `project` or `default`). In a repo it reads the main checkout's `.roundhouse.json` over the user config, as `status --json` does; `--user` reads the user config alone, anywhere. [Details](#roundhouse-config). |
+| `roundhouse config set (--user \| --project) <key> <json-value>` / `unset (--user \| --project) <key>` | Change one setting in the [user config](configuration.md#user-config) or in `main`'s committed `.roundhouse.json`, validated first as the loop validates them at startup. [Details](#roundhouse-config). |
 | `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
 | `roundhouse --slots N` | Change the running loop's slot count without a restart. More slots launch work at once; fewer stop nothing: running sessions finish and nothing new starts, hand-offs included, until it is under N. A new `run` uses its own `--slots`. |
 | `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. Either one stops a main check in progress. |
@@ -97,6 +99,18 @@ Main's checkout is fast-forwarded; nothing is pushed (the next `roundhouse merge
 Each decision is appended to `.git/roundhouse/approvals.jsonl`.
 
 Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`).
+
+### `roundhouse config`
+
+Keys are dotted to reach a leaf (`limits.rounds`, `route.tiers.light`) or name a whole key (`route`). The value is JSON: quote strings (`'"local"'`).
+
+Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`, `limits.rounds -1`, `publishMethod "squash"`) prints the loop's own message, naming the key and file, changes nothing and exits 1.
+
+`--user` writes the user config through a temp file and a rename, creating its folder. `--project` changes `.roundhouse.json` as one commit on `main` (`roundhouse config: set <key>`), built on `main`'s tree, so no other checkout changes: `main`'s checkout is fast-forwarded, and one with local changes to `.roundhouse.json` is refused. Nothing is pushed (the next `roundhouse merge` pushes main).
+
+`unset --project` removes the key, back to the user value or the default; `set --project <key> null` turns a user setting off for that project (`route null`: no routing).
+
+Changes apply at the next loop start; the output says so when this repo's loop is running. Writes refuse in a loop's session (`ROUNDHOUSE_MANAGED=1`).
 
 ### `roundhouse --dry-run`
 
@@ -187,7 +201,7 @@ The plugin runs one `--watch`, so the block follows a loop within a second of it
 
 | Variable | Set by | Read by | Meaning |
 |---|---|---|---|
-| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge`, `roundhouse push`, `roundhouse approve` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator whose run record (`ROUNDHOUSE_SESSION`, in `.git/roundhouse/runs/`) is for the issue `kata list` shows as evaluating with that branch as `work.branch`; `approve` and `push` refuse. |
+| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge`, `roundhouse push`, `roundhouse approve`, `roundhouse config` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator whose run record (`ROUNDHOUSE_SESSION`, in `.git/roundhouse/runs/`) is for the issue `kata list` shows as evaluating with that branch as `work.branch`; `approve`, `push` and `config set`/`unset` refuse. |
 | `KATA_AUTHOR` | the loop: the session's role (`generator` or `evaluator`) | kata, `omp/one-shot.js`, `omp/verify.js`, `roundhouse merge` | The author kata records for the session's writes, and which role's rules apply. The loop loads `omp/verify.js` into every session; the extension opts the evaluator out itself when this is `evaluator`. `roundhouse reply` and the loop's own writes clear it. |
 | `ROUNDHOUSE_SESSION` | the loop: `<issue>-<run uuid>` | `roundhouse verify` (the label it queues under), the project's `lock` command, the plugin | Names the session. A session's own shell must keep it when it runs `lock`. |
 | `ROUNDHOUSE_ISSUE` | the loop | `omp/one-shot.js` | The issue the session works. |

@@ -92,6 +92,8 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse reply <id> [--budget <usd>] [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse unblock <id>… | --all   open an omp tab (in the Tern session shown) whose agent walks you through those issues waiting on your reply (--all: each one, oldest first) and posts your answer with roundhouse reply
        roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
+       roundhouse config [--user] [--json]   every setting, per leaf: its schema, the user and project values, the effective value and its source (--user: the user config alone)
+       roundhouse config set|unset (--user | --project) <key> [<json-value>]   change the user config, or main's committed .roundhouse.json as one commit; validated as the loop validates them first
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
        roundhouse push   push main again when roundhouse merge's push failed or never finished, and record the publications it carried as pushed
        roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]   run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out
@@ -361,8 +363,8 @@ export const dur = (ms) => {
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify reads main's committed copy.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors"];
-const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
-const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks"];
+export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
+export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks"];
 // Why publish/publishMethod (missing: their defaults) are refused, or null. Only "merge" keeps the verified sha in
 // main: GitHub's rebase and squash both give main new commits, so "already published" (main contains the sha) would
 // never hold. "pr" pushes the branch, so it needs push. merge checks main's committed copy the same way.
@@ -387,11 +389,18 @@ export function readConfig(root, env = process.env) {
 	let raw;
 	try { raw = readJson(projectFile, null); } catch (e) { throw new Error(`${projectFile} isn't valid JSON: ${e.message}`); }
 	if (raw === null) throw new Error(`${CONFIG} is missing in ${root}: run roundhouse init`);
+	let user;
+	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
+	return mergeConfig(raw, user, { projectFile, userFile });
+}
+// readConfig on contents already read (roundhouse config validates a candidate file this way before writing it). raw
+// null: no project file, so only the user file's keys are validated (roundhouse config --user outside a project).
+export function mergeConfig(raw, user, { projectFile, userFile }) {
+	const userOnly = raw === null;
+	if (userOnly) raw = {};
 	if (!isObject(raw)) throw new Error(`${projectFile} must be a JSON object`);
 	const unknown = Object.keys(raw).filter((k) => !PROJECT_KEYS.includes(k));
 	if (unknown.length) throw new Error(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`);
-	let user;
-	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
 	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || ["check", "precheck", "intake", "ask", "checks"].includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
@@ -425,7 +434,7 @@ export function readConfig(root, env = process.env) {
 		["intake", intakeProblem(c.intake)],
 		["ask", askProblem(c.ask)],
 		["checks", checksProblem(c.checks)],
-	].filter(([, why]) => why);
+	].filter(([k, why]) => why && (!userOnly || USER_KEYS.includes(k)));
 	if (bad.length) {
 		const files = { user: userFile, both: `${projectFile} merged over ${userFile}` }, byFile = new Map();
 		for (const [k, why] of bad) { const f = files[from[k]] ?? projectFile; byFile.set(f, [...(byFile.get(f) ?? []), why]); }
@@ -1310,6 +1319,7 @@ export function bashRefusal(command, { role, check, precheck, id }) {
 		if (sub === "next" && rest.includes("--claim")) return `roundhouse: this session already holds its issue${id ? ` (${id})` : ""}; \`roundhouse next --claim\` would claim another one. It did not run. Work only on this session's issue.`;
 		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, record work.handoff, then label the issue needs-review for the evaluator.";
 		if (sub === "approve") return "roundhouse: a session never runs `roundhouse approve`: applying or rejecting a proposed change is the human's. It did not run. Propose the change with the handoff tool's `proposal` instead.";
+		if (sub === "config" && (rest[0] === "set" || rest[0] === "unset")) return "roundhouse: a session never runs `roundhouse config set` or `unset`: the settings are the human's. It did not run. Propose a change to .roundhouse.json with the handoff tool's `proposal` instead.";
 		if (sub === "verify" && role === "evaluator") return "roundhouse: an evaluator never runs `roundhouse verify` (the full check): `roundhouse merge <branch> --verified <full-sha>` runs it. It did not run. Verify the acceptance criteria by exercising them, running only the tests that cover them.";
 	}
 	const same = (a, b) => a.length === b.length && a.every((w, k) => w === b[k]);

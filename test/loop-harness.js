@@ -25,6 +25,7 @@ import { startLoop as start } from "../src/loop.js";
 import { main as nextMain } from "../src/next.js";
 import { main as replyMain } from "../src/reply.js";
 import { main as approveMain } from "../src/approve.js";
+import { main as configMain } from "../src/config.js";
 import { main as statusMain } from "../src/status.js";
 import { main as towerMain } from "../src/tower.js";
 import { main as unblockMain } from "../src/unblock.js";
@@ -480,7 +481,7 @@ export function startLoop(fx, args = ["--slots", "1"]) {
 // script's `roundhouse` would start it). Each other is a command in flight, so the fake clock stands still under it.
 // merge, init, doctor, project, supervise and run are the real bin/roundhouse process. A control's SIGTERM from --stop
 // would reach this process (the lock names it): the loop tests drain their loops with loop.stop().
-const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, unblock: unblockMain, approve: approveMain };
+const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, unblock: unblockMain, approve: approveMain, config: configMain };
 export async function cli(fx, args, ms = 15_000, cwd) {
 	if (args[0] === "verify") {
 		const v = fx.verify(args.slice(1), { cwd: cwd ?? fx.repo });

@@ -1,0 +1,191 @@
+// roundhouse config [--user] [--json]: every setting the scope takes, one row per leaf (limits.rounds, route.tiers.light):
+//   its schema (type, enum or range, default, a doc line, whether the user config takes it), the user file's value, the
+//   project file's value, the effective value and where it came from (user, project or default, as status --json's
+//   config.sources but per leaf: a leaf a replacing file leaves out reads default). The project scope (the default)
+//   needs a repo and reads its main checkout's .roundhouse.json, as status does; --user reads the user config alone.
+// roundhouse config set (--user | --project) <key> <json-value> and unset (--user | --project) <key>: dotted keys reach
+//   leaves. The candidate files are merged and validated as the loop does at startup (core mergeConfig) before
+//   anything is written; a refusal prints the loop's own message and changes nothing (exit 1).
+//   --user writes the user config through a temp file and a rename, key order kept, 2-space JSON.
+//   --project changes main's committed .roundhouse.json (verify, merge and the main check read that copy): one commit
+//   built on main's tree (approve.js commitToMain), main fast-forwarded where it is checked out or the ref moved by
+//   compare-and-swap; a main checkout with local changes to .roundhouse.json is refused. Not pushed: the next
+//   roundhouse merge pushes main. Unset of a project key falls back to the user value or the default; a project null
+//   turns a user setting off.
+//   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (core bashRefusal refuses
+//   them typed). Changes apply at the next loop start.
+// main(deps) as src/reply.js's: argv as after `roundhouse`, commands through run, returns the exit code (0 done, 1
+// refused or failed, 2 usage).
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { commitToMain, mainWorktree } from "./approve.js";
+import { runCommand } from "./command.js";
+import { atomicWrite, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, ownerAlive, pidAlive, readJson, readJsonSafe, TIERS, USER_KEYS, userConfigFile } from "./core.js";
+
+const usage = "usage: roundhouse config [--user] [--json] | roundhouse config set (--user | --project) <key> <json-value> | roundhouse config unset (--user | --project) <key>";
+const FAILED = Symbol("failed");
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const ROUTE_TIERS = ["auto", ...TIERS];
+
+// Every leaf: key, type, default, doc, and enum or min/max where the value is bounded.
+export const SCHEMA = [
+	{ key: "check", type: "string", default: null, doc: "Command (sh -c) that passes with exit 0; required." },
+	{ key: "precheck", type: "string", default: null, doc: "The check's fast part, run by a generator's verify tool; the full check runs at merge." },
+	{ key: "worktrees", type: "string", default: DEFAULTS.worktrees, doc: "Where session worktrees go, relative to the repo root." },
+	{ key: "shared", type: "string[]", default: DEFAULTS.shared, doc: "Main-checkout paths (globs) symlinked into every worktree." },
+	{ key: "caches", type: "string[]", default: DEFAULTS.caches, doc: "Paths cloned (cp -c) into each new worktree." },
+	{ key: "busy", type: "string|null", default: null, doc: "pgrep -f pattern meaning the main checkout is building." },
+	{ key: "lock", type: "string|null", default: null, doc: "Executable guarding a resource one session uses at a time." },
+	{ key: "push", type: "boolean", default: DEFAULTS.push, doc: "Push main after publishing." },
+	{ key: "publish", type: "enum", enum: ["local", "pr"], default: DEFAULTS.publish, doc: "How roundhouse merge publishes: local fast-forward, or a pull request." },
+	{ key: "publishMethod", type: "enum", enum: ["merge"], default: DEFAULTS.publishMethod, doc: "How a pr pull request merges; only merge keeps the verified sha." },
+	{ key: "holdWhenLocked", type: "boolean", default: DEFAULTS.holdWhenLocked, doc: "Hold new sessions while the Mac's screen is locked." },
+	...["default", "generator", "evaluator", "judge"].map((r) => ({ key: `model.${r}`, type: "string|null", default: null, doc: `omp model selector for ${r === "default" ? "generator and evaluator sessions" : r === "judge" ? "the judge's yes/no checks" : `${r} sessions`}.` })),
+	{ key: "budget.issue", type: "number|null", min: 0, default: null, doc: "USD an issue's sessions may spend before it stops being launched." },
+	{ key: "budget.run", type: "number|null", min: 0, default: null, doc: "USD a run may spend before the loop drains." },
+	{ key: "limits.noProgress", type: "integer", min: 1, default: LIMITS.noProgress, doc: "Sessions in a row that may leave an issue unchanged." },
+	{ key: "limits.rounds", type: "integer", min: 1, default: LIMITS.rounds, doc: "Evaluations in a row that may send an issue back." },
+	{ key: "limits.infra", type: "integer", min: 1, default: LIMITS.infra, doc: "Crashed sessions or Tern failures in a row that drain the loop." },
+	{ key: "notify", type: "string|null", default: null, doc: "Command (sh -c) run for every loop notification, the message as $1." },
+	{ key: "route.judge", type: "string", default: null, doc: "omp selector of the SystemOne judge that picks each session's tier." },
+	...TIERS.map((t) => ({ key: `route.tiers.${t}`, type: "string", default: null, doc: `omp selector for ${t} issues.` })),
+	...["generator", "evaluator"].map((r) => ({ key: `route.roles.${r}`, type: "enum", enum: ROUTE_TIERS, default: "auto", doc: `The ${r}'s tier: auto (the judge picks) or one pinned.` })),
+	{ key: "route.subagents", type: "enum", enum: TIERS, default: null, doc: "The tier every subagent of a routed session runs on." },
+	{ key: "authors", type: "string[]", default: DEFAULTS.authors, doc: "Kata actors, besides you and roundhouse's own, whose new issues intake admits." },
+	{ key: "intake.defaultPriority", type: "integer", min: 0, max: 4, default: 2, doc: "Priority intake gives an issue that has none when no judge is set." },
+	{ key: "ask.timeoutSeconds", type: "integer", min: 0, default: 600, doc: "Seconds a session's question waits for you before needs-human; 0 skips the ask." },
+	{ key: "checks.concurrent", type: "integer", min: 1, default: CHECKS.concurrent, doc: "How many checks roundhouse verify runs at once." },
+	{ key: "checks.scope", type: "enum", enum: ["repo", "machine"], default: CHECKS.scope, doc: "Share the check slots within this repo or across the machine." },
+	{ key: "checks.timeout", type: "number", min: 0, default: CHECKS.timeout, doc: "Seconds one run of the check may take." },
+].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
+
+// A string where an object is expected stands for one: model "x" is { default: "x" }, route.roles "heavy" both roles'.
+const expand = (prefix, v) => typeof v !== "string" ? v : prefix === "model" ? { default: v } : prefix === "route.roles" ? { generator: v, evaluator: v } : v;
+// The value at path, undefined when unset; null when an ancestor is null (a project null turns the setting off).
+export function leaf(obj, path) {
+	let v = obj;
+	for (const [i, k] of path.entries()) {
+		v = expand(path.slice(0, i).join("."), v);
+		if (v === null && i > 0) return null;
+		if (!isObject(v) || !(k in v)) return undefined;
+		v = v[k];
+	}
+	return v;
+}
+// Where a leaf's effective value comes from, under readConfig's overlay: the project file replaces a key, except at
+// these objects, which merge entry by entry when both files hold objects.
+const MERGES = new Set(["limits", "budget", "model", "route", "route.tiers", "route.roles"]);
+export function sourceOf(path, user, project) {
+	const raw = (o, pre) => pre.reduce((v, k) => (isObject(v) ? v[k] : undefined), o);
+	for (let i = 1; i <= path.length; i++) {
+		const pre = path.slice(0, i), pv = raw(project, pre);
+		if (pv === undefined) return leaf(user, path) !== undefined ? "user" : "default";
+		if (i === path.length) return "project";
+		if (!(MERGES.has(pre.join(".")) && isObject(pv) && isObject(raw(user, pre)))) return leaf(project, path) === undefined ? "default" : "project";
+	}
+}
+// obj with path set to value (or removed, value undefined), as a copy; emptied objects on the way are removed too.
+export function edited(obj, path, value) {
+	const set = (o, i) => {
+		const k = path[i], cur = isObject(o) ? { ...o } : {};
+		if (i === path.length - 1) { if (value === undefined) delete cur[k]; else cur[k] = value; return cur; }
+		const below = expand(path.slice(0, i + 1).join("."), cur[k]);
+		if (value === undefined && !isObject(below)) return cur;
+		const next = set(below, i + 1);
+		if (value === undefined && !Object.keys(next).length) delete cur[k]; else cur[k] = next;
+		return cur;
+	};
+	return set(obj, 0);
+}
+
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }) {
+	let code = 0;
+	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
+	const must = async (cmd, opts = {}) => {
+		const r = await run(cmd, { cwd, env, ...opts });
+		if (r.code) fail(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
+		return r.out;
+	};
+	let tmp = null;
+	try {
+		const [, verb, ...rest] = argv;
+		const write = verb === "set" || verb === "unset";
+		if (write) {
+			if (rest.length !== (verb === "set" ? 3 : 2) || !["--user", "--project"].includes(rest[0]) || !rest[1] || rest[1].split(".").some((k) => !k)) fail(usage, 2);
+		} else if (!argv.slice(1).every((a) => a === "--user" || a === "--json")) fail(usage, 2);
+		if (write && env.ROUNDHOUSE_MANAGED === "1") fail("roundhouse config set and unset are the human's: they refuse in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
+
+		const userFile = userConfigFile(env);
+		const readFile = (file, fallback) => { try { return readJson(file, fallback); } catch (e) { fail(`${file} isn't valid JSON: ${e.message}. Nothing changed.`); } };
+		const user = readFile(userFile, {});
+		const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
+		const common = r.code ? null : r.out.trim();
+		const root = common && dirname(common), projectFile = root && join(root, CONFIG);
+		const running = Boolean(common) && ownerAlive(readJsonSafe(join(common, "roundhouse/loop.lock/owner.json"), null), alive);
+		const merge = (raw, u) => { try { return mergeConfig(raw, u, { projectFile: projectFile ?? CONFIG, userFile }); } catch (e) { fail(`${e.message}. Nothing changed.`); } };
+		const restart = running ? " The loop running here keeps its settings until it restarts." : "";
+
+		if (!write) {
+			const userScope = argv.includes("--user");
+			if (!userScope && !common) fail("roundhouse config: not in a git repository; roundhouse config --user reads the user config alone.");
+			const project = userScope ? null : readFile(projectFile, null);
+			if (!userScope && project === null) fail(`${CONFIG} is missing in ${root}: run roundhouse init, or roundhouse config --user for the user config alone.`);
+			const { config, sources } = merge(project, user);
+			const keys = SCHEMA.filter((s) => !userScope || s.user).map((s) => {
+				const path = s.key.split("."), v = leaf(config, path);
+				return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project) };
+			});
+			if (argv.includes("--json")) stdout(JSON.stringify({ scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys }, null, 2));
+			else {
+				const w = Math.max(...keys.map((k) => k.key.length));
+				stdout(`${userScope ? userFile : `${projectFile} over ${userFile}`}:\n${keys.map((k) => `  ${k.key.padEnd(w)}  ${JSON.stringify(k.value)}  (${k.source})`).join("\n")}`);
+			}
+			return 0;
+		}
+
+		const [scope, key, text] = rest, path = key.split(".");
+		let value;
+		if (verb === "set") try { value = JSON.parse(text); } catch { fail(`${JSON.stringify(text)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2); }
+		const said = verb === "set" ? `set ${key} to ${JSON.stringify(value)}` : `unset ${key}`;
+
+		if (scope === "--user") {
+			if (verb === "unset" && leaf(user, path) === undefined) { stdout(`${key} isn't set in ${userFile}. Nothing changed.`); return 0; }
+			const next = edited(user, path, value);
+			const here = common ? readFile(projectFile, null) : null;
+			merge(here, next);
+			mkdirSync(dirname(userFile), { recursive: true });
+			atomicWrite(userFile, `${JSON.stringify(next, null, 2)}\n`);
+			stdout(`${userFile}: ${said}. It applies at the next loop start.${restart}`);
+			return 0;
+		}
+
+		if (!common) fail("roundhouse config --project: not in a git repository. Nothing changed.");
+		const shown = await run(["git", "show", `refs/heads/main:${CONFIG}`], { cwd, env, trim: false });
+		let base;
+		try { base = shown.code ? null : JSON.parse(shown.out); } catch (e) { fail(`main's committed ${CONFIG} isn't valid JSON: ${e.message}. Nothing changed.`); }
+		if (base === null) fail(`main has no committed ${CONFIG}: run roundhouse init and commit it. Nothing changed.`);
+		if (verb === "unset" && leaf(base, path) === undefined) { stdout(`${key} isn't set in main's ${CONFIG}. Nothing changed.`); return 0; }
+		const next = edited(base, path, value);
+		merge(next, user);
+		const mainWt = await mainWorktree(must);
+		if (mainWt && (await must(["git", "status", "--porcelain", "--", CONFIG], { cwd: mainWt })).trim())
+			fail(`${join(mainWt, CONFIG)} has local changes: commit or discard them first, so main's committed copy is the one changed. Nothing changed.`);
+		tmp = mkdtempSync(join(tmpdir(), "roundhouse-config-"));
+		const file = join(tmp, CONFIG), indent = /^\t/m.test(shown.out) ? "\t" : 2;
+		writeFileSync(file, `${JSON.stringify(next, null, indent)}\n`);
+		const message = `roundhouse config: ${verb} ${key}`;
+		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: message, stage: async (index) => {
+			const blob = (await must(["git", "hash-object", "-w", file])).trim();
+			await must(["git", "update-index", "--add", "--cacheinfo", `100644,${blob},${CONFIG}`], index);
+		} });
+		if (moved.code) fail(`couldn't move main to the new commit (${moved.err || moved.out}). Main is untouched; run it again.`);
+		stdout(`${CONFIG}: ${said}, committed to main as ${commit.slice(0, 12)}. Not pushed: the next roundhouse merge pushes main. It applies at the next loop start.${restart}`);
+		return 0;
+	} catch (e) {
+		if (e !== FAILED) { stderr(e.message); return 1; }
+		return code;
+	} finally {
+		if (tmp) rmSync(tmp, { recursive: true, force: true });
+	}
+}
