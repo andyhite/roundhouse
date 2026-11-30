@@ -1200,6 +1200,26 @@ local function keyed(n: any, key: string): any
 	return n
 end
 
+-- The one header shape every page and detail pane has: an icon tile toned for what it heads (styles.css's rh-tile), a
+-- title with what sits beside it (a state badge), one line under it (spans: what, where, when), and its actions at the
+-- right, aligned with the title's top rather than centred on the taller block. key names the row; its children keep
+-- the head's ids: `title` (tile and text) then `actions`.
+local function pageHead(key: string, icon: string, tone: string?, title: string, beside: any?, sub: { any }, actions: { any }): any
+	local line1 = { tern.ui.node("text", { key = "name", spans = { tern.ui.span(title, "title") }, shrink = 0 }) }
+	if beside then
+		table.insert(line1, beside)
+	end
+	local text = tern.ui.node("col", { key = "text", gap = "xs", shrink = 1, min = { w = "0ch" } }, {
+		tern.ui.node("row", { key = "line1", gap = "sm", align = "center" }, line1),
+		tern.ui.node("text", { key = "sub", spans = sub, truncate = "middle" }),
+	})
+	local tile = tern.ui.el("div", { key = "tile", class = "rh-tile", tone = tone or "accent" }, { tern.ui.node("icon", { key = "icon", name = icon }) })
+	return tern.ui.node("row", { key = key, justify = "between", align = "start", gap = "md" }, {
+		tern.ui.node("row", { key = "title", gap = "md", align = "center", shrink = 1 }, { tile, text }),
+		tern.ui.node("row", { key = "actions", gap = "sm" }, actions),
+	})
+end
+
 -- The overlay state.dialog asks with, in the block's layer.
 local function dialogOverlay(d: any): any
 	local body, head, icon, primary = {}, "Add project", "plus", nil
@@ -2463,10 +2483,42 @@ local function sessionSheet(state: any, asking: any): any
 	end
 	local d = t.detail
 	local live = t.pane ~= nil
+	-- its head (pageHead): the issue's title, under it the project and role (towerView's meta), its state and its model
+	-- (when known); then Started and Cost as a stats strip ("—" for an unknown one), and the rest of its facts
+	-- (Worktree, issue spend) as a kv
+	local title = trim(if type(d.head) == "table" and d.head[2] then d.head[2].t else t.id)
+	local inHead = { State = true, Model = true, Project = true, Role = true }
+	local tiles, rest, now, model = {}, {}, nil, nil -- now: the State fact's span (its text and tone); model: the Model's
+	for _, f in d.facts do
+		local label, spans = f[1], f[2]
+		if label == "State" then
+			now = spans[1]
+		elseif label == "Model" and spans[1] and spans[1].s ~= "muted" then
+			model = spans[1].t
+		end
+		if label == "Started" or label == "Cost" then
+			local unknown = spans[1] and spans[1].s == "muted"
+			table.insert(tiles, { label = label, value = if unknown then "—" else spans, sub = if unknown then spans else nil })
+		elseif not inHead[label] then
+			table.insert(rest, f)
+		end
+	end
+	local sub = { tern.ui.span(d.meta or "", "muted") }
+	if now then
+		table.insert(sub, tern.ui.span(" · ", "muted"))
+		table.insert(sub, tern.ui.span(now.t, now.s))
+	end
+	if model then
+		table.insert(sub, tern.ui.span(" · " .. model, "muted"))
+	end
 	local body = {
 		tern.ui.button("", { key = "close", icon = "x", size = "sm", variant = "quiet", title = "Close", keys = { "esc" }, actions = { click = "sheet-close" } }),
-		keyed(tern.ui.kv(d.facts), "facts"),
+		pageHead("head", "terminal", now and now.s, title, nil, sub, {}),
+		tern.ui.node("stats", { key = "stats", items = tiles }),
 	}
+	if #rest > 0 then
+		table.insert(body, keyed(tern.ui.kv(rest), "facts"))
+	end
 	if type(t.alert) == "string" then
 		table.insert(body, tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span("  " .. t.alert, "warning") }))
 	end
@@ -2487,7 +2539,7 @@ local function sessionSheet(state: any, asking: any): any
 		tern.ui.button("Open tab", { key = "reveal", icon = "terminal", variant = if primary(state) == "sheet" then "primary" else "default", keys = { "enter" },
 			disabled = if live then nil else "Its tab isn't open", actions = { click = "reveal" } }),
 	}))
-	return tern.ui.node("overlay", { key = "sheet", side = "right", size = "md", icon = "terminal", head = d.head, ["end"] = "layer.sheet.close", foot = "layer.sheet.foot" }, body)
+	return tern.ui.node("overlay", { key = "sheet", side = "right", size = "md", head = { tern.ui.span("Session  ", "muted"), tern.ui.span(t.id, "code") }, ["end"] = "layer.sheet.close", foot = "layer.sheet.foot" }, body)
 end
 
 -- A range pager under a paged table: page of total items, size a page.
@@ -2572,13 +2624,14 @@ local function inboxFilter(state: any): any
 	return tern.ui.node("tabs", { key = "inbox-filter", variant = "segmented", active = state.inbox, items = items })
 end
 
--- The selected question or proposal, answered in place: its head (kind badge, issue, title, project · who · when); what
+-- The selected question or proposal, answered in place: its head (pageHead: its kind's icon, the issue's title, then
+-- kind · issue · project · who · when, with Open session and Unblock with agent at its right) and a rule; what
 -- was asked as a message (towerView's item body: the issue's question, or what the waiting agent said, as markdown made
 -- inert, its code running nothing); what roundhouse said after it, muted. A structured question (towerView's ask) is a
 -- `questions` of its options (one click picks one; its consequence under it, the recommended one marked) with a Something
 -- else… field, the draft, and its own submit is Reply; any other question a reply field. A proposal adds its files,
--- branch and author, its diff, and a reason field (Reject's). Under them, the error of a failed send, then the actions:
--- Open session (a session's tab), Unblock with agent, Reject and Approve (⌘↵ while no question asks), Reply (⌘↵).
+-- branch and author, its diff, and a reason field (Reject's). Under them, the error of a failed send, then the answer's
+-- actions, when it has any: Reject and Approve (⌘↵ while no question asks), Reply (⌘↵).
 -- Anything else (an alert, a blocked run) is its card as Sessions shows it.
 local function inboxDetail(state: any, row: any): any
 	local t = state.data.targets[row.id]
@@ -2588,12 +2641,23 @@ local function inboxDetail(state: any, row: any): any
 	end
 	local p, q = t.proposal, t.ask
 	local draft = state.drafts[key] or ""
+	-- its head (pageHead): the kind's icon and tone, the issue's title, then kind · id · project, role and age; Open session
+	-- and Unblock with agent (Walk me through all N) at its right, the answers' buttons staying under the form
+	local headActs = {}
+	if t.pane then
+		table.insert(headActs, tern.ui.button("Open session", { key = "reveal", icon = "terminal", variant = "quiet", actions = { click = "reveal" } }))
+	end
+	if t.unblock then
+		table.insert(headActs, tern.ui.button("Unblock with agent", { key = "unblock", variant = "quiet", actions = { click = "unblock" } }))
+		if t.unblock > 1 then
+			table.insert(headActs, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", variant = "quiet", actions = { click = "unblock-all" } }))
+		end
+	end
+	local kind = string.upper(string.sub(it.kind, 1, 1)) .. string.sub(it.kind, 2)
 	local nodes = {
-		tern.ui.node("row", { key = "head", gap = "sm", align = "center" }, {
-			tern.ui.node("badge", { key = "kind", text = it.kind, tone = it.tone }),
-			tern.ui.node("text", { key = "title", spans = { tern.ui.span(t.id, "code"), tern.ui.span("  " .. it.label, "strong") }, shrink = 0 }),
-			tern.ui.node("text", { key = "meta", spans = { tern.ui.span(it.meta, "muted") }, truncate = "end", shrink = 1 }),
-		}),
+		pageHead("head", it.icon or "inbox", it.tone, it.label, nil,
+			{ tern.ui.span(kind, it.tone or "muted"), tern.ui.span(" · ", "muted"), tern.ui.span(t.id, "code"), tern.ui.span(" · " .. it.meta, "muted") }, headActs),
+		tern.ui.node("rule", { key = "rule" }),
 	}
 	if it.body then
 		table.insert(nodes, tern.ui.node("message", { key = "message", author = it.author or t.id, time = if it.value ~= "" then it.value .. " ago" else nil }, {
@@ -2646,15 +2710,6 @@ local function inboxDetail(state: any, row: any): any
 	end
 	local busy, lead = state.sending[key] ~= nil, primary(state) == "send"
 	local acts = {}
-	if t.pane then
-		table.insert(acts, tern.ui.button("Open session", { key = "reveal", icon = "terminal", variant = "quiet", actions = { click = "reveal" } }))
-	end
-	if t.unblock then
-		table.insert(acts, tern.ui.button("Unblock with agent", { key = "unblock", variant = "quiet", actions = { click = "unblock" } }))
-		if t.unblock > 1 then
-			table.insert(acts, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", variant = "quiet", actions = { click = "unblock-all" } }))
-		end
-	end
 	if p then
 		table.insert(acts, tern.ui.button("Reject", { key = "reject", variant = "danger", busy = busy, disabled = if trim(draft) == "" then "Type the reason first" else nil, actions = { click = "reject=" .. key } }))
 		table.insert(acts, tern.ui.button("Approve", { key = "approve", variant = if lead and not t.question then "primary" else "default", busy = busy,
@@ -2664,7 +2719,9 @@ local function inboxDetail(state: any, row: any): any
 		table.insert(acts, tern.ui.button("Reply", { key = "reply", variant = if lead then "primary" else "default", busy = busy, keys = { "cmd", "enter" },
 			disabled = if trim(if t.pane then draft else replyText(state, t, key)) == "" then "Type a reply first" else nil, actions = { click = "send=" .. key } }))
 	end
-	table.insert(nodes, tern.ui.node("row", { key = "acts", gap = "sm", justify = "end" }, acts))
+	if #acts > 0 then
+		table.insert(nodes, tern.ui.node("row", { key = "acts", gap = "sm", justify = "end" }, acts))
+	end
 	return tern.ui.node("col", { key = "detail", gap = "md" }, nodes)
 end
 
@@ -3104,29 +3161,31 @@ tern.block.define("loops", {
 		if data and data.head.stale then
 			updated, tone = " · " .. data.head.updated, "warning"
 		end
-		-- the page from the top: the head row, the stats strip and the tabs directly on it, never in a card,
+		-- the page from the top: the head (pageHead), the stats strip and the tabs directly on it, never in a card,
 		-- then the active view (only it is drawn)
-		local title
+		local head
 		if proj then
-			-- a project's page: its name, as large as the Overview's title, its state's badge (towerView's page), then its
-			-- path (cut in the middle, keeping the checkout's own name) and freshness while stale, which give way first
-			local parts = { tern.ui.node("text", { key = "name", spans = { tern.ui.span(proj.name, "title") }, shrink = 0 }) }
+			-- a project's page: its name and its state's badge (towerView's page), the tile toned as that state; under them
+			-- its path (cut in the middle, keeping the checkout's own name) and freshness while stale
 			local badge = proj.page and proj.page.badge
-			if badge then
-				table.insert(parts, tern.ui.node("badge", { key = "state", text = badge.text, tone = badge.tone }))
-			end
-			table.insert(parts, tern.ui.node("text", { key = "path", spans = { tern.ui.span(proj.path, "path muted"), tern.ui.span(updated, tone) }, truncate = "middle", shrink = 1 }))
-			title = tern.ui.node("row", { key = "title", align = "center", gap = "sm" }, parts)
+			head = pageHead("head", "repeat", badge and badge.tone, proj.name, badge and tern.ui.node("badge", { key = "state", text = badge.text, tone = badge.tone }),
+				{ tern.ui.span(proj.path, "path muted"), tern.ui.span(updated, tone) }, headEnd)
+		elseif inboxPage then
+			head = pageHead("head", "inbox", "warning", "Needs you", nil, { tern.ui.span(data.inbox.all.meta, "muted"), tern.ui.span(updated, tone) }, headEnd)
 		else
-			title = tern.ui.text({
-				tern.ui.span(if inboxPage then "Needs you" else "Roundhouse", "title"),
-				tern.ui.span(if inboxPage and data then "   " .. data.inbox.all.meta elseif data then "   " .. data.head.meta else "", "muted"),
-				tern.ui.span(updated, tone),
-			})
+			-- the Overview: what's listed and running, then how many things need you (amber, while any do)
+			local sub = { tern.ui.span(if data then data.head.meta else "Reading the loops…", "muted") }
+			for _, e in (if data and data.rail then data.rail else {}) do
+				local n = tostring(e.value or "")
+				if e.id == "needs" and n ~= "" and n ~= "0" then
+					table.insert(sub, tern.ui.span(" · ", "muted"))
+					table.insert(sub, tern.ui.span(`{n} need{if n == "1" then "s" else ""} you`, "warning"))
+				end
+			end
+			table.insert(sub, tern.ui.span(updated, tone))
+			head = pageHead("head", "home", "accent", "Overview", nil, sub, headEnd)
 		end
-		local nodes = {
-			tern.ui.node("row", { key = "head", justify = "between", align = "center" }, { title, tern.ui.node("row", { key = "actions", gap = "sm" }, headEnd) }),
-		}
+		local nodes = { head }
 		-- the update notice, the Overview's: the loops running older code than this install, and Restart for exactly those
 		local update = overview and data and data.all and data.all.update
 		if update then

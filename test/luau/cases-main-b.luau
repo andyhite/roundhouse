@@ -493,7 +493,7 @@ case("main-b: the head row shows the title, its meta and Add project at its righ
 	local pg = page(b)
 	local head = pg.c[1]
 	eq(head.p.key, "head", "the page's first thing is its head row")
-	has(fake.text(head), "Roundhouse", "the head row's title")
+	has(fake.text(head), "Overview", "the head row's title")
 	has(fake.text(head), "24 projects · 1 loop running", "the head row's meta")
 	yes(find(head, "button", "add-project"), "Add project in the head row")
 	eq(find(view.dock, "button", "add-project"), nil, "Add project isn't in the bar")

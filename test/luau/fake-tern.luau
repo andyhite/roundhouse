@@ -610,6 +610,10 @@ function M.world(sources: { [string]: (any, any) -> () })
 		table = function(cols: any, rows: any, opts: any?)
 			return node("table", with(opts, { cols = cols, rows = rows }))
 		end,
+		-- a plain HTML element (Tern's `el` kind: its tag among its props), as tern.ui.el builds it
+		el = function(tag: string, props: any?, children: any?)
+			return node("el", with(props, { tag = tag }), children)
+		end,
 		node = node,
 	}, "tern.ui")
 

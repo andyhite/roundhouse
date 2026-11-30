@@ -118,7 +118,7 @@ case("rail: selecting a project shows its page: name, state badge, path, its but
 	local t = find(head, "row", "title")
 	has(fake.text(find(t, "text", "name")), "ralpha", "the name")
 	has(fake.text(find(t, "badge", "state")), "running", "the state badge")
-	has(fake.text(find(t, "text", "path")), "/r/ralpha", "the path")
+	has(fake.text(find(t, "text", "sub")), "/r/ralpha", "the path")
 	local actions = find(head, "row", "actions")
 	has(fake.text(find(actions, "button", "pause")), "Pause", "Pause")
 	has(fake.text(find(actions, "button", "stop")), "Stop", "Stop")
@@ -218,7 +218,7 @@ case("rail: a session row on a project's card in the Overview shows its current 
 	eq(shown(b), ALPHA, "its project's page")
 	local sheet = sheetOf(b)
 	yes(sheet, "a2's sheet")
-	same({ sheet.p.side, sheet.p.modal, sheet.p.head[1].t }, { "right", nil, "a2" }, "docked right, not modal, headed by the issue")
+	same({ sheet.p.side, sheet.p.modal, sheet.p.head[2].t }, { "right", nil, "a2" }, "docked right, not modal, headed by the issue")
 	-- the same row on the project's page, with its tool line
 	local r2 = find(page(b), "agent", "run r2")
 	same({ r2.p.tool.intent, r2.p.stats.tools, r2.p.role }, { "bun test test/loop.test.js", 7, "roundhouse.picked" }, "the row on its page: its tool and count, selected")
@@ -233,7 +233,7 @@ case("rail: the sheet shows the session's facts, its lifecycle at its stage and 
 	eq(find(page(b), "agent", "run r1").p.role, "roundhouse.row", "the other one not")
 	local sheet = sheetOf(b)
 	local text = fake.text(sheet)
-	for _, t in { "State", "working", "Role", "evaluator", "Model", "claude-sonnet-5-5:low", "Started", "12m ago", "Cost", "$1.50", "Worktree" } do
+	for _, t in { "working", "evaluator", "claude-sonnet-5-5:low", "Started", "12m ago", "Cost", "$1.50", "Worktree" } do
 		has(text, t, "the sheet's facts")
 	end
 	local items = {}
@@ -255,12 +255,12 @@ case("rail: with the sheet open ↑↓ move to the next session and the sheet fo
 	local b = scene(w)
 	railPick(b, ALPHA)
 	b.event({ ev = "action", act = "row", value = "run r2" })
-	eq(sheetOf(b).p.head[1].t, "a2", "a2's sheet")
+	eq(sheetOf(b).p.head[2].t, "a2", "a2's sheet")
 	b.key("up")
 	eq(b.state.sel, "run r1", "↑ selects a1")
-	eq(sheetOf(b).p.head[1].t, "a1", "the sheet follows to a1")
+	eq(sheetOf(b).p.head[2].t, "a1", "the sheet follows to a1")
 	b.key("down")
-	eq(sheetOf(b).p.head[1].t, "a2", "↓ back to a2")
+	eq(sheetOf(b).p.head[2].t, "a2", "↓ back to a2")
 	yes(b.key("escape"), "Esc is taken")
 	eq(sheetOf(b), nil, "Esc closed the sheet")
 	eq(b.state.sel, nil, "and dropped the selection")

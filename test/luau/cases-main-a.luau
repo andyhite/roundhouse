@@ -208,18 +208,9 @@ local function agentsOf(b: any): { any }
 	return out
 end
 
--- The head row's text (name, state badge, path and freshness in a project's; the Overview's name, meta, freshness), and
--- every button's label in the page, in order (the rail's Add project is the rail's own).
+-- The head's title row (tile, name, state badge, sub line: path or meta and freshness) as one text.
 local function headText(b: any): string
-	local first = keyed(b, "row", "head").c[1]
-	if first.k == "text" then
-		return cellText(first.p.spans)
-	end
-	local parts = {}
-	for _, c in first.c do
-		table.insert(parts, cellText(c.p.spans or c.p.text, " "))
-	end
-	return table.concat(parts, " ")
+	return fake.text(keyed(b, "row", "head").c[1])
 end
 
 local function buttonLabels(b: any): { string }
@@ -517,7 +508,7 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	eq(b.state.scope, "/r/alpha", "the mode")
 	-- the head: name, the state's badge, then its path; no breadcrumb, no back button
 	local head = keyed(b, "row", "head")
-	same({ keyed(b, "text", "name").p.spans[1].t, keyed(b, "badge", "state").p.text, keyed(b, "text", "path").p.spans[1].t }, { "alpha", "running", "/r/alpha" }, "the head's name, state and path")
+	same({ keyed(b, "text", "name").p.spans[1].t, keyed(b, "badge", "state").p.text, keyed(b, "text", "sub").p.spans[1].t }, { "alpha", "running", "/r/alpha" }, "the head's name, state and path")
 	yes(fake.find(head, "row", "actions"), "the project's buttons")
 	has(headText(b), "alpha", "the head names the project")
 	has(headText(b), "/r/alpha", "the head names its path")
@@ -719,7 +710,7 @@ case("selecting the blocked run shows, in its sheet, its reason and the steps to
 		yes(table.find(code, c), `{c} is drawn in code style`)
 	end
 	-- the sheet's facts (its issue's budget among them, no limit row: none is configured) and its Evidence button
-	for _, t in { "State", "Role", "Model", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Evidence" } do
+	for _, t in { "blocked", "alpha · generator", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Evidence" } do
 		has(text, t, "the sheet's facts")
 	end
 	lacks(text, "Issue limit", "no issue limit configured")
@@ -936,9 +927,9 @@ case("selecting the running session opens its sheet at the right: its facts unde
 	eq(agentsOf(b)[1].p.role, "roundhouse.picked", "the row is picked")
 	eq(keyed(b, "split", "sessions"), nil, "no card stacks under the list")
 	same({ card(b).p.side, card(b).p.modal }, { "right", nil }, "the sheet docks right and leaves the list usable")
-	same(card(b).p.head, { { t = "z1", s = "code" }, { t = "  Zeta at work" } }, "the sheet's head: the issue id and title")
+	same(card(b).p.head, { { t = "Session  ", s = "muted" }, { t = "z1", s = "code" } }, "the sheet's head: Session and the id")
 	local texts = strings(card(b))
-	for _, t in { "z1", "Zeta at work", "State", "running", "Role", "generator", "Model", "claude-sonnet-5-5:low", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Lifecycle", "Handoff", "Attempts", "Total", "Acceptance", "Criteria", "Evidence links", "Links" } do
+	for _, t in { "z1", "Zeta at work", "running", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Lifecycle", "Handoff", "Attempts", "Total", "Acceptance", "Criteria", "Evidence links", "Links" } do
 		yes(table.find(texts, t), `the sheet says {t}`)
 	end
 	-- its lifecycle: claimed, then the generator at work, the rest still to come
@@ -1068,7 +1059,7 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 	for _, t in { "z0", "Merged", "Outcome", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25" } do
 		yes(table.find(spans, t), `the card says {t}`)
 	end
-	same(card(b).p.head, { { t = "z0", s = "code" }, { t = "  Merged" } }, "the sheet's head")
+	same(card(b).p.head, { { t = "Session  ", s = "muted" }, { t = "z0", s = "code" } }, "the sheet's head")
 	-- z0's history: both attempts oldest first in a table, their total, its criteria, and the first attempt's handoff and evidence
 	for _, t in { "Attempts", "generator", "evaluator", "to review", "$0.50", "Total", "$1.75", "Acceptance", "z0a", "z0b", "passed", "1 more", "Handoff", "ffffffff", "Claims", "z0a z0b", "Evidence links" } do
 		yes(table.find(spans, t), `the history says {t}`)
@@ -1796,7 +1787,7 @@ case("selecting an issue waiting on you shows its question and a reply field, fo
 	yes(editor, "h1's reply field")
 	eq(editor.p.text, "", "an empty draft")
 	eq(editor.p.placeholder, "Reply to h1", "its placeholder")
-	for _, t in { "question", "Name the h1 thing", "epsilon · evaluator · asked 7m ago", "Which name should the parser use?" } do
+	for _, t in { "Question", "Name the h1 thing", "epsilon · evaluator · asked 7m ago", "Which name should the parser use?" } do
 		has(fake.text(detail(b)), t, "h1's detail")
 	end
 	-- its caret is live: the block asked Tern to focus the field

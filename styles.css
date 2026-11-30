@@ -18,12 +18,25 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head'] {
 	align-items: flex-start;
 }
-/* the title (the Overview's text, a project's row) as tall as a head button, its text centred on it: the title sits
-   on the buttons' line rather than at its top */
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head'] > :first-child {
-	min-height: 28px;
+/* every pageHead (host.luau): its icon tile, a 36px rounded square tinted with its tone (--tc, data-tone), the icon in
+   that tone; its text column may shrink so its sub line cuts rather than pushing the actions off */
+:is(.sf-main, .sf-layer)[data-surface='plugin.roundhouse.loops'] .rh-tile {
+	flex: none;
+	width: 36px;
+	height: 36px;
+	border-radius: 10px;
 	display: flex;
 	align-items: center;
+	justify-content: center;
+	color: var(--tc, var(--accent));
+	background: color-mix(in srgb, var(--tc, var(--accent)) 14%, transparent);
+}
+:is(.sf-main, .sf-layer)[data-surface='plugin.roundhouse.loops'] .rh-tile .ico {
+	width: 18px;
+	height: 18px;
+}
+:is(.sf-main, .sf-layer)[data-surface='plugin.roundhouse.loops'] [data-id$='.head.title'] {
+	min-width: 0;
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head'] > [data-id='main.frame.page.head.actions'] {
 	flex-wrap: wrap-reverse;
@@ -32,7 +45,7 @@
 	min-width: 0;
 	flex-shrink: 1;
 }
-/* a project's title (name, state badge, path): the path gives way first */
+/* a head's title (tile and text): the sub line gives way first */
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head.title'] {
 	min-width: 0;
 	flex-shrink: 1;

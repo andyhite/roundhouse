@@ -112,11 +112,11 @@ end
 
 -- ---- the head and the stats strip
 
-case("overview: the head names Roundhouse with the project count (freshness is the status bar's while fresh); Restart all is the split's button, Start all and Stop all its menu's items, then Add project", function(w)
+case("overview: the head names Overview with the project count (freshness is the status bar's while fresh); Restart all is the split's button, Start all and Stop all its menu's items, then Add project", function(w)
 	local b = scene(w)
 	local head = find(page(b), "row", "head")
 	local title = fake.text(head.c[1])
-	for _, s in { "Roundhouse", "4 projects · 3 loops running" } do
+	for _, s in { "Overview", "4 projects · 3 loops running" } do
 		has(title, s, "the head's title")
 	end
 	lacks(title, "updated", "the head's title while fresh")
