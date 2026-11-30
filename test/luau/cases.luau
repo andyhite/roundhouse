@@ -28,13 +28,13 @@ end
 
 -- ---- a view: Needs you rows from a tower answer
 
-case("Needs you lists the answer's question and waiting agent, each with what it asks", function(w)
+case("Needs you lists the answer's question and waiting agent, each with its kind's icon and what it asks", function(w)
 	local b = hostScene(w, "running")
 	lacks(b.text("main"), "Red or blue?", "the Overview's Projects view")
 	b.event({ ev = "select", id = "main.frame.page.nav", item = "needs" })
 	local main = b.text("main")
-	for _, t in { "question", "Which colour?", "q1", "Red or blue?", "agent asks", "Fix the widget", "g1", "Proceed?" } do
-		has(main, t, "the Needs you table")
+	for _, t in { "help", "Which colour?", "q1", "Red or blue?", "message", "Fix the widget", "g1", "Proceed?" } do
+		has(main, t, "the Needs you inbox")
 	end
 end)
 

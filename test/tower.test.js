@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { fitCell, homePath, localTime, mins, toolHash, towerView } from "../src/core.js";
+import { fitCell, homePath, inertMarkdown, localTime, mins, toolHash, towerView } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
 import { concurrent } from "./loop-fixture.js";
 import { repoWorld } from "./repo-world.js";
@@ -356,9 +356,12 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0 0 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"] },
-		{ id: `ask ${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "unblock-with-agent", "open-issue"] },
-		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""] },
+		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"],
+			item: { kind: "question", filter: "questions", icon: "help", tone: "warning", label: "Issue h1", detail: "alpha · h1 · Which name?", value: "7m", issue: "h1", meta: "alpha · generator · asked 7m ago", author: "generator", body: "Which\nname?" } },
+		{ id: `ask ${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "unblock-with-agent", "open-issue"],
+			item: { kind: "question", filter: "questions", icon: "help", tone: "warning", label: "Issue h2", detail: "alpha · h2 · pick a name", value: "", issue: "h2", meta: "alpha", author: null, body: null } },
+		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""],
+			item: expect.objectContaining({ kind: "unknown", filter: null, icon: "slash-circle", label: "broken" }) },
 	]);
 	// each question's card: its question and who asked, for the reply field; unblock: its project's questions, for Walk me through all 2
 	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", unblock: 2, detail: { meta: "alpha · waiting on you" } });
@@ -385,16 +388,19 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 
 	const v = await tower(a.dir);
 	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"] },
-		{ id: `ask ${a.dir}#p1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue p1" }, { t: "  p1", s: "muted" }], { text: "proposes a change to AGENTS.md", title: "proposes a change to AGENTS.md" }, "5m"], menu: ["reply", "open-issue"] },
+		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"],
+			item: { kind: "proposal", filter: "proposals", icon: "file-code", tone: "accent", label: "Issue h1", detail: "alpha · h1 · Which name?", value: "7m", issue: "h1", meta: "alpha · generator · asked 7m ago", author: "generator", body: "Which name?" } },
+		{ id: `ask ${a.dir}#p1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue p1" }, { t: "  p1", s: "muted" }], { text: "proposes a change to AGENTS.md", title: "proposes a change to AGENTS.md" }, "5m"], menu: ["reply", "open-issue"],
+			item: { kind: "proposal", filter: "proposals", icon: "file-code", tone: "accent", label: "Issue p1", detail: "alpha · p1 · proposes a change to AGENTS.md", value: "5m", issue: "p1", meta: "alpha · generator · proposed 5m ago", author: "generator", body: null } },
 	]);
-	expect(v.targets[`ask ${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/p1", by: "generator" } });
+	expect(v.targets[`ask ${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/p1", by: "generator", when: "5m" } });
 	expect(v.targets[`ask ${a.dir}#p1`]).not.toHaveProperty("unblock"); // a proposal alone is approved, not replied to: no agent for it
 	expect(v.targets[`ask ${a.dir}#h1`].unblock).toBe(1);
 	expect(v.targets[`ask ${a.dir}#p1`].detail.facts).toContainEqual(["Proposes", [{ t: "AGENTS.md", s: "mono" }]]);
 	// an issue that also asks keeps its question beside the proposal
 	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], diff: patch } });
-	expect(v.keys.proposal).toEqual([{ key: "Esc", what: "closes" }]);
+	expect(v.keys.proposal).toEqual([{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }]);
+	expect(v.inbox.all).toEqual({ meta: "2 items · oldest 7m", filters: [{ id: "all", label: "All", count: 2 }, { id: "questions", label: "Questions", count: 0 }, { id: "proposals", label: "Proposals", count: 2 }, { id: "approvals", label: "Approvals", count: 0 }] });
 	// a question without a proposal has no proposal on its target
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", ["needs-human"], []) } }));
 	rmSync(join(a.dir, ".git/roundhouse/proposals"), { recursive: true });
@@ -438,6 +444,15 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	]);
 	expect(v.needs.map((row) => row.cells[0].dot)).toEqual(["pending", "error", "warning"]);
 	expect(v.views.all[1].count).toBe(3);
+	// the inbox: its filters count what each shows (a blocked run under All alone), All the same count as the tab; a
+	// project's its own
+	const filters = (inbox) => inbox.filters.map((f) => `${f.id} ${f.count}`);
+	expect(v.inbox.all.meta).toBe("3 items · oldest 20m");
+	expect(filters(v.inbox.all)).toEqual(["all 3", "questions 1", "proposals 0", "approvals 1"]);
+	expect(v.needs.map((row) => row.item.filter)).toEqual(["questions", null, "approvals"]);
+	expect(v.needs.map((row) => [row.item.icon, row.item.tone])).toEqual([["help", "warning"], ["lock", "error"], ["warn", "error"]]);
+	expect(filters(v.inbox[c.dir])).toEqual(["all 1", "questions 0", "proposals 0", "approvals 1"]);
+	expect(v.inbox[clone.dir]).toEqual({ meta: "Nothing needs you", filters: [{ id: "all", label: "All", count: 0 }, { id: "questions", label: "Questions", count: 0 }, { id: "proposals", label: "Proposals", count: 0 }, { id: "approvals", label: "Approvals", count: 0 }] });
 	// the cards: the blocked run's clear steps, the alert's text
 	expect(v.targets["run r1"].clear.steps.length).toBeGreaterThan(0);
 	expect(v.targets["run r2"]).toMatchObject({ alert: "wants approval for a tool in its tab", pane: 5 });
@@ -446,6 +461,8 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "waiting_input" }), "--asked", JSON.stringify({ 5: "Merge now?" }));
 	expect(rowText(v)[2]).toBe("gamma: agent asks Checking  c1 Merge now? 20m");
 	expect(v.needs[2].cells[0]).toEqual({ dot: "pending", text: "agent asks" });
+	expect(v.needs[2].item).toMatchObject({ kind: "agent asks", filter: "questions", icon: "message", author: "c1 evaluator", meta: "gamma · evaluator · waiting 20m", body: "Merge now?" });
+	expect(filters(v.inbox.all)).toEqual(["all 3", "questions 2", "proposals 0", "approvals 0"]);
 
 	// resolved: the question answered (needs-human off), the blocked run cleared, the agent back at work
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { ...asked, labels: [] } } }));
@@ -468,11 +485,18 @@ test("a project whose data can't be read is one unknown row in Needs you, never 
 	mkdirSync(gone); // listed, but not a repo any more
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	let v = await tower(a.dir, gone);
-	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""] }]);
+	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""], item: expect.objectContaining({ kind: "unknown", filter: null }) }]);
+	expect(v.inbox.all.filters[0].count).toBe(0); // an unknown row counts nowhere
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
 	v = await tower(a.dir, gone, "--outage", "tower timed out");
 	expect(v.needs.map((row) => [v.scopes.find((f) => f.id === row.dir).label, cell(row.cells[2])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
+});
+
+test("what a question or an agent said is inert markdown in the inbox: its emphasis and code stay, no link forms", () => {
+	expect(inertMarkdown("Use **sync**, see `a[1]` and [x](roundhouse://answer/1).")).toBe("Use **sync**, see `a[1]` and [x]\\(roundhouse://answer/1).");
+	expect(inertMarkdown("[x][r]\n\n[r]: roundhouse://answer/1")).toBe("[x][r]\n\n[r]\\: roundhouse://answer/1");
+	expect(inertMarkdown("open <roundhouse://answer/1> or <b>")).toBe("open \\<roundhouse://answer/1> or <b>");
 });
 
 test("a stale project shows only its unknown row in Needs you, not what it last held", async () => {
@@ -1193,7 +1217,7 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, tab]); // beta's finished session: beta has no loop, alpha's isn't its own
 	expect(texts(v.sections[0]).find((t) => t.startsWith("1 idle"))).toBe("1 idle free"); // one free slot, no reason given
 	expect(v.keys.rows[`idle ${a.dir}`]).toBeUndefined(); // a placeholder: nothing selects it
-	expect(keys(v.keys.field)).toEqual(["⌘↵ send", "Esc closes"]);
+	expect(keys(v.keys.field)).toEqual(["⌘↵ reply", "Esc closes"]);
 
 	// two running loops: nothing selected names no loop; a finished row names its own project's, a draining loop's only ⇧S
 	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });

@@ -450,34 +450,30 @@ case("the Overview has a card per project: its status chip, summary (main, queue
 	end
 end)
 
-case("Needs you across all projects lists a2's alert and a3's blocked run, then gamma and delta as unknown, never all clear; a row that can't be acted on is disabled with its reason as its tooltip", function(w)
+case("Needs you across all projects lists a2's alert and a3's blocked run, then delta and gamma as unknown, never all clear; an item that can't be acted on is disabled with its reason as its tooltip", function(w)
 	local b = scene(w, OVERVIEW, "overview")
 	showView(b, "needs")
-	local rows = rowsOf(b, 1) -- alpha's table first
 	local s = b.text("main")
-	for _, t in { "alert", "a2", "wants approval for a tool in its tab", "blocked", "a3", "unknown", "gamma", "delta" } do
+	for _, t in { "warn", "a2", "wants approval for a tool in its tab", "lock", "a3", "slash-circle", "gamma", "delta" } do
 		has(s, t, "Needs you")
 	end
 	eq(keyed(b, "card", "detail"), nil, "no card while nothing is selected")
-	-- one table per project under a rule naming it, in the Projects table's order (delta before gamma)
-	local heads = {}
-	for _, r in pageNodes(b, "rule") do
-		table.insert(heads, cellText(r.p.label))
-	end
-	same(heads, { "alpha", "delta", "gamma" }, "the project headings")
-	for _, p in { "gamma", "delta" } do
-		local found = nil
-		for _, t in nodesOf(b, "table") do
-			for _, r in t.p.rows do
-				if r.disabled and string.find(r.disabled, `{p} can't be read`, 1, true) == 1 then
-					found = r
-				end
-			end
+	-- one list, grouped by project in the Projects table's order (delta before gamma), each item naming its project
+	local list = keyed(b, "list", "list")
+	local items = {}
+	for _, it in list.c do
+		table.insert(items, `{it.p.key} {it.p.disabled and "disabled" or ""}`)
+		if it.p.disabled then
+			local p = string.match(it.p.key, "^unknown /r/(%a+)$")
+			yes(p and string.find(it.p.title, `{p} can't be read`, 1, true) == 1, `{it.p.key}'s reason as its tooltip`)
 		end
-		yes(found, `{p}'s unknown row, disabled with its reason as the tooltip`)
 	end
-	eq(#rows, 2, "alpha's rows: a2 and a3")
-	same(b.state.data.select.pages.all.needs[1], { "run r2", "run r3" }, "the rows ↑/↓ step through: not the disabled ones")
+	same(items, { "run r2 ", "run r3 ", "unknown /r/delta disabled", "unknown /r/gamma disabled" }, "the items")
+	b.key("down")
+	eq(b.state.sel, "run r2", "↓ selects the first")
+	b.key("down")
+	b.key("down")
+	eq(b.state.sel, "run r3", "↓ steps over the disabled items")
 end)
 
 case("the Queue lists alpha's picks in its loop's order, the held-back one in its place with what it waits for, then under Not ready a7 and why; nothing in it is selectable", function(w)
@@ -1000,7 +996,7 @@ case("a session whose agent waits for input shows what it asked and an answer fi
 	yes(fake.find(c, "editor", "answer"), "the answer field is in the card")
 	yes(fake.find(keyed(b, "split", "sessions").c[2], "editor", "answer"), "beside the table, not under its row")
 	has(fake.text(c), "Show tab", "Show tab stays in the card")
-	eq(bar(b), "⌘↵ send Esc closes", "the field's keys")
+	eq(bar(b), "⌘↵ reply Esc closes", "the field's keys")
 	lacks(b.text("main"), "Esc closes", "the keys are the bar's, not the card's")
 	w.say(watcher, fx("zeta working"))
 	lacks(b.text("main"), "Which colour should it be?", "the question after it works again")
@@ -1154,8 +1150,9 @@ case("merges, a failed push, an issue waiting on you and a loop's alert each toa
 	eq(#w.toasts, 3, "one toast")
 	eq(w.blockDefs.loops.title(b.state), "Roundhouse · 1/1 busy · 1 needs you", "the title counts it")
 	showView(b, "needs")
-	local needs = strings(b.view().main)
-	yes(table.find(needs, "Pick a name") and table.find(needs, "z5"), "Needs you names it by title, its id after")
+	local item = keyed(b, "item", "ask " .. ZETA .. "#z5")
+	yes(item, "z5's item")
+	same({ item.p.label, item.p.detail }, { "Pick a name", "zeta · z5 · Which product name?" }, "Needs you names it by title, its project and id after")
 	-- the Feed shows zeta's feed newest first; a new entry shows; an alert toasts once and stays in the feed
 	openProject(b, ZETA)
 	answer("zeta feed")
@@ -1763,14 +1760,18 @@ end
 local EPS = "/r/epsilon"
 local H1, H2 = "ask /r/epsilon#h1", "ask /r/epsilon#h2"
 
+-- The inbox items drawn (the Needs you page's list), in order.
 local function rowIds(b: any): { string }
 	local out = {}
-	for _, t in nodesOf(b, "table") do
-		for _, r in t.p.rows do
-			table.insert(out, r.id)
-		end
+	local l = keyed(b, "list", "list")
+	for _, it in (if l then l.c else {}) do
+		table.insert(out, it.p.key)
 	end
 	return out
+end
+-- The selected inbox item's detail (inboxDetail's col), nil while none is selected.
+local function detail(b: any): any
+	return keyed(b, "col", "detail")
 end
 
 case("the project's card holds no Waiting on you table, its badge counts them; Needs you lists each issue waiting with its question and age, and the title counts them", function(w)
@@ -1782,23 +1783,22 @@ case("the project's card holds no Waiting on you table, its badge counts them; N
 	lacks(b.text("main"), "Which name should the parser use?", "the Projects view lists no question")
 	showView(b, "needs")
 	yes(string.find(w.blockDefs.loops.title(b.state), "2 need you", 1, true), "the title counts them")
-	for _, t in { "question", "epsilon", "h1", "Which name should the parser use?", "7m", "h2", "Keep the old flag?", "3m" } do
+	for _, t in { "help", "epsilon", "h1", "Which name should the parser use?", "7m", "h2", "Keep the old flag?", "3m" } do
 		has(b.text("main"), t, "Needs you")
 	end
 end)
 
-case("selecting an issue waiting on you shows its question and a reply field, focused; an empty reply sends nothing; the field edits at its caret and takes native edits; Send inside the field runs roundhouse reply in the repo, hides the issue until a poll started after it", function(w)
+case("selecting an issue waiting on you shows its question and a reply field, focused; an empty reply sends nothing; the field edits at its caret and takes native edits; Reply runs roundhouse reply in the repo, hides the issue until a poll started after it", function(w)
 	local b, watcher = scene(w, { EPS }, "epsilon two")
 	showView(b, "needs")
-	b.event({ ev = "select", item = H1 })
+	b.event({ ev = "select", id = "main.frame.page.needs.split.items.list", item = "main.frame.page.needs.split.items.list." .. H1 })
 	local editor = keyed(b, "editor", "reply")
 	yes(editor, "h1's reply field")
 	eq(editor.p.text, "", "an empty draft")
 	eq(editor.p.placeholder, "Reply to h1", "its placeholder")
-	for _, t in { "Name the h1 thing", "Asked", "evaluator · 7m ago", "Which name should the parser use?" } do
-		has(fake.text(card(b)), t, "h1's card")
+	for _, t in { "question", "Name the h1 thing", "epsilon · evaluator · asked 7m ago", "Which name should the parser use?" } do
+		has(fake.text(detail(b)), t, "h1's detail")
 	end
-	eq(card(b).p.meta, "epsilon · waiting on you", "the card's meta")
 	-- its caret is live: the block asked Tern to focus the field
 	local focused = false
 	for _, f in w.frames do
@@ -1809,7 +1809,7 @@ case("selecting an issue waiting on you shows its question and a reply field, fo
 		end
 	end
 	yes(focused and string.sub(b.state.field, -5) == "reply", "the field is focused")
-	eq(bar(b), "⌘↵ send Esc closes", "with the field open the bar names its keys only")
+	eq(bar(b), "⌘↵ reply Esc closes", "with the field open the bar names its keys only")
 	lacks(b.text("main"), "Esc closes", "the keys are the bar's, not the main region's")
 	local polls = #watcher.writes
 	b.key("enter", nil, { meta = true })
@@ -1830,23 +1830,24 @@ case("selecting an issue waiting on you shows its question and a reply field, fo
 	b.key("backspace")
 	eq(keyed(b, "editor", "reply").p.text, "Use the shortest name", "Backspace deletes the character before it")
 	eq(keyed(b, "editor", "reply").p.cursor, 16, "the caret stays after what's left")
-	-- Send sits inside the reply editor, the one primary on screen, with no Send row of its own
-	same(sends(b), { all = 1, inEditor = 1 }, "one Send, inside the editor")
-	same(primaries(b), { "Send" }, "the one primary")
-	b.click("send=" .. H1)
+	-- Reply sits under the field, the one primary on screen
+	same(sends(b), { all = 0, inEditor = 0 }, "no Send")
+	same(primaries(b), { "Reply" }, "the one primary")
+	b.press("main", "reply")
 	local runs = w.callsWith("reply")
 	eq(#runs, 1, "roundhouse reply runs")
 	same(runs[1].argv, { "/usr/bin/env", "bun", PLUGIN, "reply", "h1", "-m", "Use the shortest name" }, "the reply's command")
 	eq(runs[1].cwd, EPS, "run in the repo")
 	eq(runs[1].timeout, 30000, "its deadline")
-	eq(keyed(b, "editor", "reply").p.buttons[1].busy, true, "Send is busy while it runs")
+	eq(keyed(b, "button", "reply").p.busy, true, "Reply is busy while it runs")
 	polls = #watcher.writes
 	w.reply(runs[1], { status = 0 })
 	w.flush()
 	eq(#watcher.writes, polls + 1, "a poll starts as it's sent")
 	yes(not table.find(rowIds(b), H1), "h1 leaves the list")
-	eq(b.state.sel, nil, "its card goes with it")
-	lacks(b.text("main"), "Name the h1 thing", "no card")
+	eq(b.state.sel, H2, "the next one, h2, is selected")
+	lacks(b.text("main"), "Name the h1 thing", "h1's detail goes")
+	has(fake.text(detail(b)), "Name the h2 thing", "h2's detail")
 	yes(string.find(w.blockDefs.loops.title(b.state), "2 need you", 1, true), "the title counts it until a poll shows it answered")
 	w.say(watcher, fx("epsilon one"))
 	yes(string.find(w.blockDefs.loops.title(b.state), "1 needs you", 1, true), "the title counts one after the poll")
@@ -1897,23 +1898,19 @@ case("a session whose agent waits for input shows its question as written and an
 	same(sends(b), { all = 1, inEditor = 1 }, "Send is inside that editor")
 	same(primaries(b), { "Send" }, "the one primary")
 	has(b.text("main"), "Show tab", "the card's Show tab, beside the field")
-	-- Needs you across the projects: one table each, each card acting on its kind
+	-- Needs you across the projects: one inbox, each item's detail acting on its kind
 	b.event({ ev = "action", act = "back" })
 	showView(b, "needs")
 	local function needKinds(): { string }
 		local out = {}
-		for _, t in nodesOf(b, "table") do
-			if t.p.cols[1].head == "Kind" then -- not a card's Attempts table
-				for _, r in t.p.rows do
-					table.insert(out, cellText(r.cells[1]))
-				end
-			end
+		for _, id in rowIds(b) do
+			table.insert(out, keyed(b, "item", id).p.icon)
 		end
 		return out
 	end
 	local kinds = needKinds()
-	for _, k in { "question", "agent asks", "alert", "blocked" } do
-		yes(table.find(kinds, k), `a {k} row`)
+	for _, k in { "help", "message", "warn", "lock" } do
+		yes(table.find(kinds, k), `a {k} item`)
 	end
 	for _, t in { "Ship it as is?", "Which parser name should I use?", "looks stuck: no activity from its agent for a while", "claim intent left by a crashed loop", "eta", "theta", "e1", "t7" } do
 		has(b.text("main"), t, "Needs you")
@@ -1923,24 +1920,31 @@ case("a session whose agent waits for input shows its question as written and an
 	b.event({ ev = "select", item = "run rt" })
 	local alert = 0
 	for _, s in strings(b.view().main) do
-		alert += if s == "looks stuck: no activity from its agent for a while" then 1 else 0
+		alert += if string.find(s, "looks stuck: no activity from its agent for a while", 1, true) then 1 else 0
 	end
-	yes(alert >= 2 and string.find(fake.text(card(b)), "Quiet one", 1, true) ~= nil, "t7's alert in its card as well as its row")
+	yes(alert >= 2 and string.find(fake.text(card(b)), "Quiet one", 1, true) ~= nil, "t7's alert in its card as well as its item")
+	-- an agent asking and an issue's question: what they said, as markdown no link forms in
 	b.event({ ev = "select", item = "run ra" })
-	eq(keyed(b, "editor", "answer").p.text, "", "a9's answer field in Needs you")
-	has(fake.text(card(b)), "its agent asks", "a9's card says it asks")
-	b.event({ ev = "select", item = "ask /r/epsilon#h3" })
-	plain = false
-	walk(card(b), function(n)
-		plain = plain or (n.k == "text" and n.p.spans == mdH3)
+	eq(keyed(b, "editor", "reply").p.text, "", "a9's answer field in Needs you")
+	eq(keyed(b, "editor", "reply").p.placeholder, "Answer a9's agent", "it answers the agent")
+	local md = nil
+	walk(detail(b), function(n)
+		md = if n.k == "md" then n else md
 	end)
-	yes(plain, "h3's question in its card, as written")
+	eq(md.p.text, "Which parser name should I use? See [x]\\(roundhouse://answer/1).", "a9's question, its link inert")
+	b.event({ ev = "select", item = "ask /r/epsilon#h3" })
+	md = nil
+	walk(detail(b), function(n)
+		md = if n.k == "md" then n else md
+	end)
+	eq(md.p.text, "Ship it as is? See [x]\\(roundhouse://answer/1).", "h3's question, its link inert")
+	eq(md.p.run, false, "its code runs nothing")
 	-- resolved: the blocked run cleared and the alert gone leave the list at the next poll
 	w.say(watcher, fx("epsilon resolved"))
 	local ids = rowIds(b)
 	yes(not table.find(ids, "run rb") and not table.find(ids, "run rt"), "e1 and t7 leave")
 	kinds = needKinds()
-	same(kinds, { "question", "agent asks" }, "what's left")
+	same(kinds, { "help", "message" }, "what's left")
 end)
 
 case("Carly's loops export cuts a 5000-character question and why to 200 characters", function(w)

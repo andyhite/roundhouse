@@ -80,6 +80,24 @@ const unblock = view([{
 	],
 }]);
 
+// ── The inbox: omega with a structured question, a prose one, a proposal, a session asking for approval and a blocked
+// run; psi with one question
+const inbox = view([{
+	dir: "/r/omega", name: "omega", listed: true, last: null, error: null, feed: [],
+	status: status({
+		active: [{ runId: "o5", id: "o5", role: "generator", title: "Run the migration", state: "running", start: NOW - 8 * MIN, tab: "31", alert: "approval" }],
+		pending: [{ runId: "o6", id: "o6", role: "generator", title: "Blocked work", state: "blocked", reason: "claim intent left by a crashed loop", start: NOW - 2 * MIN }],
+	}),
+	waiting: [
+		{ id: "q1", title: "Name the command", question: { author: "generator", at: iso(6 * MIN), body: `Decision: ${q.decision} …` }, ask: q, reason: null },
+		{ id: "p1", title: "Old prose question", question: { author: "evaluator", at: iso(3 * MIN), body: "Keep the old flag?" }, ask: null, reason: null },
+		{ id: "a1", title: "Change a1", question: null, ask: null, reason: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/a1", by: "generator", at: iso(11 * MIN) } },
+	],
+}, {
+	dir: "/r/psi", name: "psi", listed: true, last: null, error: null, feed: [], status: status({ slots: 1 }),
+	waiting: [{ id: "h1", title: "Decide h1", question: { author: "evaluator", at: iso(5 * MIN), body: "Which name should the parser use?" }, ask: null, reason: null }],
+}]);
+
 export function fixtures() {
 	return {
 		views_modes: json(view(modes)),
@@ -93,6 +111,7 @@ export function fixtures() {
 		views_alarm_a2: json(al3),
 		views_proposals: json(proposals),
 		views_questions: json(questions),
+		views_inbox: json(inbox),
 		views_unblock: json(unblock),
 		views_alarm_kvt: json(view([alarm([a1]), kvs, kvt], al1.seen)),
 	};

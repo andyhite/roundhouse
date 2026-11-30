@@ -49,22 +49,14 @@
 	flex: 1 1 0px;
 	overflow: hidden;
 }
-/* each project's heading over its table in the Overview's Needs you (host.luau's tableView, its name a strong span):
-   left, not centred on the rule, a step larger than the rule's own text, at Tern's text size (--sf-fs, which follows
-   its font size setting), with room above it to set the groups apart */
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule {
-	margin: 24px 0 4px;
+/* the inbox (host.luau's inboxView): its split of the list and the selected item fills the view under the project tab's
+   filter bar, each pane scrolling on its own */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.needs'] > [data-id='main.frame.page.needs.split'] {
+	flex: 1 1 0px;
+	min-height: 0;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule:first-child {
-	margin-top: 4px;
-}
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule::before {
-	display: none;
-}
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule > .sf-rule-label {
-	padding-left: 0;
-	font-size: var(--sf-fs, 13px);
-	font-weight: 600;
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.needs.split'] > .sf-split-box > .sf-split-pane > .sf-split-body > .sf-scroll {
+	height: 100%;
 }
 /* five view tabs in a narrow page: each gives up width (clipping its end) rather than the last ones falling off
    the edge, where nothing can click them */
@@ -89,14 +81,14 @@
 }
 /* the card's size is fixed (host.luau's beside): its divider takes no drag and shows no grip, only its hairline; its
    pane scrolls only down (a card's table measures itself wider than the pane, which let it scroll sideways). The
-   frame's divider (rail | page) is the one the user drags. */
+   frame's divider (rail | page) and the inbox's (list | item) are the ones the user drags. */
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame']) > .sf-split-box > .sf-split-pane:last-child > .sf-split-body {
 	overflow-x: hidden;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame']) > .sf-split-box > .sf-split-handle {
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame'], [data-id='main.frame.page.needs.split']) > .sf-split-box > .sf-split-handle {
 	pointer-events: none;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame']) > .sf-split-box > .sf-split-handle > :is(.sf-split-grip, .sf-split-tip) {
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame'], [data-id='main.frame.page.needs.split']) > .sf-split-box > .sf-split-handle > :is(.sf-split-grip, .sf-split-tip) {
 	display: none;
 }
 /* a project's Sessions (host.luau's sessionsView): agent rows a click selects, the selected one drawn as a list's */

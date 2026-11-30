@@ -2207,8 +2207,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   in the same order, under project, issue, priority and why (blocked by, scheduled for, someday, waits for intake),
 //   all muted. Neither is selectable. Its view's count is the ready rows; empty: `Nothing is ready`, or
 //   `Its loop isn't running`.
-// - needs come grouped by project, in section order, each project's rows in their own order: the Overview draws them
-//   one table per project under its name (host.luau), so they (rows and dock too) carry no project cell.
+// - needs come grouped by project, in section order, each project's rows in their own order: the Overview's inbox lists
+//   them so, each item naming its project (host.luau), so they (rows and dock too) carry no project cell.
 // - rows: the Sessions view's rows: every section's, under state, role, model, issue, title, activity, time, cost.
 // - needs: the Needs you view's rows, every condition waiting on you, each project's by rank, under kind (a dot:
 //   question and agent asks pending, alert warning, blocked error, unknown muted), issue (its title, the id
@@ -2219,6 +2219,12 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   unknown row per project that can't be read (no fresh status: none of its stale rows show; a partial read or
 //   failed waiting list: beside what was read). Each condition is listed once (one issue in two clones of its
 //   kata project too) and only while its source says it holds.
+//   Each row carries `item`, its inbox entry (the Needs you page's list, host.luau): { kind, filter (questions: a
+//   question or an agent asking; proposals; approvals: an alert; null for a blocked run or unknown row, shown under All
+//   alone), icon, tone, label, detail (project · issue · reason), value (its age), issue, meta (project · who · when),
+//   author (whose words the item shows) }.
+// - inbox: { [scope]: { meta ("N items · oldest Xm", "Nothing needs you"), filters: [{ id: all | questions | proposals |
+//   approvals, label, count }] } }: each scope's Needs you page's head line and filters, counted as its tab counts.
 // - dock: the latest DOCK finished sessions across the repos, newest first, as rows under ended, issue,
 //   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [dir]: that project's dock rows cut into pages
@@ -2242,8 +2248,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   question and from: an issue waiting on you's question (null: none asked) and who asked how long ago; ask: its
 //   structured form (roundhouse waiting's ask: decision, options, recommended, why, context; the row's reason is its
 //   decision) else null; said: roundhouse's comment after it (a loop escalation's why) else null,
-//   proposal: { files, diff, branch, by } for an issue with a pending proposal (the card shows the files and the diff as text,
-//   with Approve and Reject; absent otherwise),
+//   proposal: { files, diff, branch, by, when (how long ago, bare) } for an issue with a pending proposal (the inbox shows
+//   the files and the diff, with Approve and Reject; absent otherwise),
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
 //   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree (with ~); "unknown"
 //   where not recorded, but a finished session's worktree is its path with ~, "· removed" after it once the
@@ -2381,10 +2387,16 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	let questions = 0;
 	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
 	const ranToday = { running: [], finished: [] }; // the listed projects' sessions, for spentToday
-	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
+	// the Needs you view: one { rank, at, row } per condition key, the first kept, so a condition shows once. A row's
+	// `item` is the inbox list's entry (host.luau): its kind and the filter that shows it (none: All only), icon, tone,
+	// label (the issue's title, else its id, else the project), detail (project · issue · reason), value (its age), and
+	// the selected item's head: issue (its id), meta (project · who · when) and author (who wrote what it shows), and body:
+	// what it shows as markdown (an issue's question, what a waiting agent said; inertMarkdown: untrusted, so no link), else null.
 	const needed = new Map();
-	const need = (key, rank, id, [kind, dot], dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, kind, row: {
-		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, ago(now, at, { bare: true })], NEED_W),
+	const need = (key, rank, id, [kind, dot, icon, tone, filter], dir, name, issue, reason, at, { disabled = null, meta = name, author = null, body = null } = {}) => needed.has(key) || needed.set(key, { rank, kind, at, row: {
+		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue ? issueCell(issue.id, issue.title) : "", { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, ago(now, at, { bare: true })], NEED_W),
+		item: { kind, filter, icon, tone, label: issue ? issue.title ?? issue.id : name, detail: [name, issue?.id, String(reason).replace(/\s+/g, " ")].filter(Boolean).join(" · "), value: ago(now, at, { bare: true }),
+			issue: issue?.id ?? null, meta, author, body: typeof body === "string" && /\S/.test(body) ? inertMarkdown(body) : null },
 	} });
 	// a project's Needs you count: its rows there but the unknown one, which says only that nothing is known
 	const needsOf = (dir) => [...needed.values()].filter(({ row }) => row.dir === dir && !row.disabled).length;
@@ -2454,7 +2466,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		// partial read or a failed waiting list adds one beside what was read.
 		const unreadAll = !fresh && error ? error.split("\n")[0] : null;
 		const cant = unreadAll ?? (partialRepo ? (error ? error.split("\n")[0] : `${unread}${fresh.unreadable[0]}`) : waitingError ? `Can't list what's waiting on you: ${waitingError}` : null);
-		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, dir, "", cant, NaN, `${name} can't be read: ${cant}`);
+		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, dir, name, null, cant, NaN, { disabled: `${name} can't be read: ${cant}` });
 		const waiting = rowsOf(w);
 		// what this repo's reads call each issue: Needs you and Feed rows and the toasts name an issue by it
 		const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
@@ -2470,9 +2482,11 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(key)) {
 				questions++;
-				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, issueCell(i.id, i.title), ask?.decision ?? question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), Date.parse(i.question?.at ?? p?.at));
+				const at = Date.parse(i.question?.at ?? p?.at), who = i.question?.author ?? p?.by ?? null;
+				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, name, { id: i.id, title: i.title }, ask?.decision ?? question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), at,
+					{ meta: [name, who, ago(now, at) && `${p && !question ? "proposed" : "asked"} ${ago(now, at)}`].filter(Boolean).join(" · "), author: who, body: question });
 				targets[id] = { dir, id: i.id, pane: null, evidence: evidenceAt(repo, i.id), evidenceShown: homePath(evidenceAt(repo, i.id)), hasEvidence: Boolean(repo.evidence?.(i.id)),
-					asked: null, alert: null, reason: null, clear: null, question, ask, said, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null } } : {}),
+					asked: null, alert: null, reason: null, clear: null, question, ask, said, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null, when: ago(now, Date.parse(p.at), { bare: true }) } } : {}),
 					detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
 							...(p ? [["Proposes", [{ t: p.files.join(", "), s: "mono" }]], ...(p.branch ? [["Branch", [{ t: p.branch, s: "mono" }]]] : [])] : [])], agent: null,
@@ -2544,10 +2558,11 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		// a session's alert from the loop's watch (approval, stuck, provider), its agent's question, a blocked run: while they hold
 		if (!unreadAll) {
 			for (const r of active) if (needs(r)) {
-				const at = Date.parse(r.reported?.activity ?? "");
-				need(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, r.alert ? NEED.alert : NEED.asks, dir, issueCell(r.id, r.title), ALERT_WHY[r.alert] ?? (asked[r.tab] || "waiting for an answer"), Number.isFinite(at) ? at : r.start);
+				const at = Date.parse(r.reported?.activity ?? ""), since = Number.isFinite(at) ? at : r.start;
+				need(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, r.alert ? NEED.alert : NEED.asks, dir, name, { id: r.id, title: r.title }, ALERT_WHY[r.alert] ?? (asked[r.tab] || "waiting for an answer"), since,
+					{ meta: [name, r.role, ago(now, since) && `waiting ${ago(now, since, { bare: true })}`].filter(Boolean).join(" · "), author: [r.id, r.role].filter(Boolean).join(" "), body: r.alert ? null : asked[r.tab] });
 			}
-			for (const r of s.pending) need(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, dir, issueCell(r.id, r.title), r.reason ?? r.lockPending ?? r.state, r.start);
+			for (const r of s.pending) need(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, dir, name, { id: r.id, title: r.title }, r.reason ?? r.lockPending ?? r.state, r.start, { meta: [name, r.role].filter(Boolean).join(" · ") });
 		}
 		const repair = s.main.repair?.issue;
 		// roundhouse verify's checks: a session's shows on its row, main's on main, and the rest (another repo's too, in
@@ -2851,6 +2866,14 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const selectable = rows.filter((r) => targets[r.id]);
 	const neededRows = counted.map(({ row }) => row);
 	const needsView = (list) => ({ id: "needs", label: "Needs you", count: list.length, empty: "Nothing needs you" });
+	// The inbox (each scope's Needs you page): its head line (how many, the oldest's age) and its filters, each counting the
+	// rows it shows by the same rule as the tab and the rail (All every counted row; a blocked run shows under All alone)
+	const inboxOf = (list) => {
+		const oldest = Math.min(...list.map((n) => n.at).filter(Number.isFinite));
+		return { meta: list.length ? `${count(list.length, "item")}${Number.isFinite(oldest) ? ` · oldest ${ago(now, oldest, { bare: true })}` : ""}` : "Nothing needs you",
+			filters: INBOX_FILTERS.map(([id, label]) => ({ id, label, count: id === "all" ? list.length : list.filter((n) => n.row.item.filter === id).length })) };
+	};
+	const inbox = { all: inboxOf(counted), ...byDir((s) => inboxOf(counted.filter((n) => n.row.dir === s.dir))) };
 	const views = { all: [{ id: "projects", label: "Projects", count: sections.length }, needsView(neededRows)], ...byDir((s) => [
 		{ id: "sessions", label: "Sessions", count: own(selectable, s.dir).length, empty: "Nothing is running" }, needsView(own(neededRows, s.dir)),
 		{ id: "queue", label: "Queue", count: s.queued.length, empty: s.controls.length ? "Nothing is ready" : "Its loop isn't running" },
@@ -2881,7 +2904,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const waiting = Object.entries(sessions).filter(([pane]) => agents[pane] === "waiting_input")
 		.map(([pane, s]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, asked: asked[pane] ?? "" })).sort((a, b) => a.pane - b.pane);
 	const next = waiting.length ? { first: waiting[0].pane, after: Array.from({ length: waiting[waiting.length - 1].pane }, (_, at) => nextWaiting(waiting, at).pane) } : null;
-	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
+	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
 		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, next, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 
@@ -2921,7 +2944,7 @@ function hintKeys(sections, dock, targets, tabs) {
 	// page), ↵ back to the page, then the keys of the loop its entry's page acts on: a project's own, the Overview's only one
 	const railLead = [{ key: "↑↓", what: "move" }, { key: "↵", what: "page" }];
 	const rail = { all: [...railLead, ...only], ...Object.fromEntries(sections.map((s) => [s.dir, [...railLead, ...loopKeys(s), ...views]])) };
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" }, more: { key: "←→", what: "more" }, back: { key: "Esc", what: "rail" }, rail };
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "reply" }, { key: "Esc", what: "closes" }], proposal: [{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" }, more: { key: "←→", what: "more" }, back: { key: "Esc", what: "rail" }, rail };
 }
 
 // A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions. Restart (a listed
@@ -2965,6 +2988,10 @@ const modelCell = (r) => modelShown(r);
 const full = (t) => (t ? { text: t, title: t } : "");
 // An issue cell: its title, its id muted after it; the id alone while no read names its title.
 const issueCell = (id, title) => (!id ? "" : title && title !== id ? [{ t: title }, { t: `  ${id}`, s: "muted" }] : id);
+// Untrusted markdown (an issue's comment, what an agent said) made inert for the inbox's `md`: its emphasis, code and
+// lists stay, but no link forms. An inline link's `](`, a reference definition's `]:` and an autolink's `<scheme:` are
+// escaped, so `[x](roundhouse://answer/1)` reads as written and nothing in it opens.
+export const inertMarkdown = (md) => md.replace(/\](\s*)([(:])/g, "]$1\\$2").replace(/<([a-z][a-z0-9+.-]*:)/gi, "\\<$1");
 // Tern hides a table's lowest-priority columns until its estimate of their widths fits, and estimates a column from
 // its header and cells: characters × 8.7 px + 14 px, a status dot 26 px (3 characters) more, a badge 18 px (2) more,
 // trailing spaces included though it trims them when drawing, in a span of their own too; a grow column counts at most
@@ -3101,8 +3128,11 @@ const projectTag = (name) => {
 	for (const c of String(name)) h = (h * 31 + c.codePointAt(0)) >>> 0;
 	return { badge: { text: name, tone: PROJECT_TONES[h % PROJECT_TONES.length] } };
 };
-// The Needs you view's kinds, [text, dot tone]; and what a session's alert (the loop's watch, board alerts) says.
-const NEED = { question: ["question", "pending"], proposal: ["proposal", "pending"], asks: ["agent asks", "pending"], alert: ["alert", "warning"], blocked: ["blocked", "error"], unknown: ["unknown", "muted"] };
+// The Needs you view's kinds: each one's cell (kind text, dot tone), its inbox entry's icon and tone, and the inbox
+// filter that shows it; and what a session's alert (the loop's watch, board alerts) says.
+const NEED = { question: ["question", "pending", "help", "warning", "questions"], proposal: ["proposal", "pending", "file-code", "accent", "proposals"], asks: ["agent asks", "pending", "message", "warning", "questions"],
+	alert: ["alert", "warning", "warn", "error", "approvals"], blocked: ["blocked", "error", "lock", "error", null], unknown: ["unknown", "muted", "slash-circle", "muted", null] };
+const INBOX_FILTERS = [["all", "All"], ["questions", "Questions"], ["proposals", "Proposals"], ["approvals", "Approvals"]];
 // The Overview card's status chip for a loop state Tern's card chip says (Running, Failed); other states draw a badge.
 const CARD_CHIP = { running: "running", failed: "error", error: "error" };
 // The Needs you tile's breakdown: each NEED kind's words for one and for more.

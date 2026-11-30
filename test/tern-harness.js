@@ -165,15 +165,21 @@ const focusedNodes = () => {
 const shown = () => nodes(MAIN).map((n) => n.text).filter(Boolean).join("\n");
 // The first button labelled label in a plugin block (its label node), or null.
 const button = (label) => nodes(MAIN).find((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label) ?? null;
-// A project page's tabs (Sessions, Needs you, Queue, Recent and Feed; the Overview has none): the active one's label,
-// and showView clicks one until it is active.
-const tabs = () => focusedNodes().filter((n) => /\bsf-tab\b/.test(n.class ?? ""));
+// A project page's tabs (Sessions, Needs you, Queue, Recent and Feed; the Overview has none), not a segmented strip's
+// (the inbox's filter): the active one's label, and showView clicks one until it is active.
+const tabs = () => focusedNodes().filter((n) => classed(n, "sf-tabs") && !classed(n, "seg")).flatMap((t) => (t.children ?? []).filter((c) => classed(c, "sf-tab")));
 const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
 const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
 // The way between pages: the rail's entries (Overview, Needs you, each project) in a wide block, the dropdown at its
-// top in a narrow one. railItems: the rail's entries' label nodes (none while the dropdown stands in for it).
+// top in a narrow one. railItems: the rail's entries' item nodes: the items in the frame's first pane while it has two
+// (the rail beside the page), none while the page is its only pane (the dropdown stands in for the rail).
 const labelOf = (item) => within(item, "sf-item-label")[0] ?? null;
-const railItems = () => focusedNodes().filter((n) => classed(n, "sf-item"));
+const railItems = () => {
+	const frame = focusedNodes().find((n) => classed(n, "sf-split"));
+	const box = frame?.children?.find((c) => classed(c, "sf-split-box"));
+	const panes = box?.children?.filter((c) => classed(c, "sf-split-pane")) ?? [];
+	return panes.length > 1 ? within(panes[0], "sf-item") : [];
+};
 const jump = () => focusedNodes().find((n) => classed(n, "sf-select")) ?? null;
 // The entry whose page shows: the rail's selected one, else the dropdown's value.
 const place = () => {

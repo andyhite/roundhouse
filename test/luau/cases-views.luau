@@ -135,29 +135,44 @@ local function ofKind(node: any, kind: string): any?
 	return nil
 end
 
--- The reply or answer field's buttons (Send, Approve, Reject): its editor node's `buttons`.
+-- The selected item's reply, answer or reason field: its editor node.
 local function editor(b: any): any
 	local ed = ofKind(b.view().main, "editor")
 	yes(ed, "no editor in the card")
 	return ed
 end
-local function edButton(b: any, text: string): any?
-	for _, x in editor(b).p.buttons do
-		if x.text == text then
-			return x
-		end
-	end
-	return nil
+-- The props of the button keyed `key` (reply, approve, reject …) as drawn now; nil when there's none.
+local function act(b: any, key: string): any?
+	local x = find(b.view().main, "button", key)
+	return x and x.p
 end
 
--- The ids of the Needs you rows drawn for dir's table (the Overview's), as the block hides the answered ones.
+-- The inbox's list (the Needs you page's), whose events name it and its items by their row ids.
+local INBOX = "main.frame.page.needs.split.items.list"
+-- The ids of the inbox items drawn for dir, in order, as the block hides the answered ones.
 local function needIds(b: any, dir: string): { string }
-	local t = find(b.view().main, "table", "rows " .. dir)
+	local l = find(b.view().main, "list", "list")
+	local dirs = {}
+	for _, r in b.state.data.needs do
+		dirs[r.id] = r.dir
+	end
 	local ids = {}
-	for _, r in (if t then t.p.rows else {}) do
-		table.insert(ids, r.id)
+	for _, it in (if l then l.c else {}) do
+		if dirs[it.p.key] == dir then
+			table.insert(ids, it.p.key)
+		end
 	end
 	return ids
+end
+-- A click on the inbox item for row id.
+local function selectItem(b: any, id: string)
+	b.event({ ev = "select", id = INBOX, item = `{INBOX}.{id}` })
+end
+-- The list's selected item's row id, nil for none.
+local function selectedItem(b: any): string?
+	local l = find(b.view().main, "list", "list")
+	local sel = l and l.p.selected
+	return if sel then string.sub(sel, #INBOX + 2) else nil
 end
 
 -- The window half's palette command "Go to project", run from a window whose focused pane (9) reports `cwd` and has
@@ -674,70 +689,77 @@ local function ask(dir: string, id: string): string
 	return `ask {dir}#{id}`
 end
 
-case("views: a proposal is a Needs you row whose card shows its files and diff, with Reject disabled until it has a reason and ⌘↵ sending nothing", function(w)
+case("views: a proposal is a Needs you item beside its files, branch, author and diff, with Reject disabled until it has a reason and ⌘↵ approving", function(w)
 	local b = scene(w, { { path = SIGMA } }, "views_proposals")
 	tab(b, "needs")
 	local main = b.text("main")
-	for _, t in { "proposal", "proposes a change to AGENTS.md" } do
-		has(main, t, "the proposals' rows")
+	for _, t in { "file-code", "Change a1", "sigma · a1 · proposes a change to AGENTS.md" } do
+		has(main, t, "the proposals' items")
 	end
-	same(needIds(b, SIGMA), { ask(SIGMA, "a1"), ask(SIGMA, "r1"), ask(SIGMA, "f1") }, "the rows")
-	pick(b, ask(SIGMA, "a1"))
+	same(needIds(b, SIGMA), { ask(SIGMA, "a1"), ask(SIGMA, "r1"), ask(SIGMA, "f1") }, "the items")
+	selectItem(b, ask(SIGMA, "a1"))
+	eq(selectedItem(b), ask(SIGMA, "a1"), "the selected item")
 	main = b.text("main")
-	for _, t in { "Change a1", "AGENTS.md", "-old line", "+new line", "Reason for rejecting a1's proposal" } do
-		has(main, t, "a1's card")
+	for _, t in { "proposal", "Change a1", "AGENTS.md", "roundhouse/a1", "generator · 4m ago", "Reason for rejecting a1's proposal" } do
+		has(main, t, "a1's detail")
 	end
+	eq(ofKind(b.view().main, "diff").p.text, "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old line\n+new line\n", "a1's diff")
 	eq(editor(b).p.text, "", "the reason's draft")
-	eq(edButton(b, "Send"), nil, "a Send button")
-	yes(edButton(b, "Approve"), "the Approve button")
-	eq((edButton(b, "Approve") :: any).variant, "primary", "the Approve button's variant")
-	yes((edButton(b, "Reject") :: any).disabled, "Reject, with no reason yet, is disabled")
-	b.click((edButton(b, "Reject") :: any).act) -- a click that gets through anyway runs nothing
-	chord(w, b, "enter")
-	eq(#w.callsWith("approve"), 0, "approve runs for a disabled Reject and ⌘↵")
+	eq(act(b, "reply"), nil, "a Reply button")
+	eq((act(b, "approve") :: any).variant, "primary", "the Approve button's variant")
+	same((act(b, "approve") :: any).keys, { "cmd", "enter" }, "Approve's keys")
+	yes((act(b, "reject") :: any).disabled, "Reject, with no reason yet, is disabled")
+	b.click((act(b, "reject") :: any).actions.click) -- a click that gets through anyway runs nothing
+	eq(#w.callsWith("approve"), 0, "approve runs for a disabled Reject")
+	eq(b.key("enter", nil, { meta = true }), true, "⌘↵ taken")
+	ran(lastCall(w), { "approve", "a1" }, SIGMA, "⌘↵'s Approve", 60000)
 	eq(#w.callsWith("reply"), 0, "reply runs for ⌘↵")
+	answer(w, lastCall(w), 0, "Applied a1's proposal\n")
 end)
 
-case("views: Approve runs roundhouse approve with the issue id and the row goes; Reject runs it with --reject and the typed reason", function(w)
+case("views: Approve runs roundhouse approve with the issue id, the item goes and the next is selected; Reject runs it with --reject and the typed reason", function(w)
 	local b, watcher = scene(w, { { path = SIGMA } }, "views_proposals")
 	tab(b, "needs")
-	pick(b, ask(SIGMA, "a1"))
+	selectItem(b, ask(SIGMA, "a1"))
 	local before = #watcher.writes
-	b.click((edButton(b, "Approve") :: any).act)
+	b.press("main", "approve")
 	ran(lastCall(w), { "approve", "a1" }, SIGMA, "Approve", 60000)
-	eq((edButton(b, "Approve") :: any).busy, true, "Approve while it runs")
+	eq((act(b, "approve") :: any).busy, true, "Approve while it runs")
 	answer(w, lastCall(w), 0, "Applied a1's proposal\n")
-	same(needIds(b, SIGMA), { ask(SIGMA, "r1"), ask(SIGMA, "f1") }, "the rows once a1 is approved")
-	has(b.text("main"), "Applied a1's proposal", "the command's message in the card")
+	same(needIds(b, SIGMA), { ask(SIGMA, "r1"), ask(SIGMA, "f1") }, "the items once a1 is approved")
+	eq(selectedItem(b), ask(SIGMA, "r1"), "the next item, selected")
+	same(lastToast(w), { level = "success", text = "Applied a1's proposal" }, "the command's message")
 	yes(#watcher.writes > before, "the watcher asked again after it")
 	-- Reject: its reason first
-	pick(b, ask(SIGMA, "r1"))
 	typeText(b, "Too broad")
 	eq(editor(b).p.text, "Too broad", "the typed reason")
-	eq((edButton(b, "Reject") :: any).disabled, nil, "Reject with a reason")
-	b.click((edButton(b, "Reject") :: any).act)
+	eq((act(b, "reject") :: any).disabled, nil, "Reject with a reason")
+	b.press("main", "reject")
 	ran(lastCall(w), { "approve", "r1", "--reject", "-m", "Too broad" }, SIGMA, "Reject", 60000)
 	answer(w, lastCall(w), 0, "Rejected r1\n")
-	same(needIds(b, SIGMA), { ask(SIGMA, "f1") }, "the rows once r1 is rejected")
+	same(needIds(b, SIGMA), { ask(SIGMA, "f1") }, "the items once r1 is rejected")
+	eq(selectedItem(b), ask(SIGMA, "f1"), "the last item, selected")
 	eq(#w.callsWith("approve"), 2, "approve runs")
 end)
 
-case("views: a failed approve shows its message in the card, keeps the row and can be tried again", function(w)
+case("views: a failed approve shows its message under the item, keeps it and can be tried again", function(w)
 	local b = scene(w, { { path = SIGMA } }, "views_proposals")
 	tab(b, "needs")
-	pick(b, ask(SIGMA, "f1"))
-	b.click((edButton(b, "Approve") :: any).act)
+	selectItem(b, ask(SIGMA, "f1"))
+	b.press("main", "approve")
 	ran(lastCall(w), { "approve", "f1" }, SIGMA, "Approve", 60000)
 	answer(w, lastCall(w), 1, "", "f1's proposal doesn't apply to main (abc123): AGENTS.md, hunk @@ -1 +1 @@")
 	local main = b.text("main")
 	has(main, "doesn't apply to main (abc123)", "the failure")
 	has(main, "hunk @@ -1 +1 @@", "the failure")
-	yes(table.find(needIds(b, SIGMA), ask(SIGMA, "f1")), "f1's row after the failure")
-	eq((edButton(b, "Approve") :: any).busy, false, "Approve after the failure")
-	b.click((edButton(b, "Approve") :: any).act)
+	yes(table.find(needIds(b, SIGMA), ask(SIGMA, "f1")), "f1's item after the failure")
+	eq(selectedItem(b), ask(SIGMA, "f1"), "f1 still selected")
+	eq((act(b, "approve") :: any).busy, false, "Approve after the failure")
+	b.press("main", "approve")
 	ran(lastCall(w), { "approve", "f1" }, SIGMA, "Approve again", 60000)
 	answer(w, lastCall(w), 0, "Applied f1's proposal\n")
-	eq(table.find(needIds(b, SIGMA), ask(SIGMA, "f1")), nil, "f1's row once it's approved")
+	eq(table.find(needIds(b, SIGMA), ask(SIGMA, "f1")), nil, "f1's item once it's approved")
+	eq(selectedItem(b), ask(SIGMA, "r1"), "the item before it, selected: f1 was the last")
 	eq(#w.callsWith("approve"), 2, "approve runs")
 end)
 
@@ -747,48 +769,164 @@ local KAPPA = "/r/kappa"
 local DECISION = "Should the new command be called sync or pull?"
 local ESCALATION = "roundhouse: 3 generator sessions in a row left q1 where it was, so it isn't launched again; read their comments, then reply with what to do next and it runs again."
 
-case("views: a structured question shows its decision, an option button each with the recommended one marked, and the escalation beside them", function(w)
+case("views: a structured question shows the session's message, a questions choice per option with the recommended one marked, a free-text answer, and the escalation", function(w)
 	local b = scene(w, { { path = KAPPA } }, "views_questions")
 	tab(b, "needs")
-	has(b.text("main"), DECISION, "q1's row's reason: its decision, not roundhouse's escalation")
-	lacks(b.text("main"), ESCALATION, "the rows")
-	pick(b, ask(KAPPA, "q1"))
-	local main = b.text("main")
-	for _, t in { DECISION, "matches the other tools' verb", "matches git's verb", "Recommended", ": the README already says sync", "Both names are free.", ESCALATION, "Reply to q1" } do
-		has(main, t, "q1's card")
+	has(b.text("main"), DECISION, "q1's item: its decision, not roundhouse's escalation")
+	lacks(b.text("main"), ESCALATION, "the items")
+	selectItem(b, ask(KAPPA, "q1"))
+	local view = b.view().main
+	local m = ofKind(view, "message")
+	yes(m, "the session's message")
+	eq(m.p.author, "generator", "its author")
+	eq(m.p.time, "6m ago", "its time")
+	eq(ofKind(m, "md").p.text, `Decision: {DECISION} …`, "its body, as markdown")
+	eq(ofKind(m, "md").p.run, false, "its markdown runs nothing")
+	local q = find(view, "questions", "ask")
+	yes(q, "the questions")
+	local item = q.p.items[1]
+	eq(item.prompt, DECISION, "the question's prompt")
+	has(item.description, "Recommended: sync. the README already says sync", "why one is recommended")
+	same({ item.choices[1].label, item.choices[1].detail }, { "sync · recommended", "matches the other tools' verb" }, "the first choice")
+	same({ item.choices[2].label, item.choices[2].detail }, { "pull", "matches git's verb" }, "the second choice")
+	yes(find(q, "input", "ask.other"), "the free-text answer")
+	for _, t in { "Both names are free.", ESCALATION, "Name the command", "kappa · generator · asked 6m ago" } do
+		has(b.text("main"), t, "q1's detail")
 	end
-	eq(find(b.view().main, "button", "option1").p.text, "sync · recommended", "the first option's button")
-	eq(find(b.view().main, "button", "option2").p.text, "pull", "the second option's button")
-	eq(editor(b).p.text, "", "the reply field")
+	eq(ofKind(view, "editor"), nil, "a reply editor beside the questions")
+	eq(q.p.submit, "Reply", "the questions' own submit is Reply")
+	eq(item.required, true, "it waits for an answer, with no Skip")
+	eq(act(b, "reply"), nil, "no second Reply beside it")
 end)
 
-case("views: an option's button replies with its answer through roundhouse reply and the row goes", function(w)
+case("views: choosing an option and pressing Reply sends its answer through roundhouse reply; the item goes and the next is selected", function(w)
 	local b, watcher = scene(w, { { path = KAPPA } }, "views_questions")
 	tab(b, "needs")
-	pick(b, ask(KAPPA, "q1"))
+	selectItem(b, ask(KAPPA, "q1"))
 	local before = #watcher.writes
-	b.press("main", "option2")
+	local q = find(b.view().main, "questions", "ask")
+	b.event({ ev = "change", id = "main.frame.page.needs.split.answer.detail.ask", item = "ask", value = q.p.items[1].choices[2].value })
+	eq(find(b.view().main, "questions", "ask").p.answers.ask, "2", "the pick drawn as the answer")
+	eq(#w.callsWith("reply"), 0, "replies before Reply")
+	b.event({ ev = "action", id = "main.frame.page.needs.split.answer.detail.ask", act = "submit", value = { ask = "2" } })
 	ran(lastCall(w), { "reply", "q1", "-m", "pull" }, KAPPA, "the reply", 30000)
 	answer(w, lastCall(w), 0, "Posted your reply on q1; removed needs-human.\n")
-	same(needIds(b, KAPPA), { ask(KAPPA, "p1") }, "the rows once q1 is answered")
-	eq(b.state.sel, nil, "the selection")
+	same(needIds(b, KAPPA), { ask(KAPPA, "p1") }, "the items once q1 is answered")
+	eq(selectedItem(b), ask(KAPPA, "p1"), "the next item, selected")
+	has(b.text("main"), "Keep the old flag?", "the next item's detail")
 	yes(#watcher.writes > before, "the watcher asked again after it")
 end)
 
-case("views: a prose question is answered by typed text: its text and a reply field, no option buttons, ⌘↵ sends", function(w)
+case("views: a structured question's free-text answer, typed in its field, is the reply over a pick; ↵ there sends it", function(w)
 	local b = scene(w, { { path = KAPPA } }, "views_questions")
 	tab(b, "needs")
-	pick(b, ask(KAPPA, "p1"))
+	selectItem(b, ask(KAPPA, "q1"))
+	b.event({ ev = "change", id = "main.frame.page.needs.split.answer.detail.ask", item = "ask", value = "1" })
+	typeText(b, "neither")
+	eq(find(b.view().main, "input", "ask.other").p.text, "neither", "the typed answer")
+	eq(find(b.view().main, "questions", "ask").p.answers.ask, "neither", "the typed answer drawn as the answer")
+	eq(b.key("enter"), true, "↵ taken")
+	ran(lastCall(w), { "reply", "q1", "-m", "neither" }, KAPPA, "the reply", 30000)
+	answer(w, lastCall(w), 0, "")
+end)
+
+case("views: a prose question is answered by typed text: the session's message and a reply field, no questions, ⌘↵ sends", function(w)
+	local b = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	selectItem(b, ask(KAPPA, "p1"))
 	local main = b.text("main")
-	has(main, "Keep the old flag?", "p1's card")
-	has(main, "Reply to p1", "p1's card")
-	eq(find(b.view().main, "button", "option1"), nil, "an option button")
+	has(main, "Keep the old flag?", "p1's detail")
+	has(main, "Reply to p1", "p1's detail")
+	eq(find(b.view().main, "questions", "ask"), nil, "a questions")
 	typeText(b, "Drop it")
 	eq(editor(b).p.text, "Drop it", "the typed draft")
-	eq(chord(w, b, "enter"), true, "⌘↵ taken")
+	same((act(b, "reply") :: any).keys, { "cmd", "enter" }, "Reply's keys")
+	eq(b.key("enter", nil, { meta = true }), true, "⌘↵ taken")
 	ran(lastCall(w), { "reply", "p1", "-m", "Drop it" }, KAPPA, "the reply", 30000)
 	answer(w, lastCall(w), 0, "Posted your reply on p1.\n")
-	same(needIds(b, KAPPA), { ask(KAPPA, "q1") }, "the rows once p1 is answered")
+	same(needIds(b, KAPPA), { ask(KAPPA, "q1") }, "the items once p1 is answered")
+	eq(selectedItem(b), ask(KAPPA, "q1"), "the item before it, selected: p1 was the last")
+end)
+
+-- ---------------------------------------------------------------- the inbox's filter
+
+local OMEGA, PSI = "/r/omega", "/r/psi"
+
+-- The inbox filter's tabs as drawn: { "<id> <label> <count>" }, and the active one.
+local function filters(b: any): ({ string }, string)
+	local f = find(b.view().main, "tabs", "inbox-filter")
+	yes(f, "the filter")
+	eq(f.p.variant, "segmented", "the filter's look")
+	local out = {}
+	for _, x in f.p.items do
+		table.insert(out, `{x.id} {x.label[1].t}{x.label[2].t}`)
+	end
+	return out, f.p.active
+end
+-- The kinds of the items drawn, by their icons.
+local function icons(b: any): { string }
+	local l = find(b.view().main, "list", "list")
+	local out = {}
+	for _, it in (if l then l.c else {}) do
+		table.insert(out, it.p.icon)
+	end
+	return out
+end
+local function filterBy(b: any, id: string)
+	b.event({ ev = "select", id = "main.frame.page.head.actions.inbox-filter", item = id })
+end
+
+case("views: the inbox filters by kind, each filter's count the number of items it shows and All the Needs you count the rail and tab give", function(w)
+	local b = scene(w, { { path = OMEGA }, { path = PSI } }, "views_inbox")
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.needs" })
+	has(b.text("main"), "Needs you", "the page's head")
+	has(b.text("main"), "6 items · oldest 11m", "the head's count and oldest")
+	local f, active = filters(b)
+	same(f, { "all All 6", "questions Questions 3", "proposals Proposals 1", "approvals Approvals 1" }, "the filters")
+	eq(active, "all", "the filter shown")
+	eq(b.state.data.rail[2].value, "6", "the rail's Needs you count")
+	same(icons(b), { "help", "help", "file-code", "warn", "lock", "help" }, "All: every kind")
+	filterBy(b, "questions")
+	same(icons(b), { "help", "help", "help" }, "Questions")
+	same(needIds(b, OMEGA), { ask(OMEGA, "q1"), ask(OMEGA, "p1") }, "omega's questions")
+	same(needIds(b, PSI), { ask(PSI, "h1") }, "psi's question")
+	filterBy(b, "proposals")
+	same(needIds(b, OMEGA), { ask(OMEGA, "a1") }, "Proposals")
+	filterBy(b, "approvals")
+	same(icons(b), { "warn" }, "Approvals: the session asking for approval")
+	has(b.text("main"), "wants approval for a tool in its tab", "its reason")
+	-- a selection the filter doesn't show is dropped; ↑/↓ walk only what it shows
+	filterBy(b, "all")
+	selectItem(b, ask(PSI, "h1"))
+	filterBy(b, "proposals")
+	eq(selectedItem(b), nil, "a question selected under Proposals")
+	b.key("down")
+	eq(selectedItem(b), ask(OMEGA, "a1"), "↓ under Proposals")
+	b.key("down")
+	eq(selectedItem(b), ask(OMEGA, "a1"), "↓ again: Proposals has one")
+end)
+
+case("views: a project's Needs you tab is its own inbox: its count, its filter and only its items", function(w)
+	local b = scene(w, { { path = OMEGA }, { path = PSI } }, "views_inbox")
+	b.event({ ev = "select", id = "main.frame.rail.projects", item = "main.frame.rail.projects." .. OMEGA })
+	tab(b, "needs")
+	has(b.text("main"), "5 items · oldest 11m", "omega's count and oldest")
+	same((filters(b)), { "all All 5", "questions Questions 2", "proposals Proposals 1", "approvals Approvals 1" }, "omega's filters")
+	b.event({ ev = "select", id = "main.frame.page.needs.bar.inbox-filter", item = "questions" })
+	same(needIds(b, OMEGA), { ask(OMEGA, "q1"), ask(OMEGA, "p1") }, "omega's questions")
+	same(needIds(b, PSI), {}, "psi's")
+end)
+
+case("views: an approval shows what is asked and its actions as a session's card does", function(w)
+	local b = scene(w, { { path = OMEGA }, { path = PSI } }, "views_inbox")
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.needs" })
+	selectItem(b, "run o5")
+	local main = b.text("main")
+	has(main, "wants approval for a tool in its tab", "what it asks")
+	yes(act(b, "reveal"), "Show tab")
+	yes(act(b, "issue"), "Open issue")
+	b.key("enter")
+	same(w.events, { { pane = 5, open = "roundhouse://focus/31" } }, "↵ shows its tab")
 end)
 
 -- ---------------------------------------------------------------- Unblock with agent

@@ -12,18 +12,20 @@
 --   button whose menu holds Start all and Stop all, then Add project), the update notice and the stats strip under it
 --   (towerView's all and stats, none while no project is listed), then one card per project (towerView's sections' card:
 --   its state, needs you, slot meter, main, queue, check time and running sessions as agent rows; see projectsView). Needs
---   you's page: the same head, then every project's questions, waiting agents, alerts and blocked runs (and a project
---   that can't be read, as unknown), one table per project under a rule naming it. ↵ on a selected card, a click on its
+--   you's page: the inbox (inboxView), its head its count and filter (All, Questions, Proposals, Approvals: towerView's
+--   inbox), then every project's questions, proposals, waiting agents, alerts and blocked runs (and a project that
+--   can't be read, as unknown) in a list beside the selected item, answered in place. ↵ on a selected card, a click on its
 --   summary or a session row, or Open in its menu opens a project's page (as do its rail entry, the block's project
 --   argument, or window.luau's Go to project):
 --   its name, state badge, path and freshness, its own buttons at the right, its stats strip (towerView's section page),
 --   then its tabs, each with only that project's rows (towerView's views and scoped lists): Sessions, its sessions,
---   idle slots, waits and blocked runs as agent rows; Needs you; Queue,
+--   idle slots, waits and blocked runs as agent rows; Needs you, its own inbox; Queue,
 --   its loop's ready issues in the order it picks them (towerView's queue, which the loop's own next-issue --queue
 --   gives) and, muted, what isn't ready yet and why; Recent, its latest finished sessions (a range pager under them);
 --   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of 16 weeks and
 --   this week's bars, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
---   under them. A selected row's card stacks under its list (none while nothing is selected). Tab/⇧Tab, [ and ] or
+--   under them. A selected row's card stacks under its list (none while nothing is selected); Needs you's selected item
+--   is beside its list. Tab/⇧Tab, [ and ] or
 --   a click switch tabs; ←/→ page Recent, dropping a selected row the new page doesn't show, and show more or fewer of
 --   the Feed; `/` there opens a one-line filter (a row's `find` text holds what's typed, ignoring case; the pager counts
 --   the matches; Esc clears it and closes the field; a tab change clears it too); a click in the Feed's field opens it
@@ -66,24 +68,25 @@
 -- (every card has its action row there), then its facts and its agent with a live timer. ↵, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
 -- Evidence opens the issue's .evidence/<id>/ in its worktree, `i` or Open issue runs `kata ui <id>` in the repo's main checkout
--- (kata's web UI on that issue). Needs you and Feed rows name each issue by its title, its id muted after it.
+-- (kata's web UI on that issue). Needs you's items and Feed rows name each issue by its title, its id after it.
 -- A right-click on a row offers towerView's menu for it (the actions that can run
 -- there); a choice selects the row and runs what its key runs (menuKeys, rowKey), Reply only selecting it.
 --
--- Selecting an issue waiting on you in Needs you shows its question and a reply field in its card, focused. Keys typed while one is
--- selected edit its draft at its caret, which a click places; typing over Tern's own selection arrives as
--- an `edit` event (the block's `edit` feature). Send (inside the field, or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the repo, which posts it as
--- yours and puts the issue back in the queue. A failed reply keeps the draft and shows the error; sending
--- again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it, which drops
--- it from towerView's needs once its needs-human label is gone. A structured question (work.question) shows its decision
--- and one button per option, the recommended one marked; a click sends that option's answer the same way.
--- A question's card (towerView's target `unblock`, its project's count of questions) also has Unblock with agent and, from two,
+-- Selecting an issue waiting on you in Needs you shows, beside the list, the session's message and a reply field, focused.
+-- Keys typed while one is selected edit its draft at its caret, which a click places; typing over Tern's own selection
+-- arrives as an `edit` event (the block's `edit` feature). Reply (or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the
+-- repo, which posts it as yours and puts the issue back in the queue. A failed reply keeps the draft and shows the
+-- error; sending again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it,
+-- which drops it from towerView's needs once its needs-human label is gone, and the next item is selected in its place.
+-- A structured question (work.question) is a `questions` of its options, the recommended one marked: a click picks
+-- one, Something else… takes a typed answer instead, and its Reply sends the answer picked or typed the same way.
+-- A question (towerView's target `unblock`, its project's count of questions) also has Unblock with agent and, from two,
 -- Walk me through all N: `roundhouse unblock <id>` (or `--all`) in the repo opens an omp tab that walks you through them
 -- (src/unblock.js), which the block then shows (roundhouse://focus/<block>); a failure toasts why.
--- An issue with a pending proposed change to the guarded files (276f) is such a row of kind proposal: its card shows the files and
--- the diff as text and, in the editor, Approve (`roundhouse approve <id>`) and Reject (`roundhouse approve <id> --reject -m
--- <draft>`, the draft being the reason; disabled while it's empty). ⌘↵ sends nothing there. Each shows the command's message in the
--- card: an error keeps the row, a success hides it as a sent reply does.
+-- An issue with a pending proposed change to the guarded files (276f) is an item of kind proposal: it shows its files,
+-- branch and author, its diff, a reason field, Approve (`roundhouse approve <id>`, ⌘↵ while no question comes with it)
+-- and Reject (`roundhouse approve <id> --reject -m <draft>`, the draft being the reason; disabled while it's empty). An
+-- error shows under it and keeps the item; a success toasts the command's message and hides it as a sent reply does.
 --
 -- A running loop's card head has its controls (towerView's `controls`, among its `buttons`): Pause or Resume, Restart
 -- (a listed project's loop) and Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
@@ -178,14 +181,6 @@ end
 local function roundhouse(args: { string }, cwd: string, timeout: number, done: (any) -> ())
 	tern.process.run(roundhouseArgv(args), { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 end
--- The Needs you view's tables, towerView's needs, one per project. Issue (a title, its id after it) and Reason share the spare width,
--- cut rather than hidden; they hide last.
-local NEEDS_COLS = {
-	{ id = "kind", head = "Kind", priority = 4 },
-	{ id = "issue", head = "Issue", grow = 1, priority = 5 },
-	{ id = "reason", head = "Reason", grow = 2, priority = 5 },
-	{ id = "age", head = "Age", align = "end", mono = true, priority = 2 },
-} :: { any }
 
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
@@ -242,10 +237,11 @@ local function step16(s: string, c: number, by: number): number
 	return u16(string.sub(s, 1, (to :: number) - 1))
 end
 
--- The node id of the view's only editor (the reply or answer field), as the worker names it: each child
+-- The node id of the view's only editor (the reply or answer field, or a structured question's Something else… input),
+-- as the worker names it: each child
 -- is <parent id>.<its key, else its 0-based index>. The focus op names it.
 local function editorId(n: any, id: string): string?
-	if n.k == "editor" then
+	if n.k == "editor" or (n.k == "input" and n.p and n.p.key == "ask.other") then
 		return id
 	end
 	for i, c in n.c or {} do
@@ -1536,6 +1532,9 @@ local function sendButton(state: any, key: string, empty: string): any
 	}
 end
 
+-- A reply, answer or decision went out (sent, below order): its row hides until a later poll.
+local sent: (state: any, key: string) -> ()
+
 -- key: "run <run id>", the session's row id. The window answers with an `answered` action (event below);
 -- with no answer in 10 s (no window has this plugin) the field says so and Send works again.
 local function answerSend(state: any, cx: BlockCx, key: string)
@@ -1563,7 +1562,8 @@ local function answered(state: any, cx: BlockCx, key: string, err: string?)
 	if err then
 		state.failed[key] = err
 	else
-		state.drafts[key], state.cursors[key], state.failed[key], state.hidden[key] = nil, nil, nil, gen
+		state.drafts[key], state.cursors[key], state.failed[key] = nil, nil, nil
+		sent(state, key)
 	end
 	cx:render()
 end
@@ -1586,9 +1586,19 @@ local function answerField(state: any, t: any): { any }
 	return nodes
 end
 
--- key: "ask <repo dir>#<issue id>", the waiting row's id, or a session's "run <run id>" (answerSend). option: the number of
--- the structured question's option picked (its answer is the reply), else the draft is.
-local function send(state: any, cx: BlockCx, key: string, option: number?)
+-- What a reply to the issue waiting on you sends: the draft (a structured question's Something else… answer too), else
+-- the answer of the option picked in its `questions` (state.picks; picking one clears the draft), else "".
+local function replyText(state: any, t: any, key: string): string
+	local d = state.drafts[key] or ""
+	if trim(d) ~= "" then
+		return d
+	end
+	local o = t and t.ask and state.picks[key] and t.ask.options[state.picks[key]]
+	return if o then o.answer else ""
+end
+
+-- key: "ask <repo dir>#<issue id>", the waiting row's id (its reply is replyText's), or a session's "run <run id>" (answerSend).
+local function send(state: any, cx: BlockCx, key: string)
 	if string.sub(key, 1, 4) == "run " then
 		return answerSend(state, cx, key)
 	end
@@ -1598,11 +1608,7 @@ local function send(state: any, cx: BlockCx, key: string, option: number?)
 	if at and at.proposal and not at.question then
 		return
 	end
-	local picked = option and at and at.ask and at.ask.options[option]
-	if option and not picked then
-		return
-	end
-	local text = if picked then picked.answer else state.drafts[key] or ""
+	local text = replyText(state, at, key)
 	if not dir or not id or not state.data or trim(text) == "" or state.sending[key] then
 		return
 	end
@@ -1611,10 +1617,8 @@ local function send(state: any, cx: BlockCx, key: string, option: number?)
 		state.sending[key] = nil
 		pollNow()
 		if r.status == 0 then
-			state.drafts[key], state.cursors[key], state.hidden[key] = nil, nil, gen
-			if state.sel == key then
-				state.sel = nil
-			end
+			state.drafts[key], state.cursors[key], state.picks[key] = nil, nil, nil
+			sent(state, key)
 		else
 			state.failed[key] = failureText(r, "roundhouse reply", 30000)
 		end
@@ -1625,21 +1629,24 @@ local function send(state: any, cx: BlockCx, key: string, option: number?)
 end
 
 -- Approve (reject false) or Reject (the draft is the reason) of the proposed change an issue waits on, `roundhouse approve`
--- in its repo. Its message shows in the card either way: an error keeps the row (and the draft), a success hides it until a
--- poll started after it answers, as a sent reply does. key: the waiting row's id.
+-- in its repo. An error shows under the item and keeps it (and the draft); a success toasts the command's message and
+-- hides the item as a sent reply does. key: the waiting row's id.
 local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
 	local dir, id = string.match(key, "^ask (.*)#([^#]+)$")
 	local reason = trim(state.drafts[key] or "")
 	if not dir or not id or not state.data or state.sending[key] or (reject and reason == "") then
 		return
 	end
-	state.sending[key], state.failed[key], state.notes[key] = true, nil, nil
+	state.sending[key], state.failed[key] = true, nil
 	roundhouse(if reject then { "approve", id, "--reject", "-m", reason } else { "approve", id }, dir, 60000, function(r)
 		state.sending[key] = nil
 		pollNow()
 		if r.status == 0 then
-			state.drafts[key], state.cursors[key], state.hidden[key] = nil, nil, gen
-			state.notes[key] = trim(r.stdout)
+			state.drafts[key], state.cursors[key] = nil, nil
+			sent(state, key)
+			if blocks[cx] and trim(r.stdout) ~= "" then
+				cx:toast("success", trim(r.stdout))
+			end
 		else
 			state.failed[key] = if not r.timed_out and r.stderr == "" and r.stdout ~= "" then trim(r.stdout) else failureText(r, "roundhouse approve", 60000)
 		end
@@ -1801,67 +1808,6 @@ local function selectedLoop(state: any): string?
 	return dir or nil
 end
 
--- An issue waiting on you, in its Needs you card: its question, then the reply editor. A structured question (towerView's
--- ask) draws its decision, one button per option (its answer, the recommended one marked; a click sends that answer as
--- your reply, as Send does) with its consequence, why the session recommends one and its context; any other question
--- its comment as text. What roundhouse said after it (a loop escalation, towerView's said) follows, muted. A pending
--- proposal adds the files it changes, Approve and Reject in the editor (the draft being Reject's reason) and, under them
--- so the buttons stay in view while the card scrolls, its diff as plain text. key: its row id.
-local function replyField(state: any, t: any, key: string): { any }
-	local draft = state.drafts[key] or ""
-	local p = t.proposal
-	local nodes = {
-		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span(if t.from ~= "" then "  " .. t.from else "", "muted") }),
-	}
-	if p then
-		table.insert(nodes, tern.ui.text({ tern.ui.span("Proposes a change to ", "muted"), tern.ui.span(table.concat(p.files, ", "), "code") }))
-	end
-	local q = t.ask
-	if q then
-		table.insert(nodes, tern.ui.text(tern.ui.span(q.decision, "strong")))
-		for n, o in q.options do
-			local mine = o.answer == q.recommended
-			table.insert(nodes, tern.ui.node("row", { key = "option" .. n, gap = "sm" }, {
-				tern.ui.button(if mine then o.answer .. " · recommended" else o.answer, {
-					key = "option" .. n,
-					size = "sm",
-					variant = "default",
-					busy = state.sending[key] ~= nil,
-					actions = { click = `option={n} {key}` },
-				}),
-				tern.ui.text(tern.ui.span(o.consequence, "muted")),
-			}))
-		end
-		table.insert(nodes, tern.ui.text({ tern.ui.span("Recommended ", "muted"), tern.ui.span(q.recommended, "strong"), tern.ui.span(": " .. q.why, "muted") }))
-		if type(q.context) == "string" and q.context ~= "" then
-			table.insert(nodes, tern.ui.text(q.context))
-		end
-	elseif t.question then
-		table.insert(nodes, tern.ui.text(t.question))
-	elseif not p then
-		table.insert(nodes, tern.ui.text(tern.ui.span("No question asked", "muted")))
-	end
-	if t.said then
-		table.insert(nodes, tern.ui.text(tern.ui.span(t.said, "muted")))
-	end
-	local buttons = {}
-	if t.question or not p then
-		table.insert(buttons, sendButton(state, key, "Type a reply first"))
-	end
-	if p then
-		table.insert(buttons, { act = "approve=" .. key, text = "Approve", variant = if t.question then "default" else "primary", busy = state.sending[key] ~= nil })
-		table.insert(buttons, { act = "reject=" .. key, text = "Reject", variant = "default", busy = state.sending[key] ~= nil, disabled = if trim(draft) == "" then "Type the reason first" else nil })
-	end
-	table.insert(nodes, tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = if p then `Reason for rejecting {t.id}'s proposal` else `Reply to {t.id}`, maxLines = 8, buttons = buttons }))
-	if state.failed[key] then
-		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
-	end
-	if p then
-		table.insert(nodes, tern.ui.text(tern.ui.span(p.diff, "mono")))
-	end
-	return nodes
-end
-
 -- The mode a block shows is state.scope (towerView's scopes): "all", the Overview (its Projects and one Needs you across
 -- every project), or a project's dir, its Project mode (that project's Sessions, Needs you, Queue, Recent and Feed, its
 -- lists towerView's scoped, recent and feed pages for it: no row of another project's). Each scope keeps its own views.
@@ -1872,6 +1818,17 @@ local function needRows(state: any): { any }
 	local rows = {}
 	for _, r in (if state.scope == "all" then state.data.needs else state.data.scoped[state.scope].needs) do
 		if not state.hidden[r.id] then
+			table.insert(rows, r)
+		end
+	end
+	return rows
+end
+
+-- The inbox's rows: needRows the active filter (state.inbox) shows, by towerView's row item filter; All shows every one.
+local function inboxRows(state: any): { any }
+	local f, rows = state.inbox or "all", {}
+	for _, r in needRows(state) do
+		if f == "all" or r.item.filter == f then
 			table.insert(rows, r)
 		end
 	end
@@ -1968,17 +1925,24 @@ local function feedLoaded(state: any, n: number): number
 	return math.clamp(state.pages.feed or 1, 1, math.max(1, math.ceil(n / state.data.feed.size)))
 end
 
--- The row ids ↑/↓ step through on the page shown, less Needs you rows a sent reply or answer hides (needRows).
+-- The row ids ↑/↓ step through on the page shown; in Needs you the inbox's rows (inboxRows: filtered, less the ones a
+-- sent reply or answer hides) that aren't disabled.
 local function order(state: any): { string }
 	local ids = {}
 	if not state.data then
 		return ids
 	end
+	if state.view == "needs" then
+		for _, r in inboxRows(state) do
+			if not r.disabled then
+				table.insert(ids, r.id)
+			end
+		end
+		return ids
+	end
 	local pages, p = pagesOf(state)
 	for _, id in pages[p] do
-		if not (state.view == "needs" and state.hidden[id]) then
-			table.insert(ids, id)
-		end
+		table.insert(ids, id)
 	end
 	return ids
 end
@@ -1988,6 +1952,17 @@ end
 local function dropHidden(state: any)
 	if state.sel and not table.find(order(state), state.sel) then
 		state.sel = nil
+	end
+end
+
+-- A sent reply, answer or decision's row hides until a poll started after it answers; selected in Needs you, the next
+-- row (else the one before) is selected in its place, so the inbox moves on to what's left.
+sent = function(state: any, key: string)
+	local ids = if state.sel == key and state.view == "needs" then order(state) else {}
+	local i = table.find(ids, key)
+	state.hidden[key] = gen
+	if state.sel == key then
+		state.sel = if i then ids[i + 1] or ids[i - 1] else nil
 	end
 end
 
@@ -2373,7 +2348,6 @@ local function detailCard(state: any, asking: any): any
 	if not d then
 		return nil
 	end
-	local question = isQuestion(state.sel)
 	-- the action row under the head, as in every card: Show tab, then Evidence and Open issue
 	local buttons = {}
 	if t.pane then
@@ -2405,11 +2379,6 @@ local function detailCard(state: any, asking: any): any
 	if asking then
 		table.insert(body, tern.ui.col(answerField(state, asking)))
 	end
-	if question and state.hidden[state.sel] then
-		table.insert(body, tern.ui.text(tern.ui.span(if state.notes[state.sel] then state.notes[state.sel] else "Reply sent: it leaves the list once the next poll shows it answered.", "muted")))
-	elseif question then
-		table.insert(body, tern.ui.col(replyField(state, t, state.sel)))
-	end
 	for _, h in d.history or {} do
 		table.insert(body, keyed(tern.ui.rule(h.title), "rule " .. h.title))
 		table.insert(body, keyed(if h.rows then tern.ui.table(ATTEMPT_COLS, h.rows) else tern.ui.kv(h.facts), "history " .. h.title))
@@ -2440,49 +2409,16 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A view's tables beside the selected row's card (see beside); key names the view's root. Its pane scrolls the tables
--- (with a paged view's pager under them: Recent). In the Overview (its Needs you) the rows come grouped by project
--- (towerView): each project's run of rows is a table of its own under a rule naming it, so the headers are no rows
--- and nothing selects them, while ↑/↓ (order) walks the rows across the tables as drawn. In Project mode every row is
--- its project's: one table, no rule. No rows: one empty table.
-local function tableView(state: any, key: string, cols: { any }, rows: { any }, asking: any): any
+-- A view's table beside the selected row's card (see beside); key names the view's root. Its pane scrolls the table
+-- (with a paged view's pager under it: Recent). No rows: an empty table.
+local function tableView(state: any, key: string, cols: { any }): any
 	local _, p = pagesOf(state)
-	local recent = key == "recent"
-	if recent then
-		rows = rowPages(state, "recent")[p]
-	end
-	local list = {}
-	if state.scope ~= "all" then
-		if #rows > 0 then
-			table.insert(list, keyed(tern.ui.table(cols, rows, { selectable = true, selected = state.sel }), "rows"))
-		end
-	else
-		local names, groups = {}, {}
-		for _, x in state.data.scopes do
-			names[x.id] = x.label
-		end
-		for _, r in rows do
-			local g = groups[#groups]
-			if not (g and g.dir == r.dir) then
-				g = { dir = r.dir, rows = {} }
-				table.insert(groups, g)
-			end
-			table.insert(g.rows, r)
-		end
-		for _, g in groups do
-			table.insert(list, keyed(tern.ui.rule({ tern.ui.span(names[g.dir] or g.dir, "strong") }), "rule " .. g.dir))
-			table.insert(list, keyed(tern.ui.table(cols, g.rows, { selectable = true, selected = state.sel }), "rows " .. g.dir))
-		end
-	end
-	if #list == 0 then
-		table.insert(list, tern.ui.table(cols, {}, { empty = emptyLine(state, key) }))
-	end
-	if recent then
-		table.insert(list, pager(p, shownCount(state, key), state.data.recent.size, "sessions"))
-	end
+	local rows = rowPages(state, key)[p]
+	local list = { tern.ui.table(cols, rows, { selectable = true, selected = state.sel, empty = emptyLine(state, key) }) }
+	table.insert(list, pager(p, shownCount(state, key), state.data.recent.size, "sessions"))
 	return beside(key, tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
 		tern.ui.node("scroll", { key = "list" }, list),
-	}), detailCard(state, asking))
+	}), detailCard(state, nil))
 end
 
 -- A project's Sessions: each of its rows as an `agent` row (towerView's row agent: issue id, role badge, title, model,
@@ -2521,6 +2457,149 @@ local function sessionsView(state: any, asking: any): any
 	return beside("sessions", tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
 		tern.ui.node("scroll", { key = "list" }, { tern.ui.node("col", { key = "agents", gap = "xs" }, list) }),
 	}), detailCard(state, asking))
+end
+
+-- The inbox's filter, a segmented strip: All, Questions, Proposals, Approvals with their counts (towerView's inbox).
+local function inboxFilter(state: any): any
+	local items = {}
+	for _, f in state.data.inbox[state.scope].filters do
+		table.insert(items, { id = f.id, label = { tern.ui.span(f.label .. " "), tern.ui.span(tostring(f.count), "muted") } })
+	end
+	return tern.ui.node("tabs", { key = "inbox-filter", variant = "segmented", active = state.inbox, items = items })
+end
+
+-- The selected question or proposal, answered in place: its head (kind badge, issue, title, project · who · when); what
+-- was asked as a message (towerView's item body: the issue's question, or what the waiting agent said, as markdown made
+-- inert, its code running nothing); what roundhouse said after it, muted. A structured question (towerView's ask) is a
+-- `questions` of its options (one click picks one; its consequence under it, the recommended one marked) with a Something
+-- else… field, the draft, and its own submit is Reply; any other question a reply field. A proposal adds its files,
+-- branch and author, its diff, and a reason field (Reject's). Under them, the error of a failed send, then the actions:
+-- Open session (a session's tab), Unblock with agent, Reject and Approve (⌘↵ while no question asks), Reply (⌘↵).
+-- Anything else (an alert, a blocked run) is its card as Sessions shows it.
+local function inboxDetail(state: any, row: any): any
+	local t = state.data.targets[row.id]
+	local it, key = row.item, row.id
+	if not t or (it.filter ~= "questions" and it.filter ~= "proposals") then
+		return detailCard(state, answering(state))
+	end
+	local p, q = t.proposal, t.ask
+	local draft = state.drafts[key] or ""
+	local nodes = {
+		tern.ui.node("row", { key = "head", gap = "sm", align = "center" }, {
+			tern.ui.node("badge", { key = "kind", text = it.kind, tone = it.tone }),
+			tern.ui.node("text", { key = "title", spans = { tern.ui.span(t.id, "code"), tern.ui.span("  " .. it.label, "strong") }, shrink = 0 }),
+			tern.ui.node("text", { key = "meta", spans = { tern.ui.span(it.meta, "muted") }, truncate = "end", shrink = 1 }),
+		}),
+	}
+	if it.body then
+		table.insert(nodes, tern.ui.node("message", { key = "message", author = it.author or t.id, time = if it.value ~= "" then it.value .. " ago" else nil }, {
+			tern.ui.node("md", { text = it.body, run = false }),
+		}))
+	elseif not p then
+		table.insert(nodes, tern.ui.text(tern.ui.span(if t.pane then "It said nothing before waiting: its tab has the whole conversation." else "No question asked", "muted")))
+	end
+	if t.said then
+		table.insert(nodes, tern.ui.text(tern.ui.span(t.said, "muted")))
+	end
+	if q then
+		local choices = {}
+		for n, o in q.options do
+			table.insert(choices, { value = tostring(n), label = if o.answer == q.recommended then o.answer .. " · recommended" else o.answer, detail = o.consequence })
+		end
+		local answer = if trim(draft) ~= "" then draft elseif state.picks[key] then tostring(state.picks[key]) else nil
+		-- its own Submit, labelled Reply, sends it (one click on a choice, then Reply); required: no Skip, and Reply waits for an answer
+		table.insert(nodes, tern.ui.node("questions", { key = "ask", submit = "Reply", answers = { ask = answer }, items = {
+			{ id = "ask", prompt = q.decision, description = `Recommended: {q.recommended}. {q.why}`, choices = choices, other = { placeholder = "Something else…" }, required = true },
+		} }, {
+			tern.ui.node("input", { key = "ask.other", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = "Something else…" }),
+		}))
+		if type(q.context) == "string" and q.context ~= "" then
+			table.insert(nodes, tern.ui.text(tern.ui.span(q.context, "muted")))
+		end
+	end
+	if p then
+		local files = {}
+		for i, f in p.files do
+			table.insert(files, tern.ui.span(if i > 1 then ", " .. f else f, "path"))
+		end
+		local by = p.by or "unknown"
+		if p.when and p.when ~= "" then
+			by ..= ` · {p.when} ago`
+		end
+		table.insert(nodes, tern.ui.kv({
+			{ { tern.ui.span("Files") }, files },
+			{ { tern.ui.span("Branch") }, { tern.ui.span(p.branch or "unknown", if p.branch then "code" else "muted") } },
+			{ { tern.ui.span("By") }, { tern.ui.span(by) } },
+		}))
+		table.insert(nodes, tern.ui.card({ tern.ui.span(table.concat(p.files, ", "), "path") }, { tern.ui.node("diff", { key = "diff", text = p.diff, path = p.files[1] }) }, { key = "diff" }))
+	end
+	if not q then
+		table.insert(nodes, tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), maxLines = 8,
+			placeholder = if p and not t.question then `Reason for rejecting {t.id}'s proposal` elseif t.pane then `Answer {t.id}'s agent` else `Reply to {t.id}` }))
+	end
+	if state.failed[key] then
+		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
+	end
+	local busy, lead = state.sending[key] ~= nil, primary(state) == "send"
+	local acts = {}
+	if t.pane then
+		table.insert(acts, tern.ui.button("Open session", { key = "reveal", icon = "terminal", variant = "quiet", actions = { click = "reveal" } }))
+	end
+	if t.unblock then
+		table.insert(acts, tern.ui.button("Unblock with agent", { key = "unblock", variant = "quiet", actions = { click = "unblock" } }))
+		if t.unblock > 1 then
+			table.insert(acts, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", variant = "quiet", actions = { click = "unblock-all" } }))
+		end
+	end
+	if p then
+		table.insert(acts, tern.ui.button("Reject", { key = "reject", variant = "danger", busy = busy, disabled = if trim(draft) == "" then "Type the reason first" else nil, actions = { click = "reject=" .. key } }))
+		table.insert(acts, tern.ui.button("Approve", { key = "approve", variant = if lead and not t.question then "primary" else "default", busy = busy,
+			keys = if t.question then nil else { "cmd", "enter" }, actions = { click = "approve=" .. key } }))
+	end
+	if not q and (t.question or not p) then
+		table.insert(acts, tern.ui.button("Reply", { key = "reply", variant = if lead then "primary" else "default", busy = busy, keys = { "cmd", "enter" },
+			disabled = if trim(if t.pane then draft else replyText(state, t, key)) == "" then "Type a reply first" else nil, actions = { click = "send=" .. key } }))
+	end
+	table.insert(nodes, tern.ui.node("row", { key = "acts", gap = "sm", justify = "end" }, acts))
+	return tern.ui.node("col", { key = "detail", gap = "md" }, nodes)
+end
+
+-- The Needs you page (the Overview's, and a project's tab): the inbox, a split of the list of what needs you (towerView's
+-- row items: icon and tone by kind, the title, project · issue · reason, the age; the filter's only) and the selected
+-- one beside it (inboxDetail), each pane scrolling on its own. A project's tab heads it with its count and the filter (the
+-- Overview's page has them in its head). A click selects an item, a double-click also shows its tab, a right-click
+-- offers towerView's menu for it (as a Sessions row's); an unknown row is disabled, its reason its tooltip.
+local INBOX = PAGE .. ".needs.split.items.list"
+local function inboxView(state: any): any
+	local rows, items, pickedRow = inboxRows(state), {}, nil
+	for _, r in rows do
+		local menu = {}
+		for _, name in r.menu or {} do
+			table.insert(menu, { id = `rowmenu={name} {r.id}`, label = menuLabel(name) })
+		end
+		local it = r.item
+		table.insert(items, tern.ui.node("item", { key = r.id, label = it.label, detail = it.detail, value = it.value, icon = it.icon, tone = it.tone,
+			disabled = if r.disabled then true else nil, title = if type(r.disabled) == "string" then r.disabled else nil,
+			actions = if #menu > 0 then { menu = menu } else nil }))
+		if r.id == state.sel then
+			pickedRow = r
+		end
+	end
+	local list = if #items > 0 then tern.ui.node("list", { key = "list", selected = if pickedRow then `{INBOX}.{pickedRow.id}` else nil }, items)
+		else tern.ui.node("empty", { key = "list", icon = "inbox", title = emptyLine(state, "needs") })
+	local detail = if pickedRow then inboxDetail(state, pickedRow)
+		else tern.ui.node("empty", { key = "detail", icon = "inbox", title = if #items > 0 then "Select an item to answer it" else "" })
+	local nodes = {}
+	if state.scope ~= "all" then
+		table.insert(nodes, tern.ui.node("row", { key = "bar", justify = "between", align = "center" }, {
+			tern.ui.text(tern.ui.span(state.data.inbox[state.scope].meta, "muted")), inboxFilter(state),
+		}))
+	end
+	table.insert(nodes, tern.ui.node("split", { key = "split", grow = 1, sizes = { 0.36, 0.64 }, min = { "20ch", "36ch" } }, {
+		tern.ui.node("scroll", { key = "items" }, { list }),
+		tern.ui.node("scroll", { key = "answer" }, { detail }),
+	}))
+	return tern.ui.node("col", { key = "needs", grow = 1 }, nodes)
 end
 
 -- The Feed view: its head row, the filter field (state.filter: a click in it or `/` opens it) and the level filter
@@ -2822,7 +2901,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the watcher's latest answer until the next
-		local state = { scope = "all", view = "projects", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, sending = {}, failed = {}, notes = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the mode, its view and its selection (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -2884,12 +2963,16 @@ tern.block.define("loops", {
 		state.cols = cx.cols -- the rail gives way to its dropdown in a narrow block
 		local overview = state.scope == "all"
 		local proj = if overview then nil else section(state, state.scope)
+		-- the Overview's Needs you page: its head is the inbox's (its count and the filter), with no stats strip
+		local inboxPage = overview and state.view == "needs" and data ~= nil and #data.sections > 0
 		local headEnd = {}
 		if proj then
 			-- a project's page: its own buttons (its Overview card's)
 			for _, b in projectButtons(state, proj, primary(state)) do
 				table.insert(headEnd, b)
 			end
+		elseif inboxPage then
+			table.insert(headEnd, inboxFilter(state))
 		else
 			-- Restart all as a split button whose menu holds Start all and Stop all (towerView's all) while a project is
 			-- listed, each disabled while it applies to none; all default: the head stays quiet, and Stop all's strip
@@ -2928,8 +3011,8 @@ tern.block.define("loops", {
 			title = tern.ui.node("row", { key = "title", align = "center", gap = "sm" }, parts)
 		else
 			title = tern.ui.text({
-				tern.ui.span("Roundhouse", "title"),
-				tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
+				tern.ui.span(if inboxPage then "Needs you" else "Roundhouse", "title"),
+				tern.ui.span(if inboxPage and data then "   " .. data.inbox.all.meta elseif data then "   " .. data.head.meta else "", "muted"),
 				tern.ui.span(updated, tone),
 			})
 		end
@@ -2960,7 +3043,7 @@ tern.block.define("loops", {
 			table.insert(nodes, tern.ui.card({ tern.ui.span(`{state.all.label}: {#failed - 1} project{if #failed == 2 then "" else "s"} failed`) }, failed, { key = "all-failed", tone = "error", ["end"] = PAGE .. ".all-failed.end" }))
 		end
 		-- the stats strip: the Overview's across the projects, a project's own (towerView's page)
-		local stats = if overview then data and data.stats else proj and proj.page and proj.page.stats
+		local stats = if inboxPage then nil elseif overview then data and data.stats else proj and proj.page and proj.page.stats
 		if stats then
 			table.insert(nodes, tern.ui.node("stats", { key = "stats", items = stats }))
 		end
@@ -2984,8 +3067,8 @@ tern.block.define("loops", {
 		if any then
 			local asking = answering(state)
 			table.insert(nodes, if state.view == "projects" then projectsView(state)
-				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS, {}, nil)
-				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, needRows(state), asking)
+				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS)
+				elseif state.view == "needs" then inboxView(state)
 				elseif state.view == "feed" then feedView(state)
 				elseif state.view == "queue" then queueView(state)
 				else sessionsView(state, asking))
@@ -3017,6 +3100,8 @@ tern.block.define("loops", {
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live.
 		-- Ops queued here apply after this view's frame, which adds the field.
 		state.field = editorId(main, "main")
+		-- the field is one line (a structured question's Something else…): ↵ sends there, as ⌘↵ does
+		state.oneLine = state.field ~= nil and string.sub(state.field, -10) == ".ask.other"
 		local want = state.field and `{state.sel} {state.field}`
 		if want and want ~= state.focused and not state.dialog then
 			cx:frame({ { "focus", state.field } })
@@ -3063,6 +3148,41 @@ tern.block.define("loops", {
 				cx:render()
 			end
 			cx:frame({ { "focus", ev.id } })
+		elseif (ev.ev == "select" or ev.ev == "activate") and ev.id == INBOX and type(ev.item) == "string" then
+			-- an inbox item: a click selects it, a double-click also shows its tab
+			local id = string.sub(ev.item, #INBOX + 2)
+			if state.data and state.data.ids[id] then
+				state.sel, state.railFocus = id, false
+				if ev.ev == "activate" then
+					reveal(state, cx)
+				end
+				cx:render()
+			end
+		elseif ev.ev == "select" and type(ev.id) == "string" and string.match(ev.id, "%.inbox%-filter$") and type(ev.item) == "string" then
+			-- the inbox's filter: only that kind's items, a selection it doesn't show dropped
+			state.inbox, state.railFocus = ev.item, false
+			dropHidden(state)
+			cx:render()
+		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.ask$") and ev.item == "ask" and state.sel then
+			-- a structured question's option picked: its answer is the reply, the Something else… draft cleared
+			local n = tonumber(ev.value)
+			if n then
+				state.picks[state.sel], state.drafts[state.sel], state.cursors[state.sel] = n, nil, nil
+				cx:render()
+			end
+		elseif ev.ev == "action" and ev.act == "submit" and type(ev.id) == "string" and string.match(ev.id, "%.ask$") and state.sel then
+			-- the questions' own Reply (its submit), with every answer as the user left it: a choice's value or typed text
+			local v = if type(ev.value) == "table" then ev.value.ask else nil
+			if type(v) == "string" and trim(v) ~= "" then
+				local n = tonumber(v)
+				local t = state.data and state.data.targets[state.sel]
+				if n and t and t.ask and t.ask.options[n] then
+					state.picks[state.sel], state.drafts[state.sel], state.cursors[state.sel] = n, nil, nil
+				else
+					state.drafts[state.sel] = v
+				end
+			end
+			send(state, cx, state.sel)
 		elseif ev.ev == "select" and ev.id == TABS and type(ev.item) == "string" then
 			switch(state, ev.item)
 			state.railFocus = false -- a click on the page's tabs: the page holds the keys
@@ -3153,11 +3273,6 @@ tern.block.define("loops", {
 			openProject(state, cx, ev.value) -- window.luau's Go to project, in a block open already
 		elseif ev.ev == "action" and ev.act == "add" then
 			addProject(state, cx) -- window.luau's Add project…, in a block open already
-		elseif ev.ev == "action" and ev.act == "option" and type(ev.value) == "string" then
-			local n, key = string.match(ev.value, "^(%d+) (.+)$")
-			if n and key then
-				send(state, cx, key, tonumber(n))
-			end
 		elseif ev.ev == "action" and ev.act == "send" and type(ev.value) == "string" then
 			send(state, cx, ev.value)
 		elseif ev.ev == "action" and (ev.act == "approve" or ev.act == "reject") and type(ev.value) == "string" then
@@ -3366,8 +3481,14 @@ tern.block.define("loops", {
 				state.sel = nil
 				return true
 			end
-			if key.name == "enter" and (key.meta or key.ctrl) then
-				send(state, cx, sel)
+			if key.name == "enter" and (key.meta or key.ctrl or state.oneLine) then
+				-- ⌘↵ (↵ in a one-line field): Reply, or Approve on a proposal no question comes with
+				local t = state.data and state.data.targets[sel]
+				if t and t.proposal and not t.question then
+					decide(state, cx, sel, false)
+				else
+					send(state, cx, sel)
+				end
 				return true
 			end
 			-- typed text, a paste, Enter and Backspace act at the kept caret (the end until one is placed)

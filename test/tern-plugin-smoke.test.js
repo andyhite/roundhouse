@@ -5,7 +5,7 @@
 // its right edge, where no click reaches it). What a view shows and what a control runs are the Luau cases'
 // (test/luau/cases-*.luau). Its tests run in order and share one window.
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, run, running, setProjects, shot, shown, showView, start, stop, test, until, within } from "./tern-harness.js";
 
@@ -43,17 +43,18 @@ const regions = () => {
 		walk(main);
 		return hit ? all.find((n) => n.class === hit.class && String(n.rect) === String(hit.rect)) ?? null : null;
 	};
-	return { main, head: byId("main.frame.page.head"), rail: byId("main.frame.rail"), dock };
+	return { main, head: byId("main.frame.page.head"), rail: byId("main.frame.rail"), answer: byId("main.frame.page.needs.split.answer"), dock };
 };
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
-// The head-row, rail and dock controls clipped: each button not wholly inside its region's box (the main region, or
-// the dock), or whose label isn't wholly inside the button, named with its rect and the box it overflows.
+// The head-row, rail, inbox item and dock controls clipped: each button (and the head's filter segments) not wholly
+// inside its region's box (the main region, or the dock), or whose label isn't wholly inside the button, named with its
+// rect and the box it overflows.
 const clipped = () => {
-	const { main, head, rail, dock } = regions(), out = [];
-	for (const [where, root, box] of [["head row", head, main.rect], ["rail", rail, main.rect], ["dock", dock, dock.rect]]) {
-		for (const b of root ? within(root, "sf-button") : []) {
+	const { main, head, rail, answer, dock } = regions(), out = [];
+	for (const [where, root, box] of [["head row", head, main.rect], ["rail", rail, main.rect], ["inbox item", answer, main.rect], ["dock", dock, dock.rect]]) {
+		for (const b of root ? [...within(root, "sf-button"), ...within(root, "sf-tab")] : []) {
 			const label = within(b, "sf-btn-label")[0];
-			const name = label?.text ?? b.title ?? "?";
+			const name = label?.text ?? b.text ?? b.title ?? "?";
 			if (!inside(b.rect, box)) out.push(`${where} ${name} at ${b.rect} outside ${box}`);
 			else if (label && !inside(label.rect, b.rect)) out.push(`${where} ${name}'s label at ${label.rect} outside its button at ${b.rect}`);
 		}
@@ -94,10 +95,12 @@ const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 
 // One project with a loop running a session and its main failing (its Overview card toned error, the Main tile naming
 // it), and one stopped (its card folded to its head with Start), so the head row holds Restart all (its menu Start all
-// and Stop all) and Add project on the Overview's pages and the project's own buttons on its page. Each page, at each
-// width, reached through the rail (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and
-// rail show clipped; then Stop's confirm strip in the dock, the same. Every clipped control, at every width and view,
-// is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
+// and Stop all) and Add project on the Overview's page and the project's own buttons on its page, and with a structured
+// question and a proposal waiting on you, so Needs you's inbox has items. Each page, at each width, reached through the
+// rail (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and rail show clipped; on Needs
+// you's pages, a shot more with the question and with the proposal selected beside the list; then Stop's confirm strip
+// in the dock, the same. Every clipped control, at every width and view, is named once at the end, so a control clipped
+// only in a narrow block fails it as one clipped at both.
 test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-strip control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
 	const a = await project("alpha"), g = await project("gamma");
 	owner(a, 2);
@@ -114,6 +117,15 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 	].reverse().map((e) => JSON.stringify(e)).join("\n") + "\n");
 	for (const [n, min] of [[1, 2], [2, 26 * 60], [3, 9 * 24 * 60]]) a.put(`published/${String(n).padStart(40, "0")}.json`, { sha: String(n).padStart(40, "0"), branch: `roundhouse/a${n}`, at: ago(min), remote: "origin", push: "pushed" });
 	a.put("checks.json", { results: { [run(["git", "-C", a.dir, "rev-parse", "HEAD"]).out.trim()]: { status: "fail", at: 1 } } });
+	const at = ago(4);
+	const question = { decision: "Should the new command be called sync or pull?", options: [{ answer: "sync", consequence: "matches the other tools' verb" }, { answer: "pull", consequence: "matches git's verb" }],
+		recommended: "sync", why: "the README already says sync", by: "generator", at };
+	const waiting = (id, title, metadata, comments) => ({ short_id: id, title, status: "open", labels: ["needs-human"], created_at: at, metadata, comments });
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
+		q1: waiting("q1", "Name the command", { "work.question": question }, [{ author: "generator", body: "Decision: Should the new command be called **sync** or `pull`?", created_at: at }]),
+		p1: waiting("p1", "Fix the check wording", {}, []),
+	} }));
+	a.put("proposals/p1.json", { id: "p1", files: ["AGENTS.md"], patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-`bun test` must pass.\n+`bun test` must pass before handoff.\n", branch: "roundhouse/p1", by: "generator", at });
 	setProjects(a.dir, g.dir);
 	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
 	const tabsBefore = ctl("state").tabs.length;
@@ -145,13 +157,30 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 				ctl("wait", "300");
 				return same;
 			}, 10_000);
-			// a project's page: its name in the head (with its state badge and path), no breadcrumb anywhere
+			// a project's page: its name in the head (with its state badge and path), no breadcrumb anywhere; Needs you's
+			// head is the inbox's, its filter at its right
 			if (project) expect(textOf(regions().head)).toContain(project);
+			else if (view === "Needs you") expect(textOf(regions().head)).toContain("Questions");
 			else expect(buttons("head")).toContain("Add project");
 			expect(within(regions().main, "bc-crumb")).toEqual([]);
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
 			seen.push(...clipped().map((c) => `${name}: ${c}`), ...barFaults().map((c) => `${name} bar: ${c}`));
+			// the inbox: the question, then the proposal, selected beside the list, each shot
+			if (view === "Needs you") {
+				for (const [item, shown] of [["Name the command", "Reply"], ["Fix the check wording", "Approve"]]) {
+					await until(`${item} selected at the ${width} width`, () => {
+						if (textOf(regions().answer ?? {}).includes(shown)) return true;
+						const hit = within(regions().main, "sf-item-label").find((n) => n.text?.trim() === item);
+						if (hit) ctl("click", String(hit.rect[0] + hit.rect[2] / 2), String(hit.rect[1] + hit.rect[3] / 2));
+						ctl("wait", "300");
+						return false;
+					}, 10_000);
+					const what = `${name}-${item === "Name the command" ? "question" : "proposal"}`;
+					shot(what);
+					seen.push(...clipped().map((c) => `${what}: ${c}`));
+				}
+			}
 			// Recent's filter field (`/`) and the Feed's (always in its head row; `/` opens the filter), shot open: its whole
 			// box inside the block, Esc closing it (Recent's goes, the Feed's stays, empty)
 			if (view === "Recent" || view === "Feed") {

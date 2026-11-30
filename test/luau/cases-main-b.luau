@@ -187,7 +187,8 @@ case("main-b: a plugin reload restores drafts with their carets, the mode and th
 	eq(sent[1].cwd, TAU, "the reply's directory")
 	w.reply(sent[1], { status = 0 })
 	w.flush()
-	eq(draft(b), nil, "no field once sent")
+	eq(b.state.drafts[T2], nil, "t2's draft goes once sent")
+	yes(b.state.sel and b.state.sel ~= T2, "the next item is selected in its place")
 	lacks(main(b), "Name the t2 thing", "t2 hidden until a poll shows it answered")
 	-- a later poll, which no longer lists it
 	w.advance(10000)
@@ -225,7 +226,7 @@ case("main-b: a plugin reload restores drafts with their carets, the mode and th
 	eq(editor(b2).p.cursor, 0, "its caret back")
 	typeText(b2, "Oh, ")
 	eq(draft(b2), "Oh, Blue, I think, but", "typing at the restored caret")
-	has(b2.text("dock"), "send", "t1 selected: the bar names its field's keys")
+	has(b2.text("dock"), "reply", "t1 selected: the bar names its field's keys")
 	nav(b2, "feed")
 	has(main(b2), "tau's feed entry", "tau's mode kept")
 	lacks(main(b2), "upsilon's feed entry", "tau's mode kept")
@@ -593,7 +594,7 @@ case("main-b: the Overview is one card per project, none selected at first; the 
 	rawset(b.cx, "cols", 140)
 	-- each other view: the list alone, then the row's card with Evidence and Open issue (no tab to show)
 	open(b, dir)
-	for _, v in { { "sessions", "run s01" }, { "needs", "run s00" }, { "recent", "done f00" } } do
+	for _, v in { { "sessions", "run s01" }, { "recent", "done f00" } } do
 		nav(b, v[1])
 		yes(find(b.view().main, "col", v[1]), `{v[1]} nothing selected: the list alone`)
 		eq(find(b.view().main, "split", v[1]), nil, `{v[1]} has no pane`)
@@ -607,6 +608,15 @@ case("main-b: the Overview is one card per project, none selected at first; the 
 		eq(s.c[2].k, "card", `{v[1]}'s card`)
 		same((rowActions(s.c[2])), { "Evidence", "Open issue" }, `{v[1]}'s action row`)
 	end
+	-- Needs you is an inbox: its list beside the selected item, side by side at any width
+	nav(b, "needs")
+	s = split(b, "split")
+	eq(s.p.dir, nil, "the inbox's panes side by side")
+	has(fake.text(s.c[2]), "Select an item to answer it", "nothing selected yet")
+	pick(b, "run s00")
+	s = split(b, "split")
+	eq(s.c[2].c[1].k, "card", "the blocked run's card beside the list")
+	same((rowActions(s.c[2].c[1])), { "Evidence", "Open issue" }, "its action row")
 end)
 
 -- ---- the columns the tables declare
@@ -615,7 +625,7 @@ case("main-b: each table declares the same columns whatever its texts or selecti
 	local dir = "/r/columns"
 	local b, watcher = scene(w, { dir }, "mainb-columns-p0")
 	open(b, dir)
-	local VIEWS = { "needs", "recent" } -- the Feed draws a timeline, no table
+	local VIEWS = { "recent" } -- Needs you draws an inbox list and the Feed a timeline, no table
 	local function declared(): { string }
 		local out = {}
 		for _, v in VIEWS do
@@ -802,7 +812,7 @@ end)
 
 -- ---- Needs you groups
 
-case("main-b: the Overview's Needs you groups rows under each project's heading (a heading selects nothing, ↑/↓ moves across groups); Project mode's views are one table with no heading", function(w)
+case("main-b: the Overview's Needs you is one inbox, its items in project order each naming its project (↑/↓ moves across projects); Project mode's views are its own rows, no heading", function(w)
 	local b = scene(w, { "/r/gra", "/r/grb", "/r/grc" }, "mainb-groups")
 	nav(b, "needs")
 	local function rules(): { string }
@@ -812,33 +822,22 @@ case("main-b: the Overview's Needs you groups rows under each project's heading 
 		end
 		return out
 	end
-	local function heads(): { string }
+	local function details(): { string }
 		local out = {}
-		for _, c in nodes(b.view().main, "table")[1].p.cols do
-			table.insert(out, c.head)
+		for _, it in find(b.view().main, "list", "list").c do
+			table.insert(out, (string.match(it.p.detail, "^(%a+) · ")))
 		end
 		return out
 	end
-	same(rules(), { "gra", "grb" }, "a heading per project with rows")
-	eq(#nodes(b.view().main, "table"), 2, "a table per project")
-	yes(not table.find(heads(), "Project"), "no Project column")
-	for _, t in nodes(b.view().main, "table") do
-		for _, r in t.p.rows do
-			lacks(fake.text(r.cells), "gra", "no project cell")
-			lacks(fake.text(r.cells), "grb", "no project cell")
-		end
-	end
-	-- a heading carries no action: nothing selects it, the inspector still says so
-	for _, r in nodes(page(b), "rule") do
-		eq(r.p.actions, nil, "a heading has no action")
-	end
+	same(details(), { "gra", "grb" }, "the items, each naming its project, in project order")
+	same(rules(), {}, "no heading: one list")
 	eq(find(b.view().main, "card", "detail"), nil, "nothing selected")
-	-- ↓ from nothing: gra's row, then on into grb's table; ↑ back across
+	-- ↓ from nothing: gra's item, then on to grb's; ↑ back
 	local moves = {}
 	for _, k in { "down", "down", "up" } do
 		b.key(k)
 		local card = find(b.view().main, "card", "detail")
-		yes(card, `{k} selects a row`)
+		yes(card, `{k} selects an item`)
 		table.insert(moves, if string.find(fake.text(card), "ga1 work", 1, true) then "ga1 work" elseif string.find(fake.text(card), "gb1 work", 1, true) then "gb1 work" else "?")
 	end
 	same(moves, { "ga1 work", "gb1 work", "ga1 work" }, "↓ ↓ ↑")
@@ -855,7 +854,7 @@ case("main-b: the Overview's Needs you groups rows under each project's heading 
 	nav(b, "needs")
 	has(main(b), "ga1 work", "gra's alert")
 	lacks(main(b), "ga2 work", "gra's alert")
-	eq(#nodes(b.view().main, "table"), 1, "one table")
+	same(details(), { "gra" }, "only gra's items")
 	same(rules(), {}, "no heading")
 	nav(b, "recent")
 	has(main(b), "ga3 finished", "gra's Recent")
