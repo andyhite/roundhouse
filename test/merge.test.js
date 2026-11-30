@@ -44,24 +44,56 @@ test("usage: missing --verified, a sha that isn't full lowercase hex and main as
 	expect(w.checks).toEqual([]);
 });
 
-// Under ROUNDHOUSE_MANAGED=1 merge needs the evaluator of an issue that owns the branch, as `kata list` shows it.
-const managed = (w, author, issues) => {
+// Under ROUNDHOUSE_MANAGED=1 merge needs the evaluator's own run record (.git/roundhouse/runs/<uuid>.json, as the loop
+// writes it) for the issue that owns the branch, as `kata list` shows it.
+const RUN = "77fdc120-e19b-414d-875d-2bf2018a0745";
+const managed = (w, author, issues, { record = { role: "evaluator", id: "x" }, session = `x-${RUN}`, env = {} } = {}) => {
 	w.kata = (args) => (args.join(" ") === "list --limit 0 --json" ? (typeof issues === "function" ? issues() : answer(0, JSON.stringify(issues))) : answer(2, "", "unexpected"));
-	return w.publish(mergeOf(w), { env: { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: author } });
+	mkdirSync(join(w.common, "roundhouse/runs"), { recursive: true });
+	const file = join(w.common, "roundhouse/runs", `${RUN}.json`);
+	if (record === null) rmSync(file, { force: true });
+	else writeFileSync(file, typeof record === "string" ? record : JSON.stringify({ runId: RUN, session: `x-${RUN}`, state: "running", ...record }));
+	return w.publish(mergeOf(w), { env: { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: author, ...(session === null ? {} : { ROUNDHOUSE_SESSION: session }), ...env } });
 };
-const owns = (labels, branch = "feat") => [{ short_id: "x", labels, metadata: { "work.branch": branch } }];
+const owns = (labels, branch = "feat", id = "x") => [{ short_id: id, labels, metadata: { "work.branch": branch } }];
+const refused = (w, m, text) => {
+	expect([m.code, m.stderr]).toEqual([1, text]);
+	expect(w.refs.get("main")).not.toBe(w.sha);
+	expect(w.checks).toEqual([]);
+};
 
 test("managed: a caller that isn't the evaluator is refused, main unchanged, nothing checked or recorded", async () => {
 	const w = mergeWorld();
 	const m = await managed(w, "generator", owns(["evaluating"]));
-	expect(m.code).toBe(1);
-	expect(m.stderr).toBe("Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is 'generator'); main untouched. Finish instead: commit, record work.handoff, label the issue needs-review.\n");
-	expect(w.refs.get("main")).not.toBe(w.sha);
-	expect(w.checks).toEqual([]);
+	refused(w, m, "Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is 'generator'); main untouched. Finish instead: commit, record work.handoff, label the issue needs-review.\n");
 	expect(existsSync(join(w.common, "roundhouse/published"))).toBe(false);
 });
 
-test("managed: the evaluator is refused for a branch no evaluating issue owns or when kata can't say, and merges when one does", async () => {
+test("managed: a generator's run record is refused even with KATA_AUTHOR=evaluator and its issue labelled evaluating", async () => {
+	const w = mergeWorld();
+	const m = await managed(w, "evaluator", owns(["evaluating"]), { record: { role: "generator", id: "x" } });
+	refused(w, m, `Stopping: the run record for x-${RUN} says role 'generator', not evaluator; main untouched.\n`);
+});
+
+test("managed: an evaluator's run record for issue A can't publish issue B's branch", async () => {
+	const w = mergeWorld();
+	const m = await managed(w, "evaluator", owns(["evaluating"], "feat", "b"), { record: { role: "evaluator", id: "a" } });
+	refused(w, m, `Stopping: the run record for x-${RUN} is for issue a, but feat belongs to b; main untouched.\n`);
+});
+
+test("managed: no ROUNDHOUSE_SESSION, no run record, an unreadable one or one of another session is refused", async () => {
+	const w = mergeWorld();
+	const where = join(w.common, "roundhouse/runs");
+	refused(w, await managed(w, "evaluator", owns(["evaluating"]), { session: null }), "Stopping: ROUNDHOUSE_MANAGED=1 but ROUNDHOUSE_SESSION is not set, so there is no run record to check; main untouched.\n");
+	const none = `Stopping: no readable run record for ROUNDHOUSE_SESSION x-${RUN} in ${where}; main untouched.\n`;
+	refused(w, await managed(w, "evaluator", owns(["evaluating"]), { record: null }), none);
+	refused(w, await managed(w, "evaluator", owns(["evaluating"]), { record: "{not json" }), none);
+	refused(w, await managed(w, "evaluator", owns(["evaluating"]), { record: { session: "x-other" } }), none);
+	const odd = await managed(w, "evaluator", owns(["evaluating"]), { session: "../../x" }); // a session that isn't <issue>-<uuid> names no file
+	refused(w, odd, `Stopping: no readable run record for ROUNDHOUSE_SESSION ../../x in ${where}; main untouched.\n`);
+});
+
+test("managed: the evaluator is refused for a branch no evaluating issue owns or when kata can't say, and merges when its own issue does", async () => {
 	const w = quiet();
 	for (const issues of [[], owns(["evaluating"], "other"), owns(["needs-review", "generating"]), () => answer(0, "not json")]) {
 		const m = await managed(w, "evaluator", issues);

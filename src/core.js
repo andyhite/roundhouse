@@ -1202,6 +1202,8 @@ export function buildHandoff(before, after) {
 // ── the session guard (omp/one-shot.js) ─────────────────────────────────────────────────────
 // A managed session's ROUNDHOUSE_SESSION is <issue>-<run uuid>.
 export const sessionIssue = (session) => session?.replace(/-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "") || null;
+// The run uuid in a managed session's ROUNDHOUSE_SESSION (the run record's runId), or null. It names a file, so only a uuid passes.
+export const sessionRunId = (session) => /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(session ?? "")?.[1] ?? null;
 // The simple commands of a shell line, each its words with quotes removed, redirections and leading NAME=value
 // assignments and wrappers (env, command, exec, nohup, time) dropped. Quoted text never splits or starts a command,
 // so a commit message or comment naming one isn't one.

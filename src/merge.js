@@ -51,8 +51,9 @@
 // prints "SUBMITTED: <sha> …" and exits 0. It never approves a pull request. A failed push or gh step exits 1. The loop
 // follows the pull request from there (src/loop.js followPulls) and rewrites the record's push once it ends.
 // publish and publishMethod in main's copy are checked as readConfig checks them (publishProblem).
-// Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator and `kata list` shows an
-// evaluating issue whose work.branch is <branch>; a human's run has neither check.
+// Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
+// run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the evaluating issue `kata list` shows
+// with work.branch <branch>; a human's run has none of these checks.
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default 3600: the holder's whole check,
 // including its own wait for the verification lock). ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default
 // 120): then its process group is stopped and the push recorded failed.
@@ -77,7 +78,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { publishProblem } from "./core.js";
+import { publishProblem, readJsonSafe, sessionRunId } from "./core.js";
 import { lockf, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
@@ -135,12 +136,13 @@ export function startMerge({ argv, cwd = process.cwd(), env = process.env, run =
 	return handle;
 }
 
-// Whether kata's `list --json` (an array, or { issues }) has an issue labelled evaluating whose work.branch is branch.
-const owned = (text, branch) => {
+// The short_id of the issue labelled evaluating whose work.branch is branch in kata's `list --json` (an array, or
+// { issues }), or null.
+const ownerOf = (text, branch) => {
 	try {
 		const list = JSON.parse(text);
-		return (Array.isArray(list) ? list : list.issues).some((i) => (i.labels ?? []).includes("evaluating") && i.metadata?.["work.branch"] === branch);
-	} catch { return false; }
+		return (Array.isArray(list) ? list : list.issues).find((i) => (i.labels ?? []).includes("evaluating") && i.metadata?.["work.branch"] === branch)?.short_id ?? null;
+	} catch { return null; }
 };
 // The issue in kata's `list --json` whose work.branch is branch (an evaluating one first), or null.
 const issueOf = (text, branch) => {
@@ -170,18 +172,28 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (branch === "main") { stderr("Stopping: branch must not be main."); quit(2); }
 	// A session the loop manages publishes only as the evaluator of an issue that owns this branch. The omp extension
 	// refuses a typed generator merge, but it can't see inside sh -c or eval, so the rule lives here, where every route
-	// ends. Not a sandbox: a session can still run git by hand. Unmanaged (human) runs skip it.
-	if (env.ROUNDHOUSE_MANAGED === "1") {
-		const author = env.KATA_AUTHOR ?? "";
-		if (author !== "evaluator") { stderr(`Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is '${author}'); main untouched. Finish instead: commit, record work.handoff, label the issue needs-review.`); quit(1); }
-		const issues = up(await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env }));
-		if (issues.code) { if (issues.err) stderr(issues.err); stderr(`Stopping: can't read kata to check that an evaluating issue owns ${branch}; main untouched.`); quit(1); }
-		if (!owned(issues.out, branch)) { stderr(`Stopping: no issue labelled evaluating has work.branch ${branch}; main untouched.`); quit(1); }
-	}
-
+	// ends. KATA_AUTHOR and labels are the session's own to set, so the run record the loop wrote for ROUNDHOUSE_SESSION
+	// must also say evaluator, of the issue that owns the branch. Not a sandbox: a session can still run git by hand, and
+	// run records are plain files any process of the same user can write. Unmanaged (human) runs skip it.
 	const found = up(await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: start, env }));
 	if (found.code) { stderr(found.err); quit(found.code); }
 	const common = found.out, root = dirname(common);
+	if (env.ROUNDHOUSE_MANAGED === "1") {
+		const author = env.KATA_AUTHOR ?? "";
+		if (author !== "evaluator") { stderr(`Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is '${author}'); main untouched. Finish instead: commit, record work.handoff, label the issue needs-review.`); quit(1); }
+		const session = env.ROUNDHOUSE_SESSION ?? "";
+		if (!session) { stderr("Stopping: ROUNDHOUSE_MANAGED=1 but ROUNDHOUSE_SESSION is not set, so there is no run record to check; main untouched."); quit(1); }
+		const runId = sessionRunId(session);
+		const rec = runId ? readJsonSafe(join(common, "roundhouse/runs", `${runId}.json`), null) : null;
+		if (!rec || rec.session !== session) { stderr(`Stopping: no readable run record for ROUNDHOUSE_SESSION ${session} in ${join(common, "roundhouse/runs")}; main untouched.`); quit(1); }
+		if (rec.role !== "evaluator") { stderr(`Stopping: the run record for ${session} says role '${rec.role}', not evaluator; main untouched.`); quit(1); }
+		const issues = up(await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env }));
+		if (issues.code) { if (issues.err) stderr(issues.err); stderr(`Stopping: can't read kata to check that an evaluating issue owns ${branch}; main untouched.`); quit(1); }
+		const owner = ownerOf(issues.out, branch);
+		if (!owner) { stderr(`Stopping: no issue labelled evaluating has work.branch ${branch}; main untouched.`); quit(1); }
+		if (owner !== rec.id) { stderr(`Stopping: the run record for ${session} is for issue ${rec.id}, but ${branch} belongs to ${owner}; main untouched.`); quit(1); }
+	}
+
 	const git = async (dir, ...args) => up(await run(["git", "-C", dir, ...args], { cwd: start, env }));
 	// git's own output of a step that changes main, as the script showed it
 	const echo = (r) => { if (r.out) stdout(r.out); if (r.err) stderr(r.err); };

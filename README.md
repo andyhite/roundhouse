@@ -207,7 +207,7 @@ Slash commands for your own omp sessions, run in a project's checkout. `init` li
 
 | Variable | Set by | Read by | Meaning |
 |---|---|---|---|
-| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge`, `roundhouse approve` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator and only a branch that `kata list` shows as an evaluating issue's `work.branch`; `approve` refuses. |
+| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge`, `roundhouse approve` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator whose run record (`ROUNDHOUSE_SESSION`, in `.git/roundhouse/runs/`) is for the issue `kata list` shows as evaluating with that branch as `work.branch`; `approve` refuses. |
 | `KATA_AUTHOR` | the loop: the session's role (`generator` or `evaluator`) | kata, `omp/one-shot.js`, `omp/verify.js`, `roundhouse merge` | The author kata records for the session's writes, and which role's rules apply. The loop loads `omp/verify.js` into every session; the extension opts the evaluator out itself when this is `evaluator`. `roundhouse reply` and the loop's own writes clear it. |
 | `ROUNDHOUSE_SESSION` | the loop: `<issue>-<run uuid>` | `roundhouse verify` (the label it queues under), the project's `lock` command, the plugin | Names the session. A session's own shell must keep it when it runs `lock`. |
 | `ROUNDHOUSE_ISSUE` | the loop | `omp/one-shot.js` | The issue the session works. |
