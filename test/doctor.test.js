@@ -6,6 +6,7 @@ import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileS
 import { dirname, join } from "node:path";
 import { MIN_BUN, clearSteps, makeChecks, stepLines, toolFindings } from "../src/core.js";
 import { main } from "../src/doctor.js";
+import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
 import { concurrent, scratchDir } from "./loop-fixture.js";
 
@@ -301,7 +302,7 @@ concurrent("doctor lists the worktrees of closed issues as safe or not to remove
 	expect(human).toStartWith("Nothing to fix.");
 	const wts = leftovers(report, "worktree");
 	expect(wts.map((f) => [f.data.issue, f.status, f.data.safe])).toEqual([["aaaa", "unknown", true], ["bbbb", "unknown", false]]);
-	expect(wts[0]).toMatchObject({ text: expect.stringContaining("safe to remove"), next: `git worktree remove ${at("aaaa")}` });
+	expect(wts[0]).toMatchObject({ text: expect.stringContaining("safe to remove"), next: `git worktree remove ${at("aaaa")}\n${CLEANUP_HINT}` });
 	expect(wts[1].text).toContain("has commits main lacks");
 	expect(wts[1].next).toContain(`git -C ${at("bbbb")} log --oneline main..HEAD`);
 	expect(leftovers(report, "folder")).toEqual([expect.objectContaining({ status: "unknown", data: { kind: "folder", path: at("dddd"), issue: "dddd" }, next: expect.stringContaining(`rm -r ${at("dddd")}`) })]);
@@ -325,9 +326,9 @@ concurrent("doctor lists local and remote roundhouse branches of closed issues, 
 		["origin", "roundhouse/eeee", "eeee", true, "unknown"], ["origin", "roundhouse/ffff", "ffff", false, "unknown"],
 	]);
 	const [safe, unsafe, , remoteSafe, remoteUnsafe] = leftovers(report, "branch");
-	expect(safe.next).toBe("git branch -d roundhouse/eeee");
+	expect(safe.next).toBe(`git branch -d roundhouse/eeee\n${CLEANUP_HINT}`);
 	expect(unsafe).toMatchObject({ text: expect.stringContaining("has commits main lacks"), next: "See them: git log --oneline main..roundhouse/ffff" });
-	expect(remoteSafe.next).toBe("git push origin --delete roundhouse/eeee");
+	expect(remoteSafe.next).toBe(`git push origin --delete roundhouse/eeee\n${CLEANUP_REMOTE_HINT}`);
 	expect(remoteUnsafe.next).toBe("See them: git log --oneline main..origin/roundhouse/ffff");
 	expect(human).not.toContain("gggg"); // its issue is open
 });
