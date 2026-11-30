@@ -2760,7 +2760,8 @@ local function inboxView(state: any): any
 		tern.ui.node("scroll", { key = "items" }, { list }),
 		tern.ui.node("scroll", { key = "answer" }, { detail }),
 	}))
-	return tern.ui.node("col", { key = "needs", grow = 1 }, nodes)
+	-- gap: a project's tab's count and filter bar stands clear of the inbox's frame under it
+	return tern.ui.node("col", { key = "needs", grow = 1, gap = "sm" }, nodes)
 end
 
 -- The Feed view: its head row, the filter field (state.filter: a click in it or `/` opens it) and the level filter
