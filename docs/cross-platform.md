@@ -1,0 +1,75 @@
+# Cross-platform plan
+
+Part of the [Roundhouse README](../README.md). The plan for running Roundhouse on macOS, Linux and Windows, and the inventory it was drawn from. Line numbers are as of the commit that added this file.
+
+## Rules
+
+1. A feature works on every OS where it can.
+2. A feature that needs a tool only some machines have is optional: it is on when the tool is found, off with a stated reason when it isn't, and `roundhouse doctor` says which.
+3. A feature the loop can't run without (locks, running the check, stopping a process tree) gets one implementation per OS behind one function, chosen below.
+4. Roundhouse doesn't copy or clone files itself. `omp worktree add` makes worktrees. Roundhouse decides which issue gets which folder and when it is removed.
+
+## Decisions
+
+| Question | Decision |
+|---|---|
+| Locks | Keep the design (a kernel `flock` on a descriptor the holder keeps open). The tool is `lockf` on macOS and `flock` on Linux. Windows is decided in its own issue. |
+| What runs `check`, `precheck` and `notify` on Windows | `sh`, which Git for Windows ships, so one command works on all three. `doctor` fails clearly when it is missing. |
+| Worktrees | `omp worktree add` (copy-on-write clone where the disk supports it, plain copy otherwise). `caches` and `busy` are removed; `"clone": false` asks for plain checkouts. A config that still has the old keys stops at startup, naming the replacement. |
+| Keep-awake | A per-project `keepAwake` setting (`off`, `idle`, `display`, `system`), passed to each session's omp as `power.sleepPrevention`, plus a loop-level inhibitor where a tool exists. The default keeps today's behaviour. |
+| Proof | Linux: the precheck in a container on this machine. Windows: tests that pass the platform in, plus a GitHub Actions run. |
+
+## What other tools already do
+
+- **Tern** plugins run on macOS, Linux and Windows. Tern has no worktree feature.
+- **omp** `worktree add [-b <branch> | --detach] <path> <commit>` makes a linked git worktree as a clone of the source checkout, carrying ignored files such as `node_modules` and leaving out `.git`, other worktrees, untracked `.env` files, Python venvs and CMake build trees. `isolation.backend` picks the mechanism (`apfs`, `btrfs`, `zfs`, `reflink`, `overlayfs`, `projfs`, `block-clone`, `rcopy`), with fallback. `worktree.clone: false` makes a plain checkout.
+- **omp** `power.sleepPrevention` (`off`, `idle`, `display`, `system`) keeps the machine awake while a session's turn runs, on every OS.
+
+## Inventory
+
+### macOS only
+
+| What | Where | Needed for | Today when missing |
+|---|---|---|---|
+| `lockf` | `src/verify.js:100-115`, used by `src/merge.js`, `src/loop.js:309`, `src/init.js:111`; `TOOLS` in `src/core.js:17` | Every check, merge, loop start and init | Nothing runs |
+| `cp -c -R` | `src/worktrees.js:52` | `caches` | The copy fails silently; the worktree builds from scratch |
+| `caffeinate -dims -w <pid>` | `src/loop.js:1200` | Keeping the Mac awake while a loop runs | A warning; the loop goes on |
+| `ioreg` (`CGSSessionScreenIsLocked`) | `src/loop.js:597` | `holdWhenLocked`, the screen-locked alert | Reads as unlocked |
+| `~/Library/Application Support/tern-kata/lanes.toml` | `src/init.js:105` | Board lanes | Written to a folder nothing reads |
+| `~/Library/Application Support/Tern/omp/bin`, Homebrew folders | `host.luau:163-168` | The plugin's PATH | Skipped when absent |
+
+### POSIX only (works on Linux, not on Windows)
+
+| What | Where | Needed for |
+|---|---|---|
+| `sh -c` | `src/verify.js:197` (check, precheck), `src/loop.js:180` (notify) | Running the project's commands |
+| The verify guard, a `sh` script holding descriptor 3 | `src/verify.js:91-95`, `:368` | Keeping a slot held, and stopping the check, when verify is killed |
+| Process groups (`detached`, `kill(-pid)`) | `src/command.js:13-19`, `src/merge.js:110-128`, `src/verify.js:271-272`, `:371` | Deadlines and stopping a check with its children |
+| `SIGUSR1`, `SIGUSR2` | `src/loop.js:237`, `:273`, `:280`, `src/reply.js:112` | `--stop --now`, waking the loop for a reply |
+| `ps -o command= -p`, `pgrep -f` | `src/main-check.js:113`, `src/worktrees.js:35` | A killed loop's leftover verify; `busy` |
+| `symlinkSync` | `src/init.js:146`, `src/worktrees.js:61`, `:81` | Prompts, the kata extension, `shared` |
+| `env K=V … omp` as a tab's program | `src/loop.js:675-681`, `src/unblock.js:35` | Launching a session |
+| `:` as the PATH separator | `src/loop.js:675`, `src/unblock.js:35`, `host.luau:164-171` | Sessions' and the plugin's PATH |
+| `/usr/bin/env bun` | `host.luau:176`, `bin/roundhouse:1` | Starting the tool |
+| Paths compared as text with `/` | `src/supervise.js:24`, `src/tower.js:160`, `src/project.js:69-70`, `src/approve.js:40`, `src/core.js:407`, `:954`, `:1033` | Matching projects, guarded files |
+| `mode & 0o111` | `src/doctor.js:207` | Doctor's "lock isn't executable" |
+| XDG folders as the only defaults | `src/core.js:221`, `:376`, `src/loop.js:307` | User config, machine-scope state |
+
+## Issues, in order
+
+1. The precheck runs on Linux in a container with one command.
+2. Locks work on Linux.
+3. `doctor` and loop startup say which OS-dependent features are on, off or unavailable; init's board-lanes path is per OS.
+4. Worktrees are made by `omp worktree add`; `caches`, `busy` and `cp -c` are gone.
+5. `keepAwake` is a per-project setting on every OS.
+6. Screen-lock detection works on Linux and is reported unavailable where it can't work.
+7. The plugin finds bun and builds PATH on Linux and Windows.
+8. Linux milestone: the whole precheck passes in the container; the docs say macOS and Linux.
+9. GitHub Actions runs the precheck on macOS, Linux and Windows.
+10. Sessions launch without `env`.
+11. Commands and checks stop their whole process tree on Windows; checks run through a found `sh`.
+12. Locks work on Windows.
+13. `--stop --now` and reply wake-ups work without `SIGUSR1` and `SIGUSR2`.
+14. Prompts, the kata extension and `shared` paths link on Windows without admin rights.
+15. Paths, config folders and the `roundhouse` command are right on Windows.
+16. Windows milestone: CI is green on all three; the docs say so.
