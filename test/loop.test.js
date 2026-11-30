@@ -3807,7 +3807,7 @@ describe("asking you", () => {
 	test("answered within ask.timeoutSeconds: the same session carries on with the answer; no needs-human, no comment, no stuck alert while it waits", async () => {
 		const fx = await fixture({ ask: { timeoutSeconds: 1800 } });
 		const { loop, tab } = await asking(fx);
-		expect(overlay(fx)).toEqual({ ask: { timeout: 1800 }, compaction: { methodOrder: ["soft"] } });
+		expect(overlay(fx)).toEqual({ ask: { timeout: 1800 }, compaction: { methodOrder: ["soft"] }, bash: { reapBackground: true } });
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ISSUE=g1 ROUNDHOUSE_OMP="); // the issue's id, for omp/one-shot.js's compaction context
 		untouched(fx);
@@ -3828,7 +3828,7 @@ describe("asking you", () => {
 	test("no answer within the default 600 s: the session comments the question, adds needs-human and finishes; waiting and Needs you list it as a question", async () => {
 		const fx = await fixture();
 		const { loop, tab, since } = await asking(fx);
-		expect(overlay(fx)).toEqual({ ask: { timeout: 600 }, compaction: { methodOrder: ["soft"] } });
+		expect(overlay(fx)).toEqual({ ask: { timeout: 600 }, compaction: { methodOrder: ["soft"] }, bash: { reapBackground: true } });
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 omp ");
 		untouched(fx);
 		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one  g1"]]);
@@ -3849,7 +3849,7 @@ describe("asking you", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the session to be finalized", () => fx.jsonl().length === 1);
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=0 omp ");
-		expect(overlay(fx)).toEqual({ ask: { timeout: 0 }, compaction: { methodOrder: ["soft"] } });
+		expect(overlay(fx)).toEqual({ ask: { timeout: 0 }, compaction: { methodOrder: ["soft"] }, bash: { reapBackground: true } });
 		expect(fx.issue().labels).toContain("needs-human");
 		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", question]]);
 		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toMatchObject([{ id: "g1", question: { author: "generator", body: question } }]);
