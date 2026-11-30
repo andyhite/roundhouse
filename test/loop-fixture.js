@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { withKata } from "./fake-loop-kata.js";
 import { backstop, patient, slack } from "./patience.js";
 export { backstop, patient, slack };
+import { gitIn, noFsmonitor } from "./git.js";
 import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;
@@ -206,14 +207,6 @@ export function scratchDir(prefix, root = base) {
 	return dir;
 }
 
-// core.fsmonitor off for every git a test runs, whatever the developer's or machine's git config says, added to
-// (never replacing) any GIT_CONFIG_COUNT entries the env already has: on, a git status in a test's temp repo starts a
-// `git fsmonitor--daemon` that outlives the repo by hours. test/check.js adds the same for a full check; this covers a
-// focused `bun test <file>` too.
-export function noFsmonitor(env) {
-	const n = Number(env.GIT_CONFIG_COUNT) || 0;
-	return { ...env, GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: "core.fsmonitor", [`GIT_CONFIG_VALUE_${n}`]: "false" };
-}
 // The env a test gives a spawned bin/roundhouse (and its own git): the parent's, minus every ROUNDHOUSE_, KATA_ and XDG_
 // variable (a managed session's identity, the developer's overrides), with HOME and the XDG dirs in an empty temp dir so
 // the user's ~/.config/roundhouse/config.json (push, notify, ...) and machine-scope verify state are never read or
@@ -259,16 +252,16 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 	});
-	const git = async (...args) => { const r = await runCommand(["git", ...args], { cwd: repo, env }); if (r.code) throw new Error(`fixture: git ${args[0]} failed: ${r.err}`); return r.out; };
+	const at = { repo, env }; // gitIn's fixture-shaped argument, before the fixture exists
 	const exclude = () => { mkdirSync(join(repo, ".git/info"), { recursive: true }); writeFileSync(join(repo, ".git/info/exclude"), ".check/\n"); };
 	try {
 		if (model) { exclude(); model.repo(repo); }
 		else {
-			await git("init", "-q", "-b", "main");
+			await gitIn(at, "init", "-q", "-b", "main");
 			exclude();
-			await git("add", "-A");
-			await git("commit", "-q", "-m", "init");
-			if (!(await git("rev-parse", "HEAD"))) throw new Error("fixture: initial commit left the repo without a HEAD (git rev-parse HEAD printed nothing)");
+			await gitIn(at, "add", "-A");
+			await gitIn(at, "commit", "-q", "-m", "init");
+			if (!(await gitIn(at, "rev-parse", "HEAD"))) throw new Error("fixture: initial commit left the repo without a HEAD (git rev-parse HEAD printed nothing)");
 		}
 	} catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
 
@@ -378,8 +371,6 @@ export const status = async (fx) => { const r = await cli(fx, ["status", "--json
 export const runsDir = (fx) => join(fx.repo, ".git/roundhouse/runs");
 export const setKata = (fx, change) => withKata(fx.f(""), change);
 export const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx), name), "utf8"));
-// Async: Bun.spawnSync can return exit 0 with no output under load, an empty sha (roundhouse#3rn5).
-export const gitIn = async (fx, ...args) => { const r = await runCommand(["git", ...args], { cwd: fx.repo, env: fx.env }); if (r.code) throw new Error(`git ${args}: ${r.err}`); return r.out; };
 export const checksFile = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/checks.json"), "utf8")); } catch { return null; } };
 export const owned = (token, labels = ["generating"]) => ({ owner: "generator", labels, metadata: { "work.run": token } });
 export const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue one", role: "generator", token: "t1", session: "g1-t1", state: "claiming", start: Date.now(), wt: join(fx.repo, ".worktrees/g1"), tab: null, done: {}, notes: [], launch: {}, ...over });

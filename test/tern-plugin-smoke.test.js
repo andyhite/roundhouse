@@ -61,7 +61,7 @@ const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 // what its head row shows clipped; then Stop's confirm strip in the dock, the same. Every clipped control, at every width
 // and view, is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
 test("the block draws each view at an ordinary and a narrow width with no head-row or confirm-strip control clipped", async () => {
-	const a = project("alpha");
+	const a = await project("alpha");
 	owner(a, 2);
 	board(a, {});
 	running(a, { runId: "a1", id: "a1", title: "Alpha at work" });

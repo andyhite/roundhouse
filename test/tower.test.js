@@ -1,4 +1,4 @@
-// roundhouse tower: the Tern block's data, from fake loop state in a world of repos (test/repo-world.js) and a fake kata (test/fake-kata.js).
+// roundhouse tower: the Tern block's data, from fake loop state in a world of repos (test/repo-world.js) and a fake kata (fakeKata in test/fake-loop-kata.js).
 // The tower's main runs in this process; verify waiters are fake pids that `alive` says live or not.
 import { expect } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";

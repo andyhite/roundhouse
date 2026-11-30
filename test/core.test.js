@@ -6,7 +6,9 @@ import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSumm
 import { ago, appendFeed, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
 import { checkTimes, dur, selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
+import { git } from "./git.js";
 import { kataCall } from "./fake-loop-kata.js";
+import { runCommand } from "../src/command.js";
 import { gateway as harnessGateway } from "./loop-harness.js";
 // Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
 // global patched across an await: the fs/Date/Math/env patches below restore before their test next yields.
@@ -993,27 +995,22 @@ describe("finalize", () => {
 		test("real git: a replay after the push (clean worktree, record lost the result) finds git's own 'On <branch>: <label>' stash and escalates it", async () => {
 			const repo = tmp();
 			const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-			const git = (...a) => { const r = Bun.spawnSync(["git", ...a], { cwd: repo, env }); if (r.exitCode) throw new Error(`git ${a}: ${r.stderr}`); return r.stdout.toString().trim(); };
-			git("init", "-q", "-b", "main");
+			await git(repo, "init", "-q", "-b", "main");
 			writeFileSync(join(repo, "a.txt"), "1");
-			git("add", "-A");
-			git("commit", "-q", "-m", "init");
+			await git(repo, "add", "-A");
+			await git(repo, "commit", "-q", "-m", "init");
 			writeFileSync(join(repo, "a.txt"), "2");
 			writeFileSync(join(repo, "new.txt"), "x");
-			const run = (cmd, o) => {
-				if (cmd[0] !== "git" || !["status", "branch", "stash"].includes(cmd[1])) return ranGit(cmd);
-				const p = Bun.spawnSync(cmd, { cwd: o?.cwd ?? repo, env });
-				return { code: p.exitCode, out: p.stdout.toString().trim(), err: p.stderr.toString().trim() };
-			};
+			const run = (cmd, o) => (cmd[0] !== "git" || !["status", "branch", "stash"].includes(cmd[1])) ? ranGit(cmd) : runCommand(cmd, { cwd: o?.cwd ?? repo, env });
 			const first = await finalize(harness({ run }), record({ wt: repo }));
 			expect(first.stashed.label).toBe(label.replace("b1", "main"));
-			expect(git("stash", "list", "--format=%gs")).toBe(`On main: ${first.stashed.label}`);
+			expect(await git(repo, "stash", "list", "--format=%gs")).toBe(`On main: ${first.stashed.label}`);
 			// the loop died before it saved the result: same intent, nothing done, worktree now clean
 			const ctx = harness({ run });
 			const replay = await finalize(ctx, record({ wt: repo, stashIntent: first.stashIntent }));
 			expect(replay.stashed).toMatchObject({ label: first.stashed.label });
 			expect(replay.preserve).toBeUndefined();
-			expect(git("stash", "list").split("\n")).toHaveLength(1); // no second stash
+			expect((await git(repo, "stash", "list")).split("\n")).toHaveLength(1); // no second stash
 			expect(escalations(ctx)).toHaveLength(1);
 			expect(escalations(ctx)[0]).toContain("git stash");
 		});

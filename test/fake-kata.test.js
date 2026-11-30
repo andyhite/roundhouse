@@ -1,4 +1,4 @@
-// The fake kata CLIs (test/fake-kata.js, test/fake-loop-kata.js) refuse what the real kata refuses and print JSON
+// The fake kata CLIs (fakeKata and kataCall, both in test/fake-loop-kata.js) refuse what the real kata refuses and print JSON
 // only when asked, so a src/ call with a wrong flag or a missing --json fails its test as it would fail for real.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,12 +11,12 @@ const issues = { a1: issue("a1", { labels: ["x", "y"] }), b2: issue("b2", { labe
 
 // Each fake as a function of argv → { code, out, err }, on the same three issues.
 const fakes = {
-	"fake-kata.js": () => {
+	fakeKata: () => {
 		const dir = mkdtempSync("/tmp/roundhouse-fake-kata-");
 		writeFileSync(join(dir, "fake-kata.json"), JSON.stringify({ issues }));
-		return { dir, call: (argv) => runCommand([process.execPath, join(import.meta.dir, "fake-kata.js"), ...argv], { cwd: dir }) };
+		return { dir, call: (argv) => runCommand([process.execPath, join(import.meta.dir, "fake-loop-kata.js"), ...argv], { cwd: dir }) };
 	},
-	"fake-loop-kata.js": () => {
+	kataCall: () => {
 		const dir = mkdtempSync("/tmp/roundhouse-fake-kata-");
 		writeFileSync(join(dir, "kata.json"), JSON.stringify({ issues }));
 		return { dir, call: (argv) => kataCall(argv, { FAKE_DIR: dir }) };

@@ -16,6 +16,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from "node:path";
 import { pidAlive, readTimes, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
 import { runCommand } from "../src/command.js";
+import { git as realGit } from "./git.js";
 import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until as poll } from "./loop-fixture.js";
 import { verifyWorld } from "./verify-harness.js";
 
@@ -769,11 +770,6 @@ test("status reports distinct hold and wait durations in text and JSON", async (
 });
 
 // ── 3. what only a process shows: real `roundhouse verify` processes ─────────────────────────
-async function realGit(r, ...args) {
-	const p = await runCommand(["git", ...args], { cwd: r.dir, env: base }); // base: fsmonitor off (noFsmonitor)
-	if (p.code) throw new Error(`git ${args.join(" ")}: ${p.err}`);
-	return p.out;
-}
 // The committed check runs $VERIFY_BODY: verify takes no command, so a test's command reaches it through the env.
 const bodyCheck = 'eval "$VERIFY_BODY"';
 // A real git repo with config committed; verify reads its check from HEAD.
@@ -782,10 +778,10 @@ async function repo(config = { check: bodyCheck }) {
 	const dir = scratchDir("roundhouse-verify-");
 	const procs = [];
 	onCleanup(() => { for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} } }); // before the dir goes
-	await realGit({ dir }, "init", "-q", "-b", "main");
+	await realGit(dir, "init", "-q", "-b", "main");
 	writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config));
-	await realGit({ dir }, "add", ".roundhouse.json");
-	await realGit({ dir }, "-c", "user.name=Verify Test", "-c", "user.email=verify@example.invalid", "commit", "-qm", "check");
+	await realGit(dir, "add", ".roundhouse.json");
+	await realGit(dir, "-c", "user.name=Verify Test", "-c", "user.email=verify@example.invalid", "commit", "-qm", "check");
 	const order = () => (existsSync(join(dir, "order.log")) ? readFileSync(join(dir, "order.log"), "utf8").split("\n").filter(Boolean) : []);
 	const status = async () => JSON.parse((await runCommand([bin, "status", "--json"], { cwd: dir, env: base })).out);
 	const vdir = join(dir, ".git/roundhouse/verify");

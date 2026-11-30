@@ -12,7 +12,7 @@
 import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { TOOLS } from "../src/core.js";
-import { fakeKata } from "./fake-kata.js";
+import { fakeKata } from "./fake-loop-kata.js";
 import { answer, gitModel } from "./git-model.js";
 import { scratchDir } from "./loop-fixture.js";
 

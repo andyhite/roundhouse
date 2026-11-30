@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { startMerge } from "../src/merge.js";
 import { fakeClock } from "./loop-harness.js";
+import { git } from "./git.js";
 import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";
 import { mergeWorld } from "./merge-harness.js";
 
@@ -883,11 +884,6 @@ const toolBin = join(import.meta.dir, "../bin/roundhouse");
 const run = async (cwd, cmd, env = {}) => {
 	const r = await runCommand(cmd, { cwd, env: isolatedEnv(env) });
 	return { code: r.code, out: [r.out, r.err].filter(Boolean).join("\n") };
-};
-const git = async (cwd, ...a) => {
-	const r = await run(cwd, ["git", ...a]);
-	if (r.code) throw new Error(r.out);
-	return r.out;
 };
 const lockFree = async (f) => (await run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"])).code === 0;
 // the hooks below record the pid of the sleep they start, so a test waits for and kills that pid and never a pattern's matches

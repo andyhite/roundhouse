@@ -16,12 +16,13 @@
 //
 // Its shells are zsh with HOME in the temp dir, so the user's own rc files stay out. The block finds
 // loops only in the projects it lists (setProjects below); $HOME/.bun/bin goes first on its PATH, so
-// test/fake-kata.js there stands in for kata.
+// test/fake-loop-kata.js there stands in for kata.
 //
 // TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
-import { expect, test as bunTest } from "bun:test";
+import { test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
+import { git } from "./git.js";
 import { backstop, until as fixtureUntil } from "./loop-fixture.js";
 import { join, resolve } from "node:path";
 
@@ -232,10 +233,10 @@ const start = async () => {
 	mkdirSync(env.TMPDIR);
 	mkdirSync(join(env.HOME, ".bun/bin"), { recursive: true });
 	mkdirSync(join(tmp, "ws/crates/plugins/fixtures"), { recursive: true });
-	symlinkSync(resolve(import.meta.dir, "fake-kata.js"), join(env.HOME, ".bun/bin/kata")); // a link: it imports test/fake-loop-kata.js beside it
+	symlinkSync(resolve(import.meta.dir, "fake-loop-kata.js"), join(env.HOME, ".bun/bin/kata"));
 	mkdirSync(ws, { recursive: true });
 	const repo = resolve(import.meta.dir, "..");
-	const files = Bun.spawnSync(["git", "ls-files", "-co", "--exclude-standard", "-z"], { cwd: repo }).stdout.toString().split("\0");
+	const files = (await git(repo, "ls-files", "-co", "--exclude-standard", "-z")).split("\0");
 	for (const f of files.filter((f) => f && existsSync(join(repo, f)))) {
 		cpSync(join(repo, f), join(plugin, f), { verbatimSymlinks: true });
 		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // bin/roundhouse is run directly
@@ -256,23 +257,24 @@ const stop = async () => {
 };
 
 // Fake loop state in temp repos: each repo's .git/roundhouse/ written as the loop writes it.
-const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-const repo = (name) => {
+const repo = async (name) => {
 	const dir = join(tmp, "repos", name);
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
-	for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv }).exitCode).toBe(0);
+	await git(dir, "init", "-q", "-b", "main");
+	await git(dir, "commit", "--allow-empty", "-qm", "init");
 	const state = (f) => join(dir, ".git/roundhouse", f);
 	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
 	return { dir, state, put };
 };
 // A set-up project: .roundhouse.json committed, its fake issues (none) beside it.
-const project = (name) => {
-	const r = repo(name);
+const project = async (name) => {
+	const r = await repo(name);
 	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "true" }));
 	writeFileSync(join(r.dir, ".git/info/exclude"), "fake-kata.*\n");
 	writeFileSync(join(r.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
-	for (const args of [["add", ".roundhouse.json"], ["commit", "-qm", "set up"]]) expect(Bun.spawnSync(["git", ...args], { cwd: r.dir, env: gitEnv }).exitCode).toBe(0);
+	await git(r.dir, "add", ".roundhouse.json");
+	await git(r.dir, "commit", "-qm", "set up");
 	return r;
 };
 // The projects the block lists, as `Add project` would write them, in the plugin's kv.json (both halves reread it when

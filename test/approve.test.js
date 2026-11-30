@@ -6,7 +6,8 @@ import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cli, fixture } from "./loop-harness.js";
-import { cleanup, concurrent as test, gitIn, setKata } from "./loop-fixture.js";
+import { cleanup, concurrent as test, setKata } from "./loop-fixture.js";
+import { gitIn } from "./git.js";
 
 afterAll(() => cleanup());
 

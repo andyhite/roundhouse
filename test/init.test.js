@@ -257,7 +257,7 @@ test("a malformed lanes file is reported and left untouched", async () => {
 test("concurrent inits of different projects in separate processes each keep their board lanes", async () => {
 	const root = scratchDir("init-race-"), home = join(root, "home"), bin = join(root, "bin");
 	for (const d of [home, bin]) mkdirSync(d);
-	symlinkSync(join(import.meta.dir, "fake-kata.js"), join(bin, "kata"));
+	symlinkSync(join(import.meta.dir, "fake-loop-kata.js"), join(bin, "kata"));
 	const env = isolatedEnv({ HOME: home, PATH: `${bin}:${process.env.PATH}` });
 	const names = ["p0", "p1", "p2", "p3", "p4", "p5"];
 	const rs = await Promise.all(names.map(async (name) => {

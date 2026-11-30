@@ -13,7 +13,8 @@ import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive } from "../src/core.js";
-import { checksFile, cleanup, cli, concurrent as test, exited, fixture, gitIn, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "./loop-fixture.js";
+import { checksFile, cleanup, cli, concurrent as test, exited, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "./loop-fixture.js";
+import { gitIn } from "./git.js";
 import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;

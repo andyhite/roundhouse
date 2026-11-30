@@ -8,6 +8,7 @@ import { MIN_BUN, clearSteps, makeChecks, stepLines, toolFindings } from "../src
 import { main } from "../src/doctor.js";
 import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
+import { git } from "./git.js";
 import { concurrent, scratchDir } from "./loop-fixture.js";
 
 const CHECK = `touch "$FAKE_DIR/check-ran"`;
@@ -350,39 +351,38 @@ concurrent("doctor's leftovers on real git: worktrees, folders, local and remote
 	const dir = scratchDir("roundhouse-doctor-real-"), repo = join(dir, "repo"), bin = join(dir, "bin"), home = join(dir, "home");
 	for (const d of [repo, bin, home]) mkdirSync(d);
 	const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
-	const git = (cwd, ...a) => { const p = Bun.spawnSync(["git", ...a], { cwd, env }); if (p.exitCode) throw new Error(`git ${a.join(" ")}: ${p.stderr}`); return p.stdout.toString().trim(); };
-	git(repo, "init", "-q", "-b", "main");
+	await git(repo, "init", "-q", "-b", "main");
 	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "true" }));
 	writeFileSync(join(repo, ".kata.toml"), `[project]\nname = "proj"\n`);
 	writeFileSync(join(repo, "f.txt"), "one\n");
-	git(repo, "add", "."); git(repo, "commit", "-q", "-m", "one");
+	await git(repo, "add", "."); await git(repo, "commit", "-q", "-m", "one");
 	appendFileSync(join(repo, ".git/info/exclude"), ".worktrees/\n");
-	git(dir, "init", "-q", "--bare", "remote.git");
-	git(repo, "remote", "add", "origin", join(dir, "remote.git"));
-	git(repo, "push", "-q", "origin", "main");
+	await git(dir, "init", "-q", "--bare", "remote.git");
+	await git(repo, "remote", "add", "origin", join(dir, "remote.git"));
+	await git(repo, "push", "-q", "origin", "main");
 	for (const [id, extra] of [["eeee", false], ["ffff", true], ["gggg", true]]) { // merged, holding a commit main lacks, and open
-		git(repo, "branch", `roundhouse/${id}`);
-		if (extra) { git(repo, "checkout", "-q", `roundhouse/${id}`); writeFileSync(join(repo, `${id}.txt`), "x\n"); git(repo, "add", "."); git(repo, "commit", "-q", "-m", id); git(repo, "checkout", "-q", "main"); }
-		git(repo, "push", "-q", "origin", `roundhouse/${id}`);
+		await git(repo, "branch", `roundhouse/${id}`);
+		if (extra) { await git(repo, "checkout", "-q", `roundhouse/${id}`); writeFileSync(join(repo, `${id}.txt`), "x\n"); await git(repo, "add", "."); await git(repo, "commit", "-q", "-m", id); await git(repo, "checkout", "-q", "main"); }
+		await git(repo, "push", "-q", "origin", `roundhouse/${id}`);
 	}
-	git(repo, "worktree", "add", "-q", "--detach", join(repo, ".worktrees/eeee"), "main");
-	git(repo, "worktree", "add", "-q", "--detach", join(repo, ".worktrees/ffff"), "roundhouse/ffff");
+	await git(repo, "worktree", "add", "-q", "--detach", join(repo, ".worktrees/eeee"), "main");
+	await git(repo, "worktree", "add", "-q", "--detach", join(repo, ".worktrees/ffff"), "roundhouse/ffff");
 	mkdirSync(join(repo, ".worktrees/zzzz"));
 	writeFileSync(join(repo, "f.txt"), "two\n");
-	git(repo, "stash", "push", "-q", "-m", "roundhouse: generator eeee left these on roundhouse/eeee [run-1]");
+	await git(repo, "stash", "push", "-q", "-m", "roundhouse: generator eeee left these on roundhouse/eeee [run-1]");
 	writeFileSync(join(bin, "closed.json"), JSON.stringify({ issues: ["eeee", "ffff", "zzzz"].map((short_id) => ({ short_id, status: "closed", metadata: {} })) }));
 	writeFileSync(join(bin, "kata"), `#!/bin/sh\ncase "$1" in list) cat "${join(bin, "closed.json")}" ;; projects) echo '{"project":{"uid":"u"}}' ;; *) exit 2 ;; esac\n`);
 	chmodSync(join(bin, "kata"), 0o755);
-	const state = () => [git(repo, "for-each-ref"), git(repo, "worktree", "list", "--porcelain"), git(repo, "stash", "list"), git(repo, "status", "--porcelain")].join("\n");
-	const before = state();
+	const state = async () => [await git(repo, "for-each-ref"), await git(repo, "worktree", "list", "--porcelain"), await git(repo, "stash", "list"), await git(repo, "status", "--porcelain")].join("\n");
+	const before = await state();
 
 	const out = [];
 	await main({ argv: ["doctor", "--json"], cwd: repo, env, stdout: (t) => out.push(t), stderr: () => {} });
 	const report = JSON.parse(out.join("\n"));
-	expect(state()).toBe(before);
+	expect(await state()).toBe(before);
 	const found = report.findings.filter((f) => f.area === "leftovers");
 	expect(found.every((f) => f.status === "unknown")).toBe(true);
-	const real = (p) => join(git(repo, "rev-parse", "--show-toplevel"), p);
+	const top = await git(repo, "rev-parse", "--show-toplevel"), real = (p) => join(top, p);
 	expect(found.filter((f) => f.data.kind === "worktree").map((f) => [f.data.issue, f.data.safe])).toEqual([["eeee", true], ["ffff", false]]);
 	expect(found.filter((f) => f.data.kind === "folder").map((f) => f.data.path)).toEqual([real(".worktrees/zzzz")]);
 	expect(found.filter((f) => f.data.kind === "branch").map((f) => [f.data.remote, f.data.name, f.data.safe]).sort()).toEqual([

@@ -1,5 +1,5 @@
 // roundhouse project: the Add project picker's candidates, typed paths and Set up, against temp repos, a
-// temp HOME and TMPDIR, and the fake kata (test/fake-kata.js), all in-process on test/repo-world.js; only the usage
+// temp HOME and TMPDIR, and the fake kata (fakeKata in test/fake-loop-kata.js), all in-process on test/repo-world.js; only the usage
 // refusals run bin/roundhouse, which they reach before any command.
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
