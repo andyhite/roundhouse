@@ -825,6 +825,51 @@ test("a session whose merge found its commit already on main shows on main, alre
 	expect(facts(v.sections[0])).not.toContain("Unpushed");
 });
 
+// local noon of the day n days before today (the clock's), as a publish record's timestamp
+const daysAgo = (n) => { const t = new Date(NOW); return new Date(t.getFullYear(), t.getMonth(), t.getDate() - n, 12).toISOString(); };
+const localDay = (n) => { const t = new Date(NOW), d = new Date(t.getFullYear(), t.getMonth(), t.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const published = (x, n, push, at, over = {}) => { const sha = String(n).padStart(40, "0"); x.put(`published/${sha}.json`, { sha, branch: `roundhouse/i${n}`, at, remote: "origin", push, ...over }); };
+
+test("a project's landed counts every one of the last 112 days (zeros kept, ending today) from the publish records that reached main, and the total", async () => {
+	const r = root(), a = await repo(r, "alpha"), b = await repo(r, "beta");
+	published(a, 1, "pushed", daysAgo(0));
+	published(a, 2, "pushed", daysAgo(0));
+	published(a, 3, "failed", daysAgo(10), { error: "denied" }); // on main whatever its push did
+	published(a, 4, "merged", daysAgo(111)); // the oldest day of the window
+	published(a, 5, "pushed", daysAgo(112)); // one day too old
+	published(a, 6, "submitted", daysAgo(3), { pr: { number: 7, url: "u", head: "x" } }); // a pull request still open: not on main
+	published(a, 7, "already", daysAgo(4)); // no landing of its own
+	published(a, 8, "pushed", new Date(NOW + 3 * 86_400_000).toISOString()); // future: outside the window
+	const v = await tower(a.dir, b.dir), [alpha] = v.sections;
+	expect(alpha.errors).toEqual([]);
+	expect(alpha.landed.days).toHaveLength(112);
+	expect(alpha.landed.days[111]).toEqual({ date: localDay(0), count: 2 });
+	expect(alpha.landed.days[0]).toEqual({ date: localDay(111), count: 1 });
+	expect(alpha.landed.days.map((d) => d.date)).toEqual(Array.from({ length: 112 }, (_, i) => localDay(111 - i)));
+	expect(alpha.landed.days.filter((d) => d.count).map((d) => [d.date, d.count])).toEqual([[localDay(111), 1], [localDay(10), 1], [localDay(0), 2]]);
+	expect(alpha.landed.total).toBe(4);
+	// a project with state but no publish records: the grid is still 112 zeros
+	b.put("checks.json", {});
+	const empty = (await tower(a.dir, b.dir)).sections[1];
+	expect(empty.landed.days).toHaveLength(112);
+	expect(empty.landed.days.every((d) => d.count === 0)).toBe(true);
+	expect(empty.landed.total).toBe(0);
+});
+
+test("a corrupt publish record shows as the project's unreadable-state error and the readable records still count", async () => {
+	const r = root(), a = await repo(r, "alpha");
+	published(a, 1, "pushed", daysAgo(2));
+	published(a, 2, "pushed", daysAgo(2));
+	a.put(`published/${"c".repeat(40)}.json`, "{ not json"); // torn
+	published(a, 3, "pushed", "last tuesday"); // a landing with no usable time
+	const v = await tower(a.dir), [alpha] = v.sections;
+	expect(err(alpha)).toContain(`${"c".repeat(40)}.json`);
+	expect(err(alpha)).toContain(`${"3".padStart(40, "0")}.json`);
+	expect(alpha.errors).toHaveLength(2);
+	expect(alpha.landed.days.find((d) => d.date === localDay(2)).count).toBe(2);
+	expect(alpha.landed.total).toBe(2);
+});
+
 test("a session's evidence is offered only for a real directory inside .evidence: not a file, an executable or a link out of it", async () => {
 	const r = root();
 	const a = await repo(r, "alpha"), out = join(r, "elsewhere");

@@ -70,6 +70,11 @@ const pushText = (p) => !p ? "" : `  on main, ${{
 }[p.push] ?? "push unknown (no push recorded)"}`;
 const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.interrupted ? "interrupted" : r.exit ? `exit ${r.exit}` : r.status}${pushText(r.publish)}${model(r)}  ${cost(r.omp)}${r.omp?.session ? `  omp ${r.omp.session}` : ""}`;
 
+// A publish record that put its commit on main (push "submitted" is a pull request still open, "returned" one that came
+// back, "already" a no-op whose `at` is when it was noticed): its `at` is when the issue reached main.
+const LANDED_PUSH = new Set(["pushed", "failed", "pending", "disabled", "merged"]);
+const landedAt = (p) => LANDED_PUSH.has(p.push) && typeof p.at === "string" && Number.isFinite(Date.parse(p.at));
+
 // roundhouse merge's outcome per published SHA (published/<sha>.json; see src/merge.js), by SHA.
 // A failed or pending push counts as pushed once that remote's tracking ref contains the SHA: a
 // `git push` by hand updates it (roundhouse push records it itself), and a ref without the SHA never clears it.
@@ -84,7 +89,7 @@ async function publications(dir, unreadable, exec) {
 		let p;
 		try { p = readJson(join(pubDir, n), false); } catch { p = null; }
 		if (p === false) return; // a merge pruned it since the listing
-		if (!p?.sha) return void unreadable.push(join(pubDir, n));
+		if (!p?.sha || (LANDED_PUSH.has(p.push) && !landedAt(p))) return void unreadable.push(join(pubDir, n));
 		const tracking = `refs/remotes/${p.remote}/main`;
 		if ((p.push === "failed" || p.push === "pending") && p.remote && hasRef(tracking)
 			&& (await exec(["git", "merge-base", "--is-ancestor", p.sha, tracking])).code === 0) return { ...p, push: "pushed", resolvedBy: tracking };
@@ -155,6 +160,8 @@ async function status(exec, json, env, alive) {
 		// a blocked run carries the steps that clear it, as the loop's feed gives them
 		pending: sessions.filter((r) => ["blocked", "recovery"].includes(r.state)).map((r) => (r.state === "blocked" ? { ...r, clear: clearSteps(r, join(dir, "runs", `${r.runId}.json`)) } : r)),
 		unreadable, recent: withPublish(recent.records, pubs),
+		// when each issue the publish records say reached main did (their `at`); towerView counts them per day
+		landings: [...pubs.values()].filter(landedAt).map((p) => p.at),
 		// every log record of the issues above (active, pending, recent), oldest first: the block's issue history
 		issues: recent.issues,
 		// publications on main whose push failed or never finished, oldest first, until a push carries them

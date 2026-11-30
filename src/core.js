@@ -2277,6 +2277,22 @@ export const statusShapeError = (s) => {
 	if (!s?.main || typeof s.main !== "object") bad.push("main");
 	return bad.length ? `roundhouse status --json has no usable ${bad.join(", ")}` : null;
 };
+// Issues that reached main per local day, over the LANDED_DAYS days ending with now's: { days: [{ date: "YYYY-MM-DD", count }]
+// oldest first, every day there, 0 when nothing landed; total }. landings are timestamps (status --json's landings); one
+// that isn't a parseable string, or is outside the window, counts nowhere.
+const LANDED_DAYS = 112;
+const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+export function landedByDay(landings, now) {
+	const t = new Date(now);
+	const days = Array.from({ length: LANDED_DAYS }, (_, i) => ({ date: dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() - (LANDED_DAYS - 1 - i))), count: 0 }));
+	const byDate = new Map(days.map((d) => [d.date, d]));
+	let total = 0;
+	for (const at of landings) {
+		const day = typeof at === "string" && Number.isFinite(Date.parse(at)) ? byDate.get(dayKey(new Date(at))) : null;
+		if (day) { day.count++; total++; }
+	}
+	return { days, total };
+}
 // A list of run records or issues as towerView draws them: what isn't a list is none, and an element that isn't an object with
 // an id is dropped, so one bad row costs only itself.
 const rowsOf = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object" && r.id != null) : []);
@@ -2479,7 +2495,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const projectRow = (stateShown, sessions, queue, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateShown, sessions, queue, mainCell, String(needCount), checkCell], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null };
+			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -2647,7 +2663,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const stateShown = updateReady ? { dot: stale || partialRepo ? "muted" : LOOP_DOT["update ready"], text: staleText("update ready") } : stateCell;
 		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued.length) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
-			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live };
+			// landed: issues that reached main per day (landedByDay); null when no read says (a status from before landings)
+			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByDay(s.landings, now) : null };
 	});
 	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last
 	const dock = finished.sort((a, b) => endMs(b.r) - endMs(a.r)).slice(0, DOCK).map(({ repo, r }) => {
