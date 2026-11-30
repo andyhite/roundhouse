@@ -20,7 +20,7 @@ The **Roundhouse** block is the control tower for every loop on this Mac. From i
 3. Pick the project's checkout, then **Set up**: enter its check command (exits 0 when it builds and its tests pass).
 4. Commit the files `init` and `kata init` wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) and merge them to `main`.
 5. File kata issues, with children labelled `acceptance` for what the evaluator checks.
-6. Pick the number of sessions, then **Start loop**. Open the project (↵ on its row) and watch its Sessions tab.
+6. Pick the number of sessions, then **Start loop**. Open the project (its rail entry, or a click on its card) and watch its Sessions tab.
 
 Stuck? See [Troubleshooting](#troubleshooting).
 

@@ -365,6 +365,23 @@ local function find(node: any, kind: string, key: string): any?
 end
 M.find = find
 
+-- Every node of `kind` under `node` (whose id is `id`) with its id, as Tern names them: a child is its parent's id, a
+-- dot and its key (its 0-based index without one).
+local function allWithIds(node: any, id: string, kind: string, out: { any }): { any }
+	if type(node) ~= "table" then
+		return out
+	end
+	if node.k == kind then
+		table.insert(out, { node = node, id = id })
+	end
+	for i, c in (if type(node.c) == "table" then node.c else {}) do
+		local key = if type(c) == "table" and type(c.p) == "table" and c.p.key ~= nil then c.p.key else i - 1
+		allWithIds(c, `{id}.{key}`, kind, out)
+	end
+	return out
+end
+M.allWithIds = allWithIds
+
 -- ---------------------------------------------------------------- the world
 
 -- A table whose missing members raise, naming them: the fake doesn't have that SDK call.
@@ -895,6 +912,24 @@ function M.world(sources: { [string]: (any, any) -> () })
 			M.yes(button, `no button keyed {key} in {region}`)
 			M.yes(not button.p.disabled, `button {key} is disabled`)
 			b.click(button.p.actions.click)
+		end
+		-- A pick of item `item` in a `menu` node (a "…" menu or a split's menu part) in `region` as drawn now: the only menu
+		-- offering it under the node keyed `within` (or keyed so itself), else the only one in the region; fails when
+		-- there's none, it's ambiguous or the item is disabled. Tern sends the menu's id as `id` and the item's as `act`.
+		function b.choose(region: string, item: string, within: string?)
+			local hits = {}
+			for _, m in allWithIds(b.view()[region], region, "menu", {}) do
+				local scoped = within == nil or m.node.p.key == within or string.find(m.id, "." .. within .. ".", 1, true) ~= nil
+				for _, it in (if scoped then m.node.p.items or {} else {}) do
+					if type(it) == "table" and it.id == item then
+						table.insert(hits, { menu = m, item = it })
+					end
+				end
+			end
+			M.yes(#hits > 0, `no menu offering {item} in {region}{if within then " under " .. within else ""}`)
+			M.yes(#hits == 1, `{#hits} menus offer {item} in {region}: name the one with within`)
+			M.yes(not hits[1].item.disabled, `menu item {item} is disabled`)
+			b.event({ ev = "action", id = hits[1].menu.id, act = item })
 		end
 		-- A press on the button keyed `key` in `region` as drawn now, or on nothing in particular (no arguments: a press on the
 		-- backdrop of an open overlay, or on any text outside every node that listens):

@@ -498,11 +498,12 @@ case("main-b: the head row shows the title, its meta and Add project at its righ
 	eq(find(view.dock, "button", "add-project"), nil, "Add project isn't in the bar")
 	-- the stats strip: directly under the head row, above the table, in no card
 	eq(pg.c[2].k, "stats", "the stats strip follows the head row, a child of the page rather than of a card")
-	for _, t in { "Busy", "1/1", "1 loop running", "Needs you", "Blocked", "Main", "all ok" } do
+	for _, t in { "Busy", "1/1", "1 loop running", "Needs you", "Main", "all ok", "Spent today" } do
 		has(fake.text(pg.c[2]), t, "the stats strip")
 	end
+	lacks(fake.text(pg.c[2]), "Blocked", "no Blocked tile")
 	eq(find(pg, "tabs", "nav"), nil, "the Overview has no tabs strip: the rail's entries are its pages")
-	eq(#nodes(pg, "table")[1].p.rows, 24, "every project has a row")
+	eq(#find(pg, "col", "cards").c, 24, "every project has a card")
 	for _, t in { "select", "pause / resume", "stop", "stop now", "views" } do
 		has(b.text("dock"), t, "the key hints")
 	end
@@ -531,14 +532,13 @@ case("main-b: the head row shows the title, its meta and Add project at its righ
 end)
 
 -- ---- the inspector
-
 local function split(b: any, key: string): any
 	local s = find(b.view().main, "split", key)
 	yes(s, `no split {key}`)
 	return s
 end
 
-local function actions(card: any): ({ string }, { any })
+local function rowActions(card: any): ({ string }, { any })
 	local row = find(card, "row", "actions")
 	yes(row, "no action row")
 	local labels, variants = {}, {}
@@ -549,27 +549,48 @@ local function actions(card: any): ({ string }, { any })
 	return labels, variants
 end
 
-case("main-b: a view with nothing selected is its list alone; a selected row stacks its card with its action row under the list at any width", function(w)
+-- ---- the inspector
+-- The project card keyed `key`, its end row's buttons ({ text, variant }) and its menu's items ({ id }), as drawn now.
+local function card(b: any, key: string): any
+	local c = find(b.view().main, "card", key)
+	yes(c, `no card {key}`)
+	return c
+end
+
+local function actions(b: any, key: string): ({ string }, { any }, { string })
+	local row = find(card(b, key), "row", "end")
+	yes(row, "no end row")
+	local labels, variants, items = {}, {}, {}
+	for _, bt in row.c do
+		if bt.k == "button" then
+			table.insert(labels, bt.p.text)
+			table.insert(variants, bt.p.variant or "")
+		elseif bt.k == "menu" then
+			for _, it in bt.p.items do
+				table.insert(items, it.id)
+			end
+		end
+	end
+	return labels, variants, items
+end
+
+case("main-b: the Overview is one card per project, none selected at first; the selected card carries its buttons and menu at any width", function(w)
 	local dir = "/r/inspect"
 	local b = scene(w, { dir }, "mainb-inspect")
-	-- Projects: nothing selected, no pane and no empty state
-	yes(find(b.view().main, "col", "projects"), "the list alone")
-	eq(find(b.view().main, "split", "projects"), nil, "no pane with nothing selected")
+	local key = "project " .. dir
+	yes(find(b.view().main, "col", "cards"), "the cards")
+	eq(find(b.view().main, "split", "projects"), nil, "no pane")
+	yes(not card(b, key).p.selected, "nothing selected")
 	lacks(main(b), "No project selected", "no empty state")
-	-- a row selected: its card under the list, always stacked
-	pick(b, "project " .. dir)
-	local s = split(b, "projects")
-	eq(s.p.dir, "col", "stacked")
-	same(s.p.min, { "6lines", "16lines" }, "its fixed height")
-	same(s.p.sizes, { 0.999, 0.001 }, "the list takes the rest")
-	eq(s.c[2].k, "card", "the project's card")
-	local labels, variants = actions(s.c[2])
-	same(labels, { "Set up", "Pause", "Stop", "Open", "Remove" }, "the project's action row: Set up first, the danger pair around Open")
-	same(variants, { "primary", "default", "danger", "", "danger" }, "Set up the only primary; Stop and Remove danger")
+	pick(b, key)
+	yes(card(b, key).p.selected, "the card is selected")
+	local labels, variants, items = actions(b, key)
+	same(labels, { "Set up" }, "the card's buttons: Set up")
+	same(variants, { "primary" }, "Set up the only primary")
+	same(items, { "pause", "stop", "slots", "open", "remove" }, "the card's menu")
 	rawset(b.cx, "cols", 100)
-	eq(split(b, "projects").p.dir, "col", "stacked in a narrow block too")
+	yes(card(b, key).p.selected, "selected in a narrow block too")
 	rawset(b.cx, "cols", 140)
-
 	-- each other view: the list alone, then the row's card with Evidence and Open issue (no tab to show)
 	open(b, dir)
 	for _, v in { { "sessions", "run s01" }, { "needs", "run s00" }, { "recent", "done f00" } } do
@@ -581,10 +602,10 @@ case("main-b: a view with nothing selected is its list alone; a selected row sta
 		else
 			pick(b, v[2])
 		end
-		s = split(b, v[1])
+		local s = split(b, v[1])
 		eq(s.p.dir, "col", `{v[1]} stacked`)
 		eq(s.c[2].k, "card", `{v[1]}'s card`)
-		same((actions(s.c[2])), { "Evidence", "Open issue" }, `{v[1]}'s action row`)
+		same((rowActions(s.c[2])), { "Evidence", "Open issue" }, `{v[1]}'s action row`)
 	end
 end)
 
@@ -890,7 +911,7 @@ case("main-b: Set up asks for the check, runs roundhouse init with it, lists wha
 	-- the next poll says it's set up: no Set up button, the notes stay until dismissed
 	answer(w, watcher, "mainb-setup-lambda-done")
 	pick(b, "project /r/lambda")
-	same((actions(split(b, "projects").c[2])), { "Start", "Open", "Remove" }, "lambda set up")
+	same((actions(b, "project /r/lambda")), { "Start" }, "lambda set up")
 	has(main(b), "roundhouse init wrote:", "the notes stay")
 	b.press("main", "dismiss")
 	lacks(main(b), "roundhouse init wrote:", "dismissed")
@@ -911,7 +932,7 @@ case("main-b: Set up asks for the check, runs roundhouse init with it, lists wha
 	w.flush()
 	has(main(b), "roundhouse init failed", "mu's failure")
 	has(main(b), "kata init failed: kata: init refused: no daemon", "mu's failure")
-	same((actions(split(b, "projects").c[2])), { "Set up", "Open", "Remove" }, "mu still offers Set up")
+	same((actions(b, "project /r/mu")), { "Set up" }, "mu still offers Set up")
 end)
 
 -- ---- A press on an overlay's backdrop does what Esc does there
@@ -951,7 +972,7 @@ end)
 case("main-b: Remove forgets the project and runs nothing against its checkout, kata project or running loop", function(w)
 	local b, watcher = scene(w, { "/r/sigma", "/r/kappa" }, "mainb-remove-two")
 	pick(b, "project /r/sigma")
-	b.press("main", "remove")
+	b.choose("main", "remove", "project /r/sigma")
 	same(w.kv.get("projects"), { { path = "/r/kappa", slots = 2 } }, "sigma forgotten; kappa keeps the slots its loop runs")
 	local forget = w.callsWith("--forget")
 	eq(#forget, 1, "the snapshot's entry is forgotten")
@@ -962,7 +983,7 @@ case("main-b: Remove forgets the project and runs nothing against its checkout, 
 	w.flush()
 	eq(#watcher.writes, before + 1, "a poll follows")
 	pick(b, "project /r/kappa")
-	b.press("main", "remove")
+	b.choose("main", "remove", "project /r/kappa")
 	same(w.kv.get("projects"), {}, "kappa forgotten")
 	forget = w.callsWith("--forget")
 	same(args(forget[2]), { "tower", "--forget", "/r/kappa" }, "forget's arguments")
@@ -992,7 +1013,7 @@ case("main-b: Stop's strip closes when its loop stops by itself or its project i
 		return string.find(b.text("dock"), "Stop hm's loop?", 1, true) ~= nil
 	end
 	pick(b, "project " .. dir)
-	b.press("main", "stop")
+	b.choose("main", "stop")
 	yes(asks(), "Stop's strip")
 	-- the loop exits by itself before an answer: the strip goes, Start comes
 	answer(w, watcher, "mainb-hm-stopped")
@@ -1009,19 +1030,19 @@ case("main-b: Stop's strip closes when its loop stops by itself or its project i
 	eq(find(b.view().main, "button", "start-loop"), nil, "the panel closed")
 	-- running again, Stop asks, then the project is removed: the strip goes with it
 	answer(w, watcher, "mainb-hm-running")
-	b.press("main", "stop")
+	b.choose("main", "stop")
 	yes(asks(), "Stop's strip again")
-	b.press("main", "remove")
+	b.choose("main", "remove")
 	yes(not asks(), "the strip goes with the project")
 	w.reply(w.callsWith("--forget")[1], { status = 0 })
 	w.flush()
 	answer(w, watcher, "mainb-empty")
-	eq(find(b.view().main, "card", "detail"), nil, "hm's card is gone")
+	eq(find(b.view().main, "card", "project " .. dir), nil, "hm's card is gone")
 	-- listed again, its loop still running: no strip comes back
 	w.kv.set("projects", { { path = dir } })
 	answer(w, watcher, "mainb-hm-running")
 	pick(b, "project " .. dir)
-	yes(find(b.view().main, "button", "stop"), "Stop again")
+	yes(select(3, actions(b, "project " .. dir))[2] == "stop", "Stop again")
 	w.advance(20000)
 	answer(w, watcher, "mainb-hm-running")
 	yes(not asks(), "no strip")
@@ -1154,19 +1175,27 @@ end)
 
 -- ---- reordering the Projects table
 
--- The Overview's Projects table's row ids, in the order drawn.
+-- The Overview's cards' keys (the rows' ids), in the order drawn; the cards col's id.
 local function projectRows(b: any): { string }
 	local out = {}
-	for _, r in nodes(b.view().main, "table")[1].p.rows do
-		table.insert(out, r.id)
+	for _, c in find(b.view().main, "col", "cards").c do
+		table.insert(out, c.p.key)
 	end
 	return out
 end
--- What Tern sends when a project's grip is dropped at the 0-based place `to`: the container, the child (its id the
+local function cardsId(b: any): string
+	for _, c in fake.allWithIds(b.view().main, "main", "col", {}) do
+		if c.node.p.key == "cards" then
+			return c.id
+		end
+	end
+	error("no cards col")
+end
+-- What Tern sends when a card is dropped at the 0-based place `to`: the container, the child (its id the
 -- container's, a dot and its key, the row's id) and the place.
-local GRIPS = "main.projects.list.rows.handles.grips"
 local function drag(b: any, dir: string, to: number)
-	b.event({ ev = "action", id = GRIPS, act = "reorder", item = `{GRIPS}.project {dir}`, value = to })
+	local cards = cardsId(b)
+	b.event({ ev = "action", id = cards, act = "reorder", item = `{cards}.project {dir}`, value = to })
 end
 -- kv projects' paths, in kv's order.
 local function listedPaths(w: any): { string }
@@ -1183,15 +1212,7 @@ end
 case("main-b: dragging the third project's row to the first place rewrites kv projects in that order, the next view lists it first and the watcher is told", function(w)
 	local b, watcher = scene(w, { "/r/alpha", "/r/beta", "/r/gamma" }, "mainb-status")
 	same(projectRows(b), { "project /r/alpha", "project /r/beta", "project /r/gamma" }, "the order it was added in")
-	local grips = {}
-	for _, c in nodes(b.view().main, "col") do
-		if c.p.drag == "reorder" then
-			for _, g in c.c do
-				table.insert(grips, g.p.key)
-			end
-		end
-	end
-	same(grips, projectRows(b), "one grip per row, in the table's order, in a column whose children can be dragged")
+	eq(find(b.view().main, "col", "cards").p.drag, "reorder", "the cards can be dragged")
 	local writes = #watcher.writes
 	drag(b, "/r/gamma", 0)
 	same(listedPaths(w), { "/r/gamma", "/r/alpha", "/r/beta" }, "kv projects")

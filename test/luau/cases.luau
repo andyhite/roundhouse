@@ -40,11 +40,12 @@ end)
 
 -- ---- a control: Stop's confirm strip
 
--- Selects alpha's row and clicks its card's Stop: the strip opens in the dock with both choices and Cancel.
+-- Selects alpha's card and picks Stop… in its "…" menu: the strip opens in the dock with both choices and Cancel.
 local function openStop(w: any, b: any)
-	b.event({ ev = "select", item = b.state.data.sections[1].row.id })
+	local row = b.state.data.sections[1].row.id
+	b.event({ ev = "select", item = row })
 	lacks(b.text("dock"), "Let them finish", "the dock before Stop")
-	b.press("main", "stop")
+	b.choose("main", "stop", row)
 	local dock = b.text("dock")
 	for _, t in { "Stop alpha's loop?", "Let them finish", "Stop now", "Cancel" } do
 		has(dock, t, "Stop's strip")

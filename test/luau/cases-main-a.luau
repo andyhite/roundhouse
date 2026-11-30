@@ -135,6 +135,28 @@ local function rowWith(b: any, text: string): any
 	error("no row with a cell " .. text, 2)
 end
 
+-- What a project's Overview card says: its state (the status chip, else the state badge), its sessions' count, and its
+-- summary's texts by label ("main", "queue", "check") with that label's value; nothing for a text the card omits.
+local function cardFacts(b: any, name: string): any
+	local card = keyed(b, "card", "project /r/" .. name)
+	yes(card, "the card of " .. name)
+	local state = card.p.status
+	for _, bd in fake.allWithIds(card, "x", "badge", {}) do
+		if bd.node.p.key == "state" then
+			state = bd.node.p.text
+		end
+	end
+	local out = { state = state, sessions = #fake.allWithIds(card, "x", "agent", {}) }
+	local summary = fake.find(card, "row", "summary")
+	for _, t in (if summary then summary.c else {}) do
+		if t.k == "text" then
+			local label, value = string.match(cellText(t.p.spans, " "), "^(%S+) ?(.*)$")
+			out[label] = value
+		end
+	end
+	return out
+end
+
 -- A project's tabs. The Overview has none (its two pages are the rail's entries), so the cases read its view's id.
 local function tabs(b: any): { string }
 	local out = {}
@@ -295,9 +317,9 @@ case("the Overview lists the four projects in the rail with their counts; the ti
 	has(headText(b), "4 projects · 2 loops running", "the head row's meta")
 	same(keyed(b, "stats", "stats").p.items, {
 		{ label = "Busy", value = "2/5", sub = "2 loops running" },
-		{ label = "Needs you", value = "1", sub = "0 issues · 1 session", tone = "pending" },
-		{ label = "Blocked", value = "1", sub = "1 blocked run", tone = "error" },
-		{ label = "Main", value = "1 failing", sub = "alpha", tone = "error" },
+		{ label = "Needs you", value = "2", sub = "1 alert · 1 blocked run", tone = "pending" },
+		{ label = "Main", value = "1 failing", sub = "alpha · repair fix1", tone = "error" },
+		{ label = "Spent today", value = "$2.25+", sub = "2 sessions · 1 cost unknown" },
 	}, "the stats strip")
 	eq(keyed(b, "card", "detail"), nil, "no card while no row is selected")
 	yes(keyed(b, "col", "projects"), "the list alone takes the view")
@@ -340,51 +362,73 @@ case("the dock is a status bar: loops and busy/slots, the needs-you count, main 
 	same(segs(b), want, "the bar on a project's page")
 end)
 
-case("the Projects table has a row per project: its state, sessions, queue, main, needs you and check, the slower check in warning; selecting one shows its card with its slots, main, budget, Pause and Stop, and a project that can't be read its errors, each path as the project's own", function(w)
+case("the Overview has a card per project: its status chip, summary (main, queue, check), needs-you and state badges, the slower check in warning; its slots, main and budget are the summary's hovercard, Pause and Stop its menu's, and a project that can't be read shows its errors, each path as the project's own", function(w)
 	local b = scene(w, OVERVIEW, "overview")
 	eq(keyed(b, "tabs", "nav"), nil, "no tabs strip")
-	local rows = rowsOf(b)
-	same({ rows[1].cells, rows[2].cells, rows[3].cells, rows[4].cells }, {
-		{ "alpha", "running", "3", "3", "failing", "2", "6m00s· wait 45s· slower" }, -- sessions and needs you: a2's approval, a3's blocked run
-		{ "beta", "running", "0", "0", "ok", "0", "2m00s· wait 45s" },
-		{ "delta", "error", "", "", "", "0", "" },
-		{ "gamma", "not set up (par…", "0", "", "not verified", "0", "" }, -- cut at State's width, whole on hover
-	}, "the rows")
-	local heads = {}
-	for _, c in nodesOf(b, "table")[1].p.cols do
-		table.insert(heads, c.head)
+	eq(#nodesOf(b, "table"), 0, "no table")
+	local function card(name: string): any
+		return keyed(b, "card", "project /r/" .. name)
 	end
-	same(heads, { "Project", "State", "Sessions", "Queue", "Main", "Needs you", "Check" }, "the Projects table's column heads")
-	local slower = nil
-	for _, s in rows[1].row.cells[7] do
-		if type(s) == "table" and trim(s.t or "") == "· slower" then
-			slower = s
+	local function summaryRow(name: string): any
+		return fake.find(card(name), "row", "summary")
+	end
+	-- the summary's texts, each "label value"
+	local function summary(name: string): { string }
+		local out = {}
+		for _, t in summaryRow(name).c do
+			if t.k == "text" then
+				table.insert(out, cellText(t.p.spans, " "))
+			end
+		end
+		return out
+	end
+	local function badges(name: string): { string }
+		local out = {}
+		for _, bd in fake.allWithIds(card(name), "x", "badge", {}) do
+			table.insert(out, `{bd.node.p.key}={bd.node.p.text}`)
+		end
+		return out
+	end
+	same({ summary("alpha"), summary("beta"), summary("gamma") }, {
+		{ "main failing", "queue 3", "check 6m00s" }, -- alpha's sessions and needs you: a2's approval, a3's blocked run
+		{ "main ok", "queue 0", "check 2m00s" },
+		{ "main not verified" },
+	}, "the summaries")
+	same({ card("alpha").p.status, card("beta").p.status, card("delta").p.status, card("gamma").p.status }, { "running", "running", "error", nil }, "the status chips")
+	same({ card("alpha").p.tone, card("beta").p.tone }, { "error", nil }, "alpha's card is toned error while its main fails")
+	same({ badges("alpha"), badges("beta"), badges("delta"), badges("gamma") }, {
+		{ "needs=2 need you" },
+		{},
+		{},
+		{ "state=not set up (partial)" },
+	}, "the needs-you and state badges: delta's chip says error, so it has no state badge")
+	local check = nil
+	for _, t in summaryRow("alpha").c do
+		if t.k == "text" and cellText(t.p.spans, " ") == "check 6m00s" then
+			check = t.p.spans[2]
 		end
 	end
-	eq(slower and slower.s, "warning", "slower's tone")
+	eq(check and check.s, "warning", "alpha's slower check is in warning")
 	for _, name in { "alpha", "beta", "delta", "gamma" } do
-		eq(buttonLabels(b)[1], "Start all", "the head's buttons")
-		b.event({ ev = "select", item = "project /r/" .. name })
-		local card = keyed(b, "card", "detail")
-		yes(card, "the card of " .. name)
-		eq(cellText(card.p.head), name, "the card's head")
-		eq(cellText(card.p.meta), "/r/" .. name, "the card's meta: the project's own path")
-		lacks(b.text("main"), "Parse the config", "no session in the Projects view")
+		eq(cellText(card(name).p.head), name, "the card's head")
+		eq(cellText(card(name).p.meta), "/r/" .. name, "the card's meta: the project's own path")
+		if name == "alpha" then
+			has(fake.text(card(name)), "Parse the config", "alpha's running session is an agent row in its card")
+		else
+			lacks(fake.text(card(name)), "Parse the config", "no session in a card that runs none")
+		end
 	end
 	-- gamma's and delta's cards: errors with the message first, Node's code and syscall gone, each path one mono muted span
-	b.event({ ev = "select", item = "project /r/gamma" })
-	local gamma = b.text("main")
+	local gamma = fake.text(card("gamma"))
 	has(gamma, "Unreadable state:", "gamma's card")
 	has(gamma, ".git/roundhouse/runs/torn.json", "gamma's card names the file relative to the project")
-	b.event({ ev = "select", item = "project /r/delta" })
-	local delta = b.text("main")
+	local delta = fake.text(card("delta"))
 	has(delta, "not a directory", "delta's card")
 	has(delta, ".git/roundhouse/runs", "delta's card names the folder relative to the project")
 	for _, x in { "ENOTDIR", "scandir", "/r/delta/.git" } do
 		lacks(delta, x, "delta's card")
 	end
 	local path = nil
-	walk(keyed(b, "card", "detail"), function() end)
 	for _, line in b.state.data.sections[3].errors do
 		for _, s in line do
 			if type(s) == "table" and s.t == ".git/roundhouse/runs" then
@@ -393,14 +437,17 @@ case("the Projects table has a row per project: its state, sessions, queue, main
 		end
 	end
 	eq(path and path.s, "mono muted", "the path's style")
-	-- alpha's card: its slots, main and run budget, Pause and Stop in its action row; its facts
-	b.event({ ev = "select", item = "project /r/alpha" })
-	local a = string.gsub(b.text("main"), "%s+", " ")
-	for _, t in { "2/3 busy", "main failing · repair fix1", "Pause", "Stop", "Infra failures", "Done this run", "6m00s median of 20 runs, 45s wait", "slower than the 20 before (4m00s)" } do
-		has(a, t, "alpha's card")
+	-- alpha's card: its slots, main and run budget in the summary's hovercard; Pause and Stop in its menu
+	local facts = string.gsub(fake.text(summaryRow("alpha").p.hovercard), "%s+", " ")
+	for _, t in { "2/3 busy", "main failing · repair fix1", "Infra failures", "Done this run", "6m00s median of 20 runs, 45s wait", "slower than the 20 before (4m00s)" } do
+		has(facts, t, "alpha's facts")
 	end
-	has(a, "Run budget $0.00 completed, unknown (1 cost unknown) active", "alpha's run budget: unknown running costs, never $0")
-	lacks(a, "limit configured", "no run limit configured")
+	has(facts, "Run budget $0.00 completed, unknown (1 cost unknown) active", "alpha's run budget: unknown running costs, never $0")
+	lacks(facts, "limit configured", "no run limit configured")
+	local menu = fake.text(fake.find(card("alpha"), "menu", "loop-menu /r/alpha"))
+	for _, t in { "Pause", "Stop" } do
+		has(menu, t, "alpha's card menu")
+	end
 end)
 
 case("Needs you across all projects lists a2's alert and a3's blocked run, then gamma and delta as unknown, never all clear; a row that can't be acted on is disabled with its reason as its tooltip", function(w)
@@ -588,24 +635,19 @@ end)
 case("the open block follows each answer at once: a session starting and ending, main passing, a loop stopping and starting, a loop draining; the broken projects keep their errors meanwhile", function(w)
 	local b, watcher = scene(w, OVERVIEW, "overview")
 	b.event({ ev = "select", item = "project /r/alpha" })
-	local function row(name: string): { string }
-		for _, r in rowsOf(b) do
-			if r.cells[1] == name then
-				return r.cells
-			end
-		end
-		error("no project row " .. name)
+	local function row(name: string): any
+		return cardFacts(b, name)
 	end
 	local function draws(fixture: string)
 		local before = b.renders
 		w.say(watcher, fx(fixture))
 		yes(b.renders > before, "the answer redraws the block")
 	end
-	eq(row("beta")[3], "0", "beta's sessions")
+	eq(row("beta").sessions, 0, "beta's sessions")
 	draws("overview beta session")
-	eq(row("beta")[3], "1", "beta's new session")
+	eq(row("beta").sessions, 1, "beta's new session")
 	draws("overview")
-	eq(row("beta")[3], "0", "beta's session gone")
+	eq(row("beta").sessions, 0, "beta's session gone")
 	local flat = function(): string
 		return string.gsub(b.text("main"), "%s+", " ")
 	end
@@ -613,18 +655,18 @@ case("the open block follows each answer at once: a session starting and ending,
 	draws("overview main ok")
 	lacks(flat(), "main failing", "alpha's main passes")
 	has(flat(), "main ✓ ok", "alpha's main ok")
-	eq(row("alpha")[5], "ok", "alpha's Main cell")
+	eq(row("alpha").main, "ok", "alpha's main text")
 	draws("overview beta stopped")
-	same({ row("beta")[2], row("beta")[4] }, { "stopped", "" }, "beta's loop stopped: its Queue is empty while it isn't running")
+	eq(row("beta").state, nil, "beta's loop stopped: no chip and no badge says so, its Start does")
+	eq(row("beta").queue, nil, "its card has no queue while it isn't running")
 	draws("overview main ok")
-	same({ row("beta")[2], row("beta")[4] }, { "running", "0" }, "beta's loop is back")
+	eq(row("beta").state, "running", "beta's loop is back")
+	eq(row("beta").queue, "0", "its queue is back")
 	draws("overview draining")
-	eq(row("alpha")[2], "draining", "alpha drains")
+	eq(row("alpha").state, "draining", "alpha drains")
 	-- the broken repos kept their errors while the others updated
-	b.event({ ev = "select", item = "project /r/gamma" })
-	has(b.text("main"), ".git/roundhouse/runs/torn.json", "gamma's card")
-	b.event({ ev = "select", item = "project /r/delta" })
-	has(b.text("main"), "not a directory", "delta's card")
+	has(fake.text(keyed(b, "card", "project /r/gamma")), ".git/roundhouse/runs/torn.json", "gamma's card")
+	has(fake.text(keyed(b, "card", "project /r/delta")), "not a directory", "delta's card")
 end)
 
 -- ---- a blocked run's steps, the rows ↑/↓ step through, a long title, activity, the reported state
@@ -773,21 +815,11 @@ case("a failed status read keeps alpha's last rows, stale, with the error; the n
 	has(card, "not a directory", "alpha's card keeps the error")
 	b.event({ ev = "select", item = "project /r/alpha" })
 	has(b.text("main"), "not a directory", "its card keeps the error")
-	local state = nil
-	for _, r in rowsOf(b) do
-		if r.cells[1] == "alpha" then
-			state = r.cells[2]
-		end
-	end
-	eq(state, "draining (stale)", "its row keeps its last state, stale")
+	eq(cardFacts(b, "alpha").state, "draining (stale)", "its card keeps its last state, stale")
 	w.say(watcher, fx("overview reported"))
 	lacks(headText(b), "stale · alpha", "alpha fresh again")
-	lacks(b.text("main"), "not a directory", "its card's error cleared")
-	for _, r in rowsOf(b) do
-		if r.cells[1] == "alpha" then
-			eq(r.cells[2], "draining", "its row fresh again")
-		end
-	end
+	lacks(fake.text(keyed(b, "card", "project /r/alpha")), "not a directory", "its card's error cleared")
+	eq(cardFacts(b, "alpha").state, "draining", "its card fresh again")
 	local fresh = string.gsub(b.text("main"), "%s+", " ")
 	yes(string.match(fresh, "Run budget %$0%.00 completed, .*unknown.* active") ~= nil, "alpha's run budget")
 	lacks(fresh, "run limit", "no run limit configured")
@@ -1111,10 +1143,11 @@ case("merges, a failed push, an issue waiting on you and a loop's alert each toa
 	eq(#w.toasts, 2, "one toast")
 	b.event({ ev = "action", act = "back" })
 	b.event({ ev = "select", item = "project " .. ZETA })
-	local facts = strings(card(b))
+	local zeta = keyed(b, "card", "project " .. ZETA)
+	local facts = strings(fake.find(zeta, "row", "summary").p.hovercard)
 	local at = table.find(facts, "Unpushed")
-	yes(at and facts[at + 1] == "1", "zeta's card counts the unpushed publication")
-	eq(cellText(card(b).p.meta), "~/zeta", "its path in the card's head, with ~")
+	yes(at and facts[at + 1] == "1", "zeta's summary hovercard counts the unpushed publication")
+	eq(cellText(zeta.p.meta), "~/zeta", "its path in the card's head, with ~")
 	-- an issue waiting on you: the toast names it by its title, its id and why below; Needs you's row names it by title, its id after it
 	answer("zeta needs human")
 	eq(toastTexts(w)[3], "info: zeta: Pick a name needs you | z5 · which product name?", "the needs-human toast")
@@ -1740,11 +1773,11 @@ local function rowIds(b: any): { string }
 	return out
 end
 
-case("the project's card holds no Waiting on you table, its row counts them; Needs you lists each issue waiting with its question and age, and the title counts them", function(w)
+case("the project's card holds no Waiting on you table, its badge counts them; Needs you lists each issue waiting with its question and age, and the title counts them", function(w)
 	local b = scene(w, { EPS }, "epsilon two")
-	b.event({ ev = "select", item = "project " .. EPS })
-	eq(rowsOf(b)[1].cells[6], "2", "the Projects row counts both")
-	yes(card(b), "epsilon's card")
+	local epsilon = keyed(b, "card", "project " .. EPS)
+	yes(epsilon, "epsilon's card")
+	eq(fake.find(epsilon, "badge", "needs").p.text, "2 need you", "the card's badge counts both")
 	lacks(b.text("main"), "Waiting on you", "no Waiting on you table in the card")
 	lacks(b.text("main"), "Which name should the parser use?", "the Projects view lists no question")
 	showView(b, "needs")

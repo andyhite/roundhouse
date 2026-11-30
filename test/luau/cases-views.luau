@@ -343,6 +343,19 @@ end)
 
 local MODES = { { path = "/r/pma" }, { path = "/r/pmb" }, { path = "/r/pmc" } }
 
+-- The ids of the items in a project card's loop menu.
+local function menuItems(b: any, dir: string): { [string]: boolean }
+	local menu = find(b.view().main, "menu", "loop-menu " .. dir)
+	yes(menu, `no loop menu for {dir}`)
+	local ids = {}
+	for _, it in menu.p.items or {} do
+		if type(it) == "table" then
+			ids[it.id] = true
+		end
+	end
+	return ids
+end
+
 case("views: the Overview lists each project once with its counts and controls", function(w)
 	local b = scene(w, MODES, "views_modes")
 	local rows = {}
@@ -371,14 +384,15 @@ case("views: the Overview lists each project once with its counts and controls",
 	for _, l in { "Start all", "Stop all", "Restart all" } do
 		has(main, l, "the head's buttons")
 	end
-	-- a row's card has its controls: a running loop's, a stopped one's
+	-- a row's card menu has its loop controls: a running loop's, a stopped one's
 	pick(b, "project /r/pma")
+	local pma = menuItems(b, "/r/pma")
 	for _, key in { "pause", "stop", "open" } do
-		yes(find(b.view().main, "button", key), `pma's {key} button`)
+		yes(pma[key], `pma's {key} menu item`)
 	end
 	pick(b, "project /r/pmc")
 	yes(find(b.view().main, "button", "start"), "pmc's Start button")
-	eq(find(b.view().main, "button", "pause"), nil, "pmc's Pause button")
+	eq(menuItems(b, "/r/pmc").pause, nil, "pmc's Pause menu item")
 	-- Needs you: both projects' items under their headings, and the title counts them
 	tab(b, "needs")
 	main = b.text("main")
@@ -438,7 +452,7 @@ case("views: a project's mode shows only its rows, its tab counts equal the Over
 	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.overview" })
 	eq(b.state.scope, "all", "the rail's Overview entry")
 	eq(find(b.view().main, "tabs", "nav"), nil, "no tabs strip in the Overview")
-	yes(find(b.view().main, "button", "pause"), "the Overview, pma still selected: its Pause")
+	yes(menuItems(b, "/r/pma").pause, "the Overview, pma still selected: its Pause")
 	eq(b.state.sel, "project /r/pma", "the selected row")
 end)
 
@@ -577,7 +591,7 @@ case("views: Add and Remove leave entries that aren't maps as they were", functi
 	same(w.kv.get("projects"), { 5, "junk", { path = 7 }, { path = ALARM, slots = 1 }, { path = KVS, slots = "x" }, { path = "/r/kvt" } }, "the entries once kvt is added")
 	w.say(watcher, FIXTURES.views_alarm_kvt)
 	pick(b, "project /r/kvt")
-	b.press("main", "remove")
+	b.choose("main", "remove", "project /r/kvt")
 	ran(lastCall(w), { "tower", "--forget", "/r/kvt" }, PLUGIN, "the snapshot's forget", 10000)
 	answer(w, lastCall(w), 0, "")
 	same(w.kv.get("projects"), { 5, "junk", { path = 7 }, { path = ALARM, slots = 1 }, { path = KVS, slots = "x" } }, "the entries once kvt is removed")
@@ -626,7 +640,7 @@ case("views: a torn kv.json draws the last answer stale, refuses Add and Remove 
 	has(main, "alarm", "the last answer, still drawn")
 	-- Remove and Add say they can't
 	pick(b, "project " .. ALARM)
-	b.press("main", "remove")
+	b.choose("main", "remove", "project " .. ALARM)
 	local toast = lastToast(w)
 	same({ toast.level, toast.text }, { "error", "Can't remove that project" }, "Remove's toast")
 	has(toast.sub, "EOF while parsing", "Remove's reason")

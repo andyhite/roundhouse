@@ -477,9 +477,11 @@ local function nuXi(w: any): (any, any)
 	return b, watcher
 end
 
+-- The text of project name's Overview card (nu first, xi second), selecting it.
 local function card(b: any, name: string): string
-	b.event({ ev = "select", item = b.state.data.sections[if name == "nu" then 1 else 2].row.id })
-	return b.text("main")
+	local row = b.state.data.sections[if name == "nu" then 1 else 2].row.id
+	b.event({ ev = "select", item = row })
+	return fake.text(fake.find(b.view().main, "card", row))
 end
 
 case("a roundhouse process that times out is reported as timed out: a control, a dry run, the Start panel's preview", function(w)
@@ -489,7 +491,7 @@ case("a roundhouse process that times out is reported as timed out: a control, a
 	eq(runs[1].cwd, "/r/nu", "nu's dry run's directory")
 	eq(runs[1].timeout, 30000, "its timeout")
 	card(b, "nu")
-	b.press("main", "pause")
+	b.choose("main", "pause", "project /r/nu")
 	local pause = w.callsWith("--pause")
 	eq(#pause, 1, "pauses")
 	same({ table.unpack(pause[1].argv, 4) }, { "--pause" }, "the pause's arguments")
@@ -508,6 +510,7 @@ case("a roundhouse process that times out is reported as timed out: a control, a
 	w.advance(1)
 	has(card(b, "nu"), "roundhouse --pause timed out after 15 s", "nu's card after its pause's 15 s")
 	lacks(b.text("main"), "roundhouse --dry-run timed out", "nu's card before its dry run's 30 s")
+	b.choose("main", "slots", "project /r/nu") -- its Slots panel shows the running loop's preview
 	w.advance(15000)
 	local nu = card(b, "nu")
 	has(nu, "roundhouse --pause timed out after 15 s", "nu's card at 30 s")

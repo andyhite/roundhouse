@@ -316,12 +316,13 @@ function timesOf(entries) {
 }
 // roundhouse checks' report of a times.jsonl (readTimes), per kind and for `full` (the full-check kinds pooled): week, the
 // last 7 days' entries; last20, the last 20 runs; before20, the 20 runs before them (runs only, so a reused pass or an
-// interrupted check moves neither window); slower, as SLOWER says.
+// interrupted check moves neither window); slower, as SLOWER says; series, the last 20 runs' run times oldest first (the
+// Overview card's sparkline).
 export function checkTimes(entries, now = Date.now()) {
 	const report = (es) => {
 		const runs = es.filter((e) => RAN.has(e.outcome) && Number.isFinite(e.run));
 		const last20 = timesOf(runs.slice(-20)), before20 = timesOf(runs.slice(-40, -20));
-		return { week: timesOf(es.filter((e) => now - Date.parse(e.at) <= 7 * 86_400_000)), last20, before20,
+		return { week: timesOf(es.filter((e) => now - Date.parse(e.at) <= 7 * 86_400_000)), last20, before20, series: runs.slice(-20).map((e) => e.run),
 			slower: last20.runs >= SLOWER_MIN && before20.runs >= SLOWER_MIN && last20.median >= SLOWER * before20.median };
 	};
 	return { full: report(entries.filter((e) => FULL_KINDS.has(e.kind))), ...Object.fromEntries(CHECK_KINDS.map((k) => [k, report(entries.filter((e) => e.kind === k))])) };
@@ -2135,9 +2136,17 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   or "partial · <names> not fully read", or "unavailable · no data read yet" (stale: true for all but the
 //   first); error: outage, else null.
 // - stats: the strip under the head row, four tiles ({label, value, sub, tone?}): Busy (busy/slots across
-//   running loops with a fresh read), Needs you (the Needs you tab's questions, agent asks and alerts), Blocked (its
-//   blocked runs; the two tiles sum to the tab's count) and Main (running loops with a fresh read whose main fails,
-//   named in sub; all ok while at least one such loop runs, else none running). null while no project is listed.
+//   running loops with a fresh read), Needs you (the Needs you tab's count, sub its breakdown by kind: questions,
+//   proposals, agent asks, alerts, blocked runs), Main (running loops with a fresh read whose main fails, each named in
+//   sub with its repair issue; all ok while at least one such loop runs, else none running) and Spent today (all.spent).
+//   null while no project is listed.
+// - each section's `card`, its Overview card: { status (the card's chip: running, or error for failed and error; null
+//   otherwise and while stale or partly read), badge ({text, tone}: the state where no chip says it, none for stopped),
+//   tone (error while its main fails), needs ("N need(s) you" or null), collapsed (folded to its head: no loop running
+//   and no session), menu (its "…" items: the loop controls by act, Stop's with "…" and danger, a "-", open, remove for a
+//   listed one), meter ({busy, slots, text} or null), main ({text, tone}), queue (the ready count while its loop runs),
+//   check ({text: the full check's median, tone, series: its last runs' times} or null), sessions (its running sessions'
+//   row ids, as its Sessions rows) }; meter, main, queue and check null with no read.
 // - sections: one per repo, its row in the Overview's Projects table as `row` ({id: "project <dir>", cells}: Project,
 //   State (running, paused, draining, stopped, not set up, starting, unknown, error, or update ready while an installed
 //   update waits for its loop's Restart, with a dot; a stale or partly read one muted and saying so), Sessions, Queue
@@ -2373,7 +2382,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const ranToday = { running: [], finished: [] }; // the listed projects' sessions, for spentToday
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
-	const need = (key, rank, id, [kind, dot], dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
+	const need = (key, rank, id, [kind, dot], dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, kind, row: {
 		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue, { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, ago(now, at, { bare: true })], NEED_W),
 	} });
 	// a project's Needs you count: its rows there but the unknown one, which says only that nothing is known
@@ -2498,11 +2507,25 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const fullTimes = s?.times?.full, recent = fullTimes?.last20;
 		const checkCell = recent?.runs ? [{ t: dur(recent.median), s: "mono" }, ...(recent.wait === null ? [] : [{ t: ` · wait ${dur(recent.wait)}`, s: "muted" }]), ...(fullTimes.slower ? [{ t: " · slower", s: "warning" }] : [])] : "";
 		const projectRow = (stateShown, sessions, queue, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateShown, sessions, queue, mainCell, String(needCount), checkCell], PROJECT_W) });
+		// its Overview card: the state as the card's status chip where one says it (running; failed and error as Failed), else
+		// as a badge (none for stopped: its Start says so), toned error while its main fails, the needs-you badge, folded
+		// while no loop runs and no session does, and its "…" menu: the loop controls, Slots… for a live loop, Open, then
+		// Remove for a listed one. The body (null with no read): its slot meter, main, queue and check figures, then its
+		// running sessions' row ids.
+		const cardOf = (shown, ctl, body) => {
+			const chip = stale || partialRepo ? null : CARD_CHIP[shown.text] ?? null;
+			const n = needsOf(dir);
+			return { status: chip, badge: chip || shown.text === "stopped" ? null : { text: shown.text, tone: shown.dot }, tone: body?.main.text === "failing" && !stale && !partialRepo ? "error" : null,
+				needs: n ? plural(n) : null, collapsed: !body?.sessions.length && !s?.running,
+				menu: [...ctl.map((c) => ({ id: c.act, label: c.confirm ? `${c.label}…` : c.label, ...(c.confirm ? { danger: true } : {}) })), ...(body?.live ? [{ id: "slots", label: "Slots…" }] : []), ...(ctl.length ? ["-"] : []),
+					{ id: "open", label: "Open" }, ...(listed ? [{ id: "remove", label: "Remove", danger: true }] : [])],
+				meter: body?.meter ?? null, main: body?.main ?? null, queue: body?.queue ?? null, check: body?.check ?? null, sessions: body?.sessions ?? [] };
+		};
 		if (!s) {
 			loopOf(0, []);
 			// no read: its page says only the state it shows, and the rail the same
 			const tone = stateCell.dot;
-			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null,
+			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null, card: cardOf(stateCell, [], null),
 				page: { badge: { text: stateCell.text, tone }, stats: [{ label: "Slots", value: "?", sub: "not read" }, { label: "Main", value: "unknown", tone: "muted" }] }, rail: { detail: stateCell.text, tone } };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
@@ -2551,7 +2574,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			: s.checking ? ["checking", { t: `checking ${s.checking.slice(0, 8)}`, s: "info" }]
 			: repair || s.main.status === "fail" ? ["failing", { t: `main failing${repair ? ` · repair ${repair}` : ""}`, s: "error" }]
 			: s.main.status === "ok" ? ["ok", { t: "main ✓ ok", s: "success" }] : ["not verified", { t: "main not verified", s: "muted" }];
-		if (inTotals && main.s === "error") failing.push(name);
+		if (inTotals && main.s === "error") failing.push({ name, why: repair ? `${name} · repair ${repair}` : name });
 		const run = s.budget?.run;
 		const ctl = s.running ? controls(name, s, active, listed) : [];
 		// tower.js's update: the loop runs older code than this install; it runs the new code only from its next start,
@@ -2700,6 +2723,11 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued.length) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			// landed: issues that reached main per day (landedByDay); null when no read says (a status from before landings)
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByDay(s.landings, now) : null,
+			card: cardOf(stateShown, ctl, {
+				meter: Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, text: `${busyText} busy` } : null,
+				main: { text: mainWord, tone: mainTone }, queue: s.running ? queued.length : null,
+				check: recent?.runs ? { text: dur(recent.median), tone: fullTimes.slower ? "warning" : "success", series: Array.isArray(fullTimes.series) ? fullTimes.series : [] } : null,
+				sessions: active.map((r) => `run ${r.runId}`), live: Boolean(live) }),
 			page: { badge: { text: stateShown.text, tone: stateShown.dot }, stats }, rail: { detail: `${active.length}/${s.slots ?? "?"} · ${stateShown.text}`, tone: railTone } };
 	});
 	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last
@@ -2719,11 +2747,11 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// The one counting rule: a number that says what needs you counts Needs you rows, each condition once (two clones'
 	// question is one row) and only where it's drawn (a stale or unreadable project has only its unknown row), leaving
 	// out the disabled unknown rows as Sessions leaves out idle ones. The Needs you tab counts all of them, the title
-	// says the same number, and the stats split it: Needs you (questions, agent asks, alerts) plus Blocked (blocked runs).
-	// A project's row counts its own.
+	// says the same number, and so does the Needs you tile, its sub splitting it by kind (NEED's order). A project's row
+	// counts its own.
 	const counted = [...needed.values()].filter(({ row }) => !row.disabled);
-	const ranked = (...ranks) => counted.filter((n) => ranks.includes(n.rank)).length;
-	const asks = ranked(0), alerts = ranked(1, 2), blocked = ranked(3);
+	const byKind = Object.groupBy(counted, (n) => n.kind);
+	const kinds = Object.values(NEED).map(([kind]) => kind).filter((k) => byKind[k]).map((k) => `${byKind[k].length} ${NEED_PLURAL[k][byKind[k].length === 1 ? 0 : 1]}`);
 	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(counted.length ? [plural(counted.length)] : [])].join(" · ");
 	const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 	const projects = repos.filter((r) => r.listed).length;
@@ -2732,15 +2760,17 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		updated: [oldest && `stale · ${oldest.name} updated ${ago(now, oldest.at, { secs: true })}`, bad.length && `${oldest ? "" : "partial · "}${bad.join(", ")} not fully read`,
 			outage && !oldest && "unavailable · no data read yet"].filter(Boolean).join(" · ") || "updated just now",
 		stale: Boolean(oldest || bad.length || outage) };
+	const spent = spentToday(ranToday.running, ranToday.finished, now);
+	const spentSub = `${count(spent.sessions, "session")}${spent.unknown ? ` · ${spent.unknown} cost${spent.unknown === 1 ? "" : "s"} unknown` : ""}`;
 	const stats = projects ? [
 		{ label: "Busy", value: `${busy}/${slots}`, sub: `${count(loops, "loop")} running` },
-		{ label: "Needs you", value: String(asks + alerts), sub: `${count(asks, "issue")} · ${count(alerts, "session")}`, ...(asks + alerts ? { tone: "pending" } : {}) },
-		{ label: "Blocked", value: String(blocked), sub: count(blocked, "blocked run"), ...(blocked ? { tone: "error" } : {}) },
-		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.join(", "), tone: "error" } : loops ? { label: "Main", value: "all ok", tone: "success" } : { label: "Main", value: "none running" },
+		{ label: "Needs you", value: String(counted.length), sub: kinds.length ? kinds.join(" · ") : "nothing waits", ...(counted.length ? { tone: "pending" } : {}) },
+		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.map((f) => f.why).join(", "), tone: "error" } : loops ? { label: "Main", value: "all ok", tone: "success" } : { label: "Main", value: "none running" },
+		{ label: "Spent today", value: spent.text, sub: spentSub },
 	] : null;
 	// what the block tells Tern (host.luau's cx:status): an error before a question, nothing while neither holds. Never
 	// `working`: Tern asks before closing a working or blocked pane, and the headless loops outlive the block.
-	const broken = [...startFailed.map((n) => `${n}: the loop exited at startup`), ...failing.map((n) => `${n}: main fails its check`)];
+	const broken = [...startFailed.map((n) => `${n}: the loop exited at startup`), ...failing.map((f) => `${f.name}: main fails its check`)];
 	const waits = questions ? `${count(questions, "issue")} wait${questions === 1 ? "s" : ""} on your reply` : null;
 	const blockStatus = broken.length ? { state: "error", msg: [...broken, waits].filter(Boolean).join(" · ") }
 		: waits ? { state: "blocked", kind: "question", msg: waits } : null;
@@ -2753,7 +2783,6 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const offers = (act) => dirsWith((s) => s.controls.some((c) => c.act === act || c.confirm?.choices.some((x) => x.act === act)));
 	const loopCount = (n) => `${n} loop${n === 1 ? "" : "s"}`;
 	const stops = offers("stop-now"), finishing = dirsWith((s) => s.controls.some((c) => c.confirm?.choices.some((x) => x.act === "stop"))), updates = sections.filter((s) => s.listed && s.update);
-	const spent = spentToday(ranToday.running, ranToday.finished, now);
 	const all = {
 		start: { act: "start", label: "Start all", dirs: dirsWith((s) => s.startable), none: "No stopped project to start" },
 		stop: { act: "stop", label: "Stop all", dirs: stops, none: "No loop is running", confirm: { head: `Stop ${loopCount(stops.length)}?`, choices: [
@@ -2763,7 +2792,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		restart: { act: "restart", label: "Restart all", dirs: offers("restart"), none: "No loop is running" },
 		update: updates.length ? { act: "restart", text: `Update ready: restart ${loopCount(updates.length)}`, sub: updates.map((s) => s.name).join(", "), label: "Restart", dirs: updates.map((s) => s.dir) } : null,
 		// today's spend ("$14.20", "$14.20+" when some cost is unknown) and the sessions it covers, from local midnight
-		spent: { ...spent, sub: `${count(spent.sessions, "session")}${spent.unknown ? ` · ${spent.unknown} cost${spent.unknown === 1 ? "" : "s"} unknown` : ""}` },
+		spent: { ...spent, sub: spentSub },
 	};
 	// Right-click menus. Tern (0.9.16) takes a table row's menu as action names only, labelled from the name
 	// (show-tab reads Show tab): no keys, disabled rows or danger tone, so an action its key can't run on that row is
@@ -3072,6 +3101,10 @@ const projectTag = (name) => {
 };
 // The Needs you view's kinds, [text, dot tone]; and what a session's alert (the loop's watch, board alerts) says.
 const NEED = { question: ["question", "pending"], proposal: ["proposal", "pending"], asks: ["agent asks", "pending"], alert: ["alert", "warning"], blocked: ["blocked", "error"], unknown: ["unknown", "muted"] };
+// The Overview card's status chip for a loop state Tern's card chip says (Running, Failed); other states draw a badge.
+const CARD_CHIP = { running: "running", failed: "error", error: "error" };
+// The Needs you tile's breakdown: each NEED kind's words for one and for more.
+const NEED_PLURAL = { question: ["question", "questions"], proposal: ["proposal", "proposals"], "agent asks": ["agent ask", "agent asks"], alert: ["alert", "alerts"], blocked: ["blocked run", "blocked runs"], unknown: ["unknown", "unknown"] };
 const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "looks stuck: no activity from its agent for a while", provider: "its model provider keeps failing: omp has retried it for a while" };
 // A session's state cell while the loop's watch alerts about it.
 const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };

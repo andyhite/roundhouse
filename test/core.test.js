@@ -2503,6 +2503,10 @@ describe("check times (checkTimes, roundhouse checks)", () => {
 		expect(checkTimes([...runs(4, 100_000), ...runs(20, 200_000)], NOW).full.slower).toBe(false); // 4 runs before: too few to say
 		expect(checkTimes([...runs(5, 100_000), ...runs(20, 200_000)], NOW).merge.slower).toBe(true);
 	});
+	test("series: the last 20 runs' times, oldest first, without a reused pass", () => {
+		const runs = Array.from({ length: 22 }, (_, i) => e("pass", (i + 1) * 1000, 0, 1, "merge"));
+		expect(checkTimes([...runs, e("reused", null, null, 0, "merge")], NOW).full.series).toEqual(runs.slice(-20).map((r) => r.run));
+	});
 	test("dur writes seconds, minutes and seconds, then hours and minutes; nothing for no figure", () => {
 		expect([dur(45_400), dur(90_000), dur(119_700), dur(3_900_000), dur(null), dur(-1)]).toEqual(["45s", "1m30s", "2m00s", "1h05m", "", ""]);
 	});

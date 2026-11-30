@@ -30,8 +30,8 @@
 	min-width: 0;
 	flex-shrink: 1;
 }
-/* the Feed's entries and the Queue's tables under their toolbar */
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.queue']) > .sf-scroll {
+/* the Feed's entries, the Queue's tables under their toolbar and the Overview's project cards */
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects']) > .sf-scroll {
 	flex: 1 1 0px;
 	overflow: hidden;
 }
@@ -114,15 +114,4 @@
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-select[data-role='roundhouse.rail-focused'] > .sf-select-btn {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
-}
-/* the Overview's Projects grips (host.luau's projectsView): the drag handles in a column beside the table, one per row,
-   each as tall as a table row (a text line and 6px), the first, empty one standing for the table's header */
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.grip'] {
-	box-sizing: border-box;
-	height: calc(var(--sf-lh, 18px) + 6px);
-	min-width: 2ch;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	cursor: grab;
 }

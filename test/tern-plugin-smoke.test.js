@@ -92,13 +92,14 @@ const textOf = (n) => [n.text, ...(n.children ?? []).map(textOf)].filter(Boolean
 // The window's sizes: the block has its tab to itself, so it takes the window's whole width.
 const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 
-// One project with a loop running a session, so the head row holds Start all, Stop all, Restart all and Add project on
-// the Overview's pages and the project's own buttons on its page. Each page, at each width, reached through the rail
-// (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and rail show clipped; then Stop's
-// confirm strip in the dock, the same. Every clipped control, at every width and view, is named once at the end, so a
-// control clipped only in a narrow block fails it as one clipped at both.
+// One project with a loop running a session and its main failing (its Overview card toned error, the Main tile naming
+// it), and one stopped (its card folded to its head with Start), so the head row holds Restart all (its menu Start all
+// and Stop all) and Add project on the Overview's pages and the project's own buttons on its page. Each page, at each
+// width, reached through the rail (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and
+// rail show clipped; then Stop's confirm strip in the dock, the same. Every clipped control, at every width and view,
+// is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
 test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-strip control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
-	const a = await project("alpha");
+	const a = await project("alpha"), g = await project("gamma");
 	owner(a, 2);
 	board(a, {});
 	running(a, { runId: "a1", id: "a1", title: "Alpha at work" });
@@ -112,7 +113,8 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		{ time: ago(26 * 60), level: "info", issue: null, text: "roundhouse loop  2 slots · tabs in Tern session Roundhouse" },
 	].reverse().map((e) => JSON.stringify(e)).join("\n") + "\n");
 	for (const [n, min] of [[1, 2], [2, 26 * 60], [3, 9 * 24 * 60]]) a.put(`published/${String(n).padStart(40, "0")}.json`, { sha: String(n).padStart(40, "0"), branch: `roundhouse/a${n}`, at: ago(min), remote: "origin", push: "pushed" });
-	setProjects(a.dir);
+	a.put("checks.json", { results: { [run(["git", "-C", a.dir, "rev-parse", "HEAD"]).out.trim()]: { status: "fail", at: 1 } } });
+	setProjects(a.dir, g.dir);
 	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
 	const tabsBefore = ctl("state").tabs.length;
 	ctl("plugins", "fixtures");
@@ -163,7 +165,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 				await until(`${view}'s filter field closed`, () => within(regions().main, "sf-input").length === (view === "Feed" ? 1 : 0), 5_000);
 			}
 		}
-		// Stop's confirm strip in the dock, from the Overview's Projects table (its first row selected)
+		// Stop's confirm strip in the dock, from the Overview (`s` on its one running loop)
 		await showView("Projects");
 		ctl("type", '"s"');
 		await until("Stop's strip in the dock", () => buttons("dock").includes("Let them finish"), 5_000);
