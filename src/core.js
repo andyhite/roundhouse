@@ -43,7 +43,7 @@ export function toolFindings({ version, path }, which = Bun.which) {
 // (which): each { feature, required, state, tool, path, why, next }. state is "on" (its tool found, at path), "off" (its
 // tool isn't on PATH: why) or "unavailable" (nothing implements it on this OS: why). Locks are required (lockTool);
 // keep-awake's inhibitor is caffeinate on macOS and systemd-inhibit on Linux (none on Windows); screen-lock detection
-// (ioreg, for holdWhenLocked and the locked-screen alert) is macOS's alone; board lanes are tern-kata's machine lanes.toml,
+// (ioreg on macOS, loginctl on Linux, for holdWhenLocked and the locked-screen alert; none on Windows); board lanes are tern-kata's machine lanes.toml,
 // path being lanesFile's. doctor reports them (platformFindings), init seeds the lanes there and the loop's startup acts on them.
 const OS_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
 // tern-kata's lanes.toml on platform, or null (Windows without APPDATA).
@@ -66,9 +66,33 @@ export function platformFeatures({ platform = process.platform, which = Bun.whic
 	return {
 		locks: { feature: "locks", required: true, state: lock ? "on" : "off", tool: lock ?? LOCK_TOOLS.join(" or "), path: lock && which(lock), why: lock ? null : NO_LOCK_TOOL, next: lock ? null : LOCK_TOOL_NEXT },
 		keepAwake: byOs("keep-awake", { darwin: "caffeinate", linux: "systemd-inhibit" }, "the machine may sleep while sessions run"),
-		screenLock: byOs("screen-lock detection", { darwin: "ioreg" }, "holdWhenLocked can't be on and a locked screen isn't alerted"),
+		screenLock: screenLockFeature(platform, which, env, byOs),
 		lanes: { feature: "board lanes", required: false, state: lanes ? "on" : "off", tool: null, path: lanes, why: lanes ? null : "APPDATA isn't set; init can't seed tern-kata's board lanes", next: null },
 	};
+}
+// Screen-lock detection: ioreg on macOS; on Linux loginctl, reading systemd-logind's LockedHint for the loop's login
+// session (XDG_SESSION_ID), so a machine or service with no login session has none (an ssh session has one, which
+// lockState below refuses); unavailable on Windows.
+function screenLockFeature(platform, which, env, byOs) {
+	const effect = "holdWhenLocked can't be on and a locked screen isn't alerted";
+	if (platform !== "linux") return byOs("screen-lock detection", { darwin: "ioreg" }, effect);
+	const f = { feature: "screen-lock detection", required: false, tool: "loginctl", next: null }, path = which("loginctl") ?? null;
+	if (!path) return { ...f, state: "off", path, why: `loginctl isn't on PATH; ${effect}` };
+	if (!env.XDG_SESSION_ID) return { ...f, state: "unavailable", path, why: `this loop has no login session (XDG_SESSION_ID isn't set: a headless machine or a service); ${effect}` };
+	return { ...f, state: "on", path, why: null };
+}
+// The command that reads the lock state where screenLock is on, and what its result says: "locked", "unlocked" or
+// null (unknown: it failed, or said nothing usable, or on Linux the session is a remote one, whose hint never changes).
+// A probe that can't be read is never "unlocked".
+export const lockProbe = (platform, env) => platform === "linux"
+	? ["loginctl", "show-session", env.XDG_SESSION_ID, "-p", "LockedHint", "-p", "Remote"]
+	: ["ioreg", "-n", "Root", "-d1"];
+export function lockState(platform, { code, out }) {
+	if (code !== 0) return null;
+	if (platform !== "linux") return /"CGSSessionScreenIsLocked"=Yes/.test(out) ? "locked" : "unlocked";
+	if (/^Remote=yes$/m.test(out)) return null;
+	const hint = /^LockedHint=(yes|no)$/m.exec(out)?.[1];
+	return hint ? (hint === "yes" ? "locked" : "unlocked") : null;
 }
 // One line saying a feature's state: what doctor's finding and the loop's startup note print.
 export const featureLine = (f) => f.state === "on" ? (f.tool ? `${f.feature} on: ${f.tool} at ${f.path}` : `${f.feature}: ${f.path}`)

@@ -795,15 +795,82 @@ describe("status --json", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	for (const platform of ["linux", "win32"])
-		test(`holdWhenLocked on ${platform}, where nothing detects a locked screen, stops the loop at startup naming the key and the file; nothing is claimed`, async () => {
-			const fx = await fixture({ holdWhenLocked: true });
-			const loop = startLoop(fx, undefined, { platform });
-			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
-			expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is unavailable: nothing implements it on ${platform === "linux" ? "Linux" : "Windows"}`);
-			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
-			expect(fx.lines("ioreg.log")).toEqual([]);
-		}, 30_000);
+	test("holdWhenLocked on Windows, where nothing detects a locked screen, stops the loop at startup naming the key and the file; nothing is claimed", async () => {
+		const fx = await fixture({ holdWhenLocked: true });
+		const loop = startLoop(fx, undefined, { platform: "win32" });
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is unavailable: nothing implements it on Windows`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		expect(fx.lines("ioreg.log")).toEqual([]);
+	}, 30_000);
+
+	test("holdWhenLocked on Linux with no login session (no XDG_SESSION_ID: a headless machine) stops the loop at startup naming the key; nothing is claimed", async () => {
+		const fx = await fixture({ holdWhenLocked: true });
+		const loop = startLoop(fx, undefined, { platform: "linux" });
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is unavailable: this loop has no login session`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
+	test("Linux without loginctl: holdWhenLocked true refuses to start naming the key; false runs and alerts nothing", async () => {
+		const fx = await fixture({ holdWhenLocked: true });
+		rmSync(join(fx.dir, "bin/loginctl"));
+		fx.env.PATH = join(fx.dir, "bin"); // no loginctl of this machine's either
+		fx.env.XDG_SESSION_ID = "1";
+		const refused = startLoop(fx, undefined, { platform: "linux" });
+		expect(await exited(fx, refused, "the loop to refuse")).toBe(1);
+		expect(refused.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is off: loginctl isn't on PATH`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", holdWhenLocked: false }));
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		expect(fx.lines("ioreg.log")).toEqual([]); // nothing reads a lock state without a probe
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("Linux with loginctl answering LockedHint=yes: held, status says so and nothing launches; LockedHint=no and the next admission launches", async () => {
+		const fx = await fixture({ holdWhenLocked: true });
+		fx.env.XDG_SESSION_ID = "1";
+		writeFileSync(fx.f("screen-locked"), "");
+		const loop = startLoop(fx, undefined, { platform: "linux" });
+		const s = await until(fx, "the hold on the board", (s) => s.held === "screen locked");
+		expect(s.idle).toMatchObject({ slots: 1, reason: "screen locked" });
+		expect((await cli(fx, ["status"])).out).toContain("Held: screen locked");
+		await fx.rounds("admit", 2);
+		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		expect(fx.count("kata.log", /^claim\b/)).toBe(0);
+		rmSync(fx.f("screen-locked"));
+		await waitFor(fx, "g1 to launch once unlocked", () => existsSync(fx.f("omp-g1.started")));
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a probe that exits 1 reads as unknown, never unlocked: macOS holdWhenLocked launches as if unlocked, no alert, one feed line when it fails and one when it reads again, then holds a locked screen", async () => {
+		const fx = await fixture({ holdWhenLocked: true });
+		writeFileSync(fx.f("screen-locked"), "");
+		writeFileSync(fx.f("lock-probe-fails"), "");
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		const probes = () => fx.lines("ioreg.log").length, from = probes();
+		await waitFor(fx, "three more probes", () => probes() >= from + 3); // admissions and the minute's watches read it
+		const feed = () => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const said = (re) => feed().filter((e) => re.test(e.text));
+		expect(said(/Can't read the screen's lock state \(ioreg exited 1\)/)).toHaveLength(1);
+		expect(feed().filter((e) => e.level === "alert")).toEqual([]);
+		expect((await status(fx)).held).toBeNull();
+		rmSync(fx.f("lock-probe-fails"));
+		await until(fx, "the hold on the board", (s) => s.held === "screen locked");
+		expect(said(/lock state can be read again/)).toHaveLength(1);
+		expect(said(/Can't read the screen's lock state/)).toHaveLength(1);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
 });
 
 

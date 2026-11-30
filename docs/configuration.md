@@ -22,7 +22,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
 | `publish` | no | `"local"` | How `roundhouse merge` publishes: `"local"` (the default) runs the full check and fast-forwards `main`, then pushes; `"pr"` opens a pull request with auto-merge and leaves `main` to CI. [Details](#publish). |
 | `publishMethod` | no | `"merge"` | How a `"pr"` pull request merges. Only `"merge"`: GitHub's rebase and squash both give `main` new commit SHAs, so `main` would never contain the verified sha (which "already published" and the loop rely on). `"rebase"`, `"squash"` and any other value stop the loop at startup and `roundhouse merge` refuses them. |
-| `holdWhenLocked` | ✓ | `false` | `true` holds new sessions while the Mac's screen is locked, for repos whose sessions drive an app on screen (a locked screen blinds them, and each wasted session counts toward `limits.noProgress`). [Details](#holdwhenlocked). |
+| `holdWhenLocked` | ✓ | `false` | `true` holds new sessions while the screen is locked (macOS and Linux), for repos whose sessions drive an app on screen (a locked screen blinds them, and each wasted session counts toward `limits.noProgress`). [Details](#holdwhenlocked). |
 | `keepAwake` | ✓ | `"system"` | What stays awake while the loop runs: `"off"` nothing; `"idle"` the machine doesn't sleep from idleness (the display may); `"display"` the display stays on too; `"system"` also no sleep on AC power and no disk sleep. `false` means `"off"`, `true` `"system"`; any other value stops the loop at startup, naming the key and the file. [Details](#keepawake). |
 | `model` | ✓ | `null` | omp model selector. A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` sets them per role. See [Models](#models). |
 | `budget` | ✓ | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. A running session that takes its issue past `issue` is told once to hand off. See [Budget](#budget). |
@@ -80,7 +80,7 @@ Running sessions are left alone.
 
 Held issues aren't launched, so they count toward no limit.
 
-Screen-lock detection needs `ioreg`, so it exists on macOS only: where it's off or unavailable (`roundhouse doctor`'s `platform` area says which), a loop with `holdWhenLocked: true` refuses to start, naming the key and the file, and claims nothing.
+Screen-lock detection works on macOS (`ioreg`) and on Linux (`loginctl`, reading systemd-logind's `LockedHint` for the loop's login session, so it needs `loginctl` on PATH and a loop started from one: not a headless machine or an ssh session); it's unavailable on Windows. Where it's off or unavailable (`roundhouse doctor`'s `platform` area says which), a loop with `holdWhenLocked: true` refuses to start, naming the key and the file, and claims nothing.
 
 ### `keepAwake`
 

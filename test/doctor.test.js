@@ -306,17 +306,21 @@ concurrent("doctor's keep-awake finding follows the config's keepAwake: idle nam
 	expect((await doctor(w, undefined, { platform: "darwin" })).find("platform", /^keep-awake/)[0]).toMatchObject({ status: "ok", text: 'keep-awake: keepAwake is "off": the loop starts no inhibitor and sessions keep nothing awake.', data: { level: "off", inhibitor: null } });
 });
 
-concurrent("doctor on Linux: locks on with flock; keep-awake through systemd-inhibit, a note while it's missing; screen-lock detection unavailable; the exit is 0", async () => {
+concurrent("doctor on Linux: locks on with flock; keep-awake through systemd-inhibit, a note while it's missing; screen-lock detection off without loginctl, unavailable without a login session, on with both; the exit is 0", async () => {
 	const { w } = healthy();
 	rmSync(join(w.bin, "lockf"));
 	const flock = w.onPath("flock");
-	for (const t of ["caffeinate", "ioreg"]) w.onPath(t); // on PATH or not, nothing uses them there
+	w.onPath("caffeinate"); // on PATH or not, nothing uses it (or ioreg) there
+	w.onPath("ioreg");
 	const { code, report, find, human } = await doctor(w, undefined, { platform: "linux" });
 	expect(code).toBe(0);
 	expect(report).toMatchObject({ ok: true, failed: 0 });
 	expect(find("platform", /^locks/)[0]).toMatchObject({ status: "ok", text: `locks on: flock at ${flock}` });
 	expect(find("platform", /^keep-awake/)).toEqual([expect.objectContaining({ status: "note", text: 'keep-awake "system" off: systemd-inhibit isn\'t on PATH; the machine may sleep while sessions run.', data: expect.objectContaining({ state: "off", tool: "systemd-inhibit", path: null }) })]);
-	expect(find("platform", /^screen-lock/)).toEqual([expect.objectContaining({ status: "note", text: "screen-lock detection unavailable: nothing implements it on Linux; holdWhenLocked can't be on and a locked screen isn't alerted.", data: expect.objectContaining({ state: "unavailable" }) })]);
+	expect(find("platform", /^screen-lock/)).toEqual([expect.objectContaining({ status: "note", text: "screen-lock detection off: loginctl isn't on PATH; holdWhenLocked can't be on and a locked screen isn't alerted.", data: expect.objectContaining({ state: "off", tool: "loginctl" }) })]);
+	const loginctl = w.onPath("loginctl");
+	expect((await doctor(w, undefined, { platform: "linux" })).find("platform", /^screen-lock/)).toEqual([expect.objectContaining({ status: "note", data: expect.objectContaining({ state: "unavailable", why: expect.stringContaining("no login session") }) })]);
+	expect((await doctor(w, undefined, { platform: "linux", env: { XDG_SESSION_ID: "2" } })).find("platform", /^screen-lock/)).toEqual([expect.objectContaining({ status: "ok", text: `screen-lock detection on: loginctl at ${loginctl}`, data: expect.objectContaining({ state: "on", tool: "loginctl" }) })]);
 	expect(find("platform", /^board lanes/)[0].text).toBe(`board lanes: ${join(w.home, ".config/tern-kata/lanes.toml")}`);
 	expect(human).toStartWith("Nothing to fix.");
 	const inhibit = w.onPath("systemd-inhibit");

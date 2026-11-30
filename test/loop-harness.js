@@ -398,8 +398,10 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 				if (cmd[1] === "worktree") return ompWorktree(fx, async (a, cwd) => (realGit ? runCommand(["git", ...a], { cwd, env }) : model.git(a, cwd)), cmd.slice(2));
 				return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), fx.f("."));
 			case "ps": return result(1); // no verify of the harness has a real pid
-			case "ioreg": // each watch reads it once (ioreg.log counts them); screen-locked: the screen is locked
+			case "ioreg": case "loginctl": // each watch reads one of them once (ioreg.log counts them); screen-locked: the screen is locked; lock-probe-fails: the probe exits 1
 				appendFileSync(fx.f("ioreg.log"), "ioreg\n");
+				if (existsSync(fx.f("lock-probe-fails"))) return result(1, "", "probe failed");
+				if (basename(cmd[0]) === "loginctl") return result(0, `Remote=no\nLockedHint=${existsSync(fx.f("screen-locked")) ? "yes" : "no"}`);
 				return result(0, existsSync(fx.f("screen-locked")) ? '"CGSSessionScreenIsLocked"=Yes' : "");
 			default: return answer(127, "", unknown(cmd.join(" ")).message);
 		}

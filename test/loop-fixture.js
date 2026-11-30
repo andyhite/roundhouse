@@ -260,7 +260,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	put(join(bin, "kata"), fakeKata);
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);
-	for (const name of ["caffeinate", "ioreg"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
+	for (const name of ["caffeinate", "ioreg", "loginctl"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
 	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", ...config }));
 	// g1 has passed intake (intake.done): the tests that predate intake admit it at once, as before; intake's own tests clear it.
 	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" } };

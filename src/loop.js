@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -601,11 +601,22 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// checkWindow sees a window (the view's window clients), then it ticks.
 	let windowWait = false;
 	// config.holdWhenLocked: a locked screen admits nothing (fill's draining) until a fill sees it unlocked; running sessions are left alone.
-	const screenIsLocked = async () => /"CGSSessionScreenIsLocked"=Yes/.test((await run(["ioreg", "-n", "Root", "-d1"])).out);
+	// A lock probe that can't be read is unknown (null), never unlocked: the feed says so once, and once more when it reads again.
+	let lockReadable = true;
+	async function lockNow() {
+		const r = await run(lockProbe(platform, env)), state = lockState(platform, r);
+		if ((state !== null) !== lockReadable) {
+			lockReadable = state !== null;
+			say(lockReadable ? green(`${clock()}  The screen's lock state can be read again.`)
+				: yellow(`${clock()}  Can't read the screen's lock state (${features.screenLock.tool} ${r.code ? `exited ${r.code}` : "said nothing usable"}): ${config.holdWhenLocked ? "launching as if it were unlocked" : "no locked-screen alert"} until it can be read.`));
+		}
+		return state;
+	}
 	async function checkLock() {
 		if (!config.holdWhenLocked) return;
-		const locked = await screenIsLocked();
-		if (locked === lockHeld) return;
+		const state = await lockNow(), locked = state === "locked";
+		if (state === null && lockHeld) lockHeld = false; // the unreadable line said why it launches again
+		if (state === null || locked === lockHeld) return;
 		lockHeld = locked;
 		say(locked ? yellow(`${clock()}  ⏸ Held: screen locked. No new sessions until it's unlocked (holdWhenLocked).`) : green(`${clock()}  ▶ Screen unlocked: launching again`));
 	}
@@ -1107,7 +1118,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			// Idle, nothing uses the screen: forget the last lock reading so the first watch after
 			// sessions start alerts for a lock that began (or came back) while idle.
 			if (!active.length) { screenLocked = false; return; }
-			const locked = features.screenLock.state === "on" && await screenIsLocked();
+			const locked = features.screenLock.state === "on" && await lockNow() === "locked";
 			if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
 			screenLocked = locked;
 			for (const t of active) {
