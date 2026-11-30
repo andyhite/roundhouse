@@ -1215,6 +1215,7 @@ export function buildHandoff(before, after) {
 		valid: Boolean(reported),
 		commit: after.head, headBefore: before?.head ?? null,
 		acceptance: { changed, closed: Object.values(after.children).filter((v) => v === "closed").length, total: Object.keys(after.children).length },
+		message: after.meta.message ?? null, // work.attention_msg: the handoff in one line (history --sent-back lists the evaluator's)
 		blocker: reported?.blocker ?? (after.labels.includes("needs-human") ? after.meta.message ?? "needs-human" : null),
 		unverified: { evidence: after.meta.evidence, rawHandoff: reported || after.meta.handoff == null ? null : String(typeof after.meta.handoff === "string" ? after.meta.handoff : JSON.stringify(after.meta.handoff)).slice(0, 1000), lastComment: after.comment },
 		status: after.status, labels: after.labels,

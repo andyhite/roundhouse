@@ -94,6 +94,41 @@ test("history returns newest outcomes first and validates its limit", async () =
 	expect((await f.cli("status", "--limit", "2")).code).toBe(2);
 });
 
+test("history --sent-back gives the rate over every evaluation and lists only the ones sent back, newest first", async () => {
+	const f = fixture();
+	mkdirSync(f.state);
+	const rec = (runId, id, role, labels, extra = {}) => JSON.stringify({ runId, id, role, title: `T ${id}`, end: `2026-01-0${runId.slice(1)}T00:00:00Z`, exit: 0, status: "open", labels, ...extra });
+	writeFileSync(join(f.state, "log.jsonl"), [
+		rec("r1", "a", "evaluator", ["needs-work"], { handoff: { message: "old one" } }),
+		rec("r2", "b", "generator", ["needs-work"]), // a generator's labels don't make it an evaluation
+		rec("r3", "c", "evaluator", [], { status: "closed" }),
+		rec("r4", "d", "evaluator", ["needs-work"], { resolved: { model: "m/x" }, handoff: { message: "no test\nfor the edge", unverified: { lastComment: { body: "ignored" } } } }),
+		rec("r5", "e", "evaluator", ["needs-review"]),
+	].join("\n") + "\n");
+	const r = await f.cli("history", "--sent-back");
+	expect(r.code).toBe(0);
+	expect(r.out.split("\n")[0]).toBe("2 of 4 evaluations sent back (50%)");
+	expect(r.out.indexOf("T d")).toBeLessThan(r.out.indexOf("T a"));
+	expect(r.out).toContain("no test for the edge");
+	const one = JSON.parse((await f.cli("history", "--sent-back", "--limit", "1", "--json")).out);
+	expect(one).toMatchObject({ sentBack: 2, evaluations: 4, rate: 0.5 });
+	expect(one.sessions.map((s) => [s.id, s.title, s.end, s.message])).toEqual([["d", "T d", "2026-01-04T00:00:00Z", "no test for the edge"]]);
+});
+
+test("history --sent-back with one of four sent back, and with no evaluation", async () => {
+	const f = fixture();
+	mkdirSync(f.state);
+	const rec = (n, labels) => JSON.stringify({ runId: `r${n}`, id: `g${n}`, role: "evaluator", exit: 0, status: "open", labels });
+	writeFileSync(join(f.state, "log.jsonl"), [rec(1, ["needs-review"]), rec(2, ["needs-work"]), rec(3, []), rec(4, ["needs-human"])].join("\n") + "\n");
+	expect((await f.cli("history", "--sent-back")).out.split("\n")[0]).toBe("1 of 4 evaluations sent back (25%)");
+	expect(JSON.parse((await f.cli("history", "--sent-back", "--json")).out)).toMatchObject({ sentBack: 1, evaluations: 4, rate: 0.25 });
+	writeFileSync(join(f.state, "log.jsonl"), JSON.stringify({ runId: "g", id: "g", role: "generator", exit: 0, labels: [] }) + "\n");
+	const none = await f.cli("history", "--sent-back");
+	expect([none.code, none.out.trim()]).toEqual([0, "no evaluations"]);
+	expect(JSON.parse((await f.cli("history", "--sent-back", "--json")).out)).toEqual({ sentBack: 0, evaluations: 0, rate: null, sessions: [] });
+	expect((await f.cli("status", "--sent-back")).code).toBe(2);
+});
+
 test("status --watch redraws until interrupted, picks up new state and writes none", async () => {
 	const f = fixture(), stop = new Error("interrupted"), waits = [];
 	// the injected sleep is the clock: draw 1 sees no state; the first wait writes a run; the third wait ends the loop

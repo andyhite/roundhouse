@@ -5,7 +5,7 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 
@@ -43,6 +43,16 @@ export function history(dir, count, ids = null) {
 			handoff: h ? { reported: h.reported ?? null, acceptance: h.acceptance ?? null } : null });
 	}
 	return { records, unreadable, issues };
+}
+// The evaluations (evaluator sessions) among records, newest first, and the ones that sent their issue back, as the
+// slim rows `history --sent-back` lists. message: the evaluator's handoff message (work.attention_msg), or for a record
+// logged before the log kept it the last comment's text; null when neither is there.
+export function sentBack(records, limit) {
+	const evals = records.filter((r) => r.role === "evaluator");
+	const back = evals.filter((r) => outcomeOf(r) === "sent back");
+	const text = (r) => String(r.handoff?.message ?? r.handoff?.unverified?.lastComment?.body ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || null;
+	return { sentBack: back.length, evaluations: evals.length, rate: evals.length ? back.length / evals.length : null,
+		sessions: back.slice(0, limit).map((r) => ({ id: r.id, title: r.title ?? null, end: r.end ?? null, model: modelShown(r, { bare: false }) ?? null, message: text(r) })) };
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
 // model: the resolved model:effort an omp role ran as, else @role (modelShown); absent: recorded before roundhouse logged
@@ -185,8 +195,8 @@ async function status(exec, json, env, alive) {
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, sleep = Bun.sleep, stdout = console.log, stderr = console.error }) {
 	const exec = (cmd) => run(cmd, { cwd, env });
 	const command = argv[0];
-	const usage = command === "history" ? "usage: roundhouse history [--limit N] [--json]" : command === "checks" ? "usage: roundhouse checks [--json]" : "usage: roundhouse status [--json | --watch [--interval SECONDS]]";
-	let json = false, limit = 10, watch = false, interval = null;
+	const usage = command === "history" ? "usage: roundhouse history [--sent-back] [--limit N] [--json]" : command === "checks" ? "usage: roundhouse checks [--json]" : "usage: roundhouse status [--json | --watch [--interval SECONDS]]";
+	let json = false, limit = 10, watch = false, interval = null, back = false;
 	try {
 		for (let i = 1; i < argv.length; i++) {
 			const arg = argv[i];
@@ -197,7 +207,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				const value = Number(argv[++i]);
 				if (!(value >= 0.5) || !Number.isFinite(value)) throw new Error(usage); // under 0.5 s a redraw is a hot loop
 				interval = value;
-			} else if (arg === "--limit" && command === "history") {
+			} else if (arg === "--sent-back" && command === "history") back = true;
+			else if (arg === "--limit" && command === "history") {
 				const value = argv[++i];
 				if (!/^\d+$/.test(value ?? "") || !Number.isSafeInteger(Number(value)) || Number(value) < 1) throw new Error(usage);
 				limit = Number(value);
@@ -217,6 +228,15 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				return 0;
 			}
 			const dir = join(common.out, "roundhouse");
+			if (back) {
+				// the rate is over every evaluation in the log; --limit only caps the listed sessions
+				const { records, unreadable } = history(dir, Infinity);
+				const r = sentBack(records, limit);
+				stdout(json ? JSON.stringify(r, null, 2) : [!r.evaluations ? "no evaluations" : `${r.sentBack} of ${r.evaluations} evaluations sent back (${Math.round(r.rate * 100)}%)`,
+					...r.sessions.map((s) => `  ${s.end ?? ""}  ${s.id}  ${s.title ?? s.id}${s.model ? `  model ${s.model}` : ""}\n      ${s.message ?? "no message recorded"}`)].join("\n"));
+				for (const file of unreadable) stderr(`Unreadable history: ${file}`);
+				return unreadable.length ? 1 : 0;
+			}
 			const { records, unreadable } = history(dir, limit);
 			const recent = withPublish(records, await publications(dir, unreadable, exec));
 			stdout(json ? JSON.stringify(recent, null, 2) : recent.length ? recent.map(recentLine).join("\n") : "No finished sessions recorded.");

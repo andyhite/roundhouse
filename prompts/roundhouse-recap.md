@@ -23,7 +23,8 @@ Lead with the one thing most worth the human's attention. Then, in this order, l
 1. **Landed**: one line per issue, in plain language: what a user can now do, and the exact command or screen to try it. Most valuable first. No session counts, no file lists.
 2. **Needs you**: each issue from `roundhouse waiting`, with its question in one line. Point to `/roundhouse-unblock`.
 3. **Didn't land**: issues sent back by an evaluator or stopped with a blocker, each with the reason in one line.
-4. **Broken**: main failing its check, or a push that failed, with the retry command `roundhouse status` gives.
-5. **Running now** and **cost** for the window, one line each.
+4. **Sent back**: from `roundhouse history --sent-back --json --limit 100`, keeping the sessions whose `end` is in the window. First the rate for the window, `<n> of <m> evaluations sent back (<p>%)`, counting `<m>` from the window's evaluator sessions in the `history --json` output above. Then at most 5 themes among the sessions' `message`s (a missing test, an unclear acceptance entry, a rule generators keep missing), most frequent first, each with its count, up to 3 issue ids, and one suggested change: to an issue template, a test or `AGENTS.md` wording. Suggest only; change nothing. Leave the section out when no evaluation was sent back.
+5. **Broken**: main failing its check, or a push that failed, with the retry command `roundhouse status` gives.
+6. **Running now** and **cost** for the window, one line each.
 
 End with one next step: the first thing to try by hand. If the human finds problems while testing, `/roundhouse-issue` files them.
