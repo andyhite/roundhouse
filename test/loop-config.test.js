@@ -87,6 +87,15 @@ describe("user config", () => {
 		expect(loop.err + loop.out).toContain(`${file}: notify must be a command or null`);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
+
+	test("holdWhenLocked from the user config on Linux stops the loop at startup naming the user config file; nothing is claimed", async () => {
+		const fx = await fixture();
+		const file = userConfig(fx, { holdWhenLocked: true });
+		const loop = startLoop(fx, undefined, { platform: "linux" });
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain(`holdWhenLocked is true in ${file}, but screen-lock detection is unavailable`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
 });
 
 

@@ -256,7 +256,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// What this OS and PATH offer: holdWhenLocked needs screen-lock detection, so without it the loop doesn't start
 	// (it would never hold); keep-awake is said once below and otherwise skipped.
 	const features = platformFeatures({ platform, env, which: (n) => Bun.which(n, { PATH: env.PATH ?? "" }) });
-	if (config.holdWhenLocked && features.screenLock.state !== "on") fail(`holdWhenLocked is true in ${join(root, CONFIG)}, but screen-lock detection is ${features.screenLock.state}: ${features.screenLock.why}. Set holdWhenLocked to false there, then start again. Nothing was claimed.`);
+	if (config.holdWhenLocked && features.screenLock.state !== "on") fail(`holdWhenLocked is true in ${sources.holdWhenLocked === "user" ? userConfigFile(env) : join(root, CONFIG)}, but screen-lock detection is ${features.screenLock.state}: ${features.screenLock.why}. Set holdWhenLocked to false there, then start again. Nothing was claimed.`);
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
 	// Without route.judge, the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
