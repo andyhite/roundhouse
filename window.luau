@@ -2,7 +2,7 @@
 -- Window half (runs in the UI):
 -- - palette commands, all going to the window's one Roundhouse block (the host's `loops`; shown, switching Tern session
 --   if needed), else opening it: Roundhouse: Open overview (ctrl+alt+shift+r) shows its Overview; Add project… asks
---   for Add project; Go to project opens the focused pane's project's Project mode; Start all, Stop all and Restart all
+--   for Add project; Go to project opens the focused pane's project's page; Start all, Stop all and Restart all
 --   run the block's head action; Answer waiting agent… and Next waiting agent
 --   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input (kv `tower`'s waiting, towerView's),
 --   answer it from a pick and prompt, or show its tab (kv `tower`'s next says which), cycling through the waiting ones;
@@ -223,7 +223,7 @@ allCommand("restart-all", "Roundhouse: Restart all", "restart")
 allCommand("stop-all", "Roundhouse: Stop all", "stop-all")
 allCommand("start-all", "Roundhouse: Start all", "start")
 
--- Roundhouse: Go to project: the focused pane's project in the block's Project mode. Which project the directory is in
+-- Roundhouse: Go to project: the focused pane's project's page in the block. Which project the directory is in
 -- is the host's (a listed project's checkout or one of its worktrees); none says so there.
 tern.command({
 	id = "open-project",
