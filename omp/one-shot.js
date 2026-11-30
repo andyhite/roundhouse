@@ -35,14 +35,20 @@ import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRe
 function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
 	// The check is main's committed one (as verify and merge run it), read from git so a branch's own copy of the file
-	// can't change what's refused and a session in a subdirectory still finds it.
+	// can't change what's refused and a session in a subdirectory still finds it. When main's copy can't be read (git
+	// fails or times out, the file isn't JSON), the last one read in this process stands; with none yet, the copy at
+	// the session's HEAD; with neither, there is no check to refuse.
+	let lastMain;
+	const read = async (ref, cwd) => {
+		try {
+			const r = await pi.exec("git", ["show", `${ref}:.roundhouse.json`], { cwd, timeout: 10_000 });
+			if (r.code === 0) return JSON.parse(r.stdout) ?? {};
+		} catch {}
+	};
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "bash" || typeof event.input?.command !== "string") return;
-		let config = {};
-		try {
-			const r = await pi.exec("git", ["show", "refs/heads/main:.roundhouse.json"], { cwd: ctx.cwd, timeout: 10_000 });
-			if (r.code === 0) config = JSON.parse(r.stdout) ?? {};
-		} catch {} // none: no check to refuse
+		lastMain = (await read("refs/heads/main", ctx.cwd)) ?? lastMain;
+		const config = lastMain ?? (await read("HEAD", ctx.cwd)) ?? {};
 		const reason = bashRefusal(event.input.command, { role, check: config.check, precheck: config.precheck, id });
 		if (reason) return { block: true, reason };
 	});
