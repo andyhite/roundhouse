@@ -235,7 +235,7 @@ case("main-b: a plugin reload restores drafts with their carets, the mode and th
 	answer(w, watcher3, "mainb-reload-ups")
 	eq(editor(b3), nil, "no field for the row that's gone")
 	lacks(main(b3), "Can't read the loops", "no error")
-	lacks(main(b3), "›", "the Overview: tau's mode went with it")
+	eq(find(b3.view().main, "breadcrumb", "trail"), nil, "the Overview: tau's mode went with it")
 	nav(b3, "projects")
 	has(main(b3), "upsilon", "upsilon's row")
 	lacks(main(b3), "tau", "tau's row is gone")
@@ -246,7 +246,7 @@ case("main-b: a plugin reload restores drafts with their carets, the mode and th
 	answer(w, watcher3, "mainb-reload-both")
 	has(main(b3), "Name the t1 thing", "t1 back")
 	eq(editor(b3), nil, "nothing selected")
-	lacks(main(b3), "›", "still the Overview")
+	eq(find(b3.view().main, "breadcrumb", "trail"), nil, "still the Overview")
 	eq(activeTab(b3), "needs", "still Needs you")
 end)
 
@@ -664,13 +664,13 @@ case("main-b: Project mode shows only the opened project's rows and counts in Se
 	eq(tabCount(b, "needs"), "Needs you 2", "the Overview's needs you")
 	has(main(b), "pfa", "the Overview")
 	has(main(b), "pfb", "the Overview")
-	lacks(main(b), "›", "the Overview's head")
+	eq(find(b.view().main, "breadcrumb", "trail"), nil, "the Overview's head")
 	noSelect()
 	-- each project's mode: its own rows and counts in every view, the other's in none
 	for _, p in { { "pfa", "pa", "pfb", "pb" }, { "pfb", "pb", "pfa", "pa" } } do
 		local name, id, other, oid = p[1], p[2], p[3], p[4]
 		open(b, "/r/" .. name)
-		has(main(b), "›", `{name}'s head`)
+		yes(find(b.view().main, "breadcrumb", "trail"), `{name}'s head`)
 		has(main(b), `{id} session`, `{name}'s Sessions`)
 		lacks(main(b), `{oid} session`, `{name}'s Sessions`)
 		eq(#nodes(b.view().main, "rule"), 0, `{name}'s Sessions: no heading`)
@@ -698,7 +698,7 @@ case("main-b: Project mode shows only the opened project's rows and counts in Se
 		eq(tabCount(b, "feed"), "Feed 1", `{name}'s Feed count`)
 		has(main(b), "1 entry, newest first", `{name}'s Feed`)
 		b.event({ ev = "action", act = "back" })
-		lacks(main(b), "›", "back in the Overview")
+		eq(find(b.view().main, "breadcrumb", "trail"), nil, "back in the Overview")
 	end
 	-- back in the Overview: both projects again, and its Needs you lists both alerts
 	eq(tabCount(b, "projects"), "Projects 2", "the Overview again")
@@ -962,7 +962,7 @@ case("main-b: Stop's strip closes when its loop stops by itself or its project i
 	yes(not asks(), "the strip is gone")
 	yes(find(b.view().main, "button", "start"), "Start in its place")
 	b.key("enter") -- ↵ on the project's row opens its mode
-	has(main(b), "›", "hm's Project mode")
+	yes(find(b.view().main, "breadcrumb", "trail"), "hm's Project mode")
 	yes(not asks(), "no strip")
 	b.event({ ev = "action", act = "back" })
 	pick(b, "project " .. dir)

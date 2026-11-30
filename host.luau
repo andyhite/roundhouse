@@ -12,8 +12,8 @@
 --   card, its buttons under its head; and Needs you, every project's questions, waiting agents, alerts and blocked runs
 --   (and a project that can't be read, as unknown) beside the selected one's card, one table per project under a rule
 --   naming it. ↵, a double-click or Open on a project's row opens its Project mode (as does the block's project
---   argument, or window.luau's Go to project): `Roundhouse` with a back arrow (a button back to the Overview, as Esc is), its name
---   and path in the head, its own buttons, then its tabs, each with only that project's rows (towerView's views and scoped
+--   argument, or window.luau's Go to project): a `Roundhouse › <project>` breadcrumb (its Roundhouse crumb goes back to the
+--   Overview, as Esc does), the project's path and freshness after it, its own buttons, then its tabs, each with only that project's rows (towerView's views and scoped
 --   lists): Sessions, its sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you; Queue,
 --   its loop's ready issues in the order it picks them (towerView's queue, which the loop's own next-issue --queue
 --   gives) and, muted, what isn't ready yet and why; Recent, its latest finished sessions (a range pager under them)
@@ -2594,15 +2594,15 @@ tern.block.define("loops", {
 		-- then the active view (only it is drawn)
 		local nodes = {
 			tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
-				if here then tern.ui.node("row", { key = "crumbs", align = "baseline" }, {
-					-- the title takes you back to the Overview (Esc does too), its arrow saying you're inside a project
-					tern.ui.button("Roundhouse", { key = "back", icon = "back", size = "md", variant = "quiet", title = "All projects (Esc)", actions = { click = "back" } }),
-					tern.ui.text({
-						tern.ui.span(" ›  ", "muted"),
-						tern.ui.span(here.name, "title"),
+				if here then tern.ui.node("row", { key = "crumbs", align = "center" }, {
+					-- the trail Roundhouse › project: a click on Roundhouse goes back to the Overview (Esc does too); the
+					-- project, the current place, is the last crumb and sends nothing
+					tern.ui.node("breadcrumb", { key = "trail", shrink = 0, items = { { id = "all", label = "Roundhouse" }, { id = "project", label = here.name } } }),
+					-- the path and freshness give way first when the head is narrow, never the trail
+					tern.ui.node("text", { spans = {
 						tern.ui.span("   " .. here.path, "muted"),
 						tern.ui.span(updated, tone),
-					}),
+					}, truncate = "end", shrink = 1 }),
 				}) else tern.ui.text({
 					tern.ui.span("Roundhouse", "title"),
 					tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
@@ -2724,6 +2724,12 @@ tern.block.define("loops", {
 		elseif ev.ev == "select" and ev.id == "main.nav" and type(ev.item) == "string" then
 			switch(state, ev.item)
 			cx:render()
+		elseif ev.ev == "select" and type(ev.id) == "string" and string.match(ev.id, "%.trail$") then
+			-- Project mode's trail: Roundhouse goes back to the Overview, as Esc does; the project crumb (the current place) does nothing
+			if ev.item == "all" then
+				leave(state)
+				cx:render()
+			end
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel = ev.item
 			if ev.ev == "activate" then
@@ -2737,7 +2743,7 @@ tern.block.define("loops", {
 			enter(state, ev.value) -- a project card's Open
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "back" then
-			leave(state) -- Project mode's All projects
+			leave(state) -- window.luau's Open overview
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "project" and type(ev.value) == "string" then
 			openProject(state, cx, ev.value) -- window.luau's Go to project, in a block open already

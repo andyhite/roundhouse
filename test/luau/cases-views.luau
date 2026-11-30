@@ -404,9 +404,13 @@ case("views: a project's mode shows only its rows, its tab counts equal the Over
 	local pma = projectCells(b.state.data.sections[1])
 	pick(b, "project /r/pma")
 	b.key("enter")
-	for _, key in { "back", "pause", "stop" } do
+	for _, key in { "pause", "stop" } do
 		yes(find(b.view().main, "button", key), `project mode's {key} button`)
 	end
+	eq(find(b.view().main, "button", "back"), nil, "no back button: the way back is the trail")
+	local trail = find(b.view().main, "breadcrumb", "trail")
+	yes(trail, "project mode's trail")
+	same({ trail.p.items[1].label, trail.p.items[2].label }, { "Roundhouse", "pma" }, "its crumbs")
 	eq(find(b.view().main, "button", "open"), nil, "project mode's Open button")
 	has(b.text("main"), "pma", "the head")
 	local mine = {
@@ -428,9 +432,23 @@ case("views: a project's mode shows only its rows, its tab counts equal the Over
 	-- the title still counts every project's needs
 	has(w.blockDefs.loops.title(b.state), "3 need you", "the title in a project's mode")
 	eq(b.key("escape"), true, "Esc taken")
-	eq(find(b.view().main, "button", "back"), nil, "All projects button in the Overview")
+	eq(find(b.view().main, "breadcrumb", "trail"), nil, "the trail in the Overview")
 	yes(find(b.view().main, "button", "pause"), "the Overview, pma still selected: its Pause")
 	eq(b.state.sel, "project /r/pma", "the selected row")
+end)
+
+case("views: selecting the Roundhouse crumb goes back to the Overview with the project's row selected; the project crumb does nothing", function(w)
+	local b = scene(w, MODES, "views_modes")
+	pick(b, "project /r/pma")
+	b.key("enter")
+	local id = "main.head.crumbs.trail"
+	b.event({ ev = "select", id = id, item = "project" })
+	yes(find(b.view().main, "breadcrumb", "trail"), "still in the project's mode after the project crumb")
+	eq(b.state.scope, "/r/pma", "the project's scope")
+	b.event({ ev = "select", id = id, item = "all" })
+	eq(find(b.view().main, "breadcrumb", "trail"), nil, "the Overview")
+	eq(b.state.scope, "all", "the Overview's scope")
+	eq(b.state.sel, "project /r/pma", "the project's row selected, as Esc leaves it")
 end)
 
 case("views: the status line of a pane in pmb's checkout is pmb's loop and counts every project's needs, whichever mode the block is in", function(w)
@@ -453,7 +471,7 @@ case("views: the palette's Go to project opens the focused pane's project mode i
 	eq(openProjectFrom(w, b, "/r/pmb"), 5, "the pane the command shows")
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "project", value = "/r/pmb" } }, "the event it sent")
 	eq(#w.newBlocks, 0, "blocks it opened")
-	yes(find(b.view().main, "button", "back"), "pmb's mode: All projects")
+	yes(find(b.view().main, "breadcrumb", "trail"), "pmb's mode: the trail")
 	has(b.text("main"), "xb1 session", "pmb's rows")
 	lacks(b.text("main"), "xa1", "pmb's rows")
 end)
@@ -477,7 +495,7 @@ case("views: the palette's Go to project with no block open opens one, which ope
 	w.flush()
 	eq(b.state.scope, "all", "the mode before an answer")
 	w.say(w.children[1], FIXTURES.views_modes)
-	yes(find(b.view().main, "button", "back"), "pmb's mode: All projects")
+	yes(find(b.view().main, "breadcrumb", "trail"), "pmb's mode: the trail")
 	has(b.text("main"), "xb1 session", "pmb's rows")
 	lacks(b.text("main"), "xa1", "pmb's rows")
 end)

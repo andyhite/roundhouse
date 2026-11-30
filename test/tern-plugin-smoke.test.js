@@ -48,6 +48,10 @@ const clipped = () => {
 			if (!inside(b.rect, box)) out.push(`${where} ${name} at ${b.rect} outside ${box}`);
 			else if (label && !inside(label.rect, b.rect)) out.push(`${where} ${name}'s label at ${label.rect} outside its button at ${b.rect}`);
 		}
+		// Project mode's trail: each crumb inside the box (its labels are asserted whole where it is drawn)
+		for (const c of within(root, "bc-crumb")) {
+			if (!inside(c.rect, box)) out.push(`${where} crumb ${within(c, "bc-lbl")[0]?.text ?? "?"} at ${c.rect} outside ${box}`);
+		}
 	}
 	return out;
 };
@@ -85,7 +89,8 @@ test("the block draws each view at an ordinary and a narrow width with no head-r
 				ctl("wait", "300");
 				return same;
 			}, 10_000);
-			expect(buttons("head")).toContain(project ? "Roundhouse" : "Add project");
+			if (project) expect(within(regions().head, "bc-lbl").map((n) => n.text)).toEqual(["Roundhouse", project]);
+			else expect(buttons("head")).toContain("Add project");
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
 			seen.push(...clipped().map((c) => `${name}: ${c}`));
