@@ -416,7 +416,7 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 	fx.breakEvents = (code = 1) => { for (const c of fx.ternEvents) c.end(code); };
 	fx.waits = new Set(); // each running `tern wait`'s look (ternWait())
 	fx.loopSpawn = (cmd, opts = {}) => {
-		if (cmd[0] === "caffeinate") return { exited: Promise.resolve(0) };
+		if (cmd[0] === "caffeinate" || cmd[0] === "systemd-inhibit") return { exited: Promise.resolve(0), kill() {} };
 		if (cmd.join(" ") === "omp auth-gateway stdio") return gateway(fx, opts.env ?? fx.env, track);
 		if (cmd[0] === "tern" && cmd[1] === "events") return ternEvents(fx, cmd);
 		if (cmd[0] === "tern" && cmd[1] === "wait") return ternWait(fx, cmd);

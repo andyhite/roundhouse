@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -76,7 +76,7 @@ import { makeWorktrees } from "./worktrees.js";
 //   run(cmd, opts): every command it runs and waits for (git, kata, tern, omp, roundhouse verify, the
 //     project lock, cache copies), with runCommand's options and result;
 //   spawn(cmd, opts): what it starts and doesn't wait for, or waits for as long as a session runs (the notify hook,
-//     caffeinate, the gateway, `tern events`, each session's `tern wait`), as Bun.spawn;
+//     the keep-awake inhibitor, the gateway, `tern events`, each session's `tern wait`), as Bun.spawn;
 //   clock: { now, setTimeout, clearTimeout, setInterval, clearInterval, sleep }; pid: the pid its lock names;
 //   flock(file): verify's fileLock (asks once, without waiting: { code: 0, release } once it is ours, 75 while another
 //     holds it), for the machine's startup lock;
@@ -664,7 +664,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// --config overlays are. The overlay is the run's own, so its path names the run.
 		const askTimeout = config.ask.timeoutSeconds;
 		rec.configFile = join(records.dir, `${rec.runId}.config.yml`);
-		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, bash: { reapBackground: true } }));
+		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, bash: { reapBackground: true }, power: { sleepPrevention: config.keepAwake } }));
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
 		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/one-shot.js reports the session's state there
 		rec.inboxFile = join(records.dir, `${rec.runId}.inbox.jsonl`); // and delivers what the loop tells it from here (tell)
@@ -1204,9 +1204,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (slots > was && !initializing) void tick();
 	}
 
-	if (features.keepAwake.state !== "on") say(yellow(featureLine(features.keepAwake)));
-	else try { spawn(["caffeinate", "-dims", "-w", String(pid)]); } // the evaluator needs an awake, unlocked screen
-	catch (e) { say(yellow(`caffeinate couldn't start (${e.message}): the screen may sleep or lock while sessions run.`)); }
+	// keepAwake: the loop's own inhibitor for its lifetime (inhibitorCommand ends it with the loop's pid, however the loop
+	// ends; a clean exit ends it at once). Without the tool the feed says so once and the sessions' omp still keep awake.
+	const inhibitor = features.keepAwake.state === "on" && inhibitorCommand(config.keepAwake, features.keepAwake.tool, pid);
+	if (config.keepAwake !== "off" && features.keepAwake.state !== "on") say(yellow(featureLine(features.keepAwake)));
+	else if (inhibitor) try { const p = spawn(inhibitor, { stdio: ["ignore", "ignore", "ignore"] }); handle.cleanups.push(() => p.kill()); }
+	catch (e) { say(yellow(`${inhibitor[0]} couldn't start (${e.message}): the machine may sleep while sessions run.`)); }
 	started = true;
 	say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);
 

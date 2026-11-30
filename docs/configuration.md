@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`ask`](#ask), [`route` and `checks`](#notes-on-route-and-checks)
+- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`keepAwake`](#keepawake), [`ask`](#ask), [`route` and `checks`](#notes-on-route-and-checks)
 - [User config](#user-config): settings every project inherits
 - [Models](#models): which model each role runs on, and routing by issue
 - [Budget](#budget): cost limits per issue and per run
@@ -23,6 +23,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `publish` | no | `"local"` | How `roundhouse merge` publishes: `"local"` (the default) runs the full check and fast-forwards `main`, then pushes; `"pr"` opens a pull request with auto-merge and leaves `main` to CI. [Details](#publish). |
 | `publishMethod` | no | `"merge"` | How a `"pr"` pull request merges. Only `"merge"`: GitHub's rebase and squash both give `main` new commit SHAs, so `main` would never contain the verified sha (which "already published" and the loop rely on). `"rebase"`, `"squash"` and any other value stop the loop at startup and `roundhouse merge` refuses them. |
 | `holdWhenLocked` | ✓ | `false` | `true` holds new sessions while the Mac's screen is locked, for repos whose sessions drive an app on screen (a locked screen blinds them, and each wasted session counts toward `limits.noProgress`). [Details](#holdwhenlocked). |
+| `keepAwake` | ✓ | `"system"` | What stays awake while the loop runs: `"off"` nothing; `"idle"` the machine doesn't sleep from idleness (the display may); `"display"` the display stays on too; `"system"` also no sleep on AC power and no disk sleep. `false` means `"off"`, `true` `"system"`; any other value stops the loop at startup, naming the key and the file. [Details](#keepawake). |
 | `model` | ✓ | `null` | omp model selector. A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` sets them per role. See [Models](#models). |
 | `budget` | ✓ | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. A running session that takes its issue past `issue` is told once to hand off. See [Budget](#budget). |
 | `limits` | ✓ | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | `noProgress`: how many sessions in a row may leave an issue unchanged. `rounds`: how many evaluations in a row may send it back. An issue that reaches either limit gets `needs-human`. `infra`: how many crashed sessions or Tern failures in a row drain the loop. |
@@ -81,6 +82,18 @@ Held issues aren't launched, so they count toward no limit.
 
 Screen-lock detection needs `ioreg`, so it exists on macOS only: where it's off or unavailable (`roundhouse doctor`'s `platform` area says which), a loop with `holdWhenLocked: true` refuses to start, naming the key and the file, and claims nothing.
 
+### `keepAwake`
+
+Each session's omp gets the level as `power.sleepPrevention` (in the run's `--config` overlay), on every OS, so its turns keep the machine awake that much.
+
+The loop also holds an inhibitor of its own for as long as it runs, gone when the loop exits, however it exits:
+
+- macOS: `caffeinate -i` (`idle`), `-di` (`display`) or `-dims` (`system`), waiting on the loop's pid.
+- Linux: `systemd-inhibit` when it's on PATH. It can't keep a display on, so `display` and `system` both inhibit idle and sleep (`--what=idle:sleep`), and `idle` inhibits idle alone. Its held command polls the loop's pid each second, so it ends within about a second of a loop that is killed outright.
+- Windows: none.
+
+With a level other than `"off"` and no inhibitor tool, the feed says so once at startup and the loop runs; sessions still get their level. `"off"` starts no inhibitor and gives sessions `off`. `roundhouse doctor`'s `platform` area states the level in effect and the inhibitor it starts.
+
 ### `ask`
 
 `0` skips the ask: straight to `needs-human`.
@@ -103,7 +116,7 @@ Other keys, or a value that isn't a whole number 0 or more, stop the loop at sta
 
 Settings that belong to you rather than the repo go in `$XDG_CONFIG_HOME/roundhouse/config.json`, or `~/.config/roundhouse/config.json` when `XDG_CONFIG_HOME` isn't set. Every project inherits it; without the file nothing changes.
 
-- It takes `model`, `route`, `budget`, `limits`, `notify`, `push`, `authors`, `ask`, `intake`, `checks`, `holdWhenLocked`, `worktrees` and `clone`. `check`, `precheck`, `shared`, `lock`, `publish` and `publishMethod`, which describe one repo's commands, paths and publishing, are project-only: in the user config they stop the loop at startup, naming the key and the file, and `roundhouse config set --user` refuses them.
+- It takes `model`, `route`, `budget`, `limits`, `notify`, `push`, `authors`, `ask`, `intake`, `checks`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone`. `check`, `precheck`, `shared`, `lock`, `publish` and `publishMethod`, which describe one repo's commands, paths and publishing, are project-only: in the user config they stop the loop at startup, naming the key and the file, and `roundhouse config set --user` refuses them.
 - A project's `.roundhouse.json` wins key by key. `limits`, `budget`, `model`, `intake`, `ask` and `checks` (when both are objects) merge one level, the project's entries winning: a project that sets only `checks.scope` keeps the user's `checks.concurrent`. `route` merges `tiers` and `roles` (when both are objects) entry by entry; the project's `judge` and `subagents` replace the user's.
 - A project's `null` turns a user setting off, back to the default above: `"route": null` routes nothing in that project, `"checks": null` runs the built-in `checks`.
 - The loop validates the merged result; each error names the file the bad value came from (`<project file> merged over <user file>` for a merged object).

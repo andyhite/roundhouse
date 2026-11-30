@@ -49,14 +49,15 @@ describe("signals and controls", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 30_000);
 
-	test("on Linux, where nothing keeps the machine awake, the feed says so once, nothing spawns caffeinate, and the loop runs", async () => {
+	test("on Linux without systemd-inhibit on PATH, the feed says so once, no inhibitor starts, and sessions launch with their keepAwake", async () => {
 		const fx = await fixture();
 		const real = fx.loopSpawn, spawned = [];
 		fx.loopSpawn = (cmd, opts) => { spawned.push(cmd[0]); return real(cmd, opts); };
 		const loop = startLoop(fx, undefined, { platform: "linux" });
-		await waitFor(fx, "the session to start", () => existsSync(fx.f("omp-g1.argv")));
-		expect(loop.out.split("keep-awake unavailable: nothing implements it on Linux; the machine may sleep while sessions run.").length - 1).toBe(1);
-		expect(spawned).not.toContain("caffeinate");
+		await waitFor(fx, "the session to start", () => existsSync(fx.f("omp-g1.overlay")));
+		expect(loop.out.split("keep-awake off: systemd-inhibit isn't on PATH; the machine may sleep while sessions run.").length - 1).toBe(1);
+		expect(spawned.filter((c) => c === "caffeinate" || c === "systemd-inhibit")).toEqual([]);
+		expect(JSON.parse(readFileSync(fx.f("omp-g1.overlay"), "utf8")).power).toEqual({ sleepPrevention: "system" });
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);

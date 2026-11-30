@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, verifyHeld, verifyState } from "../src/core.js";
-import { checkTimes, dur, selection, toastOf } from "../src/core.js";
+import { checkTimes, dur, inhibitorCommand, selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git } from "./git.js";
 import { kataCall } from "./fake-loop-kata.js";
@@ -1043,19 +1043,34 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "system", budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
 	});
 	test("an unknown top-level key is refused, naming it and the file; every known key still loads", () => {
 		const root = at({ check: "x", budjet: { run: 1 } });
-		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, clone, lock, push, publish, publishMethod, holdWhenLocked, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, clone, lock, push, publish, publishMethod, holdWhenLocked, keepAwake, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
 		expect(() => loadConfig(at({ check: "x", chek: 1, worktree: "y" }))).toThrow(/chek, worktree are not settings/);
 		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], clone: false, lock: "l", push: false, holdWhenLocked: true, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
 		expect(() => loadConfig(at({ check: "x", holdWhenLocked: "yes" }))).toThrow(/holdWhenLocked must be true or false/);
 		expect(() => loadConfig(at({ check: "x", clone: "yes" }))).toThrow(/clone must be true or false/);
 		expect(() => loadConfig(at({ check: "x" }), withUser({ shared: ["a"] }))).toThrow(/shared is project-only/);
+	});
+	test("keepAwake: false is off and true system; anything else is refused, naming the key and the file", () => {
+		expect(loadConfig(at({ check: "x", keepAwake: false })).keepAwake).toBe("off");
+		expect(loadConfig(at({ check: "x", keepAwake: true })).keepAwake).toBe("system");
+		expect(loadConfig(at({ check: "x" }), withUser({ keepAwake: "idle" })).keepAwake).toBe("idle");
+		const root = at({ check: "x", keepAwake: "sometimes" });
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got "sometimes"`);
+	});
+	test("systemd-inhibit's held command, a shell polling the loop's pid, ends within a couple of seconds of that pid ending", async () => {
+		const loop = Bun.spawn(["sleep", "0.3"]);
+		const held = Bun.spawn(inhibitorCommand("system", "systemd-inhibit", loop.pid).slice(5)); // what systemd-inhibit runs
+		await loop.exited;
+		const ended = await Promise.race([held.exited.then(() => true), Bun.sleep(3000).then(() => false)]);
+		if (!ended) held.kill();
+		expect(ended).toBe(true);
 	});
 	test("caches and busy are gone: either stops the load, naming the key, the file and clone", () => {
 		const root = at({ check: "x", caches: ["node_modules"], busy: "xcodebuild" });
@@ -1236,7 +1251,7 @@ describe("loadConfig", () => {
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
 			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
-			expect(sources).toEqual({ worktrees: "default", shared: "project", clone: "default", lock: "default", push: "default", publish: "default", publishMethod: "default", holdWhenLocked: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
+			expect(sources).toEqual({ worktrees: "default", shared: "project", clone: "default", lock: "default", push: "default", publish: "default", publishMethod: "default", holdWhenLocked: "default", keepAwake: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default" });
 		});
 	});
 });
@@ -2185,7 +2200,7 @@ describe("user and project config merge", () => {
 		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", model: "p/m", limits: null, budget: { issue: 1 }, notify: null, push: null }));
 		const { config, sources } = readConfig(root, { HOME: home });
 		expect(config).toMatchObject({ model: "p/m", limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: { run: 9, issue: 1 }, notify: null, push: true, route: { roles: "light" } });
-		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", publish: "default", publishMethod: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", authors: "default", holdWhenLocked: "default" });
+		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", publish: "default", publishMethod: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", authors: "default", holdWhenLocked: "default", keepAwake: "default" });
 	});
 });
 

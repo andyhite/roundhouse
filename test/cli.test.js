@@ -10,7 +10,7 @@
 // files under a running loop, supervise, lock takeover from a dead process, a Tern relaunch across restarts.
 // What the loop decides is tested in-process in test/loop-*.test.js, on test/loop-harness.js, which starts no process.
 import { afterAll, describe, expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive } from "../src/core.js";
 import { checksFile, cleanup, cli, concurrent as test, exited, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "./loop-fixture.js";
@@ -59,6 +59,23 @@ describe("graceful shutdown", () => {
 		expect(fx.records()).toEqual([]);
 		expect(existsSync(fx.lockDir)).toBe(false);
 	}, 60_000);
+
+	// process: the real caffeinate a real loop starts, waiting on that loop's pid in the kernel's process table, gone once --stop drains the loop
+	if (process.platform === "darwin" && existsSync("/usr/bin/caffeinate"))
+		test('keepAwake "idle": a real caffeinate -i -w <the loop\'s pid> runs while the loop does and is gone after --stop', async () => {
+			const fx = await fixture({ keepAwake: "idle" });
+			rmSync(join(fx.dir, "bin/caffeinate"));
+			symlinkSync("/usr/bin/caffeinate", join(fx.dir, "bin/caffeinate")); // ahead of the guard's failing fake
+			const loop = startLoop(fx);
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+			const pid = fx.loopPid(), pattern = `^caffeinate -i -w ${pid}$`;
+			const running = async () => (await runCommand(["pgrep", "-f", pattern])).out.trim();
+			await poll("caffeinate waiting on the loop", async () => (await running()) !== "", 10_000, { every: 100 });
+			expect((await cli(fx, ["--stop"])).code).toBe(0);
+			fx.release();
+			expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+			await poll("caffeinate to be gone", async () => (await running()) === "", 10_000, { every: 100 });
+		}, 60_000);
 
 	// process: a lock whose owner.json names a really dead pid is taken over by a real loop, one naming a really live pid is refused
 	test("a loop takes over a lock whose owner pid is dead, and refuses one whose owner is alive", async () => {

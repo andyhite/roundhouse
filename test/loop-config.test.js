@@ -98,6 +98,91 @@ describe("user config", () => {
 	}, 30_000);
 });
 
+// ── keepAwake: the loop's own inhibitor and each session's power.sleepPrevention ──────────────
+describe("keepAwake", () => {
+	// Starts a loop on fx, records the inhibitors it spawns (each { cmd, killed }), waits for g1's overlay, then drains it.
+	const run = async (fx, platform = "darwin") => {
+		const real = fx.loopSpawn, inhibitors = [];
+		fx.loopSpawn = (cmd, opts) => {
+			if (cmd[0] !== "caffeinate" && cmd[0] !== "systemd-inhibit") return real(cmd, opts);
+			const it = { cmd, killed: false };
+			inhibitors.push(it);
+			return { exited: Promise.resolve(0), kill: () => { it.killed = true; } };
+		};
+		const loop = startLoop(fx, undefined, { platform });
+		await waitFor(fx, "g1's session to launch", () => existsSync(fx.f("omp-g1.overlay")));
+		const overlay = JSON.parse(readFileSync(fx.f("omp-g1.overlay"), "utf8"));
+		const { config } = await status(fx);
+		const live = inhibitors.map((i) => i.killed);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		return { loop, inhibitors, live, overlay, config };
+	};
+	const pid = String(process.pid); // the in-process loop's
+
+	for (const [set, level, flag] of [[{}, "system", "-dims"], [{ keepAwake: "idle" }, "idle", "-i"], [{ keepAwake: "display" }, "display", "-di"], [{ keepAwake: "system" }, "system", "-dims"], [{ keepAwake: true }, "system", "-dims"]])
+		test(`${JSON.stringify(set)} on macOS: caffeinate ${flag} -w <the loop's pid>, ended with the loop; sessions get ${level}`, async () => {
+			const { inhibitors, live, overlay, config } = await run(await fixture(set));
+			expect(inhibitors.map((i) => i.cmd)).toEqual([["caffeinate", flag, "-w", pid]]);
+			expect(live).toEqual([false]);
+			expect(inhibitors[0].killed).toBe(true);
+			expect(overlay.power).toEqual({ sleepPrevention: level });
+			expect(config.effective.keepAwake).toBe(level);
+		}, 60_000);
+
+	for (const set of [{ keepAwake: "off" }, { keepAwake: false }])
+		test(`${JSON.stringify(set)}: no inhibitor starts, nothing is said about one, and sessions get off`, async () => {
+			const fx = await fixture(set);
+			const { loop, inhibitors, overlay, config } = await run(fx);
+			expect(inhibitors).toEqual([]);
+			expect(loop.out).not.toContain("keep-awake");
+			expect(overlay.power).toEqual({ sleepPrevention: "off" });
+			expect(config.effective.keepAwake).toBe("off");
+		}, 60_000);
+
+	test("Linux with systemd-inhibit on PATH: it holds idle and sleep while a shell waits on the loop's pid, and ends with the loop; idle holds idle alone", async () => {
+		const fx = await fixture();
+		writeFileSync(join(fx.dir, "bin/systemd-inhibit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		const { loop, inhibitors, live, overlay } = await run(fx, "linux");
+		expect(inhibitors.map((i) => i.cmd)).toEqual([["systemd-inhibit", "--what=idle:sleep", "--who=roundhouse", "--why=a roundhouse loop is running", "--mode=block", "sh", "-c", `while kill -0 ${pid} 2>/dev/null; do sleep 1; done`]]);
+		expect(live).toEqual([false]);
+		expect(inhibitors[0].killed).toBe(true);
+		expect(loop.out).not.toContain("keep-awake");
+		expect(overlay.power).toEqual({ sleepPrevention: "system" });
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", keepAwake: "idle" }));
+		rmSync(fx.f("omp-g1.overlay"));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], owner: null }));
+		const idle = await run(fx, "linux");
+		expect(idle.inhibitors[0].cmd.slice(0, 2)).toEqual(["systemd-inhibit", "--what=idle"]);
+	}, 60_000);
+
+	test('"sometimes" stops the loop at startup naming keepAwake and the file; nothing is claimed', async () => {
+		const fx = await fixture({ keepAwake: "sometimes" });
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain(`${join(fx.repo, ".roundhouse.json")}: keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got "sometimes"`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
+	test("set in the user config it reaches a project that doesn't set it; a project's own value wins", async () => {
+		const fx = await fixture();
+		mkdirSync(join(fx.env.HOME, ".config/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.env.HOME, ".config/roundhouse/config.json"), JSON.stringify({ keepAwake: "idle" }));
+		const user = await run(fx);
+		expect(user.inhibitors.map((i) => i.cmd)).toEqual([["caffeinate", "-i", "-w", pid]]);
+		expect(user.overlay.power).toEqual({ sleepPrevention: "idle" });
+		expect(user.config.sources.keepAwake).toBe("user");
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", keepAwake: "display" }));
+		rmSync(fx.f("omp-g1.overlay"));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], owner: null }));
+		const own = await run(fx);
+		expect(own.inhibitors.map((i) => i.cmd)).toEqual([["caffeinate", "-di", "-w", pid]]);
+		expect(own.overlay.power).toEqual({ sleepPrevention: "display" });
+		expect(own.config.sources.keepAwake).toBe("project");
+	}, 60_000);
+});
+
 
 // ── routing: a SystemOne judge, through omp's gateway, picks each session's model ──────────
 describe("routing", () => {

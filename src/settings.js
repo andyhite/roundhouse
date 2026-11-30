@@ -17,7 +17,7 @@
 const SECTIONS = [
 	["models", "Models", (k) => k.startsWith("model.")],
 	["routing", "Routing", (k) => k.startsWith("route.")],
-	["budget", "Budget and limits", (k) => /^(budget|limits)\.|^holdWhenLocked$/.test(k)],
+	["budget", "Budget and limits", (k) => /^(budget|limits)\.|^(holdWhenLocked|keepAwake)$/.test(k)],
 	["checks", "Checks", (k) => /^(check|precheck|lock)$|^checks\./.test(k)],
 	["worktrees", "Worktrees", (k) => ["worktrees", "shared", "clone"].includes(k)],
 	["publishing", "Publishing", (k) => ["push", "publish", "publishMethod"].includes(k)],

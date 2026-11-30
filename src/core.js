@@ -42,9 +42,9 @@ export function toolFindings({ version, path }, which = Bun.which) {
 // The OS-dependent features, for a platform (process.platform's names, passed in so tests cover every OS) and a PATH
 // (which): each { feature, required, state, tool, path, why, next }. state is "on" (its tool found, at path), "off" (its
 // tool isn't on PATH: why) or "unavailable" (nothing implements it on this OS: why). Locks are required (lockTool);
-// keep-awake (caffeinate) and screen-lock detection (ioreg, for holdWhenLocked and the locked-screen alert) are macOS's
-// alone; board lanes are tern-kata's machine lanes.toml, path being lanesFile's. doctor reports them (platformFindings),
-// init seeds the lanes there and the loop's startup acts on them.
+// keep-awake's inhibitor is caffeinate on macOS and systemd-inhibit on Linux (none on Windows); screen-lock detection
+// (ioreg, for holdWhenLocked and the locked-screen alert) is macOS's alone; board lanes are tern-kata's machine lanes.toml,
+// path being lanesFile's. doctor reports them (platformFindings), init seeds the lanes there and the loop's startup acts on them.
 const OS_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
 // tern-kata's lanes.toml on platform, or null (Windows without APPDATA).
 export function lanesFile(platform, env = process.env) {
@@ -54,28 +54,49 @@ export function lanesFile(platform, env = process.env) {
 	return join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(home, ".config"), "tern-kata/lanes.toml");
 }
 export function platformFeatures({ platform = process.platform, which = Bun.which, env = process.env } = {}) {
-	const macOnly = (feature, tool, effect) => {
-		const path = platform === "darwin" ? which(tool) ?? null : null;
-		const state = platform !== "darwin" ? "unavailable" : path ? "on" : "off";
+	// tools: the tool implementing the feature on each OS that has one.
+	const byOs = (feature, tools, effect) => {
+		const tool = tools[platform] ?? Object.values(tools)[0];
+		const path = tools[platform] ? which(tool) ?? null : null;
+		const state = !tools[platform] ? "unavailable" : path ? "on" : "off";
 		const why = state === "unavailable" ? `nothing implements it on ${OS_NAMES[platform] ?? platform}` : state === "off" ? `${tool} isn't on PATH` : null;
 		return { feature, required: false, state, tool, path, why: why && `${why}; ${effect}`, next: null };
 	};
 	const lock = lockTool(which), lanes = lanesFile(platform, env);
 	return {
 		locks: { feature: "locks", required: true, state: lock ? "on" : "off", tool: lock ?? LOCK_TOOLS.join(" or "), path: lock && which(lock), why: lock ? null : NO_LOCK_TOOL, next: lock ? null : LOCK_TOOL_NEXT },
-		keepAwake: macOnly("keep-awake", "caffeinate", "the machine may sleep while sessions run"),
-		screenLock: macOnly("screen-lock detection", "ioreg", "holdWhenLocked can't be on and a locked screen isn't alerted"),
+		keepAwake: byOs("keep-awake", { darwin: "caffeinate", linux: "systemd-inhibit" }, "the machine may sleep while sessions run"),
+		screenLock: byOs("screen-lock detection", { darwin: "ioreg" }, "holdWhenLocked can't be on and a locked screen isn't alerted"),
 		lanes: { feature: "board lanes", required: false, state: lanes ? "on" : "off", tool: null, path: lanes, why: lanes ? null : "APPDATA isn't set; init can't seed tern-kata's board lanes", next: null },
 	};
 }
 // One line saying a feature's state: what doctor's finding and the loop's startup note print.
 export const featureLine = (f) => f.state === "on" ? (f.tool ? `${f.feature} on: ${f.tool} at ${f.path}` : `${f.feature}: ${f.path}`)
 	: f.required ? `${f.why}.` : `${f.feature} ${f.state}: ${f.why}.`;
+// keepAwake's levels, least first; the loop's inhibitor for one (null for "off"), holding while the loop's pid lives.
+// caffeinate waits on the pid itself. systemd-inhibit holds while its command runs, here a shell that polls the pid
+// each second, so it ends within a second or so of the loop however the loop ends; it can't keep a display on, so
+// display and system inhibit idle and sleep alike.
+export const KEEP_AWAKE = ["off", "idle", "display", "system"];
+export function inhibitorCommand(level, tool, pid) {
+	if (level === "off") return null;
+	if (tool === "caffeinate") return ["caffeinate", { idle: "-i", display: "-di", system: "-dims" }[level], "-w", String(pid)];
+	return ["systemd-inhibit", `--what=${level === "idle" ? "idle" : "idle:sleep"}`, "--who=roundhouse", "--why=a roundhouse loop is running", "--mode=block",
+		"sh", "-c", `while kill -0 ${pid} 2>/dev/null; do sleep 1; done`];
+}
 // doctor's platform area: one finding per feature; a required one that isn't on fails, an optional one is a note.
-export const platformFindings = (features) => Object.values(features).map((f) => ({
-	area: "platform", status: f.state === "on" ? "ok" : f.required ? "fail" : "note", text: featureLine(f), next: f.state === "on" ? null : f.next,
-	data: { feature: f.feature, state: f.state, tool: f.tool, path: f.path, why: f.why },
-}));
+// level: keepAwake in effect (null when the config can't be read), which the keep-awake finding states with its inhibitor.
+export const platformFindings = (features, level = null) => Object.values(features).map((f) => {
+	const keep = f === features.keepAwake && level, off = keep && level === "off";
+	const inhibitor = keep && f.state === "on" ? inhibitorCommand(level, f.tool, "<loop pid>")?.join(" ") ?? null : null;
+	const text = off ? `keep-awake: keepAwake is "off": the loop starts no inhibitor and sessions keep nothing awake.`
+		: inhibitor ? `keep-awake "${level}" on: ${inhibitor} (${f.tool} at ${f.path})`
+		: featureLine(keep ? { ...f, feature: `keep-awake "${level}"` } : f);
+	return {
+		area: "platform", status: f.state === "on" || off ? "ok" : f.required ? "fail" : "note", text, next: f.state === "on" ? null : f.next,
+		data: { feature: f.feature, state: f.state, tool: f.tool, path: f.path, why: f.why, ...(keep && { level, inhibitor }) },
+	};
+});
 // Why the installed omp can't make the loop's worktrees (it has no `omp worktree add`), or null. `omp worktree --help`
 // only prints: it starts no session or daemon.
 export async function ompWorktreeProblem(run) {
@@ -400,6 +421,8 @@ export const dur = (ms) => {
 // publish: "local" (merge checks and fast-forwards main itself) or "pr" (merge opens a pull request with auto-merge and
 // CI is the check); publishMethod: how that pull request merges, only "merge" (see publishProblem).
 // holdWhenLocked: whether a locked screen (macOS) holds back new sessions, for repos whose sessions drive an app on screen.
+// keepAwake: KEEP_AWAKE's level (false is "off", true "system"), normalized to the level: what the loop's inhibitor
+// (inhibitorCommand) and each session's omp (power.sleepPrevention) keep awake.
 // budget: { issue?, run? } in USD, see loggedSpend; absent or null means no limit.
 // limits: { noProgress?, rounds?, infra? }, positive integers merged over LIMITS.
 // notify: a command run with sh -c for every loop notification, the message as $1; null means none.
@@ -416,10 +439,10 @@ export const dur = (ms) => {
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify
 // reads main's committed copy, overlaid on the user config's (committedChecks).
 export const CONFIG = ".roundhouse.json";
-export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "holdWhenLocked", "worktrees", "clone"];
+export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
 const OBJECT_KEYS = ["limits", "intake", "ask", "checks"];
-export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
+export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "system", budget: null, notify: null, route: null, authors: Object.freeze([]) });
 export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks"];
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
 const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
@@ -498,6 +521,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["push", typeof c.push !== "boolean" && "push must be true or false"],
 		["publish", typeof c.push === "boolean" && publishProblem(c)],
 		["holdWhenLocked", typeof c.holdWhenLocked !== "boolean" && "holdWhenLocked must be true or false"],
+		["keepAwake", !(typeof c.keepAwake === "boolean" || KEEP_AWAKE.includes(c.keepAwake)) && `keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got ${JSON.stringify(c.keepAwake)}`],
 		["budget", !validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD"],
 		["limits", !validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer"],
 		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],
@@ -512,6 +536,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		for (const [k, why] of bad) { const f = files[from[k]] ?? projectFile; byFile.set(f, [...(byFile.get(f) ?? []), why]); }
 		throw new Error([...byFile].map(([f, whys]) => `${f}: ${whys.join("; ")}`).join("; "));
 	}
+	if (typeof c.keepAwake === "boolean") c.keepAwake = c.keepAwake ? "system" : "off";
 	c.limits = { ...LIMITS, ...c.limits };
 	c.intake = { defaultPriority: 2, ...c.intake };
 	c.ask = { timeoutSeconds: 600, ...c.ask };

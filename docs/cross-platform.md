@@ -33,7 +33,7 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 |---|---|---|---|
 | `lockf` | `src/verify.js:100-115`, used by `src/merge.js`, `src/loop.js:309`, `src/init.js:111`; `TOOLS` in `src/core.js:17` | Every check, merge, loop start and init | Nothing runs |
 | `cp -c -R` | `src/worktrees.js:52` | `caches` | The copy fails silently; the worktree builds from scratch |
-| `caffeinate -dims -w <pid>` | `src/loop.js:1200` | Keeping the Mac awake while a loop runs | A warning; the loop goes on |
+| `caffeinate -i`/`-di`/`-dims -w <pid>` (`keepAwake`) | `src/loop.js` (`inhibitorCommand` in `src/core.js`) | Keeping the Mac awake while a loop runs; Linux uses `systemd-inhibit` | One feed line; the loop goes on, sessions keep their `power.sleepPrevention` |
 | `ioreg` (`CGSSessionScreenIsLocked`) | `src/loop.js:597` | `holdWhenLocked`, the screen-locked alert | Reads as unlocked |
 | `~/Library/Application Support/tern-kata/lanes.toml` | `src/init.js:105` | Board lanes | Written to a folder nothing reads |
 | `~/Library/Application Support/Tern/omp/bin`, Homebrew folders | `host.luau`'s `buildPath` | The plugin's PATH on macOS only; Linux and Windows get their own folders | Skipped when absent |

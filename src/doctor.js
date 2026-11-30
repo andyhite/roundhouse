@@ -40,7 +40,6 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	let here = null, root = null, common = null, config = null, hasMain = false;
 
 	await check("tools", () => findings.push(...toolFindings({ version: Bun.version, path: process.execPath }, which)));
-	await check("platform", () => findings.push(...platformFindings(platformFeatures({ platform, which, env }))));
 
 	await check("repo", async () => {
 		const r = await git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");
@@ -274,6 +273,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (!found.items.length) add("leftovers", "ok", "no worktree, branch or stash of a closed issue is left behind", null, { count: 0 });
 		});
 	}
+
+	// After the config: the keep-awake finding states the level the config sets.
+	await check("platform", () => findings.push(...platformFindings(platformFeatures({ platform, which, env }), config?.keepAwake ?? null)));
 
 	await check("tool", async () => {
 		const version = toolVersion(tool);
