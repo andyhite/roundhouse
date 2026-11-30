@@ -1632,6 +1632,38 @@ describe("main check", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a main-check error that repeats each round is said once, again when its text changes, and again after a round without it", async () => {
+		const fx = await fixture({ check: "exit 1" });
+		let err = "kata is down", up = false, n = 0;
+		fx.programs.set("kata", async (args, opts) => {
+			const a = args[0] === "--as" ? args.slice(2) : args;
+			if (a[0] !== "create") return kataCall(args, opts.env ?? fx.env).then((r) => ({ code: r.code, out: r.out.trim(), err: r.err, signal: null, timedOut: false }));
+			if (!up) return { code: 1, out: "", err, signal: null, timedOut: false };
+			const id = `fix${++n}`;
+			setKata(fx, (s) => { s.issues[id] = { short_id: id, title: a[1], status: "open", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-03T00:00:00Z", metadata: {} }; });
+			return { code: 0, out: JSON.stringify({ issue: { short_id: id } }), err: "", signal: null, timedOut: false };
+		});
+		const said = () => feed(fx).filter((e) => e.text.includes("checking main:")).map((e) => e.text.replace(/^\S+\s+/, ""));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the first error", () => said().length === 1);
+		await fx.rounds("main", 10, fx.mark()); // the same failure on ten rounds in a row
+		expect(said()).toHaveLength(1);
+		err = "kata is down for good"; // its text changes
+		await waitFor(fx, "the changed error", () => said().length === 2);
+		await fx.rounds("main", 3, fx.mark());
+		expect(said()).toHaveLength(2);
+		up = true; // a round where the step succeeds...
+		await waitFor(fx, "the repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
+		const gone = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.fix1;
+		setKata(fx, (s) => { delete s.issues.fix1; }); // ...then it is filed again, and fails the same way as before
+		up = false;
+		await waitFor(fx, "the same error said again", () => said().length === 3);
+		expect(said()[2]).toBe(said()[1]);
+		setKata(fx, (s) => { s.issues.fix1 = gone; }); // its session can finish
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a repair issue is filed though an earlier one for another SHA, closed, has a title like it", async () => {
 		const fx = await fixture({ check: "exit 1" });
 		setKata(fx, (s) => { s.issues.old1 = { short_id: "old1", title: "Fix main: the check fails at dcd31880", status: "closed", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: {} }; });

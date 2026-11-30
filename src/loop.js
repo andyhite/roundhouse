@@ -597,6 +597,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		stopCheck = new AbortController();
 		movedTo = null;
 		let again = false; // main moved on: check its new tip at once
+		// The errors this round says, by once key: a key a round ends without is forgotten, so the same error after
+		// a round that went through is said again, while one that repeats each round is said once (feed.jsonl is cut at 1 MiB).
+		const erred = new Set();
+		const sayErr = (key, text) => { erred.add(key); once(key, text, (t) => say(red(`${clock()}  ${t}`))); };
 		try {
 			const closedRepair = await ensureRepair();
 			const ci = config.publish === "pr"; // CI is the check: the remote main head's status is read, and nothing runs here
@@ -641,7 +645,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				else { status = "fail"; detail = mainFailDetail(sha, [r.out, r.err].join("\n")); }
 			} catch (e) {
 				why = e.message;
-				say(red(`${clock()}  checking main: ${e.message}`));
+				sayErr("main-run", `checking main: ${e.message}`);
 			}
 			// A result for a SHA main has left says nothing about main: nothing is recorded, filed or narrowed.
 			const tip = ci ? await remoteMain() : await must(["git", "rev-parse", "main"]);
@@ -651,12 +655,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			if (status === "fail") await ensureRepair(detail);
 			else if (status === "unknown" && closedRepair) alert(`the check couldn't be rerun at ${sha.slice(0, 8)} (${why}); ${closedRepair} is closed, so no work is admitted until it reruns in 5 minutes.`);
 			else {
-				if (status === "ok" && repair?.issue && (repair.sha !== sha || ci)) await settleRepair(repair, sha).catch((e) => say(red(`${clock()}  settling repair issue ${repair.issue}: ${e.message}`))); // CI can pass on a rerun of the commit it failed on
+				if (status === "ok" && repair?.issue && (repair.sha !== sha || ci)) await settleRepair(repair, sha).catch((e) => sayErr("main-settle", `settling repair issue ${repair.issue}: ${e.message}`)); // CI can pass on a rerun of the commit it failed on
 				if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick
 			}
 		} catch (e) {
-			say(red(`${clock()}  checking main: ${e.message}`));
+			sayErr("main-round", `checking main: ${e.message}`);
 		} finally {
+			for (const k of ["main-run", "main-settle", "main-round"]) if (!erred.has(k)) toldOnce.delete(k);
 			checking = false;
 			checkingSha = null;
 			stopCheck = null;
