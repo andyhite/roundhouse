@@ -37,7 +37,7 @@ import { join, resolve } from "node:path";
 import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
 
 // A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own
-// arguments and `--restore <session>`, but without the `env …` the loop put before them (.evidence/1g2z): the env of
+// arguments and `--restore <session>`, but without the `env …` the loop put before them (tern 0.9.40): the env of
 // an omp that runs without ROUNDHOUSE_MANAGED, read back from the file the loop saved beside its run's --config overlay
 // (core runEnvFile), or null when the env is there or the overlay is no run's.
 export function restoredEnv(argv, env) {

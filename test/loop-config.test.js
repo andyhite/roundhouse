@@ -2,7 +2,7 @@
 // Run on test/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts); the shared
 // helpers are test/loop-helpers.js's. What only a process shows is test/cli.test.js's.
 import { afterAll, describe, expect } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { towerView } from "../src/core.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
@@ -687,13 +687,11 @@ describe("status --json", () => {
 // ── config ──────────────────────────────────────────────────────────────────────────────────
 describe("config", () => {
 	test("sessions start in the configured worktrees folder with the session's identity", async () => {
-		const fx = await fixture({ worktrees: "../wt", shared: [".evidence"] });
-		mkdirSync(join(fx.repo, ".evidence")); // as init leaves it
+		const fx = await fixture({ worktrees: "../wt" });
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const token = fx.issue().metadata["work.run"];
 		expect(readFileSync(fx.f("omp-g1.env"), "utf8").trim()).toBe(`${join(fx.dir, "wt/g1")} 1 g1-${token} ${join(import.meta.dir, "../bin/roundhouse")}`); // the loop's own tool, not one on PATH
-		expect(existsSync(join(fx.dir, "wt/g1/.evidence"))).toBe(true); // shared from the main checkout
 		expect(readlinkSync(join(fx.dir, "wt/g1/.omp/extensions/kata.js"))).toBe(join(import.meta.dir, "../omp/kata.js"));
 		const wt = join(fx.dir, "wt/g1"); // ../wt is outside the repo: only what the loop put in the worktree needs ignoring
 		expect((await gitIn(fx, "-C", wt, "check-ignore", ".evidence", ".omp/extensions/kata.js")).split("\n")).toEqual([".evidence", ".omp/extensions/kata.js"]);
@@ -715,15 +713,15 @@ describe("config", () => {
 	}, 60_000);
 
 	test("a dangling shared link in an existing worktree is relinked on launch", async () => {
-		const fx = await fixture({ shared: [".evidence"] });
-		mkdirSync(join(fx.repo, ".evidence"));
+		const fx = await fixture({ shared: ["data"] });
+		mkdirSync(join(fx.repo, "data"));
 		const wt = join(fx.repo, ".worktrees/g1");
 		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
-		symlinkSync(join(fx.dir, "gone"), join(wt, ".evidence")); // its target was removed
+		symlinkSync(join(fx.dir, "gone"), join(wt, "data")); // its target was removed
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		expect(readlinkSync(join(wt, ".evidence"))).toBe(join(fx.repo, ".evidence"));
-		expect(existsSync(join(wt, ".evidence"))).toBe(true);
+		expect(readlinkSync(join(wt, "data"))).toBe(join(fx.repo, "data"));
+		expect(existsSync(join(wt, "data"))).toBe(true);
 		expect(loop.out + loop.err).not.toContain("EEXIST");
 		loop.stop();
 		fx.release();
@@ -791,17 +789,21 @@ describe("config", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("a missing .evidence (as after a fresh clone) is created, so a worktree can mkdir -p into it", async () => {
-		const fx = await fixture({ shared: [".evidence"] });
+	test("a session's .evidence is its worktree's own, out of git, and goes when the loop removes the worktree", async () => {
+		const fx = await fixture();
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const wt = readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[0];
-		mkdirSync(join(wt, ".evidence/x"), { recursive: true }); // mkdir -p through the shared link
-		writeFileSync(join(wt, ".evidence/x/f"), "");
-		expect(existsSync(join(fx.repo, ".evidence/x/f"))).toBe(true);
+		expect(lstatSync(join(wt, ".evidence"), { throwIfNoEntry: false })).toBeUndefined(); // no link to the main checkout's
+		mkdirSync(join(wt, ".evidence/g1"), { recursive: true }); // as a session's mkdir -p
+		writeFileSync(join(wt, ".evidence/g1/run.txt"), "");
+		expect(await gitIn(fx, "-C", wt, "status", "--porcelain")).toBe("");
+		expect(existsSync(join(fx.repo, ".evidence"))).toBe(false);
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		await gitIn(fx, "worktree", "remove", wt); // as finalize removes a landed issue's worktree: no --force
+		expect(existsSync(wt)).toBe(false);
 	}, 60_000);
 
 	test("a cache copy that fails leaves no partial cache in the new worktree", async () => {

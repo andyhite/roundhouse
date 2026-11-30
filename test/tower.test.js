@@ -842,7 +842,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	b.put("runs/r2.json", { runId: "r2", id: "b9", role: "evaluator", title: "Unrouted", state: "running", start: now, model: null });
 	b.put("runs/r3.json", { runId: "r3", id: "b8", role: "generator", title: "Pinned", state: "running", start: now, model: "cli/model" });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
-	mkdirSync(join(a.dir, ".evidence/a2"), { recursive: true });
+	mkdirSync(join(a.dir, ".worktrees/a2/.evidence/a2"), { recursive: true });
 	a.put("log.jsonl", [
 		logged("f1", "a2", 30, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: "abcdef0123456789".repeat(2) + "abcdef01", acceptance: { closed: 3, total: 3 } }, omp: { session: "sess-f1", cost: 1.25 }, model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 }),
 		logged("f2", "a3", 5, { labels: ["needs-human"], model: null }),
@@ -877,7 +877,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(facts(v.sections[1])).not.toContain("Unpushed");
 	// each row's card: its facts and, for a session, its agent with the age that counts on while it runs
 	const { detail: d1, ...t1 } = v.targets["run r1"];
-	expect(t1).toEqual({ dir: a.dir, id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), evidenceShown: join(a.dir, ".evidence/a1"), hasEvidence: false, asked: null, alert: null, reason: null, clear: null, question: null });
+	expect(t1).toEqual({ dir: a.dir, id: "a1", pane: 42, evidence: join(a.dir, ".worktrees/a1/.evidence/a1"), evidenceShown: join(a.dir, ".worktrees/a1/.evidence/a1"), hasEvidence: false, asked: null, alert: null, reason: null, clear: null, question: null });
 	const { agent: { stats, ...agent }, history: _running, ...card } = d1;
 	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", stage: "generator working", facts: [
 		["State", [{ t: "running", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
@@ -888,7 +888,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(stats.age).toBeGreaterThanOrEqual(3 * 60_000);
 	expect(stats.age).toBeLessThan(4 * 60_000);
 	const { detail: df1, ...tf1 } = v.targets["done f1"];
-	expect(tf1).toEqual({ dir: a.dir, id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), evidenceShown: join(a.dir, ".evidence/a2"), hasEvidence: true, asked: null, alert: null, reason: null, clear: null, question: null });
+	expect(tf1).toEqual({ dir: a.dir, id: "a2", pane: null, evidence: join(a.dir, ".worktrees/a2/.evidence/a2"), evidenceShown: join(a.dir, ".worktrees/a2/.evidence/a2"), hasEvidence: true, asked: null, alert: null, reason: null, clear: null, question: null });
 	const { history: _finished, ...df1Card } = df1;
 	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, stage: "on main", facts: [
 		["Outcome", [{ t: "closed", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
@@ -979,20 +979,23 @@ test("a corrupt publish record shows as the project's unreadable-state error and
 	expect(alpha.landed.total).toBe(2);
 });
 
-test("a session's evidence is offered only for a real directory inside .evidence: not a file, an executable or a link out of it", async () => {
+test("a session's evidence is offered only for a real directory in its worktree's own .evidence: not a file, an executable, a link out of it or a linked .evidence", async () => {
 	const r = root();
 	const a = await repo(r, "alpha"), out = join(r, "elsewhere");
-	const ev = join(a.dir, ".evidence");
-	mkdirSync(join(ev, "dir"), { recursive: true });
-	mkdirSync(out);
-	writeFileSync(join(ev, "file"), "x");
-	writeFileSync(join(ev, "exe"), "#!/bin/sh\n", { mode: 0o755 });
-	symlinkSync(out, join(ev, "out"));
-	mkdirSync(join(ev, "real"));
-	symlinkSync(join(ev, "real"), join(ev, "in")); // inside .evidence: its real path is too
-	log(a, ["dir", "file", "exe", "out", "in", "none"].map((id, i) => logged(`r${i}`, id, i + 1)));
+	const ev = (id) => { const p = join(a.dir, ".worktrees", id, ".evidence"); mkdirSync(p, { recursive: true }); return p; };
+	mkdirSync(join(out, "linked"), { recursive: true });
+	mkdirSync(join(ev("dir"), "dir"));
+	writeFileSync(join(ev("file"), "file"), "x");
+	writeFileSync(join(ev("exe"), "exe"), "#!/bin/sh\n", { mode: 0o755 });
+	symlinkSync(out, join(ev("out"), "out"));
+	mkdirSync(join(ev("in"), "real"));
+	symlinkSync(join(ev("in"), "real"), join(ev("in"), "in")); // inside .evidence: its real path is too
+	mkdirSync(join(a.dir, ".worktrees/linked"));
+	symlinkSync(out, join(a.dir, ".worktrees/linked/.evidence")); // the session made its .evidence a link: elsewhere/linked is a folder under it
+	const ids = ["dir", "file", "exe", "out", "in", "linked", "none"];
+	log(a, ids.map((id, i) => logged(`r${i}`, id, i + 1)));
 	const v = await tower(a.dir);
-	expect(Object.fromEntries(["dir", "file", "exe", "out", "in", "none"].map((id, i) => [id, v.targets[`done r${i}`].hasEvidence]))).toEqual({ dir: true, file: false, exe: false, out: false, in: true, none: false });
+	expect(Object.fromEntries(ids.map((id, i) => [id, v.targets[`done r${i}`].hasEvidence]))).toEqual({ dir: true, file: false, exe: false, out: false, in: true, linked: false, none: false });
 });
 // The selected row's issue history (detail.history), as "label: text" lines per kv part and "cell | cell" lines per
 // table part (Attempts).
@@ -1218,10 +1221,10 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
 	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Alerting", state: "running", start: now, tab: "43" });
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
-	mkdirSync(join(a.dir, ".evidence/a1"), { recursive: true });
+	mkdirSync(join(a.dir, ".worktrees/a1/.evidence/a1"), { recursive: true });
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [] } } }));
-	mkdirSync(join(b.dir, ".evidence/b1"), { recursive: true });
+	mkdirSync(join(b.dir, ".worktrees/b1/.evidence/b1"), { recursive: true });
 	const menu = (rows, id) => rows.find((x) => x.id === id).menu;
 	let v = await tower(a.dir, b.dir);
 	// every action names the key it runs on the row

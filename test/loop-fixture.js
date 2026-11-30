@@ -54,7 +54,7 @@ process.exit(r.code);
 // inspect shows and `wait <block> --until exit` prints as {"block","status"} and exits with; a wait on a closed or
 // unknown block, or one relaunched while it waited, prints no JSON and exits 1, as tern's does. close ends the
 // program. `relaunch <block>` is the fixture's own (tern has none): a Tern restart as it meets a running block, which
-// runs its omp again in the same block as tern 0.9.40 does (.evidence/1g2z): omp's own arguments, without the `env …`
+// runs its omp again in the same block as tern 0.9.40 does: omp's own arguments, without the `env …`
 // before them or the prompt after, then `--restore` and a session file; it ends the events stream. events writes, from the same files, a
 // pane_closed line for each closed-<block> and a window's client_connected or client_left as no-window goes or
 // comes, until restart-tern exists (it removes it and exits, as a Tern restart ends the stream).

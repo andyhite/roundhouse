@@ -667,7 +667,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// kata and bun (its model probe ran omp from it).
 		// After a Tern restart (its daemon quit, crashed or the machine rebooted) Tern runs the tab's omp again itself, in
 		// the same block: omp's own arguments and `--restore <its session>`, without the `env` before them or the prompt
-		// after (tern 0.9.40, .evidence/1g2z). The loop adopts that omp rather than keeping Tern from running it: the session
+		// after (tern 0.9.40). The loop adopts that omp rather than keeping Tern from running it: the session
 		// goes on where it stopped, its work and context kept, and exitCode's wait asks the same block again, so the run
 		// still has one omp and starts no other. What Tern drops comes back from the overlay's path: the env is saved beside
 		// it (runEnvFile), and omp/one-shot.js reads it back into an omp that runs without it (restoredEnv).

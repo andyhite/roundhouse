@@ -11,18 +11,17 @@ import { excludeFromGit, KATA_EXT } from "./core.js";
 export function makeWorktrees({ config, root, common, wtDir, tool, mainCheck, run, must, checking, syncMain }) {
 	// ── worktrees ───────────────────────────────────────────────────────────────────────────────
 	// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
-	// worktree. They, the kata extension link and a worktrees folder inside the repo stay out of git
+	// worktree. They, .evidence, the kata extension link and a worktrees folder inside the repo stay out of git
 	// status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
-	// its link dangles until then and is relinked on each launch. The one exception is .evidence, the
-	// folder the session prompt writes to: it's created in the main checkout when missing, because a
-	// worktree can't create a folder through a dangling link (mkdir -p fails on it).
+	// its link dangles until then and is relinked on each launch. .evidence is where a session keeps its evidence,
+	// and it's each worktree's own: it goes when the worktree does, so nothing outlives its issue.
 	let seeding = 0; // cache copies in flight: the main check waits for none
 	const glob = (p) => /[*?[]/.test(p);
 	// Globs are expanded at each launch: a match created after the loop started is linked too.
 	const shared = () => config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
 	{
 		const inRepo = relative(root, wtDir);
-		excludeFromGit(common, [...config.shared, KATA_EXT, ...(inRepo.startsWith("..") ? [] : [inRepo])]);
+		excludeFromGit(common, [...config.shared, ".evidence", KATA_EXT, ...(inRepo.startsWith("..") ? [] : [inRepo])]);
 	}
 	// Build caches (config caches) cloned (APFS, no extra disk) into a new worktree, only from a source
 	// proven idle: the loop's main check when it isn't running, else the main checkout when nothing
@@ -59,7 +58,6 @@ export function makeWorktrees({ config, root, common, wtDir, tool, mainCheck, ru
 	function linkShared(wt) {
 		for (const path of shared()) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
 			const link = join(wt, path);
-			if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
 			if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
 		}
 	}

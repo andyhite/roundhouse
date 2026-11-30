@@ -62,7 +62,7 @@ A status bar pinned to the block's bottom, on every page, shows the loops runnin
 | ↵, double-click, Show tab | Show a running session's Tern tab |
 | ↵ on a project's card with its Start panel open | Start loop (the panel's primary button) |
 | A click outside an open strip, Start panel, edited Slots field or Add project / Set up overlay | Closes it, as Esc (or Cancel, Revert) does, and runs nothing: Stop's and Stop all's confirm strip and Start's panel close; an edited Slots field goes back to the count the loop runs; on the backdrop of the Add project or Set up overlay, what Esc does there. A click that lands on another control also acts on it, as one click; one on the strip's own buttons runs that button. Reply drafts and the selected row stay as they are |
-| `e`, Evidence | Open the issue's `.evidence/<id>/` |
+| `e`, Evidence | Open the issue's `.evidence/<id>/` in its worktree (there until the issue lands) |
 | `i`, Open issue | Open the issue in kata's web UI (`kata ui <id>` in its project) |
 | `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish. `p`, `s` and ⇧S act on the selected row's own project's loop (a project with no running loop: nothing); with nothing selected, on the project's loop on its page and on the only running one in the Overview |
 | Start, Set up, Cancel start, Add | In the selected project's action row, under its head, and in its page's head: open the Start panel, set the project up, stop a starting loop from starting (until the block has launched its process: from then on Stop stops it), or list a loop the block doesn't |

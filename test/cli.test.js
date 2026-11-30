@@ -484,7 +484,7 @@ test("tower --project, --keep or --wanted with no value is a usage error: exit 2
 
 // ── a session across restarts of Tern ───────────────────────────────────────────────────────
 // A Tern restart runs a live tab's omp again in the same block (the fake tern's relaunch), as tern 0.9.40 does: omp's own
-// arguments and --restore, without the env or the prompt (.evidence/1g2z). The loop adopts it: the session goes on there,
+// arguments and --restore, without the env or the prompt. The loop adopts it: the session goes on there,
 // managed again (the env omp/one-shot.js reads back), the loop starts no other omp, and the run's status is what that omp
 // exits with. (A restarted loop adopting a session's tab is in-process: test/loop-*.test.js.)
 describe("a session across restarts", () => {

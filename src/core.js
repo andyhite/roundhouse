@@ -339,8 +339,7 @@ export const dur = (ms) => {
 // worktree, that passes with exit 0. precheck (optional): the check's fast part, which a generator's verify tool runs
 // instead (src/verify.js --pre); the full check still runs at merge.
 // worktrees: where sessions' worktrees go, relative to the root.
-// shared: root paths (globs allowed), files or folders, symlinked into every worktree; created when missing (`.evidence`
-// by init and by the loop). caches: paths cloned into a new
+// shared: root paths (globs allowed), files or folders, symlinked into every worktree. caches: paths cloned into a new
 // worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
@@ -2120,7 +2119,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
 // repos = [{ dir, name, dirs, status | null, error | null, last: { at, status } | null (the last clean status
-// that was read, kept for when this refresh's fails), evidence(id) -> bool, waiting: [roundhouse waiting
+// that was read, kept for when this refresh's fails), worktrees (where its sessions' worktrees are; default <dir>/.worktrees),
+// evidence(id) -> bool (whether <worktrees>/<id>/.evidence/<id> is a folder), waiting: [roundhouse waiting
 // entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check }, wanted
 // (the plugin keeps its loop running: stopped means starting), feed: readFeed's entries }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
@@ -2234,7 +2234,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   open-issue; Recent: open-evidence, open-issue. An action its key can't run on that row (no tab, no evidence folder,
 //   no running loop, a draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
 // - targets: per selectable row id (unique across rows, needs and dock), what its row actions act on:
-//   { name, dir (its repo's main checkout, where `kata ui <id>` runs), id, pane (its Tern pane while it runs), evidence (path) and evidenceShown (with ~), hasEvidence,
+//   { name, dir (its repo's main checkout, where `kata ui <id>` runs), id, pane (its Tern pane while it runs), evidence (path: the
+//   issue's worktree's .evidence/<id>) and evidenceShown (with ~), hasEvidence,
 //   asked: what its agent asked while it waits for input ("" when nothing was said), else null,
 //   alert: what the loop's watch says of the session (ALERT_WHY), else null,
 //   reason and clear: why a blocked run is blocked and the steps to clear it (clearSteps), else null,
@@ -2389,9 +2390,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const needsOf = (dir) => [...needed.values()].filter(({ row }) => row.dir === dir && !row.disabled).length;
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
 	const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
+	const evidenceAt = (repo, id) => `${repo.worktrees ?? `${repo.dir}/.worktrees`}/${id}/.evidence/${id}`;
 	// detail: what the selected row's card shows ({ head: spans, meta, facts: [[label, spans]], agent: agent node props | null })
 	const target = (row, repo, r, pane = null, detail = null) => {
-		const evidence = `${repo.dir}/.evidence/${r.id}`;
+		const evidence = evidenceAt(repo, r.id);
 		targets[row] = { dir: repo.dir, id: r.id, pane: pane ?? null, evidence, evidenceShown: homePath(evidence), hasEvidence: Boolean(repo.evidence?.(r.id)),
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, alert: ALERT_WHY[r.alert] ?? null, reason: r.reason ?? null, clear: r.clear ?? null, question: null, detail };
 	};
@@ -2469,7 +2471,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			if (!unreadAll && !needed.has(key)) {
 				questions++;
 				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, issueCell(i.id, i.title), ask?.decision ?? question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), Date.parse(i.question?.at ?? p?.at));
-				targets[id] = { dir, id: i.id, pane: null, evidence: `${dir}/.evidence/${i.id}`, evidenceShown: homePath(`${dir}/.evidence/${i.id}`), hasEvidence: Boolean(repo.evidence?.(i.id)),
+				targets[id] = { dir, id: i.id, pane: null, evidence: evidenceAt(repo, i.id), evidenceShown: homePath(evidenceAt(repo, i.id)), hasEvidence: Boolean(repo.evidence?.(i.id)),
 					asked: null, alert: null, reason: null, clear: null, question, ask, said, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null } } : {}),
 					detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
@@ -2966,7 +2968,7 @@ const issueCell = (id, title) => (!id ? "" : title && title !== id ? [{ t: title
 // Tern hides a table's lowest-priority columns until its estimate of their widths fits, and estimates a column from
 // its header and cells: characters × 8.7 px + 14 px, a status dot 26 px (3 characters) more, a badge 18 px (2) more,
 // trailing spaces included though it trims them when drawing, in a span of their own too; a grow column counts at most
-// about 24 characters (Tern 0.9, measured: .evidence/a9s9). Its Col has no width. So which columns show depends only
+// about 24 characters (Tern 0.9, measured). Its Col has no width. So which columns show depends only
 // on the room a table has, never on what's in it, every cell is cut to its column's width (… at the cut, its whole
 // text on hover) and padded to it with a span of spaces, styled so Tern draws it apart from the text (whose node stays
 // as it was); a grow column's cells only padded, past that cap.

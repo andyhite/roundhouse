@@ -1,5 +1,5 @@
 // roundhouse init: sets up the working tree it runs in for the loop. Binds kata (kata init, which writes .kata.toml and
-// .gitignore; init itself writes neither) and writes .roundhouse.json and the .evidence folder where missing. Links
+// .gitignore; init itself writes neither) and writes .roundhouse.json where missing. Links
 // .omp/extensions/kata.js (kata's contract in every omp prompt; kept out of git through .git/info/exclude, and the loop
 // links it into each worktree) and, user-level, every prompt in prompts/: /roundhouse-next, which every session starts
 // with, and the commands you run yourself (a project's .omp/commands/<name>.md overrides one), to this tool so every
@@ -78,10 +78,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 		if (hasConfig) done.push(`kept ${CONFIG}`);
 		else {
-			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && { worktrees: opts.worktrees }), shared: [".evidence"] }, null, "\t") + "\n");
+			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && { worktrees: opts.worktrees }) }, null, "\t") + "\n");
 			wrote.push(CONFIG);
-			if (!existsSync(join(here, ".evidence"))) wrote.push(".evidence/");
-			mkdirSync(join(here, ".evidence"), { recursive: true }); // there before the first session; the loop also recreates it when missing
 			done.push(`wrote ${CONFIG} (check: ${check})`);
 		}
 		let config;

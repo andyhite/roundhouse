@@ -90,8 +90,8 @@ test("an unreadable .kata.toml exits 1 saying what was left: nothing before the 
 	const late = (await f.init("--check", "true"));
 	expect(late.code).toBe(1);
 	expect(late.out).toContain("can't read .kata.toml: ");
-	expect(late.out).toEndWith(" Left on disk: .roundhouse.json, .evidence/.\n");
-	expect(readdirSync(f.repo).sort()).toEqual([".evidence", ".git", ".kata.toml", ".roundhouse.json"]);
+	expect(late.out).toEndWith(" Left on disk: .roundhouse.json.\n");
+	expect(readdirSync(f.repo).sort()).toEqual([".git", ".kata.toml", ".roundhouse.json"]);
 	expect(f.kataLog()).toBe("");
 	// what it left doesn't block the rerun once .kata.toml is fixed
 	writeFileSync(join(f.repo, ".kata.toml"), `[project]\nname = "repo"\n`);
@@ -118,8 +118,7 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	const f = (await fixture({ commit: true }));
 	expect((await f.init("--check", "make test", "--worktrees", "../repo-loop")).code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
-	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", shared: [".evidence"] });
-	expect(statSync(join(f.repo, ".evidence")).isDirectory()).toBe(true);
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop" });
 	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
 	expect(existsSync(f.userKata)).toBe(false);
 	expect(`\n${readFileSync(join(f.repo, ".git/info/exclude"), "utf8")}`).toContain("\n/.omp/extensions/kata.js\n"); // the world has no git template header

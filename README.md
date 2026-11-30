@@ -53,7 +53,7 @@ ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥⇧R. The block has a tab to itself: it opens in a new tab, never splitting the pane you were working in. A window has one Roundhouse block: every Roundhouse palette command goes to the open one (switching Tern session if needed) and opens one only when none is open. The loops don't depend on it: they keep running with the block closed.
 
 1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`). It opens over the block: type to filter it, ↑↓ and ↵ or a click to choose, Other folder… to type a path, Esc to close. Its field (and Set up's) edits at the caret, which ←→, Home, End and a click move.
-2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.roundhouse.json`, creates the `.evidence` folder, adds the loop's board lanes and keeps the kata link out of git through `.git/info/exclude`; it runs `kata init` for `.kata.toml` and `.gitignore` when they are missing. Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
+2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.roundhouse.json`, adds the loop's board lanes and keeps the kata link out of git through `.git/info/exclude`; it runs `kata init` for `.kata.toml` and `.gitignore` when they are missing. Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
 3. **File the work** as kata issues (`/roundhouse-issue` and `/roundhouse-plan` in omp write them to this standard, see [omp commands](#omp-commands)):
    - Children labelled `acceptance` are what the evaluator checks.
    - `priority` orders the queue.
@@ -91,7 +91,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `check` | | required | Command run with `sh -c` at the checkout root; exit 0 means pass. Verify uses the version committed at HEAD; the loop and merge use the version committed on the `main` commit being checked, never your working copy. |
 | `precheck` | | none | Optional command, run like `check`, meant to be the check's fast part (types, lint, the tests that need no slow fixture). [Details](#precheck). |
 | `worktrees` | | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
-| `shared` | | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. [Details](#shared). |
+| `shared` | | `[]` | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. [Details](#shared). |
 | `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders, through `<path>.partial` renamed once whole; a `.partial` an interrupted copy left is removed and copied again on the next launch. [Details](#caches). |
 | `busy` | | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
 | `lock` | | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
@@ -123,7 +123,7 @@ Globs are matched at each launch, so a match created after the loop started is l
 
 A missing path is left for whoever creates it; until then its links dangle.
 
-The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link.
+Sessions keep their evidence in their worktree's own `.evidence/` (kept out of git), never in the main checkout: it goes with the worktree once the issue lands, so it doesn't pile up. Don't list `.evidence` here.
 
 ### `caches`
 

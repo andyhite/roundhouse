@@ -1,7 +1,7 @@
 // What only a real Tern shows of the plugin, in the full check's one Tern (test/tern-harness.js: one `tern daemon`, one
 // `tern serve`): the installed copy loads and finds its tool, and the block draws each of its pages, shot at an
 // ordinary and a narrow width, reached through the rail (ordinary) or the dropdown that stands in for it (narrow), with
-// no head-row, rail or confirm-strip control clipped (wny7: a head row too wide for its block pushed Add project off
+// no head-row, rail or confirm-strip control clipped (a head row too wide for its block once pushed Add project off
 // its right edge, where no click reaches it). What a view shows and what a control runs are the Luau cases'
 // (test/luau/cases-*.luau). Its tests run in order and share one window.
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";

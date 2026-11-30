@@ -18,7 +18,8 @@
 // loops only in the projects it lists (setProjects below); $HOME/.bun/bin goes first on its PATH, so
 // test/fake-loop-kata.js there stands in for kata.
 //
-// TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir).
+// TERN_SHOTS=<dir> keeps the shots there (else they go with the temp dir); the layout dump serve writes beside each is
+// removed, since nothing reads it and it runs to megabytes a shot.
 import { test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
@@ -95,7 +96,9 @@ const keepTime = () => {
 const shot = (name) => {
 	const p = ctl("tree", ".sf-button[data-variant='primary']").nodes.map((n) => n.text);
 	if (p.length > 1) throw new Error(`shot ${name} shows ${p.length} primary buttons: ${p.join(", ")}`);
-	return ctl("shot", name);
+	const r = ctl("shot", name);
+	rmSync(join(shots, "serve", `${name}.layout.json`), { force: true });
+	return r;
 };
 const until = (what, ok, ms = 30_000, o = {}) => fixtureUntil(what, ok, ms, { every: 50, ...o });
 // A test closes its block and empties the project list at its end. One that fails first would leave them to the next,

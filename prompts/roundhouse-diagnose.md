@@ -21,7 +21,7 @@ Run these in the project's checkout, and read each before the next:
 5. `roundhouse history --limit 20`: how recent sessions ended. Look for one issue going round (sent back again and again), sessions that end unchanged, or exits that aren't 0.
 6. The feed's tail, for what the loop itself said: `tail -n 50 "$(git rev-parse --git-common-dir)/roundhouse/feed.jsonl"`.
 
-Then follow the evidence where it points: a long-running session's tab, `kata show <id>` and its last comments for an issue that keeps coming back, the check's output for a red main, `.evidence/<id>/` for what a session recorded.
+Then follow the evidence where it points: a long-running session's tab, `kata show <id>` and its last comments for an issue that keeps coming back, the check's output for a red main, the issue's worktree's `.evidence/<id>/` for what a session recorded (there until the issue lands).
 
 ## Common causes, most frequent first
 

@@ -27,11 +27,11 @@
 // --seen is the answer before's `seen` (towerView's toast is what's new since; without it, as at the host's first watcher,
 // the first answer only learns); a watcher carries each answer's seen to its next, whatever its lines' args say. An outage
 // answer raises no toast: what it draws is old.
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch as fsWatch } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, watch as fsWatch } from "node:fs";
 import { createInterface } from "node:readline";
 import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { atomicWrite, loadConfig, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 import { main as reply } from "./reply.js";
 import { main as status } from "./status.js";
 
@@ -148,14 +148,19 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	}
 	if (carried !== undefined) seen = carried;
 	if (forget.size) { save({}, forget); return { code: 0, watch: [] }; }
-	// Evidence is offered (and opened by the block) only for a real directory whose real path lies inside .evidence:
-	// a file, an executable or a symlink out of the folder, which every session can write, never qualifies.
-	const evidenceOf = (dir) => (id) => {
+	// A session's evidence is its worktree's own .evidence/<id> (src/worktrees.js), so it goes with the worktree. It is
+	// offered (and opened by the block) only for a real directory under a .evidence that is no link, whose real path lies
+	// inside it: a file, an executable or a link out of the folder, which the session can write, never qualifies.
+	const worktreesOf = (dir) => { try { return resolve(dir, loadConfig(dir, env).worktrees); } catch { return join(dir, ".worktrees"); } };
+	const evidenceOf = (worktrees) => (id) => {
 		try {
-			const root = realpathSync(join(dir, ".evidence")), p = realpathSync(join(root, id));
+			const at = join(worktrees, id, ".evidence");
+			if (!lstatSync(at).isDirectory()) return false;
+			const root = realpathSync(at), p = realpathSync(join(root, id));
 			return p.startsWith(`${root}/`) && statSync(p).isDirectory();
 		} catch { return false; }
 	};
+	const evidenceFor = (dir) => { const worktrees = worktreesOf(dir); return { worktrees, evidence: evidenceOf(worktrees) }; };
 	// The block's refresh deadlines; tests stretch them (ROUNDHOUSE_DEADLINE_SCALE) so a loaded machine can't turn a
 	// slow but healthy git or `status --json` read into a missing section. ROUNDHOUSE_NOW (ms) pins the clock the view's
 	// ages are drawn against, so a test's expected ages don't depend on how long it ran.
@@ -165,7 +170,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	const print = (rs, rank = new Map()) => { const place = (r) => rank.get(r) ?? Infinity; const view = towerView(rs.sort((a, b) => (place(a) === place(b) ? 0 : place(a) < place(b) ? -1 : 1) || a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage, outage === null ? seen : null); stdout(JSON.stringify(at === undefined ? view : { ...view, at })); return view.seen; };
 	// a kept entry as a repo whose read failed: its last clean status, stale, with the error
 	const fromSnapshot = (e, error) => ({
-		dir: e.dir, name: e.name, evidence: evidenceOf(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
+		dir: e.dir, name: e.name, ...evidenceFor(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
 		feed: readFeed(join(e.common, "roundhouse/feed.jsonl"), 200), status: null, last: { at: e.at, status: e.status }, dirs: e.dirs,
 		error, waiting: e.waiting, waitingError: e.waitingError,
 	});
@@ -241,7 +246,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		// The feed is read after the status, never before: a notice in the feed that a status change goes with (a caller writing the
 		// feed, then the board) then shows no later than the status does, and not an answer apart from it.
 		const feedOf = () => readFeed(join(common, "roundhouse/feed.jsonl"), 200);
-		const base = { dir, name, evidence: evidenceOf(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)) };
+		const base = { dir, name, ...evidenceFor(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)) };
 		if (!existsSync(join(common, "roundhouse"))) return { ...base, feed: feedOf(), status: null, error: null, waiting: [] }; // listed, never run
 		// Both reads are independent; don't add the waiting-list latency to every status refresh.
 		const [r, w] = await Promise.all([
