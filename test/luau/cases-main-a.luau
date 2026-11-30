@@ -996,7 +996,7 @@ case("merges, a failed push, an issue waiting on you and a loop's alert each toa
 	has(b.text("main"), "eeeeeeee push disabled", "z1's push outcome in the dock")
 	-- a publication whose push failed toasts once with its retry, and its section counts it until a push carries it
 	answer("zeta push failed")
-	eq(toastTexts(w)[2], "error: zeta: ffffffff is on main but its push to origin failed | Retry: git push origin main", "the push toast")
+	eq(toastTexts(w)[2], "error: zeta: ffffffff is on main but its push to origin failed | Retry: roundhouse push", "the push toast")
 	eq(#w.toasts, 2, "one toast")
 	b.event({ ev = "action", act = "back" })
 	b.event({ ev = "select", item = "project " .. ZETA })

@@ -119,7 +119,7 @@ test("a verified candidate: main's check through roundhouse verify in the branch
 	expect(m.stdout).toBe([
 		`Updating ${from.slice(0, 7)}..${w.sha.slice(0, 7)}`, "Fast-forward",
 		`Published feat at ${w.sha} to main.`,
-		`UNPUSHED: ${w.sha} (main is published locally; the push to origin failed: fatal: 'origin' does not appear to be a git repository fatal: Could not read from remote repository.). Retry: git push origin main (the next publication also pushes again).`,
+		`UNPUSHED: ${w.sha} (main is published locally; the push to origin failed: fatal: 'origin' does not appear to be a git repository fatal: Could not read from remote repository.). Retry: roundhouse push (the next publication also pushes again).`,
 		"",
 	].join("\n"));
 	expect(w.locks.size).toBe(0);
@@ -586,11 +586,11 @@ test("pushed, push failed and push disabled each keep main published and are rec
 	expect(r2.code).toBe(0);
 	expect(r2.stdout).toContain(`Published feat at ${bad.sha} to main.`);
 	const why = `remote: denied by policy  ! [remote rejected] main -> main (pre-receive hook declined) error: failed to push some refs to '${join(bad.root, "..")}/origin.git'`;
-	expect(r2.stdout).toContain(`UNPUSHED: ${bad.sha} (main is published locally; the push to origin failed: ${why}). Retry: git push origin main (the next publication also pushes again).`);
+	expect(r2.stdout).toContain(`UNPUSHED: ${bad.sha} (main is published locally; the push to origin failed: ${why}). Retry: roundhouse push (the next publication also pushes again).`);
 	expect(r2.stderr).toContain("To "); // git's whole output, the To line too
 	expect(bad.refs.get("main")).toBe(bad.sha);
 	expect(badRemote.main).toBe(null);
-	expect(bad.pub(bad.sha)).toEqual({ sha: bad.sha, branch: "feat", at: stamp(bad), remote: "origin", push: "failed", error: why, retry: "git push origin main" });
+	expect(bad.pub(bad.sha)).toEqual({ sha: bad.sha, branch: "feat", at: stamp(bad), remote: "origin", push: "failed", error: why, retry: "roundhouse push" });
 
 	// push: false
 	const off = quiet(), offRemote = off.addRemote("origin");
@@ -606,7 +606,7 @@ test("pushed, push failed and push disabled each keep main published and are rec
 	expect((await off.json("history"))[0].publish.push).toBe("disabled");
 	expect((await ok.cli("history")).out).toContain("on main, pushed to origin");
 	expect((await off.cli("history")).out).toContain("on main, push disabled");
-	expect((await bad.cli("history")).out).toContain(`on main, push to origin failed: ${why}. Retry: git push origin main`);
+	expect((await bad.cli("history")).out).toContain(`on main, push to origin failed: ${why}. Retry: roundhouse push`);
 	expect((await ok.json("status")).unpushed).toEqual([]);
 	expect((await off.json("status")).unpushed).toEqual([]);
 	expect((await bad.json("status")).unpushed.map((p) => [p.sha, p.push])).toEqual([[bad.sha, "failed"]]);
@@ -640,7 +640,7 @@ test("a failed push never shows the credentials in its remote URL", async () => 
 	expect(m.code).toBe(0);
 	expect(w.pushes[0].cmd.at(-2)).toBe(w.remote); // git gets the URL it was configured with
 	expect(m.out).toContain(`UNPUSHED: ${w.sha}`);
-	expect(m.out).toContain("Retry: git push https://127.0.0.1:1/x.git main");
+	expect(m.out).toContain("the push to https://127.0.0.1:1/x.git failed");
 	expect(m.out).not.toContain("s3cret");
 	expect(JSON.stringify(w.pub(w.sha))).not.toContain("s3cret");
 });
@@ -657,10 +657,10 @@ test("a hanging push is stopped at exactly ROUNDHOUSE_PUSH_TIMEOUT (SIGTERM, SIG
 		expect(w.clock.now() - t0).toBe(stubborn ? 3000 : 1000);
 		expect(p.signals).toEqual(stubborn ? ["SIGTERM", "SIGKILL", "SIGKILL"] : ["SIGTERM", "SIGKILL"]); // the last: what the group still holds
 		expect(m.code).toBe(0);
-		expect(m.stdout).toContain(`UNPUSHED: ${w.sha} (main is published locally; the push to origin failed: stopped after 1s (ROUNDHOUSE_PUSH_TIMEOUT)). Retry: git push origin main`);
+		expect(m.stdout).toContain(`UNPUSHED: ${w.sha} (main is published locally; the push to origin failed: stopped after 1s (ROUNDHOUSE_PUSH_TIMEOUT)). Retry: roundhouse push`);
 		expect(w.refs.get("main")).toBe(w.sha);
 		expect(origin.main).toBe(null);
-		expect(w.pub(w.sha)).toMatchObject({ push: "failed", error: "stopped after 1s (ROUNDHOUSE_PUSH_TIMEOUT)", retry: "git push origin main" });
+		expect(w.pub(w.sha)).toMatchObject({ push: "failed", error: "stopped after 1s (ROUNDHOUSE_PUSH_TIMEOUT)", retry: "roundhouse push" });
 		expect(w.locks.size).toBe(0);
 		expect(readdirSync(join(w.common, "roundhouse/published"))).toEqual([`${w.sha}.json`]);
 	}
@@ -709,7 +709,7 @@ test("a later successful push resolves the earlier failures it carries, and only
 	const w = mergeWorld(), origin = w.addRemote("origin", { reject: "no" }), other = w.addRemote("other", { reject: "no" });
 	// sha1's push to other fails
 	w.remote = "other";
-	expect((await w.publish(mergeOf(w))).out).toContain("Retry: git push other main");
+	expect((await w.publish(mergeOf(w))).out).toContain("Retry: roundhouse push");
 	// sha2's push to origin fails
 	w.remote = null;
 	const sha2 = w.commit("feat");
@@ -1062,7 +1062,7 @@ test("a push stopped at its timeout (a process) takes the remote hook it started
 		expect(out).toContain(`UNPUSHED: ${f.sha} (main is published locally; the push to origin failed: stopped after 120s (ROUNDHOUSE_PUSH_TIMEOUT)`);
 		await until("the hook's sleep to be gone", () => !alive(sleepPids(pid)[0]));
 		expect(await git(f.root, "rev-parse", "main")).toBe(f.sha);
-		expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8"))).toMatchObject({ push: "failed", retry: "git push origin main" });
+		expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8"))).toMatchObject({ push: "failed", retry: "roundhouse push" });
 		expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${f.sha}.json`]);
 		expect(await lockFree(f)).toBe(true);
 	} finally { m.cleanup(); for (const p of sleepPids(pid)) try { process.kill(p); } catch {} }

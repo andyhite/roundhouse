@@ -774,7 +774,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1", "run r2", "run r3"]); // sessions and the dock, never feed rows
 	expect(v.notices.map((n) => [n.key, n.dir, n.text, n.sub])).toEqual([
 		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main, push failed", "Title a2"],
-		[`push ${a.dir} ${a2}`, a.dir, "alpha: abcdef01 is on main but its push to origin failed", "Retry: git push origin main"],
+		[`push ${a.dir} ${a2}`, a.dir, "alpha: abcdef01 is on main but its push to origin failed", "Retry: roundhouse push"],
 		[`human ${a.dir} a9`, a.dir, "alpha: Pick a name needs you", "a9 · which name?"],
 		[`main ${b.dir} g3`, b.dir, "beta: b3 reached main, push unknown", ""],
 	]);
