@@ -160,7 +160,9 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	// slow but healthy git or `status --json` read into a missing section. ROUNDHOUSE_NOW (ms) pins the clock the view's
 	// ages are drawn against, so a test's expected ages don't depend on how long it ran.
 	const deadline = (ms) => ms * (Number(env.ROUNDHOUSE_DEADLINE_SCALE) || 1);
-	const print = (rs) => { const view = towerView(rs.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage, outage === null ? seen : null); stdout(JSON.stringify(at === undefined ? view : { ...view, at })); return view.seen; };
+	// Listed projects in --project's order (the block's kv order: the user's, by drag or ⌥↑/⌥↓), then the rest by name.
+	// `rank` maps a row to its place among the listed.
+	const print = (rs, rank = new Map()) => { const place = (r) => rank.get(r) ?? Infinity; const view = towerView(rs.sort((a, b) => (place(a) === place(b) ? 0 : place(a) < place(b) ? -1 : 1) || a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage, outage === null ? seen : null); stdout(JSON.stringify(at === undefined ? view : { ...view, at })); return view.seen; };
 	// a kept entry as a repo whose read failed: its last clean status, stale, with the error
 	const fromSnapshot = (e, error) => ({
 		dir: e.dir, name: e.name, evidence: evidenceOf(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
@@ -188,10 +190,11 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		// linked worktree) is the one section.
 		const want = [...listed].map((p) => { const c = commonOf(p); return { c, dir: mainOf(p, c) }; });
 		const is = (e, t) => e.dir === t.dir || (t.c !== null && norm(e.common) === t.c);
-		const rows = new Map();
-		for (const e of Object.values(kept)) if (!listed.size || !e.listed || want.some((t) => is(e, t))) rows.set(e.dir, fromSnapshot(e, outage));
-		for (const t of want) if (!Object.values(kept).some((e) => is(e, t))) rows.set(t.dir, { dir: t.dir, name: basename(t.dir), listed: true, status: null, error: outage, waiting: [] });
-		print([...rows.values()]);
+		const rows = new Map(), rank = new Map();
+		const first = (is) => { const i = want.findIndex(is); return i < 0 ? Infinity : i; };
+		for (const e of Object.values(kept)) if (!listed.size || !e.listed || want.some((t) => is(e, t))) { const row = fromSnapshot(e, outage); rows.set(e.dir, row); rank.set(row, first((t) => is(e, t))); }
+		for (const t of want) if (!Object.values(kept).some((e) => is(e, t))) { const row = { dir: t.dir, name: basename(t.dir), listed: true, status: null, error: outage, waiting: [] }; rows.set(t.dir, row); rank.set(row, first((u) => u === t)); }
+		print([...rows.values()], rank);
 		return { code: 0, watch: [] };
 	}
 
@@ -205,6 +208,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	};
 	const repos = new Map(); // git common dir -> { cwds: the dirs inside it, a listed one first; listed }
 	const lost = []; // listed dirs that aren't in a repo
+	const order = [...listed], rank = new Map(); // --project's order; each row's place among the listed (see print)
 	await Promise.all([...new Set([...listed, ...keep])].map(async (cwd) => {
 		const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env, timeout: deadline(2_000) });
 		if (r.code) {
@@ -212,7 +216,9 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 			const old = kept[cwd]; // a git failure keeps the last clean read and its snapshot entry
 			const error = `${cwd} isn't a git checkout: ${r.err || `git exited ${r.code}`}`;
 			if (old) next[cwd] = old;
-			lost.push(old ? fromSnapshot(old, error) : { dir: cwd, name: basename(cwd), listed: true, status: null, error, waiting: [] });
+			const row = old ? fromSnapshot(old, error) : { dir: cwd, name: basename(cwd), listed: true, status: null, error, waiting: [] };
+			rank.set(row, order.indexOf(cwd));
+			lost.push(row);
 			return;
 		}
 		const known = repos.get(r.out);
@@ -264,5 +270,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		return { ...base, feed: feedOf(), dirs, status: s, update, error: partial && !s.unreadable?.length ? s.error ?? (r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
 	}));
 	save(next);
-	return { code: 0, watch: [...repos.keys()], seen: print([...shown, ...lost]) };
+	// a repo's place among the listed: its first listed dir's
+	[...repos.values()].forEach(({ cwds }, i) => rank.set(shown[i], Math.min(Infinity, ...cwds.map((c) => order.indexOf(c)).filter((i) => i >= 0))));
+	return { code: 0, watch: [...repos.keys()], seen: print([...shown, ...lost], rank) };
 }

@@ -269,8 +269,8 @@ test("a repo whose state can't be read names the file or the error; the others s
 	broken.put("runs", "not a directory");
 	const v = await tower(ok.dir, torn.dir, broken.dir);
 	expect(v.title).toBe("Roundhouse · 0/2 busy");
-	expect(v.sections.map((s) => s.name)).toEqual(["broken", "ok", "torn"]);
-	const [b, o, t] = v.sections;
+	expect(v.sections.map((s) => s.name)).toEqual(["ok", "torn", "broken"]);
+	const [o, t, b] = v.sections;
 	// the message leads; Node's code and syscall go; a path in the project is relative to it, muted
 	expect(b.errors).toEqual([[{ t: "not a directory", s: "error" }, " ", { t: ".git/roundhouse/runs", s: "mono muted" }]]);
 	expect(projectRow(o)).toBe("ok draining 0 0 checking 0");
@@ -459,7 +459,7 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
 	expect(rowText(v)).toEqual(["alpha: question Name it  q1 Which name? 4m"]);
 	expect([v.title, v.views.all[1].count, v.stats[1], v.stats[2].value]).toEqual(["Roundhouse · 1/8 busy · 1 needs you", 1, { label: "Needs you", value: "1", sub: "1 issue · 0 sessions", tone: "pending" }, "0"]);
-	expect(v.sections.map((s) => [s.name, s.row.cells.map(cell)[5]])).toEqual([["alpha", "1"], ["alpha-clone", "0"], ["beta", "0"], ["gamma", "0"]]);
+	expect(v.sections.map((s) => [s.name, s.row.cells.map(cell)[5]])).toEqual([["alpha", "1"], ["beta", "0"], ["gamma", "0"], ["alpha-clone", "0"]]);
 });
 
 test("a project whose data can't be read is one unknown row in Needs you, never an empty all-clear", async () => {
@@ -1094,7 +1094,7 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 
 	const v = await tower("--project", fresh.dir, "--project", ready.dir, "--project", ran.dir, "--project", gone, "--keep", loose.dir);
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
-	expect(Object.keys(by)).toEqual(["fresh", "gone", "loose", "ran", "ready"]);
+	expect(Object.keys(by)).toEqual(["fresh", "ready", "ran", "gone", "loose"]); // the listed in --project's order, the kept unlisted one after
 	const acts = (s) => s.buttons.map((b) => `${b.label}${b.variant === "primary" ? " (primary)" : ""}`);
 	expect([projectRow(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["fresh not set up 0", true, { check: "scripts/check" }, ["Set up (primary)"]]);
 	expect(unpad(by.fresh.row.cells[1])).toEqual({ dot: "warning", text: "not set up" });
@@ -1108,6 +1108,20 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	for (const s of v.sections) expect(v.ids[s.row.id]).toBe(true);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
 	expect((await current.getStore().w.main(towerMain, ["tower", loose.dir], { alive })).code).toBe(2);
+});
+
+test("sections list the projects in --project's order, whatever their names, and a lost one in its place; unlisted kept repos follow by name", async () => {
+	const r = root();
+	const a = await repo(r, "a"), b = await repo(r, "b"), c = await repo(r, "c"), z = await repo(r, "z"), k = await repo(r, "k");
+	for (const p of [a, b, c]) p.put("checks.json", {}); // ran once: a clean read the snapshot keeps
+	z.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	k.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	const gone = join(r, "gone"), data = { TERN_PLUGIN_DATA: join(r, "plugin-data") };
+	expect((await towerIn(data, c.dir, gone, a.dir, b.dir, "--keep", z.dir, "--keep", k.dir)).sections.map((s) => s.name)).toEqual(["c", "gone", "a", "b", "k", "z"]);
+	expect((await tower(b.dir, a.dir, c.dir)).sections.map((s) => s.name)).toEqual(["b", "a", "c"]);
+	// the outage answer, drawn from the snapshot, keeps the order too
+	const o = await towerRaw(["--outage", "refresh failed", c.dir, gone, a.dir, b.dir], data);
+	expect(JSON.parse(o.out).sections.map((s) => s.name)).toEqual(["c", "gone", "a", "b", "k", "z"]); // the snapshot's unlisted ones, by name, after
 });
 
 test("a project's Check shows its full check's median run time and wait in line, marked slower when the record says so; no runs, no figure", async () => {

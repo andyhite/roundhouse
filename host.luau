@@ -413,6 +413,49 @@ local function wanted(): { any }
 	return out
 end
 
+-- Moves the listed project dir to the 0-based place `to` among the shown projects (a drag's value, or one step of ⌥↑/⌥↓):
+-- kv projects is the order everywhere (the tower lists --project's order), and the answers already drawn follow it at
+-- once, so a dragged row doesn't spring back while the next answer comes. False when dir isn't listed or doesn't move.
+local function moveProject(state: any, dir: string, to: number): boolean
+	local list, from = entries(), nil
+	for i, p in list do
+		if type(p) == "table" and p.path == dir then
+			from = i
+		end
+	end
+	to = math.clamp(to + 1, 1, #list)
+	if not from or from == to then
+		return false
+	end
+	table.insert(list, to, table.remove(list, from))
+	tern.kv.set(PROJECTS, list)
+	local at = {}
+	for i, p in list do
+		if type(p) == "table" then
+			at[p.path] = i
+		end
+	end
+	for _, data in { state.data, latest.data } do
+		if data then
+			local was = {}
+			for i, s in data.sections do
+				was[s] = i
+			end
+			table.sort(data.sections, function(a, b) -- unlisted ones last, in the order they came
+				local x, y = at[a.dir] or math.huge, at[b.dir] or math.huge
+				return if x ~= y then x < y else was[a] < was[b]
+			end)
+			local ids = {}
+			for _, s in data.sections do
+				table.insert(ids, s.row.id)
+			end
+			data.select.pages.all.projects = { ids }
+		end
+	end
+	pollNow()
+	return true
+end
+
 local function launch(p: any, args: { string }, since: number, delay: number, fast: number)
 	local dir, started = p.path, tern.now()
 	procs[dir], exits[dir], due[dir], backoff[dir], quick[dir] = true, nil, nil, delay, fast
@@ -1447,6 +1490,22 @@ local function picked(state: any): any
 	return nil
 end
 
+-- ⌥↑/⌥↓ in the Overview's Projects view: the selected project one place up or down. True for any project row there,
+-- moved or not (the first one's ⌥↑ does nothing, and isn't a plain ↑).
+local function nudge(state: any, by: number): boolean
+	local s = picked(state)
+	if state.view ~= "projects" or state.scope ~= "all" or not s then
+		return false
+	end
+	for i, x in state.data.sections do
+		if x == s then
+			moveProject(state, s.dir, i - 1 + by)
+			break
+		end
+	end
+	return true
+end
+
 -- The selected row's own primary button (towerView's select.primary: Send, Start, Retry or Set up), else nil, and nil while
 -- a sent reply or answer hides its row until a later poll.
 local function rowPrimary(state: any): string?
@@ -2435,7 +2494,18 @@ local function projectsView(state: any): any
 		end
 		card = tern.ui.card(tern.ui.span(s.name, "strong"), body, { key = "detail", meta = { tern.ui.span(s.path, "path") } })
 	end
-	return beside(state, "projects", tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }) }), card)
+	-- Tern's table rows aren't children of the table's element, so a `drag` on it moves nothing: the drag container is a
+	-- column of grips beside it, one per row (styles.css gives each the row's height, a spacer the header's)
+	local grips = {}
+	for _, x in state.data.sections do
+		table.insert(grips, tern.ui.node("text", { key = x.row.id, role = "roundhouse.grip", text = if x.listed then "⠿" else "", tone = "muted", title = if x.listed then "Drag to move " .. x.name else nil }))
+	end
+	local list = tern.ui.node("row", { key = "rows", gap = "sm" }, {
+		tern.ui.node("col", { key = "handles" }, { tern.ui.node("text", { key = "head", role = "roundhouse.grip", text = "" }), tern.ui.node("col", { key = "grips", drag = "reorder" }, grips) }),
+		tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }),
+	})
+	list.c[2].p.grow = 1
+	return beside(state, "projects", tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { list }), card)
 end
 
 -- The tabs strip: the scope's views with their counts (towerView's views).
@@ -2740,6 +2810,14 @@ tern.block.define("loops", {
 				end
 			end
 			cx:render()
+		elseif ev.ev == "action" and ev.act == "reorder" and type(ev.id) == "string" and type(ev.item) == "string" and type(ev.value) == "number" then
+			-- a project's grip dragged to another place: the child's id is its container's, a dot, and its key (the row's id)
+			for _, x in (if state.data then state.data.sections else {}) do
+				if ev.item == ev.id .. "." .. x.row.id then
+					moveProject(state, x.dir, ev.value)
+				end
+			end
+			cx:render()
 		elseif ev.ev == "action" and ev.act == "open" and type(ev.value) == "string" then
 			enter(state, ev.value) -- a project card's Open
 			cx:render()
@@ -2930,6 +3008,9 @@ tern.block.define("loops", {
 		local filtered = filterKey(state, key, cx)
 		if filtered ~= nil then
 			return filtered
+		end
+		if key.alt and (key.name == "up" or key.name == "down") and nudge(state, if key.name == "down" then 1 else -1) then
+			return true
 		end
 		-- While an issue waiting on you, or a session whose answer field shows, is selected, typing edits
 		-- its draft; keys the draft doesn't take (↑/↓) fall through to the row actions.

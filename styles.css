@@ -87,3 +87,14 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-handle > :is(.sf-split-grip, .sf-split-tip) {
 	display: none;
 }
+/* the Overview's Projects grips (host.luau's projectsView): the drag handles in a column beside the table, one per row,
+   each as tall as a table row (a text line and 6px), the first, empty one standing for the table's header */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.grip'] {
+	box-sizing: border-box;
+	height: calc(var(--sf-lh, 18px) + 6px);
+	min-width: 2ch;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: grab;
+}

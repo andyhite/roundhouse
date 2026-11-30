@@ -1146,3 +1146,84 @@ case("main-b: a project at a path with # in it gets its row's keys when selected
 	w.reply(reply[1], { status = 0 })
 	w.flush()
 end)
+
+-- ---- reordering the Projects table
+
+-- The Overview's Projects table's row ids, in the order drawn.
+local function projectRows(b: any): { string }
+	local out = {}
+	for _, r in nodes(b.view().main, "table")[1].p.rows do
+		table.insert(out, r.id)
+	end
+	return out
+end
+-- What Tern sends when a project's grip is dropped at the 0-based place `to`: the container, the child (its id the
+-- container's, a dot and its key, the row's id) and the place.
+local GRIPS = "main.projects.list.rows.handles.grips"
+local function drag(b: any, dir: string, to: number)
+	b.event({ ev = "action", id = GRIPS, act = "reorder", item = `{GRIPS}.project {dir}`, value = to })
+end
+-- kv projects' paths, in kv's order.
+local function listedPaths(w: any): { string }
+	local out = {}
+	for _, p in w.kv.get("projects") do
+		table.insert(out, p.path)
+	end
+	return out
+end
+local function alt(w: any, b: any, name: string)
+	press(w, { name = name, alt = true, ctrl = false, shift = false, meta = false }, b)
+end
+
+case("main-b: dragging the third project's row to the first place rewrites kv projects in that order, the next view lists it first and the watcher is told", function(w)
+	local b, watcher = scene(w, { "/r/alpha", "/r/beta", "/r/gamma" }, "mainb-status")
+	same(projectRows(b), { "project /r/alpha", "project /r/beta", "project /r/gamma" }, "the order it was added in")
+	local grips = {}
+	for _, c in nodes(b.view().main, "col") do
+		if c.p.drag == "reorder" then
+			for _, g in c.c do
+				table.insert(grips, g.p.key)
+			end
+		end
+	end
+	same(grips, projectRows(b), "one grip per row, in the table's order, in a column whose children can be dragged")
+	local writes = #watcher.writes
+	drag(b, "/r/gamma", 0)
+	same(listedPaths(w), { "/r/gamma", "/r/alpha", "/r/beta" }, "kv projects")
+	same(projectRows(b), { "project /r/gamma", "project /r/alpha", "project /r/beta" }, "the next view")
+	eq(#watcher.writes, writes + 1, "the watcher gets its inputs again")
+	local projects = {}
+	local l = decode(watcher.writes[#watcher.writes]).args
+	for i, a in l do
+		if a == "--project" then
+			table.insert(projects, l[i + 1])
+		end
+	end
+	same(projects, { "/r/gamma", "/r/alpha", "/r/beta" }, "--project in the new order")
+	-- ↓ steps through the rows as drawn
+	pick(b, "project /r/gamma")
+	b.key("down")
+	eq(b.state.sel, "project /r/alpha", "↓ follows the new order")
+	-- a drop where the row started changes nothing
+	drag(b, "/r/gamma", 0)
+	same(listedPaths(w), { "/r/gamma", "/r/alpha", "/r/beta" }, "kv projects after a drop in place")
+end)
+
+case("main-b: ⌥↑ on the selected second project makes it first, ⌥↑ on the first does nothing, ⌥↓ moves one place down", function(w)
+	local b, watcher = scene(w, { "/r/alpha", "/r/beta", "/r/gamma" }, "mainb-status")
+	pick(b, "project /r/beta")
+	alt(w, b, "up")
+	same(listedPaths(w), { "/r/beta", "/r/alpha", "/r/gamma" }, "kv projects")
+	same(projectRows(b), { "project /r/beta", "project /r/alpha", "project /r/gamma" }, "the next view")
+	eq(b.state.sel, "project /r/beta", "it stays selected")
+	local writes = #watcher.writes
+	alt(w, b, "up")
+	same(listedPaths(w), { "/r/beta", "/r/alpha", "/r/gamma" }, "kv projects after ⌥↑ on the first")
+	eq(b.state.sel, "project /r/beta", "the selection stays too")
+	eq(#watcher.writes, writes, "nothing asked of the watcher")
+	alt(w, b, "down")
+	same(listedPaths(w), { "/r/alpha", "/r/beta", "/r/gamma" }, "⌥↓ moves it back")
+	pick(b, "project /r/gamma")
+	alt(w, b, "down")
+	same(listedPaths(w), { "/r/alpha", "/r/beta", "/r/gamma" }, "⌥↓ on the last does nothing")
+end)
