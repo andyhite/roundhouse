@@ -9,6 +9,8 @@
 import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
+// The chat models its /v1/models lists: what the tests' fixtures configure, so a selector they misspell (p/hevy, bad/typo) isn't there.
+export const CHAT = ["fake/chat", "p/light", "p/std", "p/heavy", "cfg/fallback", "cfg/gen", "cfg/eval", "gen/X"];
 // One start: null and why it's down, or { answer(line) } (a promise, settled once its reply is out). reply(m)
 // writes one JSON line to stdout.
 export function fakeGateway({ dir, systemone, pid, reply }) {
@@ -19,7 +21,7 @@ export function fakeGateway({ dir, systemone, pid, reply }) {
 	reply({ ready: true, version: "0.0.0-fake" });
 	async function respond({ id, method, path, body }) {
 		if (method === "GET" && path === "/v1/models") {
-			const data = [{ id: "fake/chat", kind: "chat" }, ...(existsSync(join(dir, "gateway-no-judges")) ? [] : [{ id: "typesafe/jev-1.14.0", kind: "judge" }])];
+			const data = [...CHAT.map((id) => ({ id, kind: "chat" })), ...(existsSync(join(dir, "gateway-no-judges")) ? [] : [{ id: "typesafe/jev-1.14.0", kind: "judge" }])];
 			return reply({ id, status: 200, body: { object: "list", data } });
 		}
 		if (path === "/v1/chat/completions") {

@@ -9,6 +9,7 @@ import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fi
 import { git } from "./git.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
+import { CHAT } from "./fake-gateway.js";
 import { gateway as harnessGateway } from "./loop-harness.js";
 // Every test is concurrent: its scratch dirs (under /tmp, see loop-fixture.js) go with it. Nothing here may leave a process
 // global patched across an await: the fs/Date/Math/env patches below restore before their test next yields.
@@ -294,7 +295,7 @@ describe("the test fakes", () => {
 				replies: [
 					{ id: "a", status: 200, body: { echo: { n: 1 } } },
 					{ id: "b", status: 500, body: null },
-					{ id: "m", status: 200, body: { object: "list", data: [{ id: "fake/chat", kind: "chat" }, { id: "typesafe/jev-1.14.0", kind: "judge" }] } },
+					{ id: "m", status: 200, body: { object: "list", data: [...CHAT.map((id) => ({ id, kind: "chat" })), { id: "typesafe/jev-1.14.0", kind: "judge" }] } },
 				],
 				killed: 143,
 			});

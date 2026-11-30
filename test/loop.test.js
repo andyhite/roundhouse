@@ -464,15 +464,53 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("with route.judge, a tier selector the gateway can't resolve refuses the start with the gateway's message, nothing claimed", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { ...tiers, heavy: "bad/typo" } } });
+	test("with route.judge, a tier selector the gateway's model list lacks refuses the start naming it, its tier and its file, with no chat request for it; nothing claimed", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { ...tiers, heavy: "p/hevy" } } });
 		judgeServer(fx, byTitle);
 		try {
 			const loop = startLoop(fx);
 			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
-			expect(loop.err).toContain('Model bad/typo (tier heavy) failed its startup probe: No available model matches "bad/typo"');
+			expect(loop.err).toContain(`Model p/hevy (tier heavy, from ${join(fx.repo, ".roundhouse.json")}) is not in the gateway's model list`);
+			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model)).not.toContain("p/hevy");
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		} finally { fx.stopServer(); }
+	}, 30_000);
+
+	test("a listed selector with a thinking suffix counts as found: the start goes on to its chat probe", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { ...tiers, heavy: "p/heavy:low" } } });
+		judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
+			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model)).toContain("p/heavy:low");
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("--dry-run with route.judge shows each tier as found, not found or not checked from the gateway's model list, and sends no chat request", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { light: "p/light:low", standard: "p/std,p/light", heavy: "p/hevy" } } });
+		judgeServer(fx, byTitle);
+		try {
+			const json = JSON.parse((await cli(fx, ["--dry-run", "--json"])).out);
+			expect(json.tiers).toEqual([
+				{ tier: "light", selector: "p/light:low", listed: "found" },
+				{ tier: "standard", selector: "p/std,p/light", listed: "not checked" },
+				{ tier: "heavy", selector: "p/hevy", listed: "not found" },
+			]);
+			const text = (await cli(fx, ["--dry-run"])).out;
+			expect(text).toMatch(/light\s+p\/light:low\s+found/);
+			expect(text).toMatch(/heavy\s+p\/hevy\s+not found/);
+			expect(requests(fx, "/v1/chat/completions")).toEqual([]);
+		} finally { fx.stopServer(); }
+	}, 30_000);
+
+	test("--dry-run with route.judge shows every tier as not checked when the gateway can't start", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers } });
+		writeFileSync(fx.f("gateway-down"), "");
+		const json = JSON.parse((await cli(fx, ["--dry-run", "--json"])).out);
+		expect(json.tiers.map((t) => t.listed)).toEqual(["not checked", "not checked", "not checked"]);
 	}, 30_000);
 
 	test("route.judge goes to the gateway as the model unchanged: omp resolves any selector", async () => {
@@ -745,7 +783,7 @@ describe("routing", () => {
 		"an omp without judge models": [(fx) => writeFileSync(fx.f("gateway-no-judges"), ""), "Routing judge typesafe/j failed its startup judgment: omp 0.0.0-fake serves no judge models: routing needs omp 18.18.8 or newer"],
 		"a refused key": [(fx) => judgeServer(fx, () => Response.json({ error: { message: "invalid API key" } }, { status: 401 })), "Routing judge typesafe/j failed its startup judgment: HTTP 401: invalid API key"],
 		"an unreachable judge": [(fx) => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = s.port; s.stop(true); fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${port}`; }, "Routing judge typesafe/j failed its startup judgment: HTTP 502"],
-		"a bad tier selector": [(fx) => judgeServer(fx, () => ({ choice: "light", p: 1 })), "Model bad/typo (tier heavy) failed its startup probe"],
+		"a bad tier selector": [(fx) => judgeServer(fx, () => ({ choice: "light", p: 1 })), "Model bad/typo (tier heavy, from "],
 	};
 	for (const [name, [setup, why]] of Object.entries(refused)) {
 		test(`${name} stops the loop at startup before it claims anything`, async () => {

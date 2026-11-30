@@ -789,12 +789,25 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 	return view;
 }
 const failure = (r) => `HTTP ${r.status}${r.body?.error?.message ?? r.body?.detail ? `: ${r.body.error?.message ?? JSON.stringify(r.body.detail)}` : ""}`;
-// Throws, saying why, unless the gateway's omp serves judge models (/v1/models lists one of kind "judge").
-export async function checkJudges(gateway, opts) {
+// The models the gateway's omp serves (GET /v1/models): reading the list is no model call. Throws why it can't.
+export async function gatewayModels(gateway, opts) {
 	const r = await gateway.request("/v1/models", undefined, { ...opts, method: "GET" });
 	if (r.status !== 200) throw new Error(`/v1/models: ${failure(r)}`);
-	if (!r.body?.data?.some((m) => m.kind === "judge"))
+	return r.body?.data ?? [];
+}
+// Throws, saying why, unless the gateway's omp serves judge models (the list has one of kind "judge"); models: its list, read now if not given.
+export async function checkJudges(gateway, opts, models) {
+	models ??= await gatewayModels(gateway, opts);
+	if (!models.some((m) => m.kind === "judge"))
 		throw new Error(`omp ${gateway.version ?? "(version unknown)"} serves no judge models: routing needs omp ${OMP_JUDGE_MIN} or newer`);
+}
+// Does the gateway's list have this selector? true or false; null when the list can't say: a role (pi/smol, @smol), a comma
+// fallback list, or a name without a provider, which omp resolves itself (the chat probe says). A thinking suffix (:low)
+// isn't part of a model's id.
+export function selectorListed(models, selector) {
+	if (selector.includes(",") || !selector.includes("/") || selectorRole(selector) !== null) return null;
+	const ids = new Set(models.map((m) => m.id));
+	return ids.has(selector) || ids.has(selector.replace(/:[\w-]+$/, ""));
 }
 // One SystemOne request through the gateway: body (state and questions; the judge is added as its model) →
 // the response's answers, or throws why.
@@ -2987,7 +3000,7 @@ export async function probeModels(roles, { exec = ompProbe } = {}) {
 	const bySelector = new Map();
 	for (const [role, sel] of Object.entries(roles)) if (sel) bySelector.set(sel, [...(bySelector.get(sel) ?? []), role]);
 	const failed = await Promise.all([...bySelector].map(async ([selector, rs]) => {
-		try { await exec(selector); return null; } catch (e) { return { selector, roles: rs, why: e.message }; }
+		try { await exec(selector); return null; } catch (e) { return { selector, roles: rs, why: e.message, ...(e.notListed && { notListed: true }) }; }
 	}));
 	return failed.filter(Boolean);
 }

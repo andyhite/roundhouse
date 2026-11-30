@@ -1,10 +1,10 @@
 // roundhouse --dry-run [--slots N] [--json]: what the loop would launch now and why every other open issue
 // is skipped, with N slots (default: the running loop's own count, from its lock's owner.json; with no loop, 8). It runs the loop's own admission (makeFill over roundhouse next, never --claim) against the
 // saved state, with launches kept in memory. Read-only: no claims, no kata writes, nothing created or
-// changed in .git/roundhouse, no lock, no model calls, no Tern. Pending replies (replied/) are applied to
+// changed in .git/roundhouse, no lock, no model calls (with route.judge it starts the route's omp gateway to read its model list, never a chat call), no Tern. Pending replies (replied/) are applied to
 // the counters in memory only, as a loop applies them before admitting; a running loop that --pause paused
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
-// still wait for a running one. With a route, neither is each launch's model tier: that needs its judge. An issue for
+// still wait for a running one. With a route, neither is each launch's model tier: that needs its judge; with route.judge, each tier's selector is looked up in the gateway's model list. An issue for
 // review whose branch main already has, published by roundhouse merge, is skipped: the loop settles it without an
 // evaluator (core publishedWork); so is one whose branch head roundhouse merge submitted as a pull request (publish "pr"):
 // the loop puts it in merging. A merging issue is skipped with its pull request: the loop follows it, in no slot.
@@ -12,26 +12,39 @@
 // (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
-// main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked },
+// main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked, tiers (with route.judge): [{tier, selector, listed: found | not found | not checked}] },
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it).
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { budgetReason, readBudgets, claimState, commandOut, commands, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, skipReason, submittedWork, usage, WORKING } from "./core.js";
+import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, submittedWork, TIERS, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 
+// With route.judge, each tier's selector against the model list of the route's omp gateway (GET /v1/models, no model
+// call): "found", "not found", or "not checked" (the list can't decide it, or the gateway couldn't start or answer).
+async function tierLookup(route, { spawn, env }) {
+	let models = null;
+	const gateway = makeGateway({ spawn, env, cwd: tmpdir(), after: () => {} }); // one try: no restart
+	try { models = await gatewayModels(gateway); } catch {} finally { gateway.close(); }
+	return TIERS.map((tier) => {
+		const listed = models && selectorListed(models, route.tiers[tier]);
+		return { tier, selector: route.tiers[tier], listed: listed == null ? "not checked" : listed ? "found" : "not found" };
+	});
+}
+
 // argv as after `roundhouse` (--dry-run [--slots N] [--json]); returns the exit code. Its commands run in cwd with env
 // through run, and it prints through stdout/stderr, so tests run it in-process (test/loop-harness.js).
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, stdout = console.log, stderr = console.error }) {
 	const args = parseArgs(argv);
 	if (args.error || args.stop) { stderr(args.error ?? usage); return 2; }
-	try { await report({ args, cwd, env, run, stdout }); return 0; } catch (e) {
+	try { await report({ args, cwd, env, run, spawn, stdout }); return 0; } catch (e) {
 		if (args.json) stdout(JSON.stringify({ error: homeText(e.message, env.HOME) }));
 		else stderr(e.message);
 		return 1;
 	}
 }
 
-async function report({ args, cwd, env, run, stdout }) {
+async function report({ args, cwd, env, run, spawn, stdout }) {
 	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
 	if (common.code) throw new Error("Run roundhouse inside the project's git repository.");
 	const root = resolve(common.out, ".."), dir = join(common.out, "roundhouse");
@@ -109,10 +122,11 @@ async function report({ args, cwd, env, run, stdout }) {
 	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, title: i.title ?? "", why: skipReason(i, ctx) }));
 	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)"
 		+ (config.route ? "; each launch's model tier (routing asks the route's judge at launch)" : "");
+	const tiers = config.route?.judge ? await tierLookup(config.route, { spawn, env }) : null;
 	if (args.json) {
 		stdout(JSON.stringify({
 			slots, inUse: active.map((r) => ({ role: r.role, id: r.id })), main: { broken: checks.state.broken?.sha ?? null }, paused,
-			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "" })), skipped, notChecked,
+			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "" })), skipped, notChecked, ...(tiers && { tiers }),
 		}));
 	} else {
 		const main = checks.state.broken ? `main fails the check at ${checks.state.broken.sha.slice(0, 8)}` : "main not failing";
@@ -122,6 +136,10 @@ async function report({ args, cwd, env, run, stdout }) {
 		for (const l of launches) stdout(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);
 		if (skipped.length) stdout("Skipped:");
 		for (const s of skipped) stdout(`  ${s.id}  ${s.why}`);
+		if (tiers) {
+			stdout("Tier models, in the route's gateway model list:");
+			for (const t of tiers) stdout(`  ${t.tier.padEnd(9)} ${t.selector}  ${t.listed}`);
+		}
 		stdout(`Not checked: ${notChecked}.`);
 	}
 }

@@ -491,7 +491,7 @@ export async function cli(fx, args, ms = 15_000, cwd) {
 	const dryRun = args.includes("--dry-run");
 	const main = mains[args[0]] ?? (dryRun ? dryMain : null);
 	const out = [], err = [];
-	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, alive: fx.alive, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
+	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, alive: fx.alive, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
 	let code;
 	if (main) code = await fx.track(within(main(deps), ms, args.join(" ")));
 	else {
