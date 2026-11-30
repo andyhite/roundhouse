@@ -74,7 +74,8 @@ export function settingsView(user, projects) {
 			id: `${k.key}@${p.dir}`, label: k.key, hint: k.doc,
 			changed: k.projectValue !== undefined,
 			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
-			control: control(k, k.value),
+			// A key the merged config holds as null (route.roles.* unset) falls back to its default, as the loop reads it.
+			control: control(k, k.value ?? k.default),
 		})));
 	}
 	return { pages, leads, sections };

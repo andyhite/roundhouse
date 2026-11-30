@@ -130,6 +130,14 @@ async function where({ cwd, env, run, alive }) {
 	return { userFile, readFile, user, common, root, projectFile, running, merge };
 }
 
+// A report's keys: each SCHEMA key (only the user's for the user scope) with what each file sets and the merged value.
+export function reportKeys(user, project, config, userScope) {
+	return SCHEMA.filter((s) => !userScope || s.user).map((s) => {
+		const path = s.key.split("."), v = leaf(config, path);
+		return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project) };
+	});
+}
+
 // What `config --json` prints for cwd: the user scope alone, or cwd's project over it.
 async function report(deps, userScope) {
 	const { userFile, readFile, user, common, root, projectFile, running, merge } = await where(deps);
@@ -137,10 +145,7 @@ async function report(deps, userScope) {
 	const project = userScope ? null : readFile(projectFile, null);
 	if (!userScope && project === null) fail(`${CONFIG} is missing in ${root}: run roundhouse init, or roundhouse config --user for the user config alone.`, 1, "unset");
 	const { config, sources } = merge(project, user);
-	const keys = SCHEMA.filter((s) => !userScope || s.user).map((s) => {
-		const path = s.key.split("."), v = leaf(config, path);
-		return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project) };
-	});
+	const keys = reportKeys(user, project, config, userScope);
 	return { scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys };
 }
 
@@ -224,7 +229,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		return 0;
 	} catch (e) {
 		stderr(e.message);
-		return e.code ?? 1;
+		return typeof e.code === "number" ? e.code : 1;
 	} finally {
 		if (tmp) rmSync(tmp, { recursive: true, force: true });
 	}

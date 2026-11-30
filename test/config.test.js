@@ -131,6 +131,8 @@ describe("roundhouse config", () => {
 		expect(at("limits.infra")).toMatchObject({ changed: true, control: { value: 4 } });
 		expect(at("publish").control).toEqual({ k: "choice", value: "local", options: [{ value: "local", label: "local" }, { value: "pr", label: "pr" }], mono: true });
 		expect(at("route.subagents").control.options[0]).toEqual({ value: "", label: "Not set" });
+		// unset anywhere, route.roles.* merge to null: the row shows the default the loop reads, auto
+		expect([at("route.roles.generator").control.value, at("route.roles.evaluator").control.value]).toEqual(["auto", "auto"]);
 		expect(at("shared")).toMatchObject({ section: "Worktrees", control: { k: "text", value: ".env", mono: true } });
 		expect(at("notify")).toMatchObject({ section: "Notifications", changed: false, control: { k: "text", value: "" } });
 		expect(at("ask.timeoutSeconds").control).toMatchObject({ k: "number", step: 60 });

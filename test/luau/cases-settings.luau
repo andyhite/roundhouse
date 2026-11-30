@@ -161,6 +161,7 @@ case("settings: a project's rows map to controls by schema, with its effective v
 	same({ at("shared").control.k, at("shared").control.value }, { "text", ".env, .envrc" }, "shared: comma-separated text")
 	same({ at("check").control.k, at("check").control.value, at("check").changed }, { "text", "bun test", true }, "check")
 	same({ at("route.roles.generator").control.k, at("checks.scope").control.k, at("holdWhenLocked").control.k }, { "choice", "choice", "switch" }, "the rest by schema")
+	same({ at("route.roles.generator").control.value, at("route.roles.evaluator").control.value, at("route.roles.generator").changed }, { "auto", "auto", false }, "route.roles unset anywhere: the effective auto")
 	has((prefs(b) :: any).p.lead, "Running loops read settings when they start", "the restart notice")
 	same({ at("restart").control.k, at("restart").control.act }, { "action", "restart" }, "its Restart")
 	page(b, BETA)
