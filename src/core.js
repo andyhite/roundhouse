@@ -2973,7 +2973,7 @@ export function makeJudge(model, warn, exec, systemOne) {
 // first or caught the kill; else a failure reads as its first output line (stderr, then stdout). cwd: a temp dir, so
 // the project's agent context isn't loaded into every call. model null: omp's default.
 export async function ompPrint(prompt, timeoutMs, model, run = runCommand) {
-	const r = await run(["omp", "-p", "--no-session", "--no-tools", "--no-lsp", ...(model ? ["--model", model] : []), prompt], { cwd: tmpdir(), timeout: timeoutMs });
+	const r = await run(["omp", "-p", "--no-session", "--no-tools", ...(model ? ["--model", model] : []), prompt], { cwd: tmpdir(), timeout: timeoutMs });
 	if (r.timedOut) throw Object.assign(new Error(`no answer within ${timeoutMs / 1000} s`), { timedOut: true });
 	if (r.code) throw new Error(`${r.err}\n${r.out}`.split("\n").map((l) => l.trim()).find(Boolean) ?? `omp exited ${r.code}`);
 	return r.out;
