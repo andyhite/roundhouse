@@ -184,6 +184,12 @@ local function roundhouse(args: { string }, cwd: string, timeout: number, done: 
 	tern.process.run(roundhouseArgv(args), { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 end
 
+-- Button icons. A button shows an icon or keycaps, never both: a keycap already marks it, and both crowd it. So the
+-- buttons that take keys (Reply, Show tab, Evidence, Open tab, Retry, the dialogs' ↵ and Esc, a modal's default) have
+-- none. LOOP_ICONS: a project's own buttons and its card menu's rows, by act (towerView's buttons and card.menu ids).
+local LOOP_ICONS = { start = "play", ["retry-start"] = "repeat", setup = "wrench", add = "plus", pause = "pause", resume = "play",
+	restart = "repeat", stop = "stop", slots = "sliders", open = "open", remove = "trash" }
+
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
 end
@@ -1452,7 +1458,7 @@ end
 local function startPanel(st: any, dir: string, primary: boolean): { any }
 	local nodes = {
 		slotsRow("slots " .. dir, st.slots, {
-			tern.ui.button("Start loop", { key = "start-loop", variant = if primary then "primary" else "default", actions = { click = "start-loop=" .. dir } }),
+			tern.ui.button("Start loop", { key = "start-loop", icon = "play", variant = if primary then "primary" else "default", actions = { click = "start-loop=" .. dir } }),
 			tern.ui.button("Cancel", { key = "start-cancel", variant = "quiet", actions = { click = "start-cancel=" .. dir } }),
 		}),
 	}
@@ -1471,13 +1477,13 @@ local function livePanel(state: any, s: any): { any }
 	local at = state.liveSlots[dir] or running
 	local row = {
 		tern.ui.button("Apply", {
-			key = "live-apply", busy = state.running[dir] == "slots",
+			key = "live-apply", icon = "check", busy = state.running[dir] == "slots",
 			disabled = if at == running then `The loop already runs {running} slots` elseif state.running[dir] then "A change is running" else nil,
 			actions = { click = "live-apply=" .. dir },
 		}),
 	}
 	if at ~= running then
-		table.insert(row, tern.ui.button("Revert", { key = "live-revert", variant = "quiet", actions = { click = "live-revert=" .. dir } }))
+		table.insert(row, tern.ui.button("Revert", { key = "live-revert", icon = "undo", variant = "quiet", actions = { click = "live-revert=" .. dir } }))
 	end
 	table.insert(row, tern.ui.button("Close", { key = "live-close", variant = "quiet", keys = { "Esc" }, actions = { click = "live-close=" .. dir } }))
 	local nodes = { slotsRow("live-slots " .. dir, at, row, { actions = { outside = if at ~= running then "live-revert=" .. dir else nil } }) }
@@ -2444,9 +2450,9 @@ local function detailCard(state: any, asking: any): any
 	local body = { tern.ui.node("row", { key = "actions", gap = "sm" }, buttons) }
 	if t.unblock then -- an issue waiting on your reply: an agent to walk you through it, or all of its project's (a row of
 		-- their own: the inspector's 56 columns don't hold them beside the others)
-		local agentButtons = { tern.ui.button("Unblock with agent", { key = "unblock", size = "sm", actions = { click = "unblock" } }) }
+		local agentButtons = { tern.ui.button("Unblock with agent", { key = "unblock", icon = "app-omp", size = "sm", actions = { click = "unblock" } }) }
 		if t.unblock > 1 then
-			table.insert(agentButtons, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", size = "sm", actions = { click = "unblock-all" } }))
+			table.insert(agentButtons, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", icon = "list-checks", size = "sm", actions = { click = "unblock-all" } }))
 		end
 		table.insert(body, tern.ui.node("row", { key = "unblock", gap = "sm" }, agentButtons))
 	end
@@ -2534,9 +2540,9 @@ local function sessionSheet(state: any, asking: any): any
 	end
 	historyNodes(d, body)
 	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, {
-		tern.ui.button("Evidence", { key = "evidence", icon = "folder", variant = "quiet", keys = { "e" }, actions = { click = "evidence" } }),
-		tern.ui.button("Stop session", { key = "stop-session", variant = "danger", disabled = if live then nil else "Its tab isn't open", actions = { click = "stop-session" } }),
-		tern.ui.button("Open tab", { key = "reveal", icon = "terminal", variant = if primary(state) == "sheet" then "primary" else "default", keys = { "enter" },
+		tern.ui.button("Evidence", { key = "evidence", variant = "quiet", keys = { "e" }, actions = { click = "evidence" } }),
+		tern.ui.button("Stop session", { key = "stop-session", icon = "stop", variant = "danger", disabled = if live then nil else "Its tab isn't open", actions = { click = "stop-session" } }),
+		tern.ui.button("Open tab", { key = "reveal", variant = if primary(state) == "sheet" then "primary" else "default", keys = { "enter" },
 			disabled = if live then nil else "Its tab isn't open", actions = { click = "reveal" } }),
 	}))
 	return tern.ui.node("overlay", { key = "sheet", side = "right", size = "md", head = { tern.ui.span("Session  ", "muted"), tern.ui.span(t.id, "code") }, ["end"] = "layer.sheet.close", foot = "layer.sheet.foot" }, body)
@@ -2648,9 +2654,9 @@ local function inboxDetail(state: any, row: any): any
 		table.insert(headActs, tern.ui.button("Open session", { key = "reveal", icon = "terminal", variant = "quiet", actions = { click = "reveal" } }))
 	end
 	if t.unblock then
-		table.insert(headActs, tern.ui.button("Unblock with agent", { key = "unblock", variant = "quiet", actions = { click = "unblock" } }))
+		table.insert(headActs, tern.ui.button("Unblock with agent", { key = "unblock", icon = "app-omp", variant = "quiet", actions = { click = "unblock" } }))
 		if t.unblock > 1 then
-			table.insert(headActs, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", variant = "quiet", actions = { click = "unblock-all" } }))
+			table.insert(headActs, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", icon = "list-checks", variant = "quiet", actions = { click = "unblock-all" } }))
 		end
 	end
 	local kind = string.upper(string.sub(it.kind, 1, 1)) .. string.sub(it.kind, 2)
@@ -2830,6 +2836,7 @@ local function projectButtons(state: any, s: any, other: string?, noControls: bo
 		end
 		table.insert(buttons, tern.ui.button(b.label, {
 			key = b.act,
+			icon = LOOP_ICONS[b.act],
 			size = size or "sm",
 			variant = if b.variant == "primary" and other then "default" else b.variant,
 			busy = if b.act == "setup" then state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true
@@ -2874,7 +2881,11 @@ end
 local function cardMenu(c: any): { any }
 	local items = {}
 	for _, m in c.menu do
-		table.insert(items, if type(m) == "table" then table.clone(m) else m)
+		local item = if type(m) == "table" then table.clone(m) else m
+		if type(item) == "table" and item.id and not item.icon then
+			item.icon = LOOP_ICONS[item.id]
+		end
+		table.insert(items, item)
 	end
 	return items
 end
@@ -3191,7 +3202,7 @@ tern.block.define("loops", {
 		local update = overview and data and data.all and data.all.update
 		if update then
 			table.insert(nodes, tern.ui.card({ tern.ui.span(update.text) }, {
-				tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button(update.label, { key = "restart", size = "sm", actions = { click = "all=update" } }) }),
+				tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button(update.label, { key = "restart", icon = "repeat", size = "sm", actions = { click = "all=update" } }) }),
 				tern.ui.text(tern.ui.span(update.sub, "muted")),
 			}, { key = "update", tone = "warning", ["end"] = PAGE .. ".update.end" }))
 		end
@@ -3228,7 +3239,7 @@ tern.block.define("loops", {
 		if state.error then
 			local key = if any then "error" else state.view
 			table.insert(nodes, tern.ui.card({ tern.ui.span("Can't read the loops") }, {
-				tern.ui.button("Retry", { key = "end", icon = "repeat", keys = { "r" }, actions = { click = "retry" } }),
+				tern.ui.button("Retry", { key = "end", keys = { "r" }, actions = { click = "retry" } }),
 				tern.ui.code(state.error),
 			}, { key = key, tone = "error", ["end"] = `{PAGE}.{key}.end` }))
 		end
