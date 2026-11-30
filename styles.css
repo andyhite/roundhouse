@@ -49,6 +49,11 @@
 	flex: 1 1 0px;
 	overflow: hidden;
 }
+/* a filled scroll's view (the box that scrolls, and clips) fills it too, not only its content's height: else a card's
+   menu opened near the content's end was cut off at the last card, and the view under it scrolled on its own */
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects'], [data-id$='.pane'], .sf-split-body) > .sf-scroll > .sf-scroll-view {
+	height: 100%;
+}
 /* the inbox (host.luau's inboxView): its split of the list and the selected item fills the view under the project tab's
    filter bar, each pane scrolling on its own */
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.needs'] > [data-id='main.frame.page.needs.split'] {
