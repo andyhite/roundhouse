@@ -5,7 +5,7 @@
 import { test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withKata } from "./fake-loop-kata.js";
 import { backstop, patient, slack } from "./patience.js";
@@ -327,10 +327,22 @@ export async function within(promise, ms, what) {
 	const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${Math.round(ms)}ms: ${what}`)), ms); });
 	try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
 }
+// A Bun.spawn child's exit code (128 + n for signal n, as p.exited gives it): on p.exited, or, since that can go missing
+// under load as node's exit event can (src/command.js), once p shows a status.
+export function exitOf(p) {
+	return new Promise((resolve) => {
+		const end = (code) => { clearInterval(watch); resolve(code); };
+		const watch = setInterval(() => {
+			if (p.exitCode != null) end(p.exitCode);
+			else if (p.signalCode != null) end(128 + (constants.signals[p.signalCode] ?? 0));
+		}, 250);
+		p.exited.then(end);
+	});
+}
 // A finite command to completion: its exit code and raw output (trim where the text is compared). Live loops use fx.spawn and exited().
 export async function cli(fx, args, ms = 15_000, cwd) {
 	const r = fx.spawn(args, "ignore", {}, cwd);
-	const code = await within(r.p.exited, ms, args.join(" "));
+	const code = await within(exitOf(r.p), ms, args.join(" "));
 	await r.pumped;
 	return { code, out: r.out, err: r.err };
 }
@@ -361,7 +373,7 @@ export const waitFor = (fx, what, pred, ms = 20_000) =>
 export async function exited(fx, loop, what, ms = 25_000) {
 	let code;
 	loop.asked = true;
-	loop.p.exited.then((c) => { code = c; });
+	exitOf(loop.p).then((c) => { code = c; });
 	try {
 		await waitFor(fx, what, () => code !== undefined, ms);
 		return code;

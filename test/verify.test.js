@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { pidAlive, readTimes, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
 import { runCommand } from "../src/command.js";
 import { git as realGit } from "./git.js";
-import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until as poll } from "./loop-fixture.js";
+import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "./loop-fixture.js";
 import { verifyWorld } from "./verify-harness.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
@@ -795,13 +795,25 @@ async function repo(config = { check: bodyCheck }) {
 // ok may be async and may throw (a status read that came back empty under load): both just retry until the deadline.
 const until = (what, ok, ms) => poll(what, ok, ms, { retry: true });
 // A verify whose check (bodyCheck) logs enter/exit around a wait for the test's go-<name> file. detached: its own
-// process group, so a test can kill just the verify process (pid) or the whole group (-pid).
+// process group, so a test can kill just the verify process (pid) or the whole group (-pid). done: its exit code, its
+// stderr read whole into err; bounded, so a verify that never ends (or an exit bun never reports) fails naming it.
+// Lazy: a test that never awaits it (its command outlives the verify) leaves no deadline running.
 function verify(r, name, { env = {}, args = ["--for", name], body } = {}) {
 	const cmd = body ?? `echo enter-${name} >> order.log; until [ -e go-${name} ]; do sleep 0.02; done; echo exit-${name} >> order.log`;
 	const p = Bun.spawn([bin, "verify", ...args], { cwd: r.dir, env: { ...base, VERIFY_BODY: cmd, ...env }, stdout: "pipe", stderr: "pipe", detached: true });
 	r.procs.push(p);
-	const res = { p, err: "" };
-	res.done = (async () => { res.err = await new Response(p.stderr).text(); return p.exited; })();
+	const err = new Response(p.stderr).text();
+	let done;
+	const res = {
+		p, err: "",
+		get done() {
+			return (done ??= (async () => {
+				const code = await within(exitOf(p), 30_000, `verify ${name} to exit`);
+				res.err = await within(err, 10_000, `verify ${name}'s stderr to close`);
+				return code;
+			})());
+		},
+	};
 	return res;
 }
 
@@ -888,7 +900,7 @@ test("a verify process killed alone doesn't free the lock while its command live
 	await until("a to hold", () => r.order().includes("enter-a"));
 	const cmdPid = Number(readFileSync(join(r.dir, "a.pid"), "utf8"));
 	a.p.kill("SIGKILL"); // the verify process only, not its command or guard
-	await a.p.exited; // not a.done: its command still writes to that stderr
+	await within(exitOf(a.p), 30_000, "a's verify to die"); // not a.done: its command still writes to that stderr
 	await until("the guard to stop a's command", () => r.order().includes("term-a"));
 	expect(pidAlive(cmdPid)).toBe(true);
 	const b = verify(r, "b", { body: "echo enter-b >> order.log" });
@@ -927,7 +939,7 @@ test("a holder of slot 1 of 2 killed outright: its guard stops its command, the 
 	await until("c to wait", () => r.waiting().length === 1);
 	const cmdPid = Number(readFileSync(join(r.dir, "b.pid"), "utf8"));
 	b.p.kill("SIGKILL"); // b's verify process only: its guard stops the command
-	await b.p.exited;
+	await within(exitOf(b.p), 30_000, "b's verify to die");
 	expect(await c.done).toBe(0);
 	expect(r.order()).toEqual(["enter-a", "enter-b", "term-b", "enter-c"]); // c entered only after b's command exited
 	expect(pidAlive(cmdPid)).toBe(false);
