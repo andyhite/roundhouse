@@ -3,6 +3,7 @@ import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync
 import { dirname, join } from "node:path";
 import oneShot from "../omp/one-shot.js";
 import { GUARDED, parseHandoff } from "../src/core.js";
+import { git } from "./git.js";
 import { isolatedEnv } from "./loop-fixture.js";
 
 // The handoff tool (omp/one-shot.js) end to end: the real extension, a real git repo, a fake `kata` on PATH that
@@ -13,7 +14,7 @@ afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: tr
 
 // change: files committed on the branch after main's tip; loose: untracked files; ignored: files git ignores (info/exclude).
 // handoff: the work.handoff kata shows (store replaces it, resetting the labels).
-function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff, config = "main\n" }) {
+async function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff, config = "main\n" }) {
 	const dir = mkdtempSync("/tmp/roundhouse-handoff-");
 	scratch.push(dir);
 	const repo = join(dir, "repo");
@@ -46,22 +47,21 @@ esac
 exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const [f, op, l] = process.argv.slice(-3); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.labels = op === "add" ? [...s.labels, { label: l }] : s.labels.filter((x) => x.label !== l); fs.writeFileSync(f, JSON.stringify(s));' "$d/show.json" "$2" "$4"
 `);
 	chmodSync(join(dir, "bin/kata"), 0o755);
-	const git = (...a) => Bun.spawnSync(["git", ...a], { cwd: repo, env: isolatedEnv() }).stdout.toString().trim();
-	git("init", "-q", "-b", "feat");
+	await git(repo, "init", "-q", "-b", "feat");
 	writeFileSync(join(repo, "AGENTS.md"), "main\n");
 	writeFileSync(join(repo, ".roundhouse.json"), config);
-	git("add", "AGENTS.md", ".roundhouse.json");
-	git("commit", "-q", "-m", "one");
-	const head = git("rev-parse", "HEAD");
-	git("branch", "main", head);
+	await git(repo, "add", "AGENTS.md", ".roundhouse.json");
+	await git(repo, "commit", "-q", "-m", "one");
+	const head = await git(repo, "rev-parse", "HEAD");
+	await git(repo, "branch", "main", head);
 	const put = (files) => { for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, f)), { recursive: true }); writeFileSync(join(repo, f), text); } };
 	put(change);
-	if (Object.keys(change).length) git("add", "--", ...Object.keys(change));
-	git("commit", "-q", "--allow-empty", "-m", "two");
+	if (Object.keys(change).length) await git(repo, "add", "--", ...Object.keys(change));
+	await git(repo, "commit", "-q", "--allow-empty", "-m", "two");
 	// the kata link the loop makes under .omp is always there, excluded from git
 	appendFileSync(join(repo, ".git/info/exclude"), [".evidence", "/.omp/extensions/kata.js", ...Object.keys(ignored)].map((p) => `${p}\n`).join(""));
 	put({ ".omp/extensions/kata.js": "link", ...loose, ...ignored });
-	const tip = git("rev-parse", "HEAD");
+	const tip = await git(repo, "rev-parse", "HEAD");
 
 	// the extension reads its role and issue when it loads; none of a real session's files (ROUNDHOUSE_STATE, _INBOX, …)
 	const saved = { ...process.env };
@@ -86,12 +86,12 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const [f,
 	const fire = (name) => handlers[name][0]({}, { cwd: repo });
 	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
 	const bash = (command, cwd = repo) => handlers.tool_call[0]({ toolName: "bash", input: { command } }, { cwd });
-	return { run, calls, labelsNow, head, tip, repo, git, fire, failShow, store, bash };
+	return { run, calls, labelsNow, head, tip, repo, fire, failShow, store, bash };
 }
 
 describe("the handoff tool", () => {
 	test("a generator's valid call writes the handoff, attention and the label flip, in that order", async () => {
-		const fx = fixture({ role: "generator", labels: ["needs-work"] });
+		const fx = await fixture({ role: "generator", labels: ["needs-work"] });
 		await fx.run({ commit: fx.tip, evidence: ["bun test", ".evidence/h1/run.txt"] });
 		const [handoff, ...rest] = fx.calls();
 		expect(parseHandoff(JSON.parse(handoff.match(/work\.handoff (.*) --json-value$/)[1]))).toEqual({ commit: fx.tip, acceptance: ["c1"], evidence: ["bun test", ".evidence/h1/run.txt"], blocker: null });
@@ -99,7 +99,7 @@ describe("the handoff tool", () => {
 	});
 
 	test("it refuses a commit that isn't the branch head, a missing evidence path or a foreign acceptance id, and writes nothing", async () => {
-		const fx = fixture({ role: "generator" });
+		const fx = await fixture({ role: "generator" });
 		await expect(fx.run({ commit: fx.head })).rejects.toThrow(/not the head of work\.branch feat/);
 		await expect(fx.run({ commit: "f".repeat(40) })).rejects.toThrow(/not a commit/);
 		await expect(fx.run({ commit: fx.tip, evidence: [".evidence/h1/gone.png"] })).rejects.toThrow(/gone\.png does not exist/);
@@ -108,14 +108,14 @@ describe("the handoff tool", () => {
 	});
 
 	test("it refuses claimed acceptance without evidence and a blank message, and writes nothing", async () => {
-		const fx = fixture({ role: "generator" });
+		const fx = await fixture({ role: "generator" });
 		await expect(fx.run({ commit: fx.tip, evidence: [] })).rejects.toThrow(/evidence is empty/);
 		await expect(fx.run({ commit: fx.tip, message: " " })).rejects.toThrow(/message is empty/);
 		expect(fx.calls()).toEqual([]);
 	});
 
 	test("a failing evaluator flips the labels back; a blocker marks the issue stuck", async () => {
-		const fx = fixture({ role: "evaluator", labels: ["needs-review"] });
+		const fx = await fixture({ role: "evaluator", labels: ["needs-review"] });
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/verdict must be pass or fail/);
 		expect(fx.calls()).toEqual([]);
 		await fx.run({ commit: fx.tip, verdict: "fail", blocker: "criterion c1 fails" });
@@ -125,7 +125,7 @@ describe("the handoff tool", () => {
 	// wqh7: the one shape of a question left for a person
 	const question = { decision: "Call the command sync or pull?", options: [{ answer: "sync", consequence: "matches the docs" }, { answer: "pull", consequence: "matches git" }], recommended: "sync", why: "the README says sync" };
 	test("a question is stored as work.question, posted as a comment and labelled needs-human, attention needs-human", async () => {
-		const fx = fixture({ role: "generator" });
+		const fx = await fixture({ role: "generator" });
 		await fx.run({ commit: fx.tip, question });
 		const log = fx.calls().join("\n");
 		expect(log).toContain("meta set h1 work.attention needs-human");
@@ -137,7 +137,7 @@ describe("the handoff tool", () => {
 	});
 
 	test("needs-human without a question, a question out of shape, or a question with another attention is refused, and nothing is written", async () => {
-		const fx = fixture({ role: "evaluator", labels: ["needs-review"] });
+		const fx = await fixture({ role: "evaluator", labels: ["needs-review"] });
 		await expect(fx.run({ commit: fx.tip, verdict: "fail", attention: "needs-human" })).rejects.toThrow(/needs-human needs a `question`/);
 		await expect(fx.run({ commit: fx.tip, verdict: "fail", question: { ...question, options: question.options.slice(0, 1) } })).rejects.toThrow(/2 to 4 options/);
 		await expect(fx.run({ commit: fx.tip, verdict: "fail", question: { ...question, recommended: "fetch" } })).rejects.toThrow(/recommended must be one option's answer/);
@@ -147,7 +147,7 @@ describe("the handoff tool", () => {
 	});
 
 	test("a passing evaluator writes the handoff and attention and leaves the labels alone", async () => {
-		const fx = fixture({ role: "evaluator", labels: ["needs-review"] });
+		const fx = await fixture({ role: "evaluator", labels: ["needs-review"] });
 		await fx.run({ commit: fx.tip, verdict: "pass" });
 		const [handoff, ...rest] = fx.calls();
 		expect(parseHandoff(JSON.parse(handoff.match(/work\.handoff (.*) --json-value$/)[1]))).toEqual({ commit: fx.tip, acceptance: ["c1"], evidence: ["bun test"], blocker: null });
@@ -156,19 +156,19 @@ describe("the handoff tool", () => {
 	});
 
 	test("a subagent is refused, and nothing is written", async () => {
-		const fx = fixture({ role: "generator" });
+		const fx = await fixture({ role: "generator" });
 		await expect(fx.run({ commit: fx.tip }, { agent: { kind: "sub" } })).rejects.toThrow(/for the main session, not a subagent/);
 		expect(fx.calls()).toEqual([]);
 	});
 
 	test("an unset work.branch is refused, and nothing is written", async () => {
-		const fx = fixture({ role: "generator", branch: null });
+		const fx = await fixture({ role: "generator", branch: null });
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/work\.branch is not set/);
 		expect(fx.calls()).toEqual([]);
 	});
 
 	test("kata failing partway through the writes says how far it got; the retry finishes with no duplicate labels", async () => {
-		const fx = fixture({ role: "generator", labels: ["needs-work"], failAt: 3 });
+		const fx = await fixture({ role: "generator", labels: ["needs-work"], failAt: 3 });
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/kata meta set failed after 2 of 5 writes: kata: daemon unavailable\. Fix that and call handoff again\./);
 		expect(fx.calls().map((c) => c.split(" ").slice(0, 4).join(" "))).toEqual(["meta set h1 work.handoff", "meta set h1 work.attention"]);
 		await fx.run({ commit: fx.tip });
@@ -185,7 +185,7 @@ describe("the handoff tool", () => {
 			{ ignored: { ".omp/extensions/z.js": "z" } },
 		];
 		for (const opts of cases) {
-			const fx = fixture({ role: "generator", labels: ["needs-work"], ...opts });
+			const fx = await fixture({ role: "generator", labels: ["needs-work"], ...opts });
 			const file = Object.keys({ ...opts.change, ...opts.loose, ...opts.ignored })[0];
 			await expect(fx.run({ commit: fx.tip })).rejects.toThrow(new RegExp(`changes ${file.replace(/\./g, "\\.")}: .*git checkout main.*propose the change instead: .*\`proposal\``));
 			expect(fx.calls()).toEqual([]);
@@ -196,24 +196,24 @@ describe("the handoff tool", () => {
 	test("a path added to the guarded list is refused by the tool too", async () => {
 		GUARDED.push("docs/RULES.md");
 		try {
-			const fx = fixture({ role: "generator", change: { "docs/RULES.md": "mine\n" } });
+			const fx = await fixture({ role: "generator", change: { "docs/RULES.md": "mine\n" } });
 			await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/changes docs\/RULES\.md/);
 		} finally { GUARDED.pop(); }
 	});
 
 	test("an evaluator's handoff is not checked for those files (every fixture also holds the kata link, which a generator may leave)", async () => {
-		const ev = fixture({ role: "evaluator", labels: ["needs-review"], change: { "AGENTS.md": "resolved\n" }, loose: { ".omp/x.js": "x" } });
+		const ev = await fixture({ role: "evaluator", labels: ["needs-review"], change: { "AGENTS.md": "resolved\n" }, loose: { ".omp/x.js": "x" } });
 		await ev.run({ commit: ev.tip, verdict: "pass" });
 		expect(ev.calls()[0]).toContain("work.handoff");
 	});
 
 	// A patch as a session makes one: edit in place, `git diff` it, restore the files.
-	const propose = (fx, files, name = "p.patch") => {
+	const propose = async (fx, files, name = "p.patch") => {
 		for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(fx.repo, f)), { recursive: true }); writeFileSync(join(fx.repo, f), text); }
-		fx.git("add", "-N", "--", ...Object.keys(files));
-		const patch = fx.git("diff", "--", ...Object.keys(files));
-		fx.git("reset", "-q", "--", ...Object.keys(files));
-		fx.git("checkout", "--", ...Object.keys(files).filter((f) => f === "AGENTS.md" || f === ".roundhouse.json"));
+		await git(fx.repo, "add", "-N", "--", ...Object.keys(files));
+		const patch = await git(fx.repo, "diff", "--", ...Object.keys(files));
+		await git(fx.repo, "reset", "-q", "--", ...Object.keys(files));
+		await git(fx.repo, "checkout", "--", ...Object.keys(files).filter((f) => f === "AGENTS.md" || f === ".roundhouse.json"));
 		for (const f of Object.keys(files)) if (f !== "AGENTS.md" && f !== ".roundhouse.json") rmSync(join(fx.repo, f));
 		const path = join(fx.repo, ".evidence/h1", name);
 		writeFileSync(path, `${patch}\n`);
@@ -222,20 +222,20 @@ describe("the handoff tool", () => {
 	const saved = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/proposals/h1.json"), "utf8")); } catch { return null; } };
 
 	test("a generator's handoff carries a proposed change to the guarded files, saved under .git/roundhouse for the issue; the branch changes none of them", async () => {
-		const fx = fixture({ role: "generator", labels: ["needs-work"], change: { "src/a.js": "a\n" } });
-		const path = propose(fx, { "AGENTS.md": "main\nnew line\n", ".omp/commands/c.md": "c\n" });
+		const fx = await fixture({ role: "generator", labels: ["needs-work"], change: { "src/a.js": "a\n" } });
+		const path = await propose(fx, { "AGENTS.md": "main\nnew line\n", ".omp/commands/c.md": "c\n" });
 		const r = await fx.run({ commit: fx.tip, proposal: path });
 		expect(r.content[0].text).toContain("Saved the proposal (.omp/commands/c.md, AGENTS.md) for the human: roundhouse approve h1.");
 		expect(fx.calls()[0]).toContain("work.handoff");
 		expect(saved(fx)).toMatchObject({ id: "h1", branch: "feat", commit: fx.tip, by: "generator", files: [".omp/commands/c.md", "AGENTS.md"] });
 		expect(saved(fx).patch).toContain("+new line");
-		expect(fx.git("diff", "--name-only", "main...feat")).toBe("src/a.js");
-		expect(fx.git("status", "--porcelain", "--", ...GUARDED)).toBe("");
+		expect(await git(fx.repo, "diff", "--name-only", "main...feat")).toBe("src/a.js");
+		expect(await git(fx.repo, "status", "--porcelain", "--", ...GUARDED)).toBe("");
 	});
 
 	test("a proposal touching any other path, one git can't read or one that doesn't apply is refused; nothing is written or saved", async () => {
-		const fx = fixture({ role: "generator", labels: ["needs-work"] });
-		const other = propose(fx, { "AGENTS.md": "main\nmore\n", "src/b.js": "b\n" }, "other.patch");
+		const fx = await fixture({ role: "generator", labels: ["needs-work"] });
+		const other = await propose(fx, { "AGENTS.md": "main\nmore\n", "src/b.js": "b\n" }, "other.patch");
 		await expect(fx.run({ commit: fx.tip, proposal: other })).rejects.toThrow(/proposal .*other\.patch changes src\/b\.js: a proposal may change only the guarded files/);
 		writeFileSync(join(fx.repo, ".evidence/h1/junk.patch"), "not a patch\n");
 		await expect(fx.run({ commit: fx.tip, proposal: ".evidence/h1/junk.patch" })).rejects.toThrow(/proposal \.evidence\/h1\/junk\.patch: git apply can't apply it/);
@@ -251,7 +251,7 @@ describe("the handoff tool", () => {
 describe("the bash guard's check", () => {
 	const check = "bun test/check.js --all";
 	test("main's committed check is refused as typed from the root or a subdirectory, whatever the branch's copy says; the branch's own command is not", async () => {
-		const fx = fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse.json": `${JSON.stringify({ check: "make ci" })}\n`, "src/deep/a.js": "a\n" } });
+		const fx = await fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse.json": `${JSON.stringify({ check: "make ci" })}\n`, "src/deep/a.js": "a\n" } });
 		for (const cwd of [fx.repo, join(fx.repo, "src/deep")]) {
 			expect((await fx.bash(check, cwd))?.block).toBe(true);
 			expect((await fx.bash(check, cwd)).reason).toContain(`the full check (\`${check}\`)`);
@@ -284,14 +284,14 @@ describe("the session guard", () => {
 	const earlier = (commit) => ({ commit, acceptance: ["c1"], evidence: ["bun test"], blocker: null });
 
 	test("a session whose start couldn't read kata isn't ended by an earlier session's handoff", async () => {
-		const fx = fixture({ role: "generator", handoff: earlier("a".repeat(40)) });
+		const fx = await fixture({ role: "generator", handoff: earlier("a".repeat(40)) });
 		fx.failShow();
 		await fx.fire("session_start");
 		expect(await fx.fire("session_stop")).toMatchObject({ decision: "block", reason: expect.stringContaining("didn't record") });
 	});
 
 	test("a handoff identical to the previous one ends the session once the handoff tool succeeded", async () => {
-		const fx = fixture({ role: "generator" });
+		const fx = await fixture({ role: "generator" });
 		fx.store(earlier(fx.tip));
 		await fx.fire("session_start");
 		expect(await fx.fire("session_stop")).toMatchObject({ decision: "block" }); // not yet: that one is the last session's
