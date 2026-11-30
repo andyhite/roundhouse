@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { startMerge } from "../src/merge.js";
@@ -890,8 +890,9 @@ const git = async (cwd, ...a) => {
 	return r.out;
 };
 const lockFree = async (f) => (await run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"])).code === 0;
-// sleep under a path in the fixture's temp dir, so pgrep and pkill -f find this test's sleeps and never another check's
-const sleepIn = async (f) => { const p = join(f.root, "..", "sleep"); symlinkSync((await run(f.root, ["which", "sleep"])).out, p); return p; };
+// the hooks below record the pid of the sleep they start, so a test waits for and kills that pid and never a pattern's matches
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const sleepPids = (file) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number) : []);
 const hook = (dir, name, body) => { const h = join(dir, "hooks", name); writeFileSync(h, `#!/bin/sh\n${body}\n`); chmodSync(h, 0o755); };
 
 // A real repo: main with scripts/check as its check, feat one commit ahead in its own worktree.
@@ -1033,20 +1034,20 @@ test("a merge killed with SIGKILL during its check (a process): the kernel frees
 }, 30_000);
 
 test("a background process a hook starts during the publish (a process) does not keep the publish lock", async () => {
-	const f = await fixture(), sleeper = await sleepIn(f);
-	for (const name of ["post-merge", "reference-transaction"]) hook(join(f.root, ".git"), name, `"${sleeper}" 20 >/dev/null 2>&1 &`);
+	const f = await fixture(), pids = join(f.base, "sleep.pids");
+	for (const name of ["post-merge", "reference-transaction"]) hook(join(f.root, ".git"), name, `sleep 20 >/dev/null 2>&1 & echo $! >> "${pids}"`);
 	try {
 		expect((await f.merge(f.sha)).code).toBe(0);
 		expect(await lockFree(f)).toBe(true);
-	} finally { await run(f.root, ["pkill", "-f", sleeper]); }
+	} finally { for (const p of sleepPids(pids)) try { process.kill(p); } catch {} }
 }, 15_000);
 
 // The push's bound is on the clock (fake here, moved once the remote's hook runs); stopping it is the process group's.
 test("a push stopped at its timeout (a process) takes the remote hook it started down with it, and is recorded failed", async () => {
-	const f = await fixture(), sleeper = await sleepIn(f), origin = join(f.base, "origin.git"), started = join(f.base, "hook.started");
+	const f = await fixture(), origin = join(f.base, "origin.git"), started = join(f.base, "hook.started"), pid = join(f.base, "hook.pid");
 	await git(f.root, "init", "-q", "--bare", origin);
 	await git(f.root, "remote", "add", "origin", origin);
-	hook(origin, "pre-receive", `: > "${started}"; "${sleeper}" 30`);
+	hook(origin, "pre-receive", `echo $$ > "${pid}"; : > "${started}"; exec sleep 600`); // exec: $$ is the sleep's own pid; longer than any wait, so a survivor is seen
 	const clock = fakeClock();
 	let out = "";
 	const m = startMerge({
@@ -1059,12 +1060,12 @@ test("a push stopped at its timeout (a process) takes the remote hook it started
 		expect(clock.next()).toBe(true); // ROUNDHOUSE_PUSH_TIMEOUT (120 s) passes
 		expect(await m.exited).toBe(0);
 		expect(out).toContain(`UNPUSHED: ${f.sha} (main is published locally; the push to origin failed: stopped after 120s (ROUNDHOUSE_PUSH_TIMEOUT)`);
-		await until("the hook's sleep to be gone", async () => (await run(f.root, ["pgrep", "-f", sleeper])).code === 1);
+		await until("the hook's sleep to be gone", () => !alive(sleepPids(pid)[0]));
 		expect(await git(f.root, "rev-parse", "main")).toBe(f.sha);
 		expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8"))).toMatchObject({ push: "failed", retry: "git push origin main" });
 		expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${f.sha}.json`]);
 		expect(await lockFree(f)).toBe(true);
-	} finally { m.cleanup(); await run(f.root, ["pkill", "-f", sleeper]); }
+	} finally { m.cleanup(); for (const p of sleepPids(pid)) try { process.kill(p); } catch {} }
 }, 20_000);
 
 // publish "pr" on real git: the lease and the remote's head are git's own behaviour. In-process, git and the push real, gh and kata answered here.

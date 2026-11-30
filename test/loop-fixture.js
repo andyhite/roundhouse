@@ -400,7 +400,7 @@ export const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue
 // and lost to the tree): a killed loop's kata, tern or check children would otherwise run on, and once the
 // fixture is removed find the real kata, tern and omp on PATH. Roots are only this fixture's live spawns, never a
 // pid read from a file, which may since belong to another test's process. runCommand, not Bun.spawnSync, which
-// misbehaves under load (roundhouse#3rn5); its deadline keeps a stuck ps or pkill from holding up the run.
+// misbehaves under load (roundhouse#3rn5); its deadline keeps a stuck ps from holding up the run.
 async function killTrees(roots) {
 	const kids = new Map();
 	for (const line of (await runCommand(["/bin/ps", "-axo", "pid=,ppid="], { timeout: 10_000 })).out.split("\n")) {
@@ -416,7 +416,7 @@ async function killTrees(roots) {
 // fixture's path without the process being the fixture's.
 async function killLeft(fx) {
 	const recorded = existsSync(fx.f(".")) ? readdirSync(fx.f(".")).filter((n) => /^(omp-.*\.started|check\.pid)$/.test(n)).map((n) => { try { return readFileSync(fx.f(n), "utf8").split(" ")[0]; } catch { return ""; } }) : [];
-	const named = (await runCommand(["/usr/bin/pgrep", "-f", `${fx.dir}/`], { timeout: 10_000 })).out.split("\n");
+	const named = (await runCommand(["/bin/ps", "-axo", "pid=,command="], { timeout: 10_000 })).out.split("\n").filter((l) => l.includes(`${fx.dir}/`)).map((l) => l.trim().split(/\s+/)[0]);
 	const pids = [...new Set([...recorded, String(fx.loopPid()), ...named].map((p) => p.trim()))].filter((p) => /^\d+$/.test(p) && Number(p) !== process.pid);
 	if (!pids.length) return;
 	let pid = null;
