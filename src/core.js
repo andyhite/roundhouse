@@ -2868,7 +2868,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const bar = [
 		{ key: "loops", icon: "repeat", text: `${count(loops, "loop")} running · ${busy}/${slots} busy`, priority: 2 },
 		{ key: "needs", icon: "inbox", text: `${needN} need${needN === 1 ? "s" : ""} you`, ...(needN ? { tone: "warning" } : {}), act: "needs", priority: 3 },
-		...(failing.length ? [{ key: "failing", icon: "x-circle", text: `main failing: ${failing.join(", ")}`, tone: "error", priority: 4, min: "16ch" }] : []),
+		...(failing.length ? [{ key: "failing", icon: "x-circle", text: `main failing: ${failing.map((f) => f.name).join(", ")}`, tone: "error", priority: 4, min: "16ch" }] : []),
 		{ key: "spent", side: "right", text: spent.usd === null ? "spend unknown" : `${spent.text} today`, title: all.spent.sub, priority: 5 },
 		{ key: "updated", side: "right", icon: "clock", text: head.updated, ...(head.stale ? { tone: "warning" } : {}), priority: 1 },
 	];
