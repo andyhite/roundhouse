@@ -2074,3 +2074,33 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 		expect(["tool" in agentOf("r2"), "tools" in agentOf("r2").stats, "tools" in agentOf("r4").stats]).toEqual([false, false, false]);
 	} finally { endLive(live); }
 });
+
+// Tern's agent node draws line 2 as the tool's name then its intent: a call with nothing to show but its name must leave the
+// intent out, or the row reads "wait wait".
+test("an agent row's tool carries an intent only when the call has a target or the reported tool a command", async () => {
+	const r = root(), now = NOW, a = await repo(r, "alpha");
+	const at = (s) => new Date(now - s * 1000).toISOString();
+	const call = (id, name, args) => JSON.stringify({ type: "message", timestamp: at(5), message: { role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] } });
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
+	const run = (id, extra) => a.put(`runs/${id}.json`, { runId: id, id: `i-${id}`, role: "generator", title: id, state: "running", session: `i-${id}-${id}`, start: now - 60_000, ...extra });
+	const withTranscript = (id, line) => {
+		const file = join(r, `${id}.jsonl`);
+		writeFileSync(file, `${line}\n`);
+		a.put(`runs/${id}.omp.json`, { id: `s-${id}`, file });
+		run(id, { ompFile: join(a.dir, `.git/roundhouse/runs/${id}.omp.json`) });
+	};
+	const reported = (id, tool) => {
+		a.put(`runs/${id}.state.json`, { state: "working", since: at(9), activity: at(4), tool });
+		run(id, { stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`) });
+	};
+	withTranscript("r1", call("c1", "wait", {}));
+	withTranscript("r2", call("c2", "bash", { command: "bun test\nmore" }));
+	reported("r3", { name: "wait", since: at(4) });
+	reported("r4", { name: "bash", command: "bun test\nmore", since: at(4) });
+	const v = await tower(a.dir), tool = (id) => v.sections[0].rows.find((x) => x.id === `run ${id}`).agent.tool;
+	expect(tool("r1")).toEqual({ name: "wait", age: 5000 });
+	expect(tool("r2")).toEqual({ name: "bash", intent: "bun test", age: 5000 });
+	expect(tool("r3")).toEqual({ name: "wait", age: 4000 });
+	expect(tool("r4")).toEqual({ name: "bash", intent: "bun test", age: 4000 });
+});

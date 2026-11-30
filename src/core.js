@@ -2716,8 +2716,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		// the tool it runs now: its transcript's call in progress (its steps), else what its state file reports
 		const toolNow = (r) => {
 			const c = toolsOf(r, now)?.current;
-			if (c) return { name: c.name, intent: c.target || c.name, age: c.ran };
-			return r.reported?.tool?.name ? { name: r.reported.tool.name, intent: toolLabel(r.reported.tool), ...(Number.isFinite(Date.parse(r.reported.tool.since)) ? { age: Math.max(0, now - Date.parse(r.reported.tool.since)) } : {}) } : null;
+			if (c) return { name: c.name, ...(c.target ? { intent: c.target } : {}), age: c.ran };
+			const t = r.reported?.tool;
+			const cmd = t?.command?.split("\n")[0].trim();
+			return t?.name ? { name: t.name, ...(cmd ? { intent: cmd } : {}), ...(Number.isFinite(Date.parse(t.since)) ? { age: Math.max(0, now - Date.parse(t.since)) } : {}) } : null;
 		};
 		const sessionTask = (r) => (sessionWait(r) || sessionHold(r) ? `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}` : r.title ?? r.id);
 		const rows = [
