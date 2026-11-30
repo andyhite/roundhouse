@@ -2,15 +2,15 @@
 description: Start a build session; picks the role and the issue from kata
 argument-hint: "[role issue]"
 ---
-{{#if args.[0]}}
-{{#if args.[1]}}
+{% if args[0] %}
+{% if args[1] %}
 You are the **$1** for kata issue `$2`, in a session roundhouse started and will finalize. Below, `<id>` means `$2`.
-{{else}}
+{% else %}
 Usage: `/roundhouse-next` alone starts a manual session; `/roundhouse-next <generator|evaluator> <issue-id>` is for sessions roundhouse launches. This one has a role (`$1`) and no issue id. Tell the human that usage and stop: claim nothing, run no other command, read nothing else.
-{{/if}}
-{{else}}
+{% endif %}
+{% else %}
 You are starting a manual build session: one issue, in one role (generator or evaluator) that `roundhouse next --claim` picks.
-{{/if}}
+{% endif %}
 
 <critical>
 - Acceptance criteria are the contract. NEVER reword, weaken or delete them.
@@ -23,30 +23,30 @@ You are starting a manual build session: one issue, in one role (generator or ev
 
 ## Start
 
-{{#if args.[0]}}
+{% if args[0] %}
 1. Check that `ROUNDHOUSE_MANAGED=1` and that `kata show <id>` lists the owner as `$1`. If either is wrong, stop and report the mismatch. NEVER take over a claim. `KATA_AUTHOR` and `ROUNDHOUSE_SESSION` are already set.
-{{else}}
+{% else %}
 1. If this session has already worked on an issue, stop and tell the human to start a new session with /roundhouse-next.
 2. Run `roundhouse next --claim`. It claims an issue atomically and prints `<role> <id>`. If the output is empty, no issue is eligible: go to Finish step 6.
 3. `export KATA_AUTHOR=<role>`. Read the claimed issue's `work.run` and `export ROUNDHOUSE_SESSION=<id>-<work.run>`. Keep both until the session ends. NEVER replace another session's token. An owned or active issue is never yours to resume, even when its comments look unfinished.
-{{/if}}
+{% endif %}
 
-Then read `kata show <id>`: its children and comments. The comments hold the last session's state. `AGENTS.md` says how the project is built, tested and verified. The check every change MUST pass is `check` in `.roundhouse.json`.{{#when args.[0] "!=" "evaluator"}}{{#if args.[0]}} The generator runs it with the `verify` tool, never directly and never through bash: the tool runs `roundhouse verify --pre`, which runs that check once no other check of this repo is running. When `.roundhouse.json` sets `precheck` (the check's fast part), the tool runs that precheck instead, in a line of its own, and its result says `the precheck passed` or `the precheck failed`; the full check then runs at merge. While it waits, the tool's progress says its place in line and who holds the turn. Waiting is normal: let the call finish; it ends when the check does and returns its result. It runs only that check, once. A measurement that needs several runs of the check (an acceptance entry like "the check is measurably faster") takes one `verify` call with `fresh` per run, each queuing again.{{else}} The generator runs it with `roundhouse verify --pre`, never directly: it runs that check once no other check of this repo is running, and while it waits it prints who holds the turn. When `.roundhouse.json` sets `precheck` (the check's fast part), `--pre` runs that precheck instead, in a line of its own; the full check then runs at merge. Waiting is normal: give the command a timeout of at least 30 minutes plus the check's own time, and let it finish. It runs only that check, once, and takes no other command. A measurement that needs several runs of the check (an acceptance entry like "the check is measurably faster") takes one `roundhouse verify --fresh` call per run, each queuing again; NEVER a script of runs inside one call.{{/if}}{{/when}}{{#when args.[0] "!=" "generator"}} The evaluator never runs it: `roundhouse merge` runs it under the publish lock, so nothing can land while it runs. Give `roundhouse merge` a timeout of at least 90 minutes plus the check's own time (it may wait for the publish lock, then for the verification lock) and let it finish.{{/when}}
+Then read `kata show <id>`: its children and comments. The comments hold the last session's state. `AGENTS.md` says how the project is built, tested and verified. The check every change MUST pass is `check` in `.roundhouse.json`.{% if args[0] != "evaluator" %}{% if args[0] %} The generator runs it with the `verify` tool, never directly and never through bash: the tool runs `roundhouse verify --pre`, which runs that check once no other check of this repo is running. When `.roundhouse.json` sets `precheck` (the check's fast part), the tool runs that precheck instead, in a line of its own, and its result says `the precheck passed` or `the precheck failed`; the full check then runs at merge. While it waits, the tool's progress says its place in line and who holds the turn. Waiting is normal: let the call finish; it ends when the check does and returns its result. It runs only that check, once. A measurement that needs several runs of the check (an acceptance entry like "the check is measurably faster") takes one `verify` call with `fresh` per run, each queuing again.{% else %} The generator runs it with `roundhouse verify --pre`, never directly: it runs that check once no other check of this repo is running, and while it waits it prints who holds the turn. When `.roundhouse.json` sets `precheck` (the check's fast part), `--pre` runs that precheck instead, in a line of its own; the full check then runs at merge. Waiting is normal: give the command a timeout of at least 30 minutes plus the check's own time, and let it finish. It runs only that check, once, and takes no other command. A measurement that needs several runs of the check (an acceptance entry like "the check is measurably faster") takes one `roundhouse verify --fresh` call per run, each queuing again; NEVER a script of runs inside one call.{% endif %}{% endif %}{% if args[0] != "generator" %} The evaluator never runs it: `roundhouse merge` runs it under the publish lock, so nothing can land while it runs. Give `roundhouse merge` a timeout of at least 90 minutes plus the check's own time (it may wait for the publish lock, then for the verification lock) and let it finish.{% endif %}
 
-{{#when args.[0] "!=" "evaluator"}}## Generator{{#unless args.[0]}} (only if your role is generator){{/unless}}
+{% if args[0] != "evaluator" %}## Generator{% if not args[0] %} (only if your role is generator){% endif %}
 
 1. If the issue is labelled `needs-work`, fix the failed criteria before anything else. Derive the failed criteria from the acceptance children's status and evidence: the open children an `evaluator` comment on that child marks failed, with the evidence it cites, and the evaluator's `work.handoff`. The last comment on the issue is secondary.
 2. Before coding, comment your plan: which acceptance criteria you cover, how you will check each one, and what is out of scope. Acceptance criteria are the child issues labelled `acceptance`. If the issue has none, use its own acceptance criteria.
 3. Use `work.branch` if it is set. Otherwise create a branch from current `main` and record it: `kata meta set <id> work.branch <branch>`.
 4. Build until you have exercised every acceptance criterion yourself. While building, run only the tests that cover what you changed (`AGENTS.md` says how), not the full check.
-5. Run the check once, on the commit you hand off, with {{#if args.[0]}}the `verify` tool{{else}}`roundhouse verify --pre`{{/if}}. It MUST pass on that exact commit. When `.roundhouse.json` sets `precheck`, that runs only the precheck: hand off on a precheck pass, and the full check runs at merge. If it fails, fix it, rerun the failing tests (not the whole check), commit, then run it once more on the new commit. Say in your comment which tests passed only on a rerun. If it fails on code you didn't touch, because `main` itself fails it, don't fix it here: comment the failing output, hand off with a `blocker` naming it and attention `stuck`.
-6. Finish{{#unless args.[0]}}; its step 4 flips the labels, after the handoff is recorded{{/unless}}.{{#if args.[0]}} The `handoff` tool turns `needs-work` off and `needs-review` on.{{/if}}
+5. Run the check once, on the commit you hand off, with {% if args[0] %}the `verify` tool{% else %}`roundhouse verify --pre`{% endif %}. It MUST pass on that exact commit. When `.roundhouse.json` sets `precheck`, that runs only the precheck: hand off on a precheck pass, and the full check runs at merge. If it fails, fix it, rerun the failing tests (not the whole check), commit, then run it once more on the new commit. Say in your comment which tests passed only on a rerun. If it fails on code you didn't touch, because `main` itself fails it, don't fix it here: comment the failing output, hand off with a `blocker` naming it and attention `stuck`.
+6. Finish{% if not args[0] %}; its step 4 flips the labels, after the handoff is recorded{% endif %}.{% if args[0] %} The `handoff` tool turns `needs-work` off and `needs-review` on.{% endif %}
 
 NEVER close acceptance issues. NEVER run `roundhouse merge`.
 
-NEVER change `AGENTS.md`, `.roundhouse.json` or anything under `.omp` (committed, untracked or ignored; the kata link under `.omp` is the loop's): they are what the evaluator loads and what its merge trusts, so a branch that changes one gets no evaluator, and the `handoff` tool refuses it. When the work needs one changed, propose it: edit the files in place (`git add -N` a new one), save `git diff -- <files>` to a file under `.evidence/<id>/`, restore them (`git checkout -- <files>`; `git rm --cached` and delete a new one), and pass that file as the `handoff` tool's `proposal`. The human applies it to `main` with `roundhouse approve` once the branch has landed. If you already committed a change to one, restore it to `main`'s before the handoff.{{/when}}
+NEVER change `AGENTS.md`, `.roundhouse.json` or anything under `.omp` (committed, untracked or ignored; the kata link under `.omp` is the loop's): they are what the evaluator loads and what its merge trusts, so a branch that changes one gets no evaluator, and the `handoff` tool refuses it. When the work needs one changed, propose it: edit the files in place (`git add -N` a new one), save `git diff -- <files>` to a file under `.evidence/<id>/`, restore them (`git checkout -- <files>`; `git rm --cached` and delete a new one), and pass that file as the `handoff` tool's `proposal`. The human applies it to `main` with `roundhouse approve` once the branch has landed. If you already committed a change to one, restore it to `main`'s before the handoff.{% endif %}
 
-{{#when args.[0] "!=" "generator"}}## Evaluator{{#unless args.[0]}} (only if your role is evaluator){{/unless}}
+{% if args[0] != "generator" %}## Evaluator{% if not args[0] %} (only if your role is evaluator){% endif %}
 
 1. NEVER evaluate work this session built.
 2. If `work.branch` is already in `main` (`git merge-base --is-ancestor <branch> main`) and a record in `$(git rev-parse --git-common-dir)/roundhouse/published/` names that branch, it is published: NEVER check or merge it again. Close the issue with that record's commit if every acceptance entry is met, or comment exactly which acceptance entry is unmet and why, then finish with verdict fail. Then go to Finish.
@@ -57,10 +57,10 @@ NEVER change `AGENTS.md`, `.roundhouse.json` or anything under `.omp` (committed
    1a. If it prints `SUBMITTED: <sha> as pull request #N …` (the project's `publish` is `"pr"`), it pushed the branch and opened or reused a pull request with auto-merge on, and commented it on the issue: `main` is untouched until CI merges it. That is submitted, not published: close nothing, then finish with verdict pass. The loop follows the pull request from there (`merging`) and closes the issue once it merges.
    2. If it refuses because `main` moved past the branch (before it waited, or because the branch doesn't rebase cleanly onto `main`), rebase the branch onto `main` and run `roundhouse merge` again at the new HEAD, with no full check in between. Verify the criteria again only if the rebase had conflicts or `main`'s new commits touch files the branch changes; your comment says which. This is technical work, not a question for the human.
    2a. If it refuses because the branch changes `.roundhouse.json`, NEVER work around it (no hand merge, no editing main): close nothing, then finish with verdict fail and a question (the decision rule's step 2): a human must merge the config change, so ask whether to merge it by hand or drop it from the branch.
-   3. If it stops because the check failed, close nothing. A failure you believe flaky: NEVER retry it in a loop; comment it as flaky with its output, then finish with verdict fail and a `blocker` naming the test. A failure you can't reproduce when you run the covering tests: comment what you ran, then {{#if args.[0]}}finish with a `blocker` and attention `stuck`, not a pass{{else}}set `work.attention` to `stuck` and finish without merging{{/if}}. `main` failing the check for reasons the branch doesn't touch: comment the failing output, then finish the same way (`blocker`, attention `stuck`). Any other failure: comment the failing output, then finish with verdict fail.
+   3. If it stops because the check failed, close nothing. A failure you believe flaky: NEVER retry it in a loop; comment it as flaky with its output, then finish with verdict fail and a `blocker` naming the test. A failure you can't reproduce when you run the covering tests: comment what you ran, then {% if args[0] %}finish with a `blocker` and attention `stuck`, not a pass{% else %}set `work.attention` to `stuck` and finish without merging{% endif %}. `main` failing the check for reasons the branch doesn't touch: comment the failing output, then finish the same way (`blocker`, attention `stuck`). Any other failure: comment the failing output, then finish with verdict fail.
    3a. If `roundhouse merge` times out waiting for the publish lock, NEVER delete or steal it: comment that, then finish with verdict fail and a `blocker` naming the lock.
    4. Once it is published, close each acceptance child, then the issue, in this session, with `kata close <ref> --done -m "<what was verified, 40+ characters>" --commit <published-sha>`. `--done` needs a message of at least 40 characters; the commit goes in `--commit` (repeatable) and test or output evidence in `--test "<command>"` or `--evidence reviewed-paths:<path>`. NEVER leave a published issue open for another round: if an acceptance entry is unmet, comment exactly which one and why instead.
-6. If any criterion fails, close nothing. Derive the failed criteria from the acceptance children's status and evidence: the open children your verification on this commit failed. The last comment on the issue (the generator's account) is secondary, never proof. On each failed child, comment that it failed, why, and the evidence (output, or a path under `.evidence/<id>/`). Then comment on the issue which criteria passed and which failed. Then finish with verdict fail.{{/when}}
+6. If any criterion fails, close nothing. Derive the failed criteria from the acceptance children's status and evidence: the open children your verification on this commit failed. The last comment on the issue (the generator's account) is secondary, never proof. On each failed child, comment that it failed, why, and the evidence (output, or a path under `.evidence/<id>/`). Then comment on the issue which criteria passed and which failed. Then finish with verdict fail.{% endif %}
 
 ## Rules
 
@@ -81,23 +81,23 @@ NEVER change `AGENTS.md`, `.roundhouse.json` or anything under `.omp` (committed
    1. If `ROUNDHOUSE_ASK_TIMEOUT` is a number above 0, ask with the `ask` tool first; omp answers for the human after that many seconds. The form holds that shape: the decision, then a radio group of the options (each label the answer, then its consequence), the recommended one preselected, then why and the context. Add no label and no comment to the issue while it is open.
       - `User answers:` the human answered. Carry on with the answer in this session: no `needs-human`, no question comment.
       - `No answer before the timeout`, or the human cancels the form: nobody answered, whatever the form's values say. Go to step 2.
-   2. Leave the question on the issue in that shape, with the same options the form offered: {{#if args.[0]}}the `handoff` tool's `question` (`decision`, `options` of `{answer, consequence}`, `recommended`, the chosen option's answer exactly, `why`, `context`). It stores `work.question`, comments it and adds `needs-human`.{{else}}`kata meta set <id> work.question '{"decision":"…","options":[{"answer":"…","consequence":"…"}],"recommended":"<an answer, exactly>","why":"…","context":null,"by":"<role>","at":"<now, ISO 8601>"}' --json-value`, then a comment of the same (`Decision: …`, the numbered options as `answer: consequence`, `Recommended: <answer>. <why>`, the context), then `kata label add <id> needs-human`.{{/if}} Then go to Finish.
+   2. Leave the question on the issue in that shape, with the same options the form offered: {% if args[0] %}the `handoff` tool's `question` (`decision`, `options` of `{answer, consequence}`, `recommended`, the chosen option's answer exactly, `why`, `context`). It stores `work.question`, comments it and adds `needs-human`.{% else %}`kata meta set <id> work.question '{"decision":"…","options":[{"answer":"…","consequence":"…"}],"recommended":"<an answer, exactly>","why":"…","context":null,"by":"<role>","at":"<now, ISO 8601>"}' --json-value`, then a comment of the same (`Decision: …`, the numbered options as `answer: consequence`, `Recommended: <answer>. <why>`, the context), then `kata label add <id> needs-human`.{% endif %} Then go to Finish.
 3. If `.roundhouse.json` names a `lock`, run `<lock> acquire` before using the resource it guards and `<lock> release` after, with `ROUNDHOUSE_SESSION` set. NEVER delete or steal a lock.
 
 ## Finish
 
 1. Commit the work.
-{{#if args.[0]}}
+{% if args[0] %}
 2. Call the `handoff` tool once, on the commit you hand off, with: `commit`, the `acceptance` ids you covered, `evidence` (what actually ran, or a path under `.evidence/` that exists), `blocker` (a string or null), a one-line `message`, and as the evaluator the `verdict` (pass or fail). `attention` defaults to ok, or stuck when there is a blocker; a `question` you leave for a person (the decision rule's step 2) makes it needs-human, and needs-human needs one. The tool checks the commit is the head of `work.branch`, the evidence paths and the acceptance ids, then writes `work.handoff`, `work.attention`, `work.attention_msg` and your role's label flip. It also refuses a blank `message`, empty `evidence` when you claim acceptance ids or an evaluator pass, and an evaluator pass whose `acceptance` omits any acceptance child. If it refuses, nothing was written: fix what it names and call it again.
 3. Comment what changed and what remains.
-4. Leave the claim and the `{{#when args.[0] "==" "evaluator"}}evaluating{{else}}generating{{/when}}` label for roundhouse to release.
-{{else}}
+4. Leave the claim and the `{% if args[0] == "evaluator" %}evaluating{% else %}generating{% endif %}` label for roundhouse to release.
+{% else %}
 2. Record the handoff, for example `kata meta set <id> work.handoff '{"commit":"<full sha>","acceptance":["<id>"],"evidence":["<command run or screenshot path>"],"blocker":null}' --json-value`. `evidence` MUST describe what actually ran. `blocker` is a string or null.
 3. Set `work.attention` and `work.attention_msg` truthfully. Comment what changed and what remains.
 4. Only now, with `work.handoff` recorded (another session may pick the issue up the moment a label flips), flip the label. A generator: `kata label rm <id> needs-work` and `kata label add <id> needs-review`. An evaluator finishing with verdict fail: `kata label rm <id> needs-review` and `kata label add <id> needs-work`. An evaluator that merged, or stopped as stuck, flips none.
 5. Release any lock. Then `kata label rm <id> <generating|evaluating>` and `kata --as <role> unassign <id> --expect-owner <role>`.
 6. End your final message with one line telling the human what to do next, for example "Start a new session with /roundhouse-next". Below it, list every issue from `kata list --label needs-human --agent`.
-{{/if}}
+{% endif %}
 
 <critical>
 Acceptance criteria are the contract, publishing goes only through the evaluator's verified merge, and no session ends without `work.handoff`.

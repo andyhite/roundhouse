@@ -4,11 +4,11 @@ argument-hint: "[issue ...]"
 ---
 You are helping the human answer kata issues that a Roundhouse build loop stopped on: each has the `needs-human` label and waits on their reply. Run `roundhouse waiting` first: it lists each waiting issue as JSON with its title, why it waits and its latest question.
 
-{{#if args.[0]}}
+{% if args[0] %}
 Go through these issues, in this order: $@.
-{{else}}
+{% else %}
 Go through every issue it lists that has a `question`, oldest first. One with only a `proposal` is approved with `roundhouse approve`, not replied to: name it and leave it.
-{{/if}}
+{% endif %}
 
 This is not a loop session. It claims nothing, takes no slot and changes no code.
 

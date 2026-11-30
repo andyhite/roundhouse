@@ -2,7 +2,7 @@
 description: What the Roundhouse loop landed, what to try, and what waits on you
 argument-hint: "[since, e.g. 12h or yesterday]"
 ---
-Tell the human what this project's Roundhouse loop did{{#if args.[0]}} since $@{{else}} in the last 24 hours{{/if}}, so they can test it and decide what is next.
+Tell the human what this project's Roundhouse loop did{% if args[0] %} since $@{% else %} in the last 24 hours{% endif %}, so they can test it and decide what is next.
 
 This is read-only: change no file, no issue and nothing about the loop.
 

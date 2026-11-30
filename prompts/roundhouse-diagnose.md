@@ -2,7 +2,7 @@
 description: Find why a Roundhouse loop isn't making progress, and the one fix
 argument-hint: "[issue id or symptom]"
 ---
-Find out why this project's Roundhouse loop isn't making progress{{#if args.[0]}} (the human says: $@){{/if}}, and name the fix.
+Find out why this project's Roundhouse loop isn't making progress{% if args[0] %} (the human says: $@){% endif %}, and name the fix.
 
 <critical>
 - Diagnose first, read-only. NEVER stop, pause, restart or start a loop, kill a session, delete a lock, a worktree or a branch, or edit an issue to make a symptom go away.

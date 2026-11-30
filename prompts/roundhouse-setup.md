@@ -2,7 +2,7 @@
 description: Set this repo up for a Roundhouse loop (kata, check, doctor)
 argument-hint: "[check command]"
 ---
-Set up the repository you are in so a Roundhouse loop can build its kata issues unattended.{{#if args.[0]}} The human gave this check command: `$@`.{{/if}}
+Set up the repository you are in so a Roundhouse loop can build its kata issues unattended.{% if args[0] %} The human gave this check command: `$@`.{% endif %}
 
 <critical>
 - NEVER start a loop (`roundhouse run`), claim an issue (`roundhouse next --claim`) or file issues here. Setup ends at a clean `roundhouse doctor`.
