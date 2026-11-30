@@ -82,7 +82,8 @@
 -- first in a confirm strip in the dock, above the key legend, so it stays in sight while the table scrolls: Let
 -- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
 -- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it, and so does its loop
--- stopping by itself or its project's removal. A loop
+-- stopping by itself or its project's removal, or a press outside it (`actions.outside`, as on the Start panel, an edited
+-- Slots field and the Add project and Set up overlays' backdrop: each closes as Esc does and the same press acts on what it lands on). A loop
 -- stopped from here stays shown, as stopped, until it runs again (`--keep`). Restart runs `--stop --now`, then keeps
 -- the project running with the loop's slots and session (keepRunning); the supervisor starts the next loop once the
 -- detached one is gone. The head row's Start all, Stop all and Restart all, the update notice's Restart and the
@@ -1214,7 +1215,7 @@ local function dialogOverlay(d: any): any
 	local foot = { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "Esc" }, actions = { click = "ask-cancel" } }) }
 	table.insert(foot, primary)
 	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, foot))
-	return tern.ui.node("overlay", { key = "ask", head = head, icon = icon, anchor = "top", size = "md", modal = true, foot = "layer.ask.foot" }, body)
+	return tern.ui.node("overlay", { key = "ask", head = head, icon = icon, anchor = "top", size = "md", modal = true, foot = "layer.ask.foot", actions = { outside = "ask-cancel" } }, body)
 end
 
 -- The project's last slot count (Start's, or the one its running loop ran last: see poll), else 8.
@@ -1429,7 +1430,7 @@ local function livePanel(state: any, s: any): { any }
 	if at ~= running then
 		table.insert(row, tern.ui.button("Revert", { key = "live-revert", size = "sm", variant = "quiet", keys = { "Esc" }, actions = { click = "live-revert=" .. dir } }))
 	end
-	local nodes = { tern.ui.row(row) }
+	local nodes = { tern.ui.node("row", { actions = { outside = if at ~= running then "live-revert=" .. dir else nil } }, row) }
 	for _, n in planNodes(lives[dir] or {}) do
 		table.insert(nodes, n)
 	end
@@ -1723,7 +1724,7 @@ local function confirmStrip(state: any): any?
 			}))
 		end
 		table.insert(lines, 1, tern.ui.node("row", { key = "end", gap = "sm" }, buttons))
-		return tern.ui.card(stopAll.head, lines, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end" })
+		return tern.ui.card(stopAll.head, lines, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end", actions = { outside = "cancel=all" } })
 	end
 	local s = want and want.dir and section(state, want.dir)
 	for _, c in (if s then s.controls else {}) do
@@ -1739,7 +1740,7 @@ local function confirmStrip(state: any): any?
 				}))
 			end
 			table.insert(lines, 1, tern.ui.node("row", { key = "end", gap = "sm" }, buttons))
-			return tern.ui.card(c.confirm.head, lines, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end" })
+			return tern.ui.card(c.confirm.head, lines, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end", actions = { outside = "cancel=" .. s.dir } })
 		end
 	end
 	return nil
@@ -2394,7 +2395,7 @@ local function projectNotes(state: any, s: any, other: string?): { any }
 	end
 	local st = state.starts[s.dir]
 	if st and s.buttons[1] and s.buttons[1].act == "start" then
-		table.insert(body, tern.ui.col(startPanel(st, s.dir, other == "start=" .. s.dir)))
+		table.insert(body, tern.ui.node("col", { actions = { outside = "start-cancel=" .. s.dir } }, startPanel(st, s.dir, other == "start=" .. s.dir)))
 	end
 	if state.setups[s.dir] then
 		table.insert(body, tern.ui.col(setupNotes(state.setups[s.dir], s.dir)))

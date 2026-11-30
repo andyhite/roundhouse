@@ -909,6 +909,38 @@ case("main-b: Set up asks for the check, runs roundhouse init with it, lists wha
 	same((actions(split(b, "projects").c[2])), { "Set up", "Open", "Remove" }, "mu still offers Set up")
 end)
 
+-- ---- A press on an overlay's backdrop does what Esc does there
+
+case("main-b: a press on the backdrop of the Add project overlay (its list, then its path field) and of Set up's overlay closes it and runs nothing, as Esc does", function(w)
+	local b = scene(w, { "/r/lambda", "/r/mu" }, "mainb-setup")
+	b.press("main", "add-project")
+	w.reply(candidates(w, 1), { status = 0, stdout = ITEMS })
+	w.flush()
+	has(b.text("layer"), "Add project", "the Add project overlay")
+	b.outside()
+	eq(b.view().layer, nil, "a press on the backdrop closes the list")
+
+	b.press("main", "add-project")
+	w.reply(candidates(w, 2), { status = 0, stdout = ITEMS })
+	w.flush()
+	for _ = 1, 3 do
+		b.key("down")
+	end
+	b.key("enter")
+	typeText(b, "/r/rho")
+	has(b.text("layer"), "Full path of the project's checkout", "the path field")
+	b.outside()
+	eq(b.view().layer, nil, "a press on the backdrop closes the path field")
+	eq(#w.callsWith("resolve"), 0, "nothing added")
+
+	pick(b, "project /r/lambda")
+	b.press("main", "setup")
+	has(b.text("layer"), "Set up lambda", "the check overlay")
+	b.outside()
+	eq(b.view().layer, nil, "a press on the backdrop closes Set up's overlay")
+	eq(#w.callsWith("setup"), 0, "nothing ran")
+end)
+
 -- ---- Remove
 
 case("main-b: Remove forgets the project and runs nothing against its checkout, kata project or running loop", function(w)
