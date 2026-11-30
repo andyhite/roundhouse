@@ -798,38 +798,50 @@ end)
 
 -- ---- Feed
 
-case("Feed (Project mode) lists each project's own entries newest first, each naming its project, a badge in its level's tone and warn and error text tinted that tone, times muted; the Overview has no feed", function(w)
+-- The Feed's timeline lines in the order they draw (each day's `trace` under its rule).
+local function feedLines(b: any): { any }
+	local out = {}
+	for _, t in nodesOf(b, "trace") do
+		for _, l in t.p.lines do
+			table.insert(out, l)
+		end
+	end
+	return out
+end
+
+-- The labels of the Feed's day rules, in order (keyed "day <label>").
+local function dayRules(b: any): { string }
+	local out = {}
+	for _, r in nodesOf(b, "rule") do
+		if type(r.p.key) == "string" and string.sub(r.p.key, 1, 4) == "day " then
+			table.insert(out, string.sub(r.p.key, 5))
+		end
+	end
+	return out
+end
+
+case("Feed (Project mode) draws each project's own entries newest first as a timeline under its day's rule: an icon, tone and status per kind, the issue, the time muted; the Overview has no feed", function(w)
 	local b = scene(w, OVERVIEW, "overview feed")
 	local function feed(name: string): { any }
 		openProject(b, "/r/" .. name)
 		showView(b, "feed")
-		return rowsOf(b)
+		return feedLines(b)
 	end
 	local alpha = feed("alpha")
-	local s = b.text("main")
-	has(s, "a1: handoff written", "alpha's feed")
-	lacks(s, "beta's feed entry", "alpha's feed holds none of beta's")
-	yes(string.find(s, "a0 reached main", 1, true) < string.find(s, "14:06 a1: handoff written", 1, true), "newest first")
-	local function badge(cell: any): any -- a badge's label is padded to its column's width
-		return { text = cellText(cell.badge.text), tone = cell.badge.tone }
+	same({ alpha[1].target, alpha[2].target }, { "a0 reached main", "a1: handoff written" }, "alpha's entries, newest first, the loop's clock cut")
+	lacks(b.text("main"), "beta's feed entry", "alpha's feed holds none of beta's")
+	same(dayRules(b), { b.state.data.feed.rows["/r/alpha"][1].day }, "one day's rule over both, naming it")
+	eq(#nodesOf(b, "trace"), 1, "one day's timeline")
+	same({ alpha[1].icon, alpha[1].status, alpha[2].icon, alpha[2].status }, { "check", "done", "info", "done" }, "alpha's kinds: ok and info")
+	for _, l in alpha do
+		eq(l.title[1].s, "muted", "the time is muted")
 	end
-	same({ badge(alpha[1].row.cells[2]).text, badge(alpha[2].row.cells[2]).text }, { "alpha", "alpha" }, "alpha's tags")
-	eq(badge(alpha[1].row.cells[2]).tone, badge(alpha[2].row.cells[2]).tone, "one tone per project, on both its rows")
-	same({ badge(alpha[1].row.cells[3]), badge(alpha[2].row.cells[3]) }, { { text = "ok", tone = "success" }, { text = "info", tone = "info" } }, "alpha's levels")
-	same({ cellText(alpha[1].row.cells[1]), cellText(alpha[2].row.cells[1]) }, { "3m ago", "4m ago" }, "alpha's ages")
-	for _, r in alpha do
-		eq(r.row.cells[1][1].s, "muted", "an age is muted")
-	end
-	has(b.text("main"), "2 entries, newest first", "the count")
-	local alphaTone = badge(alpha[1].row.cells[2]).tone
+	same(alpha[2].title[2], { t = "  a1", s = "code" }, "the issue after the time")
+	eq(keyed(b, "chart", "heat"), nil, "no charts without a landed read")
 	local beta = feed("beta")
-	same({ badge(beta[1].row.cells[2]).text, badge(beta[2].row.cells[2]).text }, { "beta", "beta" }, "beta's tags")
-	yes(badge(beta[1].row.cells[2]).tone ~= alphaTone, "each project a tone of its own")
-	same({ badge(beta[1].row.cells[3]), badge(beta[2].row.cells[3]) }, { { text = "warn", tone = "warning" }, { text = "error", tone = "error" } }, "beta's levels")
-	same({ beta[1].row.cells[5][1], beta[2].row.cells[5][1] }, { { t = "beta's feed entry", s = "warning" }, { t = "beta's main check failed", s = "error" } }, "warn and error text tinted that tone")
-	same({ cellText(beta[1].row.cells[1]), cellText(beta[2].row.cells[1]) }, { "1m ago", "2m ago" }, "beta's ages")
+	same({ beta[1].icon, beta[1].title[2], beta[1].status }, { "warn", { t = "  Warning", s = "warning" }, "done" }, "a warning in its tone")
+	same({ beta[2].icon, beta[2].title[2], beta[2].status }, { "warn", { t = "  Error", s = "error" }, "error" }, "an error in its tone, its line an error")
 	lacks(b.text("main"), "a1: handoff written", "beta's feed holds none of alpha's")
-	has(b.text("main"), "2 entries, newest first", "beta's count")
 	-- the Overview: no tabs at all, no Feed or Hide feed button
 	b.event({ ev = "action", act = "back" })
 	eq(keyed(b, "tabs", "nav"), nil, "the Overview has no tabs strip")
@@ -1228,37 +1240,40 @@ local function filterScene(w: any, view: string): any
 	return b
 end
 
-case("on Feed, / opens a filter field and typing ab12 leaves only ab12's rows, counted and paged as matches; Esc brings every row back and closes the field, a second Esc gives the rail the keys", function(w)
+-- The Feed's Show more row, if it draws.
+local function more(b: any): any
+	local m = keyed(b, "pager", "more")
+	return m and m.p
+end
+
+case("on Feed, the field shows in the head row; / opens the filter and typing ab12 leaves only ab12's entries, counted as matches; Esc brings every entry back and closes it, a second Esc gives the rail the keys", function(w)
 	local b = filterScene(w, "feed")
-	eq(filterOpen(b), nil, "no field before /")
-	has(b.text("main"), "63 entries, newest first", "every entry")
-	local all = column(b, 4)
-	has(table.concat(all, "|"), "cd34", "cd34's rows are on the unfiltered page")
-	eq(b.key("slash", "/"), true, "/ opens it")
-	yes(filterOpen(b), "the field shows")
+	yes(filterOpen(b), "the field shows before /")
 	eq(filterOpen(b).p.text, "", "empty")
-	eq(#rowsOf(b), 50, "an empty filter hides nothing")
+	eq(b.state.filter, nil, "the filter isn't open")
+	eq(#feedLines(b), 50, "the first 50 entries")
+	same({ more(b).variant, more(b).page, more(b).total, more(b).size, more(b).label }, { "more", 1, 63, 50, "entries" }, "Show more counts all 63")
+	has(fake.text(feedLines(b)), "cd34", "cd34's entries are shown")
+	eq(b.key("slash", "/"), true, "/ opens it")
+	yes(b.state.filter, "open")
+	eq(#feedLines(b), 50, "an empty filter hides nothing")
 	typed(b, "ab12")
 	eq(filterOpen(b).p.text, "ab12", "what's typed")
-	local rows = column(b, 4)
-	eq(#rows, 50, "the first page of the matches")
-	for _, issue in rows do
-		has(issue, "ab12", "only ab12's rows")
+	local lines = feedLines(b)
+	eq(#lines, 50, "the first 50 matches")
+	for _, l in lines do
+		eq(l.title[2].t, "  ab12", "only ab12's entries")
 	end
-	has(b.text("main"), "60 entries, newest first", "the matches are counted")
-	local pager = keyed(b, "pager", "pager").p
-	same({ pager.page, pager.total, pager.size }, { 1, 60, 50 }, "the pager counts the matches")
-	b.event({ ev = "change", id = "main.frame.page.feed.entries.pager", value = 2 })
-	eq(#rowsOf(b), 10, "the second page holds the other ten matches")
-	for _, issue in column(b, 4) do
-		has(issue, "ab12", "page 2 holds only matches")
-	end
+	same({ more(b).page, more(b).total }, { 1, 60 }, "Show more counts the matches")
+	b.event({ ev = "action", id = "main.frame.page.feed.entries.more", act = "more" })
+	eq(#feedLines(b), 60, "Show more adds the other ten matches")
+	eq(more(b).page, 2, "two pages loaded")
 	eq(b.key("escape"), true, "Esc")
-	eq(filterOpen(b), nil, "the field closed")
+	eq(b.state.filter, nil, "the filter closed")
+	eq(filterOpen(b).p.text, "", "the field empty")
 	eq(b.state.scope, "/r/filt", "still in the project")
-	has(b.text("main"), "63 entries, newest first", "every row back")
-	eq(#rowsOf(b), 50, "from the first page")
-	same({ keyed(b, "pager", "pager").p.page, keyed(b, "pager", "pager").p.total }, { 1, 63 }, "the pager counts them all again")
+	eq(#feedLines(b), 50, "every entry back, from the first page")
+	same({ more(b).page, more(b).total }, { 1, 63 }, "Show more counts them all again")
 	b.key("escape")
 	eq(b.state.scope, "/r/filt", "a second Esc stays in the project")
 	eq(b.state.railFocus, true, "it gives the rail the keys")
@@ -1268,15 +1283,124 @@ case("a filter matches an entry's text, ignoring case, and one matching nothing 
 	local b = filterScene(w, "feed")
 	b.key("slash", "/")
 	typed(b, "STEP 5")
-	eq(#rowsOf(b), 11, "step 5 and step 50 to 59")
-	has(b.text("main"), "11 entries, newest first", "counted")
+	eq(#feedLines(b), 11, "step 5 and step 50 to 59")
+	eq(more(b), nil, "no Show more for fewer than a page")
 	for i = 1, 6 do
 		b.key("backspace")
 	end
 	typed(b, "nothing like it")
-	eq(#rowsOf(b), 0, "no rows")
-	eq(nodesOf(b, "table")[1].p.empty, `No rows match "nothing like it"`, "the no-match line, as typed")
-	has(b.text("main"), "0 entries, newest first", "none counted")
+	eq(#feedLines(b), 0, "no entries")
+	has(fake.text(keyed(b, "text", "empty")), `No rows match "nothing like it"`, "the no-match line, as typed")
+end)
+
+case("a click in the Feed's field opens the filter and what's typed goes there; its editor's edits apply", function(w)
+	local b = filterScene(w, "feed")
+	b.key("escape")
+	eq(b.state.railFocus, true, "the rail holds the keys")
+	b.event({ ev = "focus", id = "main.frame.page.feed.head.filter" })
+	yes(b.state.filter, "the click opened the filter")
+	eq(b.state.railFocus, false, "the page holds the keys")
+	typed(b, "cd")
+	eq(filterOpen(b).p.text, "cd", "typed into it")
+	eq(#feedLines(b), 3, "cd34's three entries")
+	b.event({ ev = "edit", id = "main.frame.page.feed.head.filter", from = 0, to = 2, cursor = 4, len = 2, text = "ab12" })
+	eq(filterOpen(b).p.text, "ab12", "the editor's own edit")
+	eq(#feedLines(b), 50, "ab12's first 50")
+end)
+
+case("Show more and → add a page of the Feed, ← takes one away, never past what there is; the bar names the keys", function(w)
+	local b = filterScene(w, "feed")
+	has(bar(b), "←→ more", "the bar names the keys")
+	b.key("right")
+	eq(#feedLines(b), 63, "→ shows the rest")
+	eq(more(b).page, 2, "two pages")
+	b.key("right")
+	eq(more(b).page, 2, "no page past the last")
+	b.key("left")
+	eq(#feedLines(b), 50, "← one page")
+	b.key("left")
+	eq(more(b).page, 1, "never fewer than one")
+	b.event({ ev = "action", id = "main.frame.page.feed.entries.more", act = "more" })
+	eq(#feedLines(b), 63, "Show more too")
+	b.key("slash", "/")
+	typed(b, "ab")
+	eq(#feedLines(b), 50, "a new filter starts from its first page")
+	b.key("escape")
+	-- filt holds only info entries: Warn+ and Landed each say they have none
+	b.event({ ev = "select", id = "main.frame.page.feed.head.level", item = "warn" })
+	has(fake.text(keyed(b, "text", "empty")), "No warnings or errors", "Warn+'s empty line")
+	b.event({ ev = "select", id = "main.frame.page.feed.head.level", item = "landed" })
+	has(fake.text(keyed(b, "text", "empty")), "Nothing landed in the feed", "Landed's empty line")
+end)
+
+-- tl: entries of every kind over three days, 60 more info entries before them, and three landings
+case("the Feed's level filter keeps All, Warn+ (warn, error, alert) or Landed entries, each from the first page, its empty line its own; the charts draw towerView's landed counts", function(w)
+	local b = scene(w, { "/r/tl" }, "timeline")
+	openProject(b, "/r/tl")
+	showView(b, "feed")
+	local level = keyed(b, "tabs", "level")
+	same({ level.p.variant, level.p.active }, { "segmented", "all" }, "segmented, All")
+	same({ level.p.items[1].label, level.p.items[2].label, level.p.items[3].label }, { "All", "Warn+", "Landed" }, "its three levels")
+	local function kinds(): { string }
+		local out = {}
+		for _, l in feedLines(b) do
+			table.insert(out, l.icon)
+		end
+		return out
+	end
+	eq(#feedLines(b), 50, "All: the first page")
+	b.key("right")
+	eq(#feedLines(b), 66, "every entry")
+	local function pick(id: string)
+		b.event({ ev = "select", id = "main.frame.page.feed.head.level", item = id })
+	end
+	pick("warn")
+	eq(keyed(b, "tabs", "level").p.active, "warn", "Warn+ active")
+	same(kinds(), { "warn", "shield-alert", "x-circle" }, "the warning, the approval and the failed check")
+	eq(more(b), nil, "one page")
+	pick("landed")
+	same(kinds(), { "merge", "merge" }, "the two landings")
+	b.key("slash", "/")
+	typed(b, "zz")
+	has(fake.text(keyed(b, "text", "empty")), `No rows match "zz"`, "the text filter's line")
+	b.key("escape")
+	pick("warn")
+	b.key("slash", "/")
+	typed(b, "t1")
+	has(fake.text(keyed(b, "text", "empty")), `No rows match "t1"`, "a text filter on top of Warn+")
+	b.key("escape")
+	pick("all")
+	eq(#feedLines(b), 50, "All again, from the first page")
+	-- each day's entries under a rule naming it, in order
+	local rows, days = b.state.data.feed.rows["/r/tl"], {}
+	for _, r in rows do
+		if days[#days] ~= r.day then
+			table.insert(days, r.day)
+		end
+	end
+	b.key("right")
+	local rules = dayRules(b)
+	eq(#days, 3, "three days of entries")
+	same(rules, days, "a rule per day, in order")
+	eq(#nodesOf(b, "trace"), 3, "a timeline per day")
+	-- the charts: towerView's own
+	local c = b.state.data.feed.charts["/r/tl"]
+	local heat, week = keyed(b, "chart", "heat").p, keyed(b, "chart", "week").p
+	same({ heat.kind, heat.token, heat.summary, week.kind, week.size, week.summary }, { "heatmap", "success", "3 issues landed in 16 weeks", "bars", "sm", c.week.summary }, "a heatmap and this week's bars")
+	same({ heat.cells, heat.tips, heat.rows, heat.cols, week.series }, { c.heat.cells, c.heat.tips, c.heat.rows, c.heat.cols, c.week.series }, "their data is towerView's")
+end)
+
+case("a project's Feed starts on All and its first page when it's opened again", function(w)
+	local b = scene(w, { "/r/tl" }, "timeline")
+	openProject(b, "/r/tl")
+	showView(b, "feed")
+	b.event({ ev = "select", id = "main.frame.page.feed.head.level", item = "landed" })
+	b.key("escape")
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.overview" })
+	openProject(b, "/r/tl")
+	showView(b, "feed")
+	eq(keyed(b, "tabs", "level").p.active, "all", "All again")
+	eq(#feedLines(b), 50, "its first page")
 end)
 
 case("on Recent a filter matches a session's id or title, pages through its matches only, drops a selection it hides, and a no-match shows the line", function(w)
@@ -1336,17 +1460,17 @@ case("the filter field edits at a caret: ←/→, Home, End, ⌫ and an editor's
 	eq(filterOpen(b).p.cursor, 1, "a UTF-16 offset")
 	b.key("end")
 	eq(filterOpen(b).p.cursor, 5, "End")
-	b.event({ ev = "edit", id = "main.frame.page.filter", from = 0, to = 1, cursor = 0, len = 5, text = "" })
+	b.event({ ev = "edit", id = "main.frame.page.feed.head.filter", from = 0, to = 1, cursor = 0, len = 5, text = "" })
 	eq(filterOpen(b).p.text, "ab12", "the editor's own edit")
-	b.event({ ev = "edit", id = "main.frame.page.filter", from = 0, to = 0, cursor = 1, len = 99, text = "stale" })
+	b.event({ ev = "edit", id = "main.frame.page.feed.head.filter", from = 0, to = 0, cursor = 1, len = 99, text = "stale" })
 	eq(filterOpen(b).p.text, "ab12", "an edit against other text is dropped")
-	eq(#rowsOf(b), 50, "ab12's rows")
+	eq(#feedLines(b), 50, "ab12's entries")
 	b.key("tab")
 	eq(activeTab(b), "sessions", "Tab went on")
 	eq(filterOpen(b), nil, "the field is gone")
 	showView(b, "feed")
-	eq(#rowsOf(b), 50, "Feed's first page, unfiltered")
-	has(b.text("main"), "63 entries, newest first", "every entry")
+	eq(b.state.filter, nil, "the filter cleared")
+	eq(more(b).total, 63, "every entry")
 	eq(b.key("slash", "/"), true, "/ opens it again")
 	eq(filterOpen(b).p.text, "", "empty")
 end)

@@ -579,8 +579,8 @@ test("every table's cells keep their column's width whatever their text, the gro
 	const width = (c) => (typeof c === "string" ? cols(c) : Array.isArray(c) ? c.reduce((n, s) => n + cols(s), 0)
 		: c.badge ? cols(c.badge.text) + 2 : width(c.text) + (c.dot ? 3 : 0));
 	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name"), wide = view("漢字テキスト🎉 ".repeat(30), "モデル".repeat(20), "プロジェクト名前");
-	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, feed: Object.values(v.feed.pages).flatMap((p) => p[0]), projects: v.sections.map((s) => s.row) });
-	const grow = { sessions: [4], needs: [1, 2], recent: [2], feed: [3, 4] }; // Needs you's and Feed's Issue grow too (roundhouse#rgz5)
+	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, projects: v.sections.map((s) => s.row) });
+	const grow = { sessions: [4], needs: [1, 2], recent: [2] }; // Needs you's Issue grows too (roundhouse#rgz5)
 	for (const [name, rows] of Object.entries(tables(short))) {
 		const all = [...rows, ...tables(long)[name], ...tables(wide)[name]];
 		expect(all.length).toBeGreaterThan(1);
@@ -594,7 +594,6 @@ test("every table's cells keep their column's width whatever their text, the gro
 	// long text cut at its column's width: … at the cut, the whole text its title; a grow column's isn't cut
 	const [stuck] = long.rows;
 	expect(stuck.cells[2]).toEqual({ text: `${"m".repeat(21)}…`, title: "m".repeat(60) });
-	expect(Object.values(long.feed.pages).flatMap((p) => p[0])[0].cells[1].badge).toMatchObject({ text: "a-long-proj…", title: "a-long-project-name" });
 	expect(stuck.cells[5].title).toBe(`1m ago · ${"x ".repeat(120)}`);
 	expect([stuck.cells[5].text[0], stuck.cells[5].text.map((s) => (typeof s === "string" ? s : s.t)).join("")]).toEqual([{ t: "1m ago · ", s: "muted" }, expect.stringMatching(/^1m ago · x x .*x… *$/)]);
 	expect(stuck.cells[4]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) });
@@ -915,6 +914,23 @@ test("a project's landed counts every one of the last 112 days (zeros kept, endi
 	expect(alpha.landed.days.map((d) => d.date)).toEqual(Array.from({ length: 112 }, (_, i) => localDay(111 - i)));
 	expect(alpha.landed.days.filter((d) => d.count).map((d) => [d.date, d.count])).toEqual([[localDay(111), 1], [localDay(10), 1], [localDay(0), 2]]);
 	expect(alpha.landed.total).toBe(4);
+	// the Feed's charts show those counts: a heatmap cell per day in Monday-first week columns (a share of the busiest
+	// day's count, a tip naming it), the total under it; this week's bars, Monday to Sunday, and how many landed in it
+	const { heat, week } = v.feed.charts[a.dir];
+	const dow = (n) => (new Date(daysAgo(n)).getDay() + 6) % 7, at = (n) => dow(111) + 111 - n;
+	const cellOf = (n) => heat.cells[at(n) % 7][Math.floor(at(n) / 7)], tipOf = (n) => heat.tips[at(n) % 7][Math.floor(at(n) / 7)];
+	expect([cellOf(0), cellOf(10), cellOf(111), cellOf(5)]).toEqual([1, 0.5, 0.5, 0]);
+	const numbers = heat.cells.flat().filter((c) => typeof c === "number");
+	expect(numbers).toHaveLength(112);
+	expect(numbers.reduce((s, c) => s + c * 2, 0)).toBe(alpha.landed.total); // max 2: each cell's count back
+	expect(heat.cells.flat().filter((c) => c === "")).toHaveLength(heat.cells.length * heat.cells[0].length - 112); // days outside the window: no cell
+	expect(tipOf(0)).toBe(`${new Date(daysAgo(0)).toLocaleDateString("en-US", { month: "short" })} ${new Date(daysAgo(0)).getDate()}: 2 landed`);
+	expect(heat.rows).toEqual(["Mon", "", "Wed", "", "Fri", "", ""]);
+	expect(heat.summary).toBe("4 issues landed in 16 weeks");
+	expect(week.series.map((b) => b.label)).toEqual(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+	expect(week.series[dow(0)].value).toBe(2);
+	expect(week.series.reduce((s, b) => s + b.value, 0)).toBe(2); // daysAgo(10) is in an earlier week
+	expect(week.summary).toBe("2 landed this week");
 	// a project with state but no publish records: the grid is still 112 zeros
 	b.put("checks.json", {});
 	const empty = (await tower(a.dir, b.dir)).sections[1];
@@ -1437,18 +1453,22 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 
 	const v = await tower(a.dir);
 	expect(v.sections[0].feed).toBeUndefined(); // no project section holds a feed
-	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual([
-		"5m ago alpha warn Draining: no new sessions",
-		"8m ago alpha info Name it  a9 a9 waits on you",
-		"10m ago alpha alert Third  a3 a3's tab is gone",
-		"20m ago alpha alert a1 a1 (First) hasn't changed for 20 min: it looks stuck.", // a1: no read names its title
-		"30m ago alpha info a1 launched generator a1",
+	// each entry a timeline line: the local clock time, the kind's words, the issue and the title a read gives; the text
+	// on one line, its further lines as the detail
+	const clock = (ago) => { const d = new Date(now - ago * 60_000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+	const rows = v.feed.rows[a.dir];
+	expect(rows.map((r) => [r.line.title.map((s) => s.t).join(""), r.line.target, r.line.detail ?? null])).toEqual([
+		[`${clock(5)}  Warning`, "Draining:", "no new sessions"],
+		[`${clock(8)}  a9  Name it`, "a9 waits on you", null],
+		[`${clock(10)}  Error  a3  Third`, "a3's tab is gone", null],
+		[`${clock(20)}  Error  a1`, "a1 (First) hasn't changed for 20 min: it looks stuck.", null], // a1: no read names its title
+		[`${clock(30)}  a1`, "launched generator a1", null],
 	]);
-	// time muted, level a badge in its tone, warn and alert text tinted, info text plain
-	const [warn, , alert, , info] = v.feed.pages[a.dir][0].map((row) => row.cells);
-	expect(warn[0][0].s).toBe("muted");
-	expect([warn[2].badge.tone, alert[2].badge.tone, info[2].badge.tone]).toEqual(["warning", "error", "info"]);
-	expect([warn[4][0].s, alert[4][0].s, unpad(info[4])]).toEqual(["warning", "error", "launched generator a1"]);
+	// time muted; warn and alert lines in their tone and in Warn+, an alert's line an error
+	expect(rows.every((r) => r.line.title[0].s === "muted")).toBe(true);
+	expect(rows.map((r) => [r.line.icon, r.line.title[1].s, r.line.status, r.warn])).toEqual([
+		["warn", "warning", "done", true], ["info", "code", "done", false], ["warn", "error", "error", true], ["warn", "error", "error", true], ["info", "code", "done", false]]);
+	expect(rows.map((r) => r.find)).toEqual(["draining:\n  no new sessions", "a9 name it a9 waits on you", "a3 third a3's tab is gone", "a1 a1 (first) hasn't changed for 20 min: it looks stuck.", "a1 launched generator a1"]);
 	expect(v.notices.map((n) => [n.level, n.text, n.sub])).toEqual([
 		["error", "alpha: a3's tab is gone", "Third"],
 		["error", "alpha: a1 (First) hasn't changed for 20 min: it looks stuck.", ""],
@@ -1462,6 +1482,37 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	expect(t.clear.steps.map(code)).toEqual([["roundhouse --stop --now"], ["ps"], ["kata show a3"],
 		["kata label rm a3 evaluating", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`]]);
 	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
+});
+
+// The Feed's timeline: what the loop writes for each kind of event gives its line's icon, tone and status; each entry
+// sits under its local day's rule; Warn+ and Landed are flags on the rows.
+test("feed entries read as a timeline: landed, check passed or failed, approval asked, claimed, loop restarted and error each an icon and tone, under Today, Yesterday or a date", () => {
+	const now = new Date(2026, 10, 30, 15).getTime(), iso = (h) => new Date(now - h * 3600_000).toISOString(); // a Monday, 15:00 local
+	const v = towerView([{ dir: "/r/a", name: "a", listed: true, last: null, error: null, waiting: [], feed: [
+		{ time: iso(0.5), level: "info", issue: "a1", text: "14:30  a1 landed at 0ec731b3: checked none (no open issue is tied to it) · updated none" },
+		{ time: iso(1), level: "ok", issue: null, text: "14:00  ✓ main passes the check at 0ec731b3" },
+		{ time: iso(2), level: "alert", issue: null, text: "main fails the check at 1dbe6a96: q9 is the only work admitted." },
+		{ time: iso(3), level: "alert", issue: "a2", text: "a2 (Second) wants approval for a tool in its tab." },
+		{ time: iso(20), level: "ok", issue: "a1", text: "19:00  ▶ generator a1  First thing" },
+		{ time: iso(40), level: "info", issue: null, text: "roundhouse loop  4 slots · tabs in Tern session X" },
+		{ time: iso(60), level: "error", issue: null, text: "checking main: boom" },
+		{ time: "not a time", level: "info", issue: null, text: "undated" },
+	], status: { running: true, slots: 1, main: { status: "ok" }, active: [{ runId: "r1", id: "a1", role: "generator", title: "First thing", state: "running", start: now - 60_000 }], pending: [], recent: [] } }], now);
+	const rows = v.feed.rows["/r/a"];
+	expect(rows.map((r) => [r.day, r.line.icon, r.line.title.slice(1).map((s) => [s.t.trim(), s.s]), r.line.target, r.line.status, r.warn, r.landed])).toEqual([
+		["Today", "merge", [["Landed", "success"], ["a1", "code"], ["First thing", "strong"]], "a1 landed at 0ec731b3: checked none (no open issue is tied to it) · updated none", "done", false, true],
+		["Today", "check", [["Check passed", "success"]], "main passes the check at 0ec731b3", "done", false, false],
+		["Today", "x-circle", [["Check failed", "error"]], "main fails the check at 1dbe6a96: q9 is the only work admitted.", "error", true, false],
+		["Today", "shield-alert", [["Approval asked", "warning"], ["a2", "code"]], "a2 (Second) wants approval for a tool in its tab.", "done", true, false],
+		["Yesterday", "play", [["Claimed", "info"], ["a1", "code"], ["First thing", "strong"]], "generator a1 First thing", "done", false, false],
+		["Sat, Nov 28", "repeat", [["Loop restarted", "muted"]], "roundhouse loop 4 slots · tabs in Tern session X", "done", false, false],
+		["Sat, Nov 28", "warn", [["Error", "error"]], "checking main: boom", "error", true, false],
+		["Undated", "info", [], "undated", "done", false, false],
+	]);
+	expect(rows.slice(0, 7).map((r) => r.line.title[0])).toEqual(["14:30", "14:00", "13:00", "12:00", "19:00", "23:00", "03:00"].map((t) => ({ t, s: "muted" })));
+	expect(rows[7].line.title).toEqual([]); // no time to show
+	expect(v.feed.size).toBe(50);
+	expect(v.feed.charts["/r/a"]).toBeNull(); // a status from before landings: no charts
 });
 
 // Project mode: each project's Sessions, Needs you, Queue, Recent and Feed hold only its rows, and each tab's count is
@@ -1490,13 +1541,13 @@ test("each project's Project mode lists only its own rows, its tab counts are it
 	expect(v.rows.map((row) => row.id)).toEqual(["run r1", "run r2"]);
 	expect(v.needs.map((row) => row.id)).toEqual(["run r1", "run r2"]);
 	expect(v.dock.length).toBe(3);
-	expect(v.feed.pages[a.dir].flat().length + v.feed.pages[b.dir].flat().length).toBe(4);
+	expect(v.feed.rows[a.dir].length + v.feed.rows[b.dir].length).toBe(4);
 	const want = { [a.dir]: { sessions: 1, needs: 1, queue: 0, recent: 1, feed: 2 }, [b.dir]: { sessions: 1, needs: 1, queue: 0, recent: 2, feed: 2 }, [c.dir]: { sessions: 0, needs: 0, queue: 0, recent: 0, feed: 0 } };
 	for (const s of v.sections) {
 		const dir = s.dir, own = v.scoped[dir], tabs = Object.fromEntries(v.views[dir].map((x) => [x.id, x.count]));
 		expect(v.views[dir].map((x) => x.id), s.name).toEqual(["sessions", "needs", "queue", "recent", "feed"]);
 		// every list says whose it is, and its tab counts what it draws
-		const recent = v.recent.pages[dir].flat(), feed = v.feed.pages[dir].flat();
+		const recent = v.recent.pages[dir].flat(), feed = v.feed.rows[dir];
 		for (const [name, rows] of [["rows", own.rows], ["needs", own.needs], ["queue", own.queue.rows], ["notReady", own.queue.notReady], ["recent", recent], ["feed", feed]]) expect(rows.every((row) => row.dir === dir), `${s.name} ${name}`).toBe(true);
 		expect(tabs, s.name).toEqual({ sessions: own.rows.filter((row) => !row.disabled && v.targets[row.id]).length, needs: own.needs.filter((row) => !row.disabled).length, queue: own.queue.rows.length, recent: recent.length, feed: feed.length });
 		expect(tabs, s.name).toEqual(want[dir]);
@@ -1511,27 +1562,25 @@ test("each project's Project mode lists only its own rows, its tab counts are it
 	expect(v.scoped[b.dir].rows.map((row) => row.id)).toEqual(["run r2"]);
 	expect(v.scoped[a.dir].needs.map((row) => row.id)).toEqual(["run r1"]);
 	expect(v.scoped[b.dir].needs.map((row) => row.id)).toEqual(["run r2"]);
-	// Recent's and the Feed's pages per project; each issue by the title its project's reads give it, its id after
+	// Recent's pages and the Feed's rows per project; each issue by the title its project's reads give it, its id before
+	const line = (row) => `${row.line.title.slice(1).map((s) => s.t.trim()).join(" ")} | ${row.line.target}`;
 	expect(v.feed.size).toBe(50);
-	expect(texts({ rows: v.feed.pages[a.dir][0] })).toEqual(["10m ago alpha info Title a2  a2 alpha second", "30m ago alpha info Alpha work  a1 alpha first"]);
-	expect(texts({ rows: v.feed.pages[b.dir][0] })).toEqual(["5m ago beta info Title b2  b2 beta second", "20m ago beta info Beta work  b1 beta first"]);
-	expect(v.feed.pages[c.dir]).toEqual([[]]);
-	// each project's tag keeps one tone on all its rows, alpha's and beta's differ
-	const [a2, a1] = v.feed.pages[a.dir][0].map((row) => row.cells[1].badge), [b2, b1] = v.feed.pages[b.dir][0].map((row) => row.cells[1].badge);
-	expect([a2, b2]).toEqual([a1, b1]);
-	expect(a1.tone).not.toBe(b1.tone);
+	expect(v.feed.rows[a.dir].map(line)).toEqual(["a2 Title a2 | alpha second", "a1 Alpha work | alpha first"]);
+	expect(v.feed.rows[b.dir].map(line)).toEqual(["b2 Title b2 | beta second", "b1 Beta work | beta first"]);
+	expect(v.feed.rows[c.dir]).toEqual([]);
 	expect(v.recent.pages[a.dir].flat().map((row) => cell(row.cells[1]))).toEqual(["a2"]);
 	expect(v.recent.pages[b.dir].flat().map((row) => cell(row.cells[1]))).toEqual(["b2", "b3"]);
 	expect(v.recent.pages[c.dir]).toEqual([[]]);
 	expect(Object.keys(v.recent.pages)).toEqual([a.dir, b.dir, c.dir]); // by project only: the Overview has no Recent or Feed
+	expect(Object.keys(v.feed.rows)).toEqual([a.dir, b.dir, c.dir]);
 
-	// 120 of alpha's entries: pages of 50 under alpha, beta's own page unchanged
+	// 120 of alpha's entries: all of them under alpha (the block shows them 50 more at a time), beta's unchanged
 	a.put("feed.jsonl", feed(...Array.from({ length: 120 }, (_, i) => [200 - i, "a1", `entry ${i}`])));
 	const w = await tower(a.dir, b.dir, c.dir);
 	expect(w.views[a.dir][4].count).toBe(120);
 	expect(w.views[b.dir][4].count).toBe(2);
-	expect(w.feed.pages[a.dir].map((p) => p.length)).toEqual([50, 50, 20]);
-	expect(w.feed.pages[b.dir].map((p) => p.length)).toEqual([2]);
+	expect(w.feed.rows[a.dir]).toHaveLength(120);
+	expect(w.feed.rows[b.dir]).toHaveLength(2);
 });
 
 // Two checkouts named app: each label (the scope's and its group's heading) adds its parent folder; two whose
@@ -1732,7 +1781,7 @@ test("a repo whose status lacks active, pending or main is an error section whil
 
 test("a feed entry without a level is shown with the default info level", async () => {
 	const v = towerView([{ dir: "/a", name: "a", status: goodStatus(), feed: [{ time: new Date(1_000).toISOString(), text: "no level here" }] }], 1_000);
-	expect(v.feed.pages["/a"][0].map((r) => r.cells.map(cell).join(" "))).toEqual([expect.stringContaining("info")]);
+	expect(v.feed.rows["/a"].map((r) => [r.line.icon, r.line.status, r.warn])).toEqual([["info", "done", false]]);
 });
 
 test("a recent run record without end renders in the dock with an empty date", async () => {
@@ -1749,7 +1798,7 @@ test("durations round to whole minutes first; a bad or negative time is empty te
 	const v = towerView([{ dir: "/a", name: "a", listed: true, last: null, error: null, waiting: [{ id: "q1", title: "T", question: { author: "generator", body: "Q?" } }],
 		feed: [{ level: "info", text: "hi" }, { time: "not a date", level: "info", text: "hi" }, { time: at(3 * 60_000), level: "info", text: "hi" }],
 		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 10 * 60_000 }] }) }], now);
-	expect(v.feed.pages["/a"][0].map((r) => cell(r.cells[0])).sort()).toEqual(["", "", "3m ago"]);
+	expect(v.feed.rows["/a"].map((r) => r.line.title.length).sort()).toEqual([0, 0, 1]); // only a good time shows one
 	expect(JSON.stringify(v)).not.toMatch(/NaN|undefined|-\d+m\b/);
 	expect(v.needs.map((r) => cell(r.cells[3]))).toEqual([""]);
 });
@@ -1776,7 +1825,7 @@ test("a waiting that isn't a list, an agents or asked map that is null, and feed
 		const v = towerView([{ dir: "/a", name: "a", listed: true, waiting, feed: [null, 3, "x"], status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: NOW, tab: "5" }] }) }], NOW, null, null);
 		expect(v.sections[0].rows.map((r) => r.id)).toEqual(["run r1"]);
 		expect(v.needs).toEqual([]);
-		expect(v.feed.pages["/a"].flat()).toEqual([]);
+		expect(v.feed.rows["/a"]).toEqual([]);
 		clean(v);
 	}
 });
@@ -1794,7 +1843,7 @@ test("a future time is empty in every ago, and a run with a tab but no title nam
 	const feed = [{ time: new Date(now + 1000).toISOString(), level: "info", text: "later" }, { time: new Date(now + 3_600_000).toISOString(), level: "info", text: "much later" }];
 	const v = towerView([{ dir: "/a", name: "a", listed: true, feed, waiting: [{ id: "q1", question: { author: "g", body: "Q", at: new Date(now + 1000).toISOString() } }],
 		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 1000, tab: "5" }] }) }], now);
-	expect(v.feed.pages["/a"][0].map((r) => cell(r.cells[0]))).toEqual(["", ""]);
+	expect(v.feed.rows["/a"].map((r) => r.line.target)).toEqual(["much later", "later"]);
 	expect(v.sessions["5"].title).toBe("a1");
 	expect(JSON.stringify(v)).not.toMatch(/0m ago|-0|undefined/);
 });

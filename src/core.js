@@ -2041,7 +2041,7 @@ export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWi
 // it, or will).
 const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], already: ["already there", "muted"], unknown: ["push unknown", "warning"] };
 const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
-// Recent keeps the latest DOCK finished sessions and shows DOCK_PAGE at a time, Feed FEED_PAGE entries at a time;
+// Recent keeps the latest DOCK finished sessions and shows DOCK_PAGE at a time, Feed FEED_PAGE entries more at a time;
 // a loop's alerts toast from its latest ALERTS feed entries.
 const DOCK = 100, DOCK_PAGE = 20, FEED_PAGE = 50, ALERTS = 20, CHECK_WARNING = 15 * 60_000;
 // rows cut into pages of size, one empty page for none
@@ -2214,12 +2214,10 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
 // - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [dir]: that project's dock rows cut into pages
 //   of size, [[]] for none } }.
-// - feed: the Feed view: every repo's feed entries in one list, newest first, as rows under time (muted), project,
-//   level (a badge: alert and error in the error tone, warn warning, ok success, info info), issue (as Needs you's: the title a read of its repo gives, from its sessions, recent ones and what waits
-//   on you), text (tinted
-//   its level's tone for alert, error and warn). The Queue and Feed tables' project cell is
-//   projectTag's badge, one tone per name. { size (FEED_PAGE), pages: { [dir]: that project's entries cut into
-//   pages of size } }.
+// - feed: the Feed view: { size (FEED_PAGE: how many entries each Show more adds), rows: { [dir]: that project's
+//   entries, newest first (a bad date last), as feedRow's timeline lines, the issue named as Needs you does (the title
+//   a read of its repo gives, from its sessions, recent ones and what waits on you) }, charts: { [dir]: landedCharts of
+//   its section's landed, null with none } }. The Queue table's project cell is projectTag's badge, one tone per name.
 // - dock and feed rows carry `find`: their issue id, title and text, lower case, which the block's `/` filter searches.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
 //   Tern action names: Sessions: show-tab (↵), open-evidence (e), open-issue (i: kata's web UI for it), pause-loop or
@@ -2254,7 +2252,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   a target), then the loop keys. The loop keys are those of the loop p, s and S act on (the selected row's own
 //   project's running loop, none when that project has none; a project's row: ↵ open, then its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
-//   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page; back: Esc's
+//   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page; more: the Feed's
+//   (←→ fewer or more), while it has more entries than a page; back: Esc's
 //   on the page, to the rail; rail: { all | [dir]: the keys while the rail holds them: ↑↓ move, ↵ page, then the loop keys of
 //   that entry's page (a project's own loop, the Overview's only running one) and, for a project, ⇥ views }.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error; its sub the issue's title
@@ -2326,12 +2325,12 @@ export function toastOf(notices, sections, seen) {
 //   only: the loop they act on with nothing selected (or a row no list shows): the one running loop, else null.
 // - pages: { [scope]: { [view]: [[row id]] } }: each scope's views' pages (the Overview's, "all": Projects and Needs you;
 //   a project's: Sessions, Needs you, Queue, Recent and Feed), each page the row ids ↑/↓ step through, in the order
-//   they're drawn and without disabled rows: Projects, Sessions and Needs you one page, Recent its pages; Feed its pages
-//   and Queue one, with nothing to select.
+//   they're drawn and without disabled rows: Projects, Sessions and Needs you one page, Recent its pages; Feed and
+//   Queue one, with nothing to select.
 // - primary: { [row id]: "send" | "start" | "retry-start" | "setup" }: the one primary button while that row is selected and no overlay,
 //   confirm strip or Start panel takes it: Send for an issue waiting on you and a session whose agent waits for input
 //   (their fields), else a project's card's primary (Start, Retry or Set up).
-export function selection({ sections, rows, needs, dock, scoped, recent, feed, targets }) {
+export function selection({ sections, rows, needs, dock, scoped, recent, targets }) {
 	const running = sections.filter((s) => s.controls.length);
 	const loopOf = (dir) => (running.some((s) => s.dir === dir) ? dir : false);
 	const loops = Object.fromEntries([...rows, ...needs, ...dock, ...sections.map((s) => ({ ...s.row, dir: s.dir }))].map((r) => [r.id, loopOf(r.dir)]));
@@ -2341,7 +2340,7 @@ export function selection({ sections, rows, needs, dock, scoped, recent, feed, t
 		needs: [ids(scoped[s.dir].needs)],
 		queue: [[]],
 		recent: recent.pages[s.dir].map(ids),
-		feed: feed.pages[s.dir].map(() => []),
+		feed: [[]],
 	}])) };
 	const primary = {};
 	for (const r of needs) if (r.id.startsWith("ask ")) primary[r.id] = "send"; // the prefix, not a "#": a project's dir may hold one
@@ -2474,12 +2473,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		for (const e of entries.slice(0, ALERTS)) {
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "" });
 		}
-		// time muted, project its tag, level a badge in its tone; warn, alert and error text tinted that tone
-		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { id: `feed ${dir} ${i}`, dir, find: findText(e.issue, titles.get(e.issue), e.text), cells: fitRow([
-			[{ t: now - Date.parse(e.time) < 86_400_000 ? ago(now, Date.parse(e.time)) : Number.isFinite(Date.parse(e.time)) ? String(e.time).slice(0, 10) : "", s: "muted" }],
-			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, issueCell(e.issue, titles.get(e.issue)),
-			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
-		], FEED_W) } }));
+		// a timeline line per entry (feedRow): its kind's icon and tone, the issue and its title, its time and day
+		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: feedRow(e, `feed ${dir} ${i}`, dir, titles.get(e.issue), now) }));
 		const waitingItems = waiting.map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: carlyCap(i.why || "waiting on you"), question: carlyCap(i.question?.body) }));
 		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
 		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
@@ -2815,7 +2810,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const scopes = [{ id: "all", label: "All projects" }, ...sections.map((s) => ({ id: s.dir, label: labelOf(s) }))];
 	const own = (list, dir) => list.filter((r) => r.dir === dir);
 	const byDir = (f) => Object.fromEntries(sections.map((s) => [s.dir, f(s)]));
-	const feed = { size: FEED_PAGE, pages: byDir((s) => paged(own(feedRows, s.dir), FEED_PAGE)) };
+	const feed = { size: FEED_PAGE, rows: byDir((s) => own(feedRows, s.dir)), charts: byDir((s) => landedCharts(s.landed)) };
 	const recent = { size: DOCK_PAGE, pages: byDir((s) => paged(own(dock, s.dir), DOCK_PAGE)) };
 	// the Queue view: every running loop's picks in order (its count: the ready issues), then what isn't ready yet
 	const queue = { rows: sections.flatMap((s) => s.queued), notReady: sections.flatMap((s) => s.notReady) };
@@ -2856,7 +2851,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		.map(([pane, s]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, asked: asked[pane] ?? "" })).sort((a, b) => a.pane - b.pane);
 	const next = waiting.length ? { first: waiting[0].pane, after: Array.from({ length: waiting[waiting.length - 1].pane }, (_, at) => nextWaiting(waiting, at).pane) } : null;
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, feed, targets }), sessions, waiting, next, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, next, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.
@@ -2895,7 +2890,7 @@ function hintKeys(sections, dock, targets, tabs) {
 	// page), ↵ back to the page, then the keys of the loop its entry's page acts on: a project's own, the Overview's only one
 	const railLead = [{ key: "↑↓", what: "move" }, { key: "↵", what: "page" }];
 	const rail = { all: [...railLead, ...only], ...Object.fromEntries(sections.map((s) => [s.dir, [...railLead, ...loopKeys(s), ...views]])) };
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" }, back: { key: "Esc", what: "rail" }, rail };
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" }, more: { key: "←→", what: "more" }, back: { key: "Esc", what: "rail" }, rail };
 }
 
 // A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions. Restart (a listed
@@ -2955,7 +2950,6 @@ const SESSION_W = [[24, DOT], [9, BADGE], 22, 5, GROW, 28, 7, 7];
 const NEED_W = [[10, DOT], GROW, GROW, 7];
 const DOCK_W = [10, 5, GROW, [9, BADGE], 22, [11, DOT], 5, [22, DOT], 7];
 const PROJECT_W = [null, [16, DOT], 8, 5, 12, 4, 28];
-const FEED_W = [10, [12, BADGE], [5, BADGE], GROW, GROW];
 const spanText = (s) => (typeof s === "string" ? s : s.t);
 // display columns, as a terminal draws them: a CJK character or an emoji takes two
 const chars = (s) => Bun.stringWidth(s);
@@ -3002,9 +2996,72 @@ const fitRow = (cells, widths) => cells.map((c, i) => fitCell(c, widths[i]));
 // What Recent's and Feed's filter searches in a row, lower case (the block lowers what's typed): the issue's id and title and
 // the row's text, whole (the cells are cut to their columns).
 const findText = (...parts) => parts.filter(Boolean).join(" ").toLowerCase();
-// A feed level's tone (its badge, and the text of the levels in FEED_TINT).
-const FEED_TONE = { alert: "error", error: "error", warn: "warning", ok: "success", info: "info" };
-const FEED_TINT = new Set(["alert", "error", "warn"]);
+// A Feed entry as its timeline draws it (host.luau): { id, dir, find, day (the rule it sits under: Today, Yesterday, else
+// its local date; Undated for a bad time), warn (level warn, error or alert: the Warn+ filter), landed (the Landed
+// filter), line: a `trace` line { id, icon, title: spans (the local clock time muted, the kind's words in its tone, the
+// issue id and its title), target (the text's first line, the loop's clock and a leading status glyph cut), detail (its
+// further lines, joined; absent with none), status (error for a failed check and an error, else done) } }. The kind
+// comes from what the loop writes (FEED_KINDS, first match), else from the level (alert and error: error).
+const FEED_KINDS = [
+	["landed", /^\S+ landed at [0-9a-f]+\b/],
+	["passed", /\bmain passes the check at\b/],
+	["failed", /^main fails the check at\b/],
+	["approval", /\bwants approval for a tool\b/],
+	["claimed", /^▶ (?:generator|evaluator) /],
+	["restart", /^roundhouse loop /],
+];
+const FEED_KIND = {
+	landed: { icon: "merge", words: "Landed", tone: "success" },
+	passed: { icon: "check", words: "Check passed", tone: "success" },
+	failed: { icon: "x-circle", words: "Check failed", tone: "error", status: "error" },
+	approval: { icon: "shield-alert", words: "Approval asked", tone: "warning" },
+	claimed: { icon: "play", words: "Claimed", tone: "info" },
+	restart: { icon: "repeat", words: "Loop restarted", tone: "muted" },
+	error: { icon: "warn", words: "Error", tone: "error", status: "error" },
+	warn: { icon: "warn", words: "Warning", tone: "warning" },
+	ok: { icon: "check", words: "", tone: "success" },
+	info: { icon: "info", words: "", tone: "muted" },
+};
+const pad2 = (n) => String(n).padStart(2, "0");
+function feedRow(e, id, dir, title, now) {
+	const at = Date.parse(e.time), lines = String(e.text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+	const first = (lines[0] ?? "").replace(/^\d\d:\d\d\s+/, "");
+	const level = e.level === "alert" ? "error" : e.level;
+	const kind = FEED_KINDS.find(([, re]) => re.test(first))?.[0] ?? (FEED_KIND[level] ? level : "info");
+	const k = FEED_KIND[kind], d = Number.isFinite(at) ? new Date(at) : null;
+	const parts = [d && [`${pad2(d.getHours())}:${pad2(d.getMinutes())}`, "muted"], k.words && [k.words, k.tone], e.issue && [e.issue, "code"], title && [title, "strong"]].filter(Boolean);
+	const t = new Date(now), day = !d ? "Undated" : dayKey(d) === dayKey(t) ? "Today"
+		: dayKey(d) === dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1)) ? "Yesterday" : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+	return { id, dir, find: findText(e.issue, title, e.text), day, warn: ["warn", "error", "alert"].includes(e.level), landed: kind === "landed", line: {
+		id, icon: k.icon, title: parts.map(([s, tone], i) => ({ t: i ? `  ${s}` : s, s: tone })), target: first.replace(/^[▶✓✗⏸→↺↻⚑]\s*/u, "").replace(/\s+/g, " "),
+		...(lines.length > 1 ? { detail: lines.slice(1).map((l) => l.replace(/^·\s*/, "")).join(" · ") } : {}), status: k.status ?? "done" } };
+}
+// The Feed's charts from a section's landed (landedByDay; null with none): heat, a `chart` heatmap of its days in week
+// columns (Monday first; a day outside them "", drawn as no cell), each a share of the busiest day's count, a tip per
+// day, the months over the column holding their first day (and the first column's), and its total; week, `chart` bars
+// of this week, Monday to Sunday (days still to come 0), and how many landed in it.
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+export function landedCharts(landed) {
+	if (!landed?.days?.length) return null;
+	const { days, total } = landed;
+	const dateOf = (s) => new Date(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, Number(s.slice(8, 10)));
+	const month = (d) => d.toLocaleDateString("en-US", { month: "short" });
+	const lead = (dateOf(days[0].date).getDay() + 6) % 7, weeks = Math.ceil((lead + days.length) / 7);
+	const max = Math.max(...days.map((d) => d.count));
+	const cells = WEEKDAYS.map(() => Array(weeks).fill("")), tips = WEEKDAYS.map(() => Array(weeks).fill("")), cols = [];
+	days.forEach((day, i) => {
+		const at = lead + i, col = Math.floor(at / 7), row = at % 7, d = dateOf(day.date);
+		cells[row][col] = max ? day.count / max : 0;
+		tips[row][col] = `${month(d)} ${d.getDate()}: ${day.count} landed`;
+		if (d.getDate() === 1) cols.push({ at: col, label: month(d) });
+	});
+	if (!(cols[0]?.at < 3)) cols.unshift({ at: 0, label: month(dateOf(days[0].date)) }); // the first column's month, when the next is far enough off
+	const today = (lead + days.length - 1) % 7, week = days.slice(days.length - 1 - today);
+	const shown = WEEKDAYS.map((label, i) => ({ label, value: week[i]?.count ?? 0, title: `${label}: ${week[i] ? `${week[i].count} landed` : "to come"}` }));
+	const n = week.reduce((s, d) => s + d.count, 0);
+	return { heat: { rows: ["Mon", "", "Wed", "", "Fri", "", ""], cols, cells, tips, summary: `${total} issue${total === 1 ? "" : "s"} landed in ${Math.round(days.length / 7)} weeks` },
+		week: { series: shown, summary: `${n} landed this week` } };
+}
 // A project's tag wherever a table shows it: a badge in a theme tone picked from its name, so it keeps its color
 // across refreshes and views. ponytail: 5 tones, so two projects can share one; key it on the listed order if that bites.
 const PROJECT_TONES = ["accent", "info", "success", "pending", "user"];

@@ -102,6 +102,16 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 	owner(a, 2);
 	board(a, {});
 	running(a, { runId: "a1", id: "a1", title: "Alpha at work" });
+	// a feed over two days and three landings, so the Feed draws its charts and its timeline under day rules
+	const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+	a.put("feed.jsonl", [
+		{ time: ago(2), level: "info", issue: "a0", text: "a0 landed at 0ec731b3: checked none (no open issue is tied to it) · updated none" },
+		{ time: ago(3), level: "ok", issue: null, text: "✓ main passes the check at 0ec731b3" },
+		{ time: ago(5), level: "alert", issue: "a1", text: "a1 (Alpha at work) wants approval for a tool in its tab." },
+		{ time: ago(12), level: "ok", issue: "a1", text: "▶ generator a1  Alpha at work" },
+		{ time: ago(26 * 60), level: "info", issue: null, text: "roundhouse loop  2 slots · tabs in Tern session Roundhouse" },
+	].reverse().map((e) => JSON.stringify(e)).join("\n") + "\n");
+	for (const [n, min] of [[1, 2], [2, 26 * 60], [3, 9 * 24 * 60]]) a.put(`published/${String(n).padStart(40, "0")}.json`, { sha: String(n).padStart(40, "0"), branch: `roundhouse/a${n}`, at: ago(min), remote: "origin", push: "pushed" });
 	setProjects(a.dir);
 	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
 	const tabsBefore = ctl("state").tabs.length;
@@ -140,7 +150,8 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
 			seen.push(...clipped().map((c) => `${name}: ${c}`), ...barFaults().map((c) => `${name} bar: ${c}`));
-			// Recent and Feed's filter field (`/`), shot open: its whole box inside the block, Esc closing it
+			// Recent's filter field (`/`) and the Feed's (always in its head row; `/` opens the filter), shot open: its whole
+			// box inside the block, Esc closing it (Recent's goes, the Feed's stays, empty)
 			if (view === "Recent" || view === "Feed") {
 				ctl("type", '"/"');
 				await until(`${view}'s filter field at the ${width} width`, () => within(regions().main, "sf-input").length > 0, 5_000);
@@ -149,7 +160,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 				const main = regions().main;
 				for (const f of within(main, "sf-input")) if (!inside(f.rect, main.rect)) seen.push(`${name}-filter: the field at ${f.rect} outside ${main.rect}`);
 				ctl("key", "Escape");
-				await until(`${view}'s filter field closed`, () => within(regions().main, "sf-input").length === 0, 5_000);
+				await until(`${view}'s filter field closed`, () => within(regions().main, "sf-input").length === (view === "Feed" ? 1 : 0), 5_000);
 			}
 		}
 		// Stop's confirm strip in the dock, from the Overview's Projects table (its first row selected)

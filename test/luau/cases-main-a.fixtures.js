@@ -113,6 +113,22 @@ function filt() {
 	return json(towerView([repo("filt", good({ recent }), { feed })], NOW));
 }
 
+// tl: the Feed's kinds over three days (today: a landing, a warning, an approval asked, a failed check; a day and a half
+// back: a claim; three days back: a landing and 60 info entries), and three landings for its charts.
+function timeline() {
+	const e = (min, level, text, issue = null) => ({ time: iso(min), level, issue, text });
+	const feed = [
+		e(5, "info", "10:00  t1 landed at 0ec731b3: checked none (no open issue is tied to it) · updated none", "t1"),
+		e(6, "warn", "10:00  checking main at 0ec731b3 stopped because main is now 9e0241e4"),
+		e(7, "alert", "t2 (Two) wants approval for a tool in its tab.", "t2"),
+		e(8, "alert", "main fails the check at 1dbe6a96: q9 is the only work admitted."),
+		e(36 * 60, "ok", "10:00  ▶ generator t2  Two", "t2"),
+		e(72 * 60, "info", "10:00  t3 landed at 5c72edc3: checked none (no open issue is tied to it) · updated none", "t3"),
+		...Array.from({ length: 60 }, (_, i) => e(72 * 60 + 1 + i, "info", `tick ${i + 1}`)),
+	];
+	return json(towerView([repo("tl", good({ landings: [iso(5), iso(72 * 60), iso(10 * 24 * 60)] }), { feed })], NOW));
+}
+
 function phi(o) {
 	const status = good({ slots: 1, main: { status: o.fail ? "fail" : "ok" } });
 	return json(towerView([repo("phi", status, { waiting: o.asked ? [question("p1", "Which name?", 1)] : [] })], NOW));
@@ -145,6 +161,7 @@ export function fixtures() {
 			"main-a eta stray": eta({ 99: "waiting_input" }, { 99: "" }), // an agent no loop session runs waits
 			"main-a pager": pager(),
 			"main-a filter": filt(),
+			"main-a timeline": timeline(),
 			"main-a phi asked": phi({ asked: true }),
 			"main-a phi answered": phi({}),
 			"main-a phi failing": phi({ fail: true }),

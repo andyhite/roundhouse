@@ -2455,13 +2455,12 @@ describe("the block's selection rules", () => {
 	const dock = [{ id: "done f1", dir: "/a" }, { id: "done f2", dir: "/b" }, { id: "done f3", dir: "/a" }];
 	const scoped = { "/a": { rows: [rows[0], rows[1]], needs: [needs[0]] }, "/b": { rows: [rows[2]], needs: [needs[1], needs[2]] } };
 	const recent = { pages: { "/a": [[dock[0], dock[2]]], "/b": [[dock[1]]] } };
-	const feed = { pages: { "/a": [[{}]], "/b": [[]] } };
 	const targets = { "run r1": { pane: 7, asked: null }, "run r2": { pane: 8, asked: "Which one?" }, "ask /a#a9": { pane: null, asked: null } };
-	const v = selection({ sections, rows, needs, dock, scoped, recent, feed, targets });
+	const v = selection({ sections, rows, needs, dock, scoped, recent, targets });
 	test("the loop p, s and ⇧S act on: a row's own project's running loop, none while it has none; with nothing selected, the only one", () => {
 		expect(v.loops).toEqual({ "run r1": "/a", "idle /a": "/a", "run r2": false, "ask /a#a9": "/a", "unknown /b": false, "done f1": "/a", "done f2": false, "done f3": "/a", "project /a": "/a", "project /b": false });
 		expect(v.only).toBe("/a");
-		expect(selection({ sections: [sections[0], { ...sections[1], controls: [{ act: "pause" }] }], rows, needs, dock, scoped, recent, feed, targets }).only).toBeNull(); // two running: none
+		expect(selection({ sections: [sections[0], { ...sections[1], controls: [{ act: "pause" }] }], rows, needs, dock, scoped, recent, targets }).only).toBeNull(); // two running: none
 	});
 	test("pages: each scope's views' rows ↑/↓ step through per page, as drawn, without disabled rows", () => {
 		expect(v.pages.all).toEqual({ projects: [["project /a", "project /b"]], needs: [["ask /a#a9", "run r2"]] }); // the Overview: every project, Needs you across them
@@ -2471,7 +2470,7 @@ describe("the block's selection rules", () => {
 	test("primary: Send for a question and for a session whose agent waits, a project's card's primary, nothing else", () => {
 		expect(v.primary).toEqual({ "ask /a#a9": "send", "run r2": "send", "project /b": "setup" });
 		// a row that isn't a question gets no Send for a "#" in its project's path
-		const odd = selection({ sections, rows, needs: [...needs, { id: "unknown /c#d", dir: "/c#d" }], dock, scoped, recent, feed, targets });
+		const odd = selection({ sections, rows, needs: [...needs, { id: "unknown /c#d", dir: "/c#d" }], dock, scoped, recent, targets });
 		expect(odd.primary).toEqual(v.primary);
 	});
 });

@@ -527,7 +527,7 @@ case("main-b: the head row shows the title, its meta and Add project at its righ
 	nav(b, "feed")
 	has(main(b), "many01's entry", "many01's Feed")
 	lacks(main(b), "many00's entry", "many01's Feed")
-	has(main(b), "1 entry, newest first", "many01's Feed")
+	eq(#nodes(b.view().main, "trace"), 1, "many01's Feed: one day's timeline")
 end)
 
 -- ---- the inspector
@@ -594,7 +594,7 @@ case("main-b: each table declares the same columns whatever its texts or selecti
 	local dir = "/r/columns"
 	local b, watcher = scene(w, { dir }, "mainb-columns-p0")
 	open(b, dir)
-	local VIEWS = { "needs", "recent", "feed" }
+	local VIEWS = { "needs", "recent" } -- the Feed draws a timeline, no table
 	local function declared(): { string }
 		local out = {}
 		for _, v in VIEWS do
@@ -699,7 +699,7 @@ case("main-b: Project mode shows only the opened project's rows and counts in Se
 		has(main(b), `{id} feed entry`, `{name}'s Feed`)
 		lacks(main(b), `{oid} feed entry`, `{name}'s Feed`)
 		eq(tabCount(b, "feed"), "Feed 1", `{name}'s Feed count`)
-		has(main(b), "1 entry, newest first", `{name}'s Feed`)
+		eq(#nodes(b.view().main, "trace"), 1, `{name}'s Feed: one day's timeline`)
 		home(b)
 		eq(b.state.scope, "all", "back in the Overview")
 	end
