@@ -33,11 +33,13 @@ const groups = args.length ? [{ name: "one bun test", args }] : parallel === 1 ?
 	luau,
 	{ name: `the other files on ${parallel} workers`, label: "workers", args: [`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin-smoke.test.js"] },
 ];
-
 // core.fsmonitor off for every git the tests and what they start run, whatever the user's ~/.gitconfig says:
 // on, a git status in a test's temp repo starts a `git fsmonitor--daemon` that outlives the repo by hours.
+// AGENT, CLAUDECODE and REPL_ID off for bun test: when it sees one it hides every "(pass)" line, the only place it
+// names a test that passed on a retry ("(pass) <name> (attempt 2)").
 const n = Number(process.env.GIT_CONFIG_COUNT) || 0;
 const env = { ...process.env, GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: "core.fsmonitor", [`GIT_CONFIG_VALUE_${n}`]: "false" };
+for (const name of ["AGENT", "CLAUDECODE", "REPL_ID"]) delete env[name];
 const runners = [];
 // A Ctrl-C or kill of this process reaches every runner.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
@@ -64,10 +66,15 @@ for (const group of groups) {
 	const runner = Bun.spawn(group.cmd ?? [process.execPath, "test", "--no-orphans", "--timeout", "60000", ...group.args], { cwd: root, env, stdio: ["inherit", "pipe", "pipe"] });
 	runners.push(runner);
 	group.done = (async () => {
-		const failed = new Map();
-		let error = null;
+		const failed = new Map(), retried = [];
+		let error = null, file = "";
 		await Promise.all([pass(runner.stdout, process.stdout, group.label), pass(runner.stderr, process.stderr, group.label, (line) => {
-			if (line.startsWith("(fail) ")) {
+			if (/^[^\s:()]+\.[jt]sx?:$/.test(line)) file = line.slice(0, -1);
+			else if (line.startsWith("(pass) ")) {
+				const name = line.slice(7).replace(/ \[[\d.]+m?s\]$/, "");
+				error = null; // the error above a retried pass is that test's, not the next failure's
+				if (/ \(attempt \d+\)$/.test(name)) retried.push(`${file} > ${name.replace(/ \(attempt \d+\)$/, "")}`);
+			} else if (line.startsWith("(fail) ")) {
 				const name = line.slice(7).replace(/ \[[\d.]+m?s\]$/, "");
 				if (!failed.get(name)) failed.set(name, error?.join(" ") ?? "");
 				error = null;
@@ -75,7 +82,7 @@ for (const group of groups) {
 			else if (error && /^\s+at /.test(line)) error.done = true;
 			else if (error && !error.done && line.trim() && error.length < 4) error.push(line.trim());
 		})]);
-		return { code: await runner.exited, took: Date.now() - started, failed: [...failed].map(([name, why]) => (why ? `${name}: ${why}` : name)) };
+		return { code: await runner.exited, took: Date.now() - started, retried, failed: [...failed].map(([name, why]) => (why ? `${name}: ${why}` : name)) };
 	})();
 }
 const results = await Promise.all(groups.map((group) => group.done));
@@ -83,5 +90,7 @@ const results = await Promise.all(groups.map((group) => group.done));
 // check's speed is measured by, the groups' show which one bounds it.
 const failed = (r) => (r.code ? ` (failed${r.failed.length ? `: ${r.failed.join("; ")}` : ""})` : "");
 if (groups.length > 1) groups.forEach((group, i) => console.error(`check: ${secs(results[i].took)}, ${group.name}${failed(results[i])}`));
+// A test that failed and then passed on a retry (bun's --retry) is a pass to the exit status; naming it here is how a flaky one gets noticed.
+for (const name of results.flatMap((r) => r.retried)) console.error(`check: retried: ${name}`);
 console.error(`check: ${secs(Date.now() - started)}, ${groups.length === 1 ? "one bun test" : parallel === 1 ? "one bun test beside the Luau cases" : `the Tern smoke test and the Luau cases beside ${parallel} workers`}`);
 process.exit(results.find((r) => r.code !== 0)?.code ?? 0);

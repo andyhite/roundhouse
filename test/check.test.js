@@ -56,6 +56,7 @@ ${fail === "luau" ? 'console.error("error: intentional failure"); console.error(
 	const read = (name) => (existsSync(join(cwd, name)) ? readFileSync(join(cwd, name), "utf8").trim().split("\n") : []);
 	const runEnv = (workers) => ({ ...env, ROUNDHOUSE_TEST_PARALLEL: String(workers) });
 	return {
+		cwd,
 		run: (workers, ...args) => runCommand([process.execPath, check, ...args], { cwd: "/", env: runEnv(workers) }),
 		spawn: (workers) => {
 			const p = Bun.spawn([process.execPath, check], { cwd: "/", env: runEnv(workers), stdout: "ignore", stderr: "pipe" });
@@ -103,6 +104,42 @@ test("a name filter can select only the non-smoke suite without manufacturing an
 	expect(result.code).toBe(0);
 	expect(fx.events()).toEqual(["other start", "other end"]);
 	expect(fx.luau()).toEqual([]); // arguments are one bun test's
+});
+
+// A scratch file whose "flaky" test fails its first try (a marker file says it ran), "bad" always fails, "fine" passes.
+async function retrySuite(tests) {
+	const fx = await suite();
+	writeFileSync(join(fx.cwd, "test", "retry.test.js"), `
+import { test } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
+${tests.includes("flaky") ? 'test("flaky", () => { if (!existsSync("tried")) { writeFileSync("tried", "1"); throw new Error("first try"); } });' : ""}
+${tests.includes("bad") ? 'test("bad", () => { throw new Error("every try"); });' : ""}
+${tests.includes("fine") ? 'test("fine", () => {});' : ""}
+`);
+	return { fx, run: () => fx.run(1, "--retry=1", join(fx.cwd, "test", "retry.test.js")) };
+}
+const retried = (result) => result.err.split("\n").filter((l) => l.startsWith("check: retried: "));
+
+test("a test that failed its first try and passed its retry passes the check and is named on a retried line", async () => {
+	const { run } = await retrySuite(["flaky", "fine"]);
+	const result = await run();
+	expect(result.code).toBe(0);
+	expect(retried(result)).toEqual(["check: retried: test/retry.test.js > flaky"]);
+	expect(result.err).toMatch(/^check: \d+\.\d s, one bun test$/m);
+});
+
+test("a test that fails every try fails the check and is not named on a retried line", async () => {
+	const { run } = await retrySuite(["bad", "fine"]);
+	const result = await run();
+	expect(result.code).not.toBe(0);
+	expect(retried(result)).toEqual([]);
+});
+
+test("a run where nothing was retried prints no retried line", async () => {
+	const { run } = await retrySuite(["fine"]);
+	const result = await run();
+	expect(result.code).toBe(0);
+	expect(retried(result)).toEqual([]);
 });
 
 const GROUP = { smoke: ["the Tern smoke test", "smoke"], other: ["the other files on 2 workers", "workers"], luau: ["the Luau plugin cases", "luau"] };
