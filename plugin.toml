@@ -16,3 +16,4 @@ id = "loops"
 title = "Roundhouse"
 icon = "repeat"
 palette = false
+fullscreen = true

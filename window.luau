@@ -184,7 +184,8 @@ end
 
 -- One Roundhouse block per window: every palette command that shows it goes to the first one with a tab (a parked one
 -- can't be shown), sends it ev and shows it, switching Tern session if needed; with none, it opens one with args, which
--- its init acts on once its first answer is in. Loops don't depend on it: they run in the host whatever blocks are open.
+-- its init acts on once its first answer is in. The block is `fullscreen` (plugin.toml), so Tern opens it in a tab of its
+-- own whatever `where` says. Loops don't depend on it: they run in the host whatever blocks are open.
 local function toBlock(cx: WindowCx, ev: any?, args: { string }?)
 	for _, p in cx.session:panes() do
 		if p.block == "roundhouse.loops" and focus(cx, p.pane) then

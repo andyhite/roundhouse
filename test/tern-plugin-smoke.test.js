@@ -57,7 +57,7 @@ const clipped = () => {
 };
 // The labels of the buttons in the head row, or in the dock.
 const buttons = (where) => within(regions()[where], "sf-btn-label").map((n) => n.text);
-// The window's sizes: the block opens beside the window's first pane, at half its width.
+// The window's sizes: the block has its tab to itself, so it takes the window's whole width.
 const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 
 // One project with a loop running a session, so the head row holds Start all, Stop all, Restart all and Add project in
@@ -71,9 +71,15 @@ test("the block draws each view at an ordinary and a narrow width with no head-r
 	running(a, { runId: "a1", id: "a1", title: "Alpha at work" });
 	setProjects(a.dir);
 	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	const tabsBefore = ctl("state").tabs.length;
 	ctl("plugins", "fixtures");
 	ctl("plugins", "run", "plugin.roundhouse.loops");
-	await until("alpha listed", () => shown().includes("alpha"), 20_000);
+	await until("alpha listed", () => shown().includes("alpha"), 20000);
+	// opened in a new tab of its own, as that tab's only pane: not split off the pane the command was run in
+	const { tabs } = ctl("state");
+	expect(tabs.length).toBe(tabsBefore + 1);
+	expect(tabs.filter((t) => t.active).map((t) => t.panes)).toEqual([1]);
+	expect(tabs.findIndex((t) => t.active)).toBe(tabs.length - 1);
 	const seen = [];
 	for (const [width, size] of Object.entries(WIDTHS)) {
 		ctl("resize", ...size);

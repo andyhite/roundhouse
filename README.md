@@ -27,7 +27,7 @@ Stuck? See [Troubleshooting](#troubleshooting).
 ## Requirements
 
 - macOS
-- Tern
+- Tern 0.9.40 or newer
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
 - git
 - Tools that ship with macOS: `lockf`, `uuidgen`, `caffeinate`, `pgrep`, and `cp -c` (APFS clones, so the project's checkout must be on APFS)
@@ -50,7 +50,7 @@ ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 
 ## Set up a project
 
-Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥⇧R. A window has one Roundhouse block: every Roundhouse palette command goes to the open one (switching Tern session if needed) and opens one only when none is open. The loops don't depend on it: they keep running with the block closed.
+Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥⇧R. The block has a tab to itself: it opens in a new tab, never splitting the pane you were working in. A window has one Roundhouse block: every Roundhouse palette command goes to the open one (switching Tern session if needed) and opens one only when none is open. The loops don't depend on it: they keep running with the block closed.
 
 1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`). It opens over the block: type to filter it, ↑↓ and ↵ or a click to choose, Other folder… to type a path, Esc to close. Its field (and Set up's) edits at the caret, which ←→, Home, End and a click move.
 2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.roundhouse.json`, creates the `.evidence` folder, adds the loop's board lanes and keeps the kata link out of git through `.git/info/exclude`; it runs `kata init` for `.kata.toml` and `.gitignore` when they are missing. Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
