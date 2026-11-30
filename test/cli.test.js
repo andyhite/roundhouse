@@ -403,6 +403,29 @@ describe("updates", () => {
 		next.stop();
 		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
 	}, 90_000);
+
+	// process: the loop's modules (src/loop.js's parts in files of their own) are code the running loop loaded at start, as src/loop.js is
+	test("a change to any of the loop's modules under a running loop shows the update, as a change to src/loop.js does", async () => {
+		const fx = await fixture({}, { ownTool: true });
+		const update = async () => {
+			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
+			expect(p.code).toBe(0);
+			return JSON.parse(p.out).sections[0].facts.find(([k]) => k === "Update")?.[1][0].t ?? null;
+		};
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		expect(await update()).toBeNull();
+		for (const m of ["intake", "landings", "main-check", "pulls", "waiting", "worktrees"]) {
+			const f = join(fx.tool, `src/${m}.js`), was = readFileSync(f, "utf8");
+			writeFileSync(f, `${was}\n// changed\n`);
+			expect([m, await update()]).toEqual([m, "installed; Restart runs it"]);
+			writeFileSync(f, was);
+			expect([m, await update()]).toEqual([m, null]);
+		}
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 90_000);
 });
 
 // ── bare roundhouse: loops are the Tern plugin's to start ───────────────────────────────────

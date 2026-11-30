@@ -52,14 +52,20 @@
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in core.js); budget.run drains
 // the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, pruneBudgets, prState, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readCi, readJson, readLanding, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { makeIntake } from "./intake.js";
+import { makeLandingCheck } from "./landings.js";
+import { makeMainCheck } from "./main-check.js";
 import { nextRun } from "./next.js";
+import { makePulls } from "./pulls.js";
 import { lockf } from "./verify.js";
+import { makeWaiting } from "./waiting.js";
+import { makeWorktrees } from "./worktrees.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
@@ -152,7 +158,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (gone()) return;
 		const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
 		const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
-		const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waiting].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
+		const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waitingOn()].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
 		// Capped: a reader skips a feed line over 64 KiB, and a command's error can be any size.
 		const entry = { time: new Date(time.now()).toISOString(), level: level ?? ({ 31: "error", 33: "warn", 32: "ok" }[colour] ?? "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: clip(plain.trim(), 8000) };
 		try { appendFeed(feedFile, entry); } catch {} // bounded, and readable after a torn line (core appendFeed)
@@ -393,294 +399,24 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		} finally { round("admit done"); }
 	}
 
-	// ── worktrees ───────────────────────────────────────────────────────────────────────────────
-	// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
-	// worktree. They, the kata extension link and a worktrees folder inside the repo stay out of git
-	// status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
-	// its link dangles until then and is relinked on each launch. The one exception is .evidence, the
-	// folder the session prompt writes to: it's created in the main checkout when missing, because a
-	// worktree can't create a folder through a dangling link (mkdir -p fails on it).
-	const glob = (p) => /[*?[]/.test(p);
-	// Globs are expanded at each launch: a match created after the loop started is linked too.
-	const shared = () => config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
-	{
-		const inRepo = relative(root, wtDir);
-		excludeFromGit(common, [...config.shared, KATA_EXT, ...(inRepo.startsWith("..") ? [] : [inRepo])]);
-	}
-	// Build caches (config caches) cloned (APFS, no extra disk) into a new worktree, only from a source
-	// proven idle: the loop's main check when it isn't running, else the main checkout when nothing
-	// matching config busy runs. Otherwise the worktree builds from scratch. A copy goes to <cache>.partial and is
-	// renamed into place once whole, so a cache is never half a copy; a .partial left by a loop killed mid-copy is
-	// removed and its cache copied again, even into a worktree that already exists (fresh: one just made).
+	// ── the loop's parts ────────────────────────────────────────────────────────────────────────
+	// Worktrees (src/worktrees.js), main stays green (src/main-check.js), pull requests (src/pulls.js), intake
+	// (src/intake.js), after a landing (src/landings.js) and waiting on you (src/waiting.js) are modules of their own:
+	// each gets the state and effects it uses (the loop's changing state as getters) and keeps its own.
+	const isDraining = () => draining, isInitializing = () => initializing;
 	const mainCheck = join(wtDir, ".main-check");
-	let checking = false, checkingSha = null, seeding = 0, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
-	async function idleSource(dir) {
-		if (dir === mainCheck) return !checking;
-		if (!config.busy) return false; // nothing says what a build looks like: never assume it's idle
-		return (await run(["pgrep", "-f", config.busy])).code === 1; // 1 = nothing found; anything else is unknown
-	}
-	async function seedCaches(wt, fresh) {
-		seeding++;
-		try {
-			for (const cache of config.caches) {
-				const to = resolve(wt, cache), partial = `${to}.partial`; // resolve: a trailing slash would put .partial inside it
-				const torn = existsSync(partial);
-				if (torn) rmSync(partial, { recursive: true, force: true });
-				if (existsSync(to) || !(fresh || torn)) continue;
-				let from = null;
-				for (const dir of [mainCheck, root]) {
-					const path = resolve(dir, cache);
-					if (path !== to && existsSync(path) && (await idleSource(dir))) { from = path; break; }
-				}
-				if (!from) continue;
-				mkdirSync(dirname(to), { recursive: true });
-				const r = await run(["cp", "-c", "-R", from, partial], { timeout: 0 }); // size has no short deadline
-				if (r.code) rmSync(partial, { recursive: true, force: true }); // build from scratch
-				else renameSync(partial, to);
-			}
-		} finally { seeding--; }
-	}
-	function linkShared(wt) {
-		for (const path of shared()) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
-			const link = join(wt, path);
-			if (path === ".evidence" && !existsSync(join(root, path))) mkdirSync(join(root, path), { recursive: true });
-			if (!existsSync(link)) { rmSync(link, { force: true }); mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(root, path), link); } // its parent may be untracked
-		}
-	}
-	async function worktree(id) {
-		const wt = join(wtDir, id);
-		const fresh = !existsSync(wt);
-		if (fresh) {
-			await syncMain(); // publish "pr": new work starts from what the remote's main has
-			// -f: a folder deleted while still registered makes a plain add refuse ("missing but already
-			// registered"). It overrides only that for this path; --detach means no branch is in use anywhere.
-			await must(["git", "worktree", "add", "-f", "--detach", wt, "main"]);
-		}
-		await seedCaches(wt, fresh);
-		linkShared(wt);
-		// Anything but the expected link is relinked, unless main tracks the path (a project's own copy wins; a change to
-		// it on the branch or in the worktree is what guardEvaluator refuses): a regular file or foreign link there is
-		// code the generator left for the evaluator to load.
-		const ext = join(wt, KATA_EXT), want = join(tool, "omp/kata.js");
-		const linked = (() => { try { return lstatSync(ext).isSymbolicLink() && readlinkSync(ext) === want; } catch { return false; } })();
-		if (!linked && (await run(["git", "cat-file", "-e", `main:${KATA_EXT}`])).code !== 0) {
-			rmSync(ext, { recursive: true, force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(want, ext);
-		}
-		return wt;
-	}
-
-	// ── main stays green ────────────────────────────────────────────────────────────────────────
-	// Checked by SHA, saved in checks.json. Failing: a harness issue, and admission narrows to it.
-	async function ensureRepair(detail) {
-		const b = checks.state.broken;
-		if (!b) return;
-		// A deleted repair issue (kata show: issue_not_found) is replaced even for the same SHA: admission
-		// narrowed to an issue that no longer exists admits nothing. Any other read failure is left to retry.
-		// A closed one on the same SHA (a flaky check the repair session couldn't reproduce, or a hand close)
-		// first has the check rerun there: a pass clears broken; a fresh failure (detail given) reopens it.
-		// A rerun that ended unknown keeps its result, so needs()'s backoff spaces the next one. Returns the
-		// closed issue's id then: admission stays narrowed to it until a rerun decides.
-		const prev = checks.state.repair?.issue;
-		let status = prev && (await showIssue(prev).then((s) => s.issue.status, (e) => { if (/issue_not_found/.test(e.message)) return "deleted"; throw e; }));
-		const same = checks.state.repair?.sha === b.sha;
-		if (same && status === "closed") {
-			if (detail === undefined) {
-				if (checks.state.results[b.sha]?.status !== "unknown") checks.forget(b.sha);
-				return prev;
-			}
-			await kataDo(["reopen", prev], "roundhouse");
-			alert(`main still fails the check at ${b.sha.slice(0, 8)}: ${prev} is reopened and the only work admitted.`);
-			status = "open";
-		} else if (same && status !== "deleted") return;
-		const text = detail ?? b.detail; // a round with no fresh failure files with the output checks.json kept
-		const body = `The check (\`${b.check ?? `committed in ${CONFIG} at that commit`}\`) fails on main at ${b.sha.slice(0, 12)}:\n\n${text ?? "(details were in the loop's output; run the check on that commit)"}\n\nFix it on a branch and merge it as usual.`;
-		if (status === "open") {
-			await kataDo(["comment", prev, "-m", body], "roundhouse");
-			checks.setRepair(b.sha, prev);
-			return;
-		}
-		// --force-new: kata refuses a title like a closed earlier repair issue's ("Fix main: the check fails at <other sha>");
-		// the idempotency key is what keeps one issue per failing SHA.
-		const key = `main-fail-${b.sha}${status === "deleted" ? `-after-${prev}` : ""}`; // the old key may still name the deleted issue
-		const created = JSON.parse(await must(["kata", "create", `Fix main: the check fails at ${b.sha.slice(0, 8)}`, "--label", "harness", "--priority", "0", "--body", body, "--idempotency-key", key, "--force-new", "--json"], as("roundhouse")));
-		checks.setRepair(b.sha, created.issue.short_id);
-		alert(`main fails the check at ${b.sha.slice(0, 8)}: ${created.issue.short_id} is the only work admitted.`);
-	}
-	// A failing main check's whole output goes to .git/roundhouse/main-fail-<sha>.log; the repair issue gets that
-	// path and a short tail. Check output is untrusted text (it can print env values, or text written to steer an
-	// agent), and kata is shared with everyone the daemon serves: a tail is enough to start from.
-	function mainFailDetail(sha, output) {
-		const tail = output.split("\n").filter((l) => !/^ok\s/.test(l)).join("\n").trim().split("\n").slice(-20).map((l) => l.slice(0, 300)).join("\n");
-		const log = join(statusDir, `main-fail-${sha}.log`);
-		let where = `Its full output is in ${log}.`;
-		try { atomicWrite(log, output); } catch (e) { where = `Its full output couldn't be saved (${e.message}): run the check on that commit.`; }
-		return `${where} Its last lines:\n\n\`\`\`\n${tail}\n\`\`\``;
-	}
-	// The check main is judged by is the one committed at that SHA, never the startup checkout's config.
-	async function committedCheck(sha) {
-		const r = await run(["git", "show", `${sha}:${CONFIG}`]);
-		if (r.code) throw new Error(`${CONFIG} can't be read at ${sha.slice(0, 8)}: ${r.err || r.code}`);
-		let check;
-		try { check = JSON.parse(r.out)?.check; } catch { throw new Error(`${CONFIG} at ${sha.slice(0, 8)} isn't valid JSON`); }
-		if (typeof check !== "string" || !check.trim()) throw new Error(`${CONFIG} at ${sha.slice(0, 8)} has no check command`);
-		return check;
-	}
-	// null when .main-check is a detached, clean checkout of sha (ignored caches don't count), else why not.
-	async function mainCheckDrift(sha) {
-		const git = (...a) => run(["git", ...a], { cwd: mainCheck });
-		const head = await git("rev-parse", "HEAD");
-		if (head.code || head.out !== sha) return `its HEAD is ${head.out.slice(0, 8) || "unreadable"}, not ${sha.slice(0, 8)}`;
-		if ((await git("symbolic-ref", "-q", "HEAD")).code !== 1) return "its HEAD isn't detached";
-		const status = await git("status", "--porcelain");
-		if (status.code || status.out) return status.code ? `git status failed: ${status.err}` : "it has uncommitted or untracked files";
-		return null;
-	}
-	// Only the loop's own .main-check is reset: tracked changes dropped, untracked (not ignored) files cleaned,
-	// then detached at sha. Ignored build caches stay. Anything that isn't that worktree is left alone.
-	async function refreshMainCheck(sha) {
-		const fresh = !existsSync(mainCheck);
-		if (fresh) await must(["git", "worktree", "add", "-f", "--detach", mainCheck, sha]); // -f: see worktree()
-		else {
-			const git = (...a) => must(["git", ...a], { cwd: mainCheck });
-			const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
-			if (realpathSync(top) !== realpathSync(mainCheck) || realpathSync(gc) !== realpathSync(common)) throw new Error(`${mainCheck} isn't this repository's worktree; left alone`);
-			await git("reset", "--hard", "-q");
-			await git("clean", "-fdq");
-			await git("switch", "--detach", "-q", sha);
-		}
-		await seedCaches(mainCheck, fresh);
-		linkShared(mainCheck); // the check reads shared inputs (fixtures, models' references) like any worktree's
-		const drift = await mainCheckDrift(sha);
-		if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
-	}
-	// A main check this loop didn't start can still be building in .main-check: roundhouse verify runs in a process group
-	// of its own, so a loop killed outright (SIGKILL) leaves its check running, and resetting .main-check under it would
-	// make it pass or fail spuriously. The live verifies for the main check at .main-check (verifyState: a holder whose
-	// pid or guard lives, or a waiting ticket), their pids. Each one ps confirms is a roundhouse verify is sent SIGTERM
-	// once, which verify passes on to its check's process group, keeping its slot until that exits. A record whose pid
-	// is alive but no longer a roundhouse verify (reused) is stale: skipped.
-	const termed = new Set();
-	async function earlierChecks() {
-		const real = (dir) => { try { return realpathSync(dir); } catch { return dir; } };
-		const v = verifyState(verifyDir(common, config.checks, env), config.checks), here = real(mainCheck), live = [];
-		for (const r of [...v.holders, ...v.waiting]) {
-			if (r.for !== MAIN_CHECK || !r.cwd || real(r.cwd) !== here) continue;
-			if (pidAlive(r.pid)) {
-				if (!/\broundhouse verify\b/.test((await run(["ps", "-o", "command=", "-p", String(r.pid)])).out)) continue;
-				if (!termed.has(r.pid)) { termed.add(r.pid); try { process.kill(r.pid, "SIGTERM"); } catch {} }
-			}
-			live.push(r.pid);
-		}
-		return live;
-	}
-	let checkSoon = false, toldEarlier = "";
-	// While a check (or its wait for the verification lock) runs at X, main moving on stops it: X's result no
-	// longer says anything about main. Asked on each tick and after each finalize, which call checkMain().
-	async function stopIfMainMoved() {
-		const sha = checkingSha, stop = stopCheck;
-		if (!sha || !stop || stop.signal.aborted) return;
-		const tip = await run(["git", "rev-parse", "main"]);
-		if (tip.code || tip.out === sha || stop !== stopCheck) return;
-		movedTo = tip.out;
-		stop.abort();
-	}
-	// Main passes at sha while a repair issue filed for an earlier SHA is open: with no run on it (no saved run
-	// record, no owner) it's closed; a session working on it is left to finish and told.
-	async function settleRepair(repair, sha) {
-		const shown = await showIssue(repair.issue);
-		if (shown.issue.status !== "open") return;
-		const { records: saved, unreadable } = records.load();
-		const worked = unreadable.length || shown.issue.owner || saved.some((r) => r.id === repair.issue);
-		if (worked) {
-			await kataDo(["comment", repair.issue, "-m", `Main now passes the check at ${sha.slice(0, 12)}; this issue was filed for ${repair.sha.slice(0, 12)}. Left open for the session working on it.`], "roundhouse");
-			return say(dim(`${clock()}  main passes at ${sha.slice(0, 8)}: ${repair.issue} has a session on it, so it stays open (commented)`));
-		}
-		await kataDo(["close", repair.issue, "--done", "-m", `Main passes the check at ${sha.slice(0, 12)}, after it failed at ${repair.sha.slice(0, 12)}, the commit this issue was filed for.`, "--commit", sha], "roundhouse");
-		say(`${clock()}  ${green("✓")} closed ${repair.issue}: main passes the check at ${sha.slice(0, 8)}`);
-	}
-	async function checkMain() { // a "main" round (fx.rounds): a test waits on one to show no other check ran
-		round("main");
-		try { await checkMainRound(); } finally { round("main done"); }
-	}
-	async function checkMainRound() {
-		if (checking) return void stopIfMainMoved().catch((e) => say(red(`${clock()}  checking whether main moved: ${e.message}`)));
-		if (seeding || draining) return; // a draining loop exits; the next one checks main
-		checking = true;
-		stopCheck = new AbortController();
-		movedTo = null;
-		let again = false; // main moved on: check its new tip at once
-		// The errors this round says, by once key: a key a round ends without is forgotten, so the same error after
-		// a round that went through is said again, while one that repeats each round is said once (feed.jsonl is cut at 1 MiB).
-		const erred = new Set();
-		const sayErr = (key, text) => { erred.add(key); once(key, text, (t) => say(red(`${clock()}  ${t}`))); };
-		try {
-			const closedRepair = await ensureRepair();
-			const ci = config.publish === "pr"; // CI is the check: the remote main head's status is read, and nothing runs here
-			let sha;
-			try { sha = ci ? await remoteMain() : await must(["git", "rev-parse", "main"]); } catch (e) { if (!ci) throw e; return void once("ci", e.message, (t) => say(red(`${clock()}  checking main: ${t}`))); }
-			// a failed CI is read again each round, so a rerun that passes closes the repair issue
-			if (!checks.needs(sha) && !(ci && checks.state.results[sha]?.status === "fail")) return;
-			const earlier = ci ? [] : await earlierChecks();
-			if (earlier.length) { // nothing recorded: this SHA is checked once they're gone, polled every 2 s
-				if (toldEarlier !== String(earlier)) say(yellow(`${clock()}  an earlier main check (roundhouse verify pid ${earlier.join(", ")}) still runs in ${mainCheck}: asked it to stop; checking main at ${sha.slice(0, 8)} waits until it has ended`));
-				toldEarlier = String(earlier);
-				if (!checkSoon) { checkSoon = true; after(() => { checkSoon = false; void checkMain(); }, ms(2000)); }
-				return;
-			}
-			let status = "unknown", detail, check = null, why = "it couldn't run";
-			if (ci) {
-				const r = await readMainCI(sha);
-				if (r.status === "pending") return; // nothing recorded: read again next round
-				if (r.status !== "ok" && checks.state.results[sha]?.status === "fail") return; // its repair issue is filed; only a pass changes that
-				({ status, check, detail } = r);
-				why = r.why ?? why;
-			} else try {
-				check = await committedCheck(sha); // missing or invalid is never a pass
-				// Always in the pristine .main-check, even if roundhouse merge just ran it: merge's worktree can hold ignored files (node_modules, .env) that a fresh checkout lacks.
-				// --fresh: verify shares passes by SHA across worktrees, and merge's would otherwise stand in for this one.
-				await refreshMainCheck(sha);
-				checkingSha = sha;
-				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
-				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
-				const { ROUNDHOUSE_SESSION: _, ...verifyEnv } = env;
-				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--fresh", "--for", MAIN_CHECK], { cwd: mainCheck, env: verifyEnv, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
-				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
-				if (stopCheck.signal.aborted && (draining || !movedTo)) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));
-				// Main moved on: record nothing for this SHA and check the new tip.
-				if (stopCheck.signal.aborted) return void (again = true, say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped because main is now ${movedTo.slice(0, 8)}`)));
-				if (!r.code) {
-					const drift = await mainCheckDrift(sha);
-					if (drift) { why = `it passed but ${drift}`; say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`)); }
-					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
-				} else if (r.signal) { why = `it was interrupted (${r.signal})`; say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`)); }
-				else if (/^roundhouse verify: .*nothing ran\b/.test(r.err.split("\n").at(-1))) { why = r.err.split("\n").at(-1).replace(/^roundhouse verify: /, ""); say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} didn't run: ${why} It runs again.`)); }
-				else { status = "fail"; detail = mainFailDetail(sha, [r.out, r.err].join("\n")); }
-			} catch (e) {
-				why = e.message;
-				sayErr("main-run", `checking main: ${e.message}`);
-			}
-			// A result for a SHA main has left says nothing about main: nothing is recorded, filed or narrowed.
-			const tip = ci ? await remoteMain() : await must(["git", "rev-parse", "main"]);
-			if (tip !== sha) return void (again = true, say(yellow(`${clock()}  the check at ${sha.slice(0, 8)} ended ${status}, but main is now ${tip.slice(0, 8)}: not recorded; checking ${tip.slice(0, 8)}`)));
-			const wasBroken = !!checks.state.broken, repair = checks.state.repair;
-			checks.record(sha, status, check, detail);
-			if (status === "fail") await ensureRepair(detail);
-			else if (status === "unknown" && closedRepair) alert(`the check couldn't be rerun at ${sha.slice(0, 8)} (${why}); ${closedRepair} is closed, so no work is admitted until it reruns in 5 minutes.`);
-			else {
-				if (status === "ok" && repair?.issue && (repair.sha !== sha || ci)) await settleRepair(repair, sha).catch((e) => sayErr("main-settle", `settling repair issue ${repair.issue}: ${e.message}`)); // CI can pass on a rerun of the commit it failed on
-				if (wasBroken && !checks.state.broken) void tick(); // admission opens now, not at the next minute's tick
-			}
-		} catch (e) {
-			sayErr("main-round", `checking main: ${e.message}`);
-		} finally {
-			for (const k of ["main-run", "main-settle", "main-round"]) if (!erred.has(k)) toldOnce.delete(k);
-			checking = false;
-			checkingSha = null;
-			stopCheck = null;
-			if (again) void checkMain();
-			finishIfDone();
-		}
-	}
+	const { worktree, seedCaches, linkShared, seeding } = makeWorktrees({ config, root, common, wtDir, tool, mainCheck, run, must, checking: () => mainChecking(), syncMain: () => syncMain() });
+	const { checkMain, syncMain, fetchMain, fastForward, checking: mainChecking, checkingSha: mainCheckingSha, stop: stopMainCheck } = makeMainCheck({
+		config, env, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
+		after, ms, round, tick, finishIfDone, draining: isDraining, seeding, seedCaches, linkShared,
+	});
+	const { checkLandings, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
+	const { followPulls, submittedHead, adoptMerging, merging, following: followingPulls } = makePulls({
+		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, escalate, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
+		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
+	});
+	const { intake } = makeIntake({ config, human, gateway, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: isDraining, gone });
+	const { checkWaiting, listWaiting, waiting: waitingOn } = makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, clock, bold, dim, red, yellow, blue, round });
 
 	// ── tabs ────────────────────────────────────────────────────────────────────────────────────
 	// The session named by --session.
@@ -1147,183 +883,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		return true;
 	}
 
-	// ── pull requests (publish "pr") ────────────────────────────────────────────────────────────
-	// An evaluator's roundhouse merge in a publish "pr" project submits a pull request (its record's push "submitted",
-	// src/merge.js) and leaves the issue open. The issue then waits labelled merging, which roundhouse next never picks:
-	// no slot, no session. Each round (followPulls: every tick and after each finalize) the loop reads each merging
-	// issue's pull request with gh (prState) and acts on it: merged lands it as a local publish would (landPull);
-	// failed checks send it back for work (needs-work) and count a failed round toward limits.rounds; a conflict, or
-	// behind a main it must be up to date with, sends it back to be rebased, uncounted; closed unmerged asks you
-	// (needs-human); waiting for a required approval stays merging and files nothing, the feed and notify hook told once
-	// (the record's notified). An issue for review that isn't claimed and whose branch head is a submitted record's is
-	// put in merging here and before an evaluator would be planned (settlePublished), so a restart needs only kata and
-	// the records. A failure to read or act is said once per issue and tried again the next round; the board shows each
-	// merging issue with its pull request's state (merging).
-	const merging = new Map(); // id -> { id, title, pr: { number, url }, state, approvers, since }
-	const prWarned = new Map(); // id -> the failure the feed last said for it
-	let followingPulls = false;
-	const prWords = (pub) => `pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}`;
-	const saveRecord = (pub, change) => { const { file, ...rec } = pub; atomicWrite(file, JSON.stringify({ ...rec, ...change })); };
-	const labelOf = (l) => l?.label ?? l;
-	// branch's submitted record, while it is for the branch's head: newer commits are work an evaluator hasn't checked
-	async function submittedHead(branch) {
-		const sub = submittedWork(statusDir, branch);
-		return sub && (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha ? sub : null;
-	}
-	async function adoptMerging(id, labels, pub) {
-		if (!labels.includes("merging")) await kataDo(["label", "add", id, "merging"], "roundhouse");
-		for (const lane of ["needs-review", "needs-work"]) if (labels.includes(lane)) await kataDo(["label", "rm", id, lane], "roundhouse");
-		say(`${clock()}  ${blue("⇡")} ${bold(id)}  ${pub.branch} submitted as ${prWords(pub)}: merging, in no slot, until it merges`);
-	}
-	async function followPulls() {
-		if (followingPulls || draining || gone()) return;
-		followingPulls = true;
-		round("merging");
-		try {
-			const open = await kata("list", "--status", "open", "--limit", "0");
-			prWarned.delete("");
-			const seen = new Set();
-			for (const i of open.issues ?? open) {
-				const id = i.short_id, labels = i.labels ?? [], branch = i.metadata?.["work.branch"];
-				const tracked = labels.includes("merging");
-				if (!tracked && !(labels.includes("needs-review") && !i.owner && !labels.some((l) => WORKING.includes(l) || l === "needs-human"))) continue;
-				let pub = null;
-				try {
-					if (tracked) pub = submittedWork(statusDir, branch);
-					else if ((pub = await submittedHead(branch))) await adoptMerging(id, labels, pub);
-					else continue;
-					seen.add(id);
-					if (!pub) throw new Error(`no submitted pull request is recorded for ${branch ?? "its work.branch"} (${join(statusDir, "published")})`);
-					await followPull(i, pub);
-					prWarned.delete(id);
-				} catch (e) {
-					merging.set(id, { ...(merging.get(id) ?? { id, title: i.title ?? id, pr: pub ? { number: pub.pr.number, url: pub.pr.url ?? null } : null, approvers: null, since: null }), state: `not followed: ${e.message}` });
-					if (prWarned.get(id) !== e.message) say(red(`${clock()}  ✗ ${bold(id)}  merging: ${e.message}; tried again next round`));
-					prWarned.set(id, e.message);
-				}
-			}
-			for (const id of merging.keys()) if (!seen.has(id)) merging.delete(id);
-		} catch (e) {
-			if (prWarned.get("") !== e.message) say(red(`${clock()}  merging: ${e.message}; tried again next round`));
-			prWarned.set("", e.message);
-		} finally { followingPulls = false; saveBoard(); round("merging done"); finishIfDone(); }
-	}
-	async function followPull(i, pub) {
-		const id = i.short_id, n = pub.pr.number, labels = i.labels ?? [];
-		const out = await must(["gh", "pr", "view", String(n), "--json", PR_FIELDS], { env: { ...env, GH_PROMPT_DISABLED: "1" } });
-		let st;
-		try { st = prState(JSON.parse(out)); } catch { throw new Error(`gh pr view ${n} printed no JSON: ${clip(out, 200)}`); }
-		merging.set(id, { id, title: i.title ?? id, pr: { number: n, url: pub.pr.url ?? null }, state: st.text, approvers: st.approvers ?? null, since: Date.parse(pub.at) || null });
-		if (st.kind === "pending") return;
-		if (st.kind === "review") {
-			if (pub.notified === "review") return;
-			const who = st.approvers.length ? st.approvers.join(", ") : "anyone allowed to approve pull requests in the repository";
-			say(`${clock()}  ${yellow("⏸")} ${bold(id)}  ${prWords(pub)} is ${st.text}: ${who} can approve it, and it merges once approved`);
-			notify(`${id} waits for review: ${prWords(pub)}; ${who} can approve it.`);
-			return saveRecord(pub, { notified: "review" });
-		}
-		if (st.kind === "merged") return landPull(i, pub);
-		// back to work: the lane first, so the issue is never in none; the record last, so a retry finds it again
-		const back = async (lane, why) => {
-			if (!labels.includes(lane)) lane === "needs-human" ? await escalate(id, why) : await kataDo(["label", "add", id, lane, "--comment", why], "roundhouse");
-			await kataDo(["label", "rm", id, "merging"], "roundhouse");
-			saveRecord(pub, { push: "returned", outcome: st.kind });
-			merging.delete(id);
-		};
-		if (st.kind === "closed") {
-			await back("needs-human", `roundhouse: ${prWords(pub)} was closed without merging, so ${pub.branch} isn't on main: should it be reworked and submitted again, or should ${id} be closed?`);
-			return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${prWords(pub)} was closed without merging: needs you`);
-		}
-		if (st.kind === "conflict") {
-			await back("needs-work", `roundhouse: ${prWords(pub)} can't merge: it ${st.text}. Rebase ${pub.branch} onto main, resolve what conflicts, check the work again and hand it off; the evaluator submits it again. This isn't a failed round.`);
-			return say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)} ${st.text}: back to rebase`);
-		}
-		counters.failedRound(`pr ${n} ${pub.sha}`, id);
-		await back("needs-work", `roundhouse: ${prWords(pub)} can't merge: its checks failed.\n${st.checks.map((c) => `- ${c.name}${c.url ? `: ${c.url}` : ""}`).join("\n")}\nFix them on ${pub.branch} and hand it off; the evaluator submits it again. This counts as a failed round (limits.rounds).`);
-		say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)}: ${st.checks.map((c) => c.name).join(", ")} failed: needs work`);
-	}
-	// A merged pull request lands as a local publish does: main fetched and fast-forwarded, the acceptance entries (the
-	// evaluator verified each) and the issue closed with the pull request as evidence, the worktree and branch removed
-	// once main has them, and the landing's tied issues checked (checkLandings).
-	async function landPull(i, pub) {
-		const id = i.short_id, url = pub.pr.url ? ["--pr", pub.pr.url] : [];
-		const { remote, tip } = await fetchMain();
-		if ((await run(["git", "merge-base", "--is-ancestor", pub.sha, tip])).code !== 0) throw new Error(`${prWords(pub)} merged, but ${remote}'s main (${tip.slice(0, 8)}) doesn't contain ${pub.sha.slice(0, 8)}`);
-		await fastForward(tip);
-		const shown = await showIssue(id);
-		for (const c of shown.children.filter((c) => c.status !== "closed" && (c.labels ?? []).some((l) => labelOf(l) === "acceptance")))
-			await kataDo(["close", c.short_id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: the evaluator verified this at ${pub.sha}, and ${prWords(pub)} merged it into main.`], "roundhouse");
-		await kataDo(["close", id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), so it's closed.`], "roundhouse");
-		for (const l of ["merging", "needs-review", "needs-work"]) if (shown.labels.some((x) => x.label === l)) await kataDo(["label", "rm", id, l], "roundhouse"); // a closed issue is in no lane
-		saveRecord(pub, { push: "merged", merged: tip });
-		merging.delete(id);
-		const notes = [];
-		const wt = join(wtDir, id);
-		if (existsSync(wt) && ![...running.values(), ...pending.values()].some((r) => r.id === id)) {
-			const kept = (await run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: wt })).code || (await run(["git", "worktree", "remove", wt])).code;
-			notes.push(kept ? `kept ${wt}` : `removed ${wt}`);
-		}
-		if (!(await run(["git", "branch", "-d", pub.branch])).code) notes.push(`deleted ${pub.branch}`);
-		if (landings.add(id, pub.sha)) void checkLandings();
-		say(green(`${clock()}  ✓ ${bold(id)}  ${prWords(pub)} merged: main is at ${tip.slice(0, 8)} and ${id} is closed${notes.length ? `; ${notes.join(", ")}` : ""}`));
-	}
-	// main to tip, fast-forward only: where it's checked out (a clean checkout only, as roundhouse merge asks), else the ref
-	// alone, compare-and-swap. Never switches a checkout's branch.
-	async function fastForward(tip) {
-		if ((await run(["git", "merge-base", "--is-ancestor", tip, "main"])).code === 0) return; // main has it
-		const at = (await must(["git", "worktree", "list", "--porcelain"])).split("\n\n").find((b) => b.split("\n").includes("branch refs/heads/main"))?.match(/^worktree (.+)$/m)?.[1];
-		if (at) {
-			if (await must(["git", "status", "--porcelain"], { cwd: at })) throw new Error(`${at} has main checked out with uncommitted changes, so main can't be fast-forwarded to ${tip.slice(0, 8)}`);
-			await must(["git", "merge", "--ff-only", "--quiet", tip], { cwd: at });
-		} else await must(["git", "update-ref", "-m", "roundhouse: pull request merged", "refs/heads/main", tip, await must(["git", "rev-parse", "--verify", "refs/heads/main"])]);
-	}
-
-	// ── local main follows the remote's (publish "pr") ──────────────────────────────────────────
-	// With "pr" GitHub merges, so main moves on the remote and local main goes stale. Each round (tick) and before a
-	// worktree is made, the remote's main is fetched and local main fast-forwarded to it (fastForward, as landing a
-	// merged pull request does). Local main with commits the remote lacks is never forced: a notice, once per pair.
-	const toldOnce = new Map(); // key -> the text last said under it: what repeats each round is said once
-	const once = (key, text, tell = (t) => say(yellow(`${clock()}  ${t}`))) => { if (toldOnce.get(key) === text) return; toldOnce.set(key, text); tell(text); };
-	const mainRemote = async () => (await run(["git", "config", "branch.main.remote"])).out || "origin";
-	async function fetchMain() {
-		const remote = await mainRemote();
-		await must(["git", "fetch", "--quiet", remote, "main"], { env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
-		return { remote, tip: await must(["git", "rev-parse", "--verify", `refs/remotes/${remote}/main`]) };
-	}
-	// the remote main head as last fetched: what a "pr" project's main check reads CI for
-	const remoteMain = async () => must(["git", "rev-parse", "--verify", `refs/remotes/${await mainRemote()}/main`]);
-	let syncing = null;
-	const syncMain = () => (config.publish === "pr" && !draining ? (syncing ??= syncMainNow().finally(() => { syncing = null; })) : Promise.resolve());
-	async function syncMainNow() {
-		try {
-			const { remote, tip } = await fetchMain();
-			const main = await must(["git", "rev-parse", "--verify", "refs/heads/main"]);
-			if (main !== tip) {
-				if ((await run(["git", "merge-base", "--is-ancestor", main, tip])).code === 0) {
-					await fastForward(tip);
-					say(dim(`${clock()}  main fast-forwarded to ${remote}'s ${tip.slice(0, 8)} (was ${main.slice(0, 8)})`));
-				} else once("ahead", `main (${main.slice(0, 8)}) has commits ${remote}'s main (${tip.slice(0, 8)}) lacks, so it isn't fast-forwarded and nothing is forced: push them or reset main yourself.`, alert);
-			}
-			toldOnce.delete("sync");
-		} catch (e) { once("sync", `syncing main with its remote: ${e.message}`, (t) => say(red(`${clock()}  ${t}`))); }
-	}
-	// The CI status of main's head sha, as a main check's outcome: { status: ok | fail | pending | unknown, check, detail?, why? }.
-	// pending records nothing; none (no status at all) and a failed read are unknown, never fail.
-	async function readMainCI(sha) {
-		const short = sha.slice(0, 8), check = "CI on GitHub";
-		let r;
-		try { r = await readCi({ run, cwd: root, env }, sha); } catch (e) { once("ci", e.message, (t) => say(red(`${clock()}  checking main: ${t}`))); return { status: "unknown", check, why: e.message }; }
-		toldOnce.delete("ci");
-		if (r.kind === "ok") return say(`${clock()}  ${green("✓")} CI passes on main at ${short}`), { status: "ok", check };
-		if (r.kind === "pending") return once("pending", `CI on main at ${short} is still running`, (t) => say(dim(`${clock()}  ${t}`))), { status: "pending" };
-		if (r.kind === "failed") {
-			const list = r.checks.map((c) => `- ${clip(c.name, 200)}${c.url ? `: ${clip(c.url, 300)}` : ""}`).join("\n"); // GitHub's text is untrusted: a name and a link each, bounded
-			return { status: "fail", check, detail: `Failing checks:\n${list || r.text}` };
-		}
-		const why = r.kind === "none" ? `GitHub reports no CI status for main at ${short}` : `${r.text} (${short})`;
-		say(yellow(`${clock()}  ${why}: main isn't known to be red or green, read again in 5 minutes`));
-		return { status: "unknown", check, why };
-	}
 	// The generator and the evaluator share a worktree, and what the evaluator loads from it (omp extensions and
 	// commands, AGENTS.md) and what its merge trusts (.roundhouse.json) must not be the generator's to write: a branch that
 	// changes them (GUARDED), or leaves untracked or ignored files under .omp, gets no evaluator, only a human who reads them.
@@ -1437,280 +996,6 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		launch,
 	});
 
-	// ── intake ──────────────────────────────────────────────────────────────────────────────────
-	// Before each admission pass, every open issue without intake.done goes through intake once (roundhouse next skips it
-	// until then; see intakeKind, intakeQuestions and intakeOutcome in core.js): with route.judge, one SystemOne request
-	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
-	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. An issue whose
-	// author isn't trusted (you, generator, evaluator, roundhouse or config.authors) is held with needs-human, unjudged.
-	// Intake never edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an
-	// admission that finds one running admits without waiting for it. A write that fails for one issue is warned once per
-	// issue and leaves it for the next pass; the others still go through.
-	let intaking = false, intakeFailing = false;
-	const intakeWarned = new Set();
-	const trusted = new Set([human, "generator", "evaluator", "roundhouse", ...config.authors]);
-	// Returns what it listed (with which schedules have come due, the one change in readiness no edit makes), for
-	// refreshQueue; null when another pass is running.
-	async function intake() {
-		if (intaking) return null;
-		intaking = true;
-		try {
-			const listed = await kata("list", "--status", "open", "--limit", "0");
-			pruneBudgets(statusDir, (listed.issues ?? listed).map((i) => i.short_id)); // a closed issue's own budget ends with it
-			const now = time.now(), seen = JSON.stringify([listed, (listed.issues ?? listed).filter((i) => i.scheduled_on && Date.parse(i.scheduled_on) <= now).map((i) => i.short_id)]);
-			let judgeDown = false;
-			for (const i of (listed.issues ?? listed).filter((i) => i.metadata?.["intake.done"] == null)) {
-				if (draining || gone()) return seen;
-				const id = i.short_id;
-				try {
-					const kind = intakeKind(i, checks.state.repair?.issue);
-					if (kind === "wait") continue;
-					if (kind === "exempt") { await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); intakeWarned.delete(id); continue; }
-					const stranger = !trusted.has(i.author);
-					if (judgeDown && !stranger) continue;
-					let judged = null;
-					if (gateway && !stranger) {
-						try {
-							judged = await judgeIssue(i);
-							intakeFailing = false;
-						} catch (e) {
-							if (!intakeFailing) say(yellow(`${clock()}  The intake judge ${config.route.judge} failed on ${id} (${e.message}); new issues wait for intake until it answers.`));
-							intakeFailing = judgeDown = true;
-							continue;
-						}
-					}
-					const o = intakeOutcome(i, judged, config.intake.defaultPriority, stranger);
-					if (o.priority != null) {
-						await kataDo(["edit", id, "--priority", String(o.priority)], "roundhouse");
-						await kataDo(["meta", "set", id, "priority.source", o.source], "roundhouse");
-					}
-					if (o.related) await kataDo(["edit", id, "--related", o.related], "roundhouse");
-					// A loop that ended between the comment and intake.done (a kill) finds its comment here: never post it twice.
-					if (o.notes.length && !(await showIssue(id)).comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
-					if (o.ask) await kataDo(["label", "add", id, "needs-human"], "roundhouse");
-					await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
-					intakeWarned.delete(id);
-					say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);
-				} catch (e) { // this issue's write failed: the rest still go through intake; it's tried again next pass
-					if (!intakeWarned.has(id)) say(red(`${clock()}  intake ${id}: ${e.message}; it waits for the next pass.`));
-					intakeWarned.add(id);
-				}
-			}
-			return seen;
-		} finally { intaking = false; }
-	}
-	// The judge's one request for an issue: its text and acceptance children, and up to 5 open, non-acceptance issues
-	// kata search finds by its title as duplicate candidates. ponytail: body cut at a fixed length, as routeState's; and
-	// kata's lexical search (no embeddings configured) matches every word of the title, so it finds few candidates.
-	async function judgeIssue(i) {
-		const shown = await showIssue(i.short_id);
-		const found = JSON.parse(await must(["kata", "search", "--json", "--status", "open", "--no-label", "acceptance", "--limit", "6", "--", i.title]));
-		const candidates = (found.results ?? []).map((r) => r.issue).filter((c) => c?.short_id && c.short_id !== i.short_id && c.short_id !== "none").slice(0, 5);
-		const state = {
-			title: i.title, body: String(shown.issue.body ?? "").slice(0, 8000),
-			acceptance: shown.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ title: c.title, body: String(c.body ?? "").slice(0, 1000) })),
-		};
-		return judgeIntake(gateway, config.route.judge, state, intakeQuestions({ needsPriority: i.priority == null, candidates }));
-	}
-
-	// ── after a landing ─────────────────────────────────────────────────────────────────────────
-	// Each landing queued in landings.json (finalize's landing step, settlePublished's close) has the open issues tied to
-	// it (tiedTo) checked once against what it delivered: one omp -p request on the evaluator's model (omp's default when
-	// none is set) answers, per tied issue, holds, update (its new body or acceptance entries) or done (landingPrompt and
-	// readLanding in core.js). An update is applied with kata edit and explained in one comment; holds changes nothing.
-	// An issue a session is generating or evaluating now isn't edited under it: the note goes to that session's inbox
-	// (tell) and onto the issue as a comment. A done issue is never closed: it asks you (needs-human). An answer that
-	// names a guarded path its issue's text didn't (guardedNamed) is neither applied nor passed on. It runs beside
-	// admission, never in front of it, one landing at a time, and starts none while draining (a pending one waits for the
-	// next loop); only the tied issues themselves aren't admitted while their landing is pending (fill's busy). The feed
-	// gets one line per landing: the issues checked and what was done to them, or, when the model or kata failed, the
-	// landing and the error; a failed landing isn't tried again.
-	let landing = false;
-	async function checkLandings() {
-		if (landing || initializing || draining || gone()) return;
-		landing = true;
-		round("landings");
-		try {
-			for (const l of landings.pending()) {
-				if (draining || gone()) break;
-				try { await checkLanding(l); } catch (e) {
-					l.state = "failed";
-					l.error = e.message;
-					try { landings.save(); } catch {}
-					const handled = Object.keys(l.done);
-					say(red(`${clock()}  ${l.id} landed at ${l.sha.slice(0, 8)}, but checking the issues tied to it failed: ${e.message}. It isn't tried again${handled.length ? ` (${handled.join(", ")} handled before it failed)` : ""}: read ${l.tied?.length ? l.tied.join(", ") : "them"} against what landed yourself.`));
-				}
-			}
-		} finally { landing = false; round("landings done"); finishIfDone(); }
-	}
-	async function checkLanding(l) {
-		const shown = await showIssue(l.id);
-		if (!l.tied) { l.tied = await tiedTo(shown); landings.save(); }
-		const deps = [];
-		for (const id of l.tied) deps.push(await showIssue(id));
-		const entries = (s) => s.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ id: c.short_id, title: c.title, body: String(c.body ?? "") }));
-		const texts = deps.map((s) => ({ id: s.issue.short_id, title: s.issue.title, body: String(s.issue.body ?? ""), acceptance: entries(s) }));
-		if (texts.length && !l.plan) {
-			l.plan = readLanding(await askLanding(shown, l.sha, texts), texts);
-			landings.save();
-		}
-		const what = `${l.id} (${shown.issue.title}) landed at ${l.sha.slice(0, 12)}`;
-		for (const [n, s] of deps.entries()) {
-			const id = s.issue.short_id, p = l.plan[id];
-			if (l.done[id] || p.verdict === "holds") continue;
-			const t = texts[n];
-			const named = guardedNamed([t.body, ...t.acceptance.flatMap((e) => [e.title, e.body])].join("\n"), [p.why, p.body ?? "", ...p.entries.flatMap((e) => [e.title ?? "", e.body ?? ""])].join("\n"));
-			const proposed = [...(p.body ? [`Its body would become:\n\n${p.body}`] : []), ...p.entries.map((e) => `Acceptance entry ${e.id} would become: ${[e.title, e.body].filter(Boolean).join("\n\n")}`)].join("\n\n");
-			const change = p.verdict === "done" ? `it looks to have delivered this issue's work already: ${p.why}` : `what it delivered changes this issue's plan: ${p.why}`;
-			const session = [...running.values()].find((r) => r.id === id && r.state === "running");
-			if (named.length) l.done[id] = `refused (names ${named.join(", ")})`;
-			else if (session || s.labels.some((x) => WORKING.includes(x.label))) {
-				const note = `roundhouse: ${what}, and ${change}${proposed ? `\n\n${proposed}` : ""}`;
-				const sent = session ? tell(session.inboxFile, note, time.now()) : false;
-				await kataDo(["comment", id, "-m", `${note}\n\nA session is working on this issue now, so its text isn't edited under it: ${sent ? "this note went to that session's inbox" : "that session has no inbox this loop can reach, so read this before its handoff"}.`], "roundhouse");
-				l.done[id] = "told";
-			} else if (p.verdict === "done") {
-				await escalate(id, `roundhouse: ${what}, and ${change}\n\nIs this issue done? It stays open: close it if so, or reply with what is left to build.`);
-				l.done[id] = "asked";
-			} else {
-				if (p.body) await kataDo(["edit", id, "--body", p.body], "roundhouse");
-				for (const e of p.entries) await kataDo(["edit", e.id, ...(e.title ? ["--title", e.title] : []), ...(e.body ? ["--body", e.body] : [])], "roundhouse");
-				const changed = [...(p.body ? ["its body"] : []), ...p.entries.map((e) => `acceptance entry ${e.id}`)].map((c, n) => (n ? c : `${c[0].toUpperCase()}${c.slice(1)}`));
-				await kataDo(["comment", id, "-m", `roundhouse: ${what}. ${change[0].toUpperCase()}${change.slice(1)}${/[.!?]$/.test(change) ? "" : "."} ${changed.join(" and ")} ${changed.length === 1 ? "was" : "were"} updated to match.`], "roundhouse");
-				l.done[id] = "updated";
-			}
-			landings.save();
-		}
-		l.state = "checked";
-		landings.save();
-		const ids = (pred) => Object.entries(l.done).filter(([, v]) => pred(v)).map(([k, v]) => (v.startsWith("refused") ? `${k} ${v}` : k));
-		const [told, asked, refused] = [ids((v) => v === "told"), ids((v) => v === "asked"), ids((v) => v.startsWith("refused"))];
-		say(`${clock()}  ${l.id} landed at ${l.sha.slice(0, 8)}: checked ${l.tied.join(", ") || "none (no open issue is tied to it)"} · updated ${ids((v) => v === "updated").join(", ") || "none"}`
-			+ (told.length ? ` · told the sessions on ${told.join(", ")}` : "") + (asked.length ? ` · asks you whether ${asked.join(", ")} ${asked.length === 1 ? "is" : "are"} done` : "") + (refused.length ? ` · not applied: ${refused.join(", ")}` : ""));
-	}
-	// The open issues tied to a landed issue (shown): blocked by it, related to it, under its parent, or naming its id in
-	// their own title or body or in an acceptance entry's (the entry stands for the issue it belongs to). Its own entries,
-	// acceptance entries, closed issues and other projects' issues are left out. Their ids, sorted.
-	async function tiedTo(shown) {
-		const id = shown.issue.short_id, me = (end) => end?.short_id === id;
-		const project = shown.links.flatMap((l) => [l.from, l.to]).find(me)?.project;
-		const ids = new Set();
-		for (const l of shown.links) {
-			const other = me(l.from) ? l.to : l.from;
-			if (other?.project !== project) continue;
-			if (l.type === "blocks" && me(l.from)) ids.add(l.to.short_id);
-			else if (l.type === "related") ids.add(other.short_id);
-			else if (l.type === "parent" && me(l.from)) for (const c of (await showIssue(l.to.short_id)).children) ids.add(c.short_id);
-		}
-		const names = new RegExp(`(^|[^\\w])${id}($|[^\\w])`);
-		const open = await kata("list", "--status", "open", "--limit", "0");
-		for (const i of open.issues ?? open) {
-			if (!names.test(`${i.title}\n${i.body ?? ""}`)) continue;
-			if (!(i.labels ?? []).includes("acceptance")) { ids.add(i.short_id); continue; }
-			const parent = (await showIssue(i.short_id)).links.find((l) => l.type === "parent" && l.from.short_id === i.short_id)?.to.short_id;
-			if (parent) ids.add(parent);
-		}
-		for (const c of shown.children) ids.delete(c.short_id);
-		ids.delete(id);
-		const tied = [];
-		for (const t of [...ids].sort()) {
-			const s = await showIssue(t);
-			if (s.issue.status === "open" && !s.labels.some((x) => x.label === "acceptance")) tied.push(t);
-		}
-		return tied;
-	}
-	// The model's answer for a landing (its text, for readLanding): the landed issue with its handoff, its evaluator's
-	// last comments and its commits (those whose message names it, as the session prompt asks), and the tied issues.
-	async function askLanding(shown, sha, dependents) {
-		const i = shown.issue, id = i.short_id, handoff = i.metadata?.["work.handoff"] ?? null;
-		const log = await run(["git", "log", "-n", "20", "--stat=120", "--format=%h %s%n%b", "-E", `--grep=(^|[^[:alnum:]])${id}($|[^[:alnum:]])`, sha]);
-		const landed = {
-			id, title: i.title, commit: sha, body: clip(String(i.body ?? ""), 8000),
-			acceptance: shown.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ id: c.short_id, title: c.title, body: clip(String(c.body ?? ""), 2000) })),
-			handoff: clip(typeof handoff === "string" ? handoff : JSON.stringify(handoff), 4000),
-			evaluatorComments: shown.comments.filter((c) => c.author === "evaluator").slice(-3).map((c) => clip(String(c.body ?? ""), 4000)),
-			commits: clip(log.code ? "" : log.out, 12000),
-		};
-		const prompt = landingPrompt(landed, dependents);
-		// ponytail: one request per landing, its argv kept well under ARG_MAX; batch the tied issues if this is ever hit
-		if (prompt.length > 400_000) throw new Error(`its ${dependents.length} tied issues are too long for one model request (${prompt.length} characters)`);
-		const who = `the model ${models.evaluator ?? "omp's default"}`;
-		try { return await ompPrint(prompt, 600_000, models.evaluator, run); } catch (e) { throw new Error(e.timedOut ? `${who} gave no answer within 10 minutes` : `${who} failed: ${e.message}`); }
-	}
-
-	// ── waiting on you ──────────────────────────────────────────────────────────────────────────
-	// seen: what the last list held, null until one is read. The first list only learns it: a restarted loop doesn't
-	// announce or judge again what was already waiting. retriage: those whose triage failed, judged again on each check
-	// while they wait (announced once, when they came).
-	let waiting = [], seen = null, retriage = new Set(), waitingBusy = false;
-	// Runs beside admission, never in front of it: the model can be slow. A "waiting" round (fx.rounds): one done has
-	// triaged every issue its list read fresh and every one whose triage failed before.
-	async function checkWaiting() {
-		if (waitingBusy) return;
-		waitingBusy = true;
-		round("waiting");
-		try {
-			const list = await kata("list", "--label", "needs-human", "--status", "open");
-			const all = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
-			const fresh = seen ? all.filter((i) => !seen.has(i.short_id)) : [];
-			seen = new Set(all.map((i) => i.short_id));
-			retriage = new Set([...retriage].filter((id) => seen.has(id))); // gone from the list: its next arrival is fresh
-			const again = all.filter((i) => retriage.has(i.short_id));
-			waiting = all;
-			const bounced = new Set();
-			for (const i of [...again, ...fresh]) {
-				let sent = null;
-				try { sent = await triage(i); } catch (e) { if (!retriage.has(i.short_id)) say(red(`${clock()}  triage ${i.short_id}: ${e.message}`)); } // said once, not on every retry
-				if (sent === null) retriage.add(i.short_id);
-				else retriage.delete(i.short_id);
-				if (sent) bounced.add(i.short_id);
-			}
-			waiting = all.filter((i) => !bounced.has(i.short_id));
-			const news = fresh.filter((i) => !bounced.has(i.short_id));
-			if (news.length) {
-				say(...news.map((i) => `${clock()}  ${yellow("⚑")} ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? dim(` · ${i.metadata["work.attention_msg"]}`) : ""}`),
-					dim(`       The Roundhouse block lists them and takes your reply; so do roundhouse waiting and roundhouse reply <id>.`));
-				notify(news.length === 1 ? `${news[0].short_id} needs you: ${news[0].title}` : `${news.length} issues need you.`);
-			}
-		} catch (e) {
-			say(red(`${clock()}  waiting list: ${e.message}`));
-		} finally { waitingBusy = false; round("waiting done"); }
-	}
-
-	// A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model
-	// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question. Only a
-	// needs-human a loop session (generator or evaluator) added is judged, on that session's own comment: one anyone
-	// else added (you, to park an issue, or another person on a shared kata) is a hold no model argues away.
-	const humanKinds = {
-		product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
-		money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
-		physical: "Does a person need to physically do or approve something at the computer?",
-		contract: "Does it say an acceptance entry or the spec itself looks wrong?",
-		review: "Is it asking the owner to read a finished result and sign it off?",
-	};
-	async function triage(issue) {
-		if ((issue.labels ?? []).includes("spike")) return false;
-		const { comments, labels } = await showIssue(issue.short_id);
-		const by = labels.find((l) => l.label === "needs-human")?.author;
-		if (by !== "generator" && by !== "evaluator") return false;
-		const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
-		const question = since.findLast((c) => c.author === by);
-		if (!question || since.some((c) => c.author === "roundhouse")) return false;
-		const questions = { technical: "Is this an engineering choice: code structure, which library or API, issue tracking, dependencies between tasks, or how to test?", ...humanKinds };
-		const a = await judge({ "question from a coding agent": question.body.slice(-8000) }, questions);
-		if (!a) return null; // the judge didn't answer: a failed triage, which checkWaiting runs again
-		const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
-		if (a.technical < 0.8 || yours >= 0.5) return false;
-		await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",
-			`roundhouse: this looks like a decision /roundhouse-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("roundhouse"));
-		say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
-		return true;
-	}
-	function listWaiting() {
-		if (!waiting.length) return say(dim("Nothing is waiting on you."));
-		say(bold("Waiting on you:"), ...waiting.map((i) => `  ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? `\n       ${dim(i.metadata["work.attention_msg"])}` : ""}`));
-	}
-
 	// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
 	// block): rewritten when it changes, and gone with the lock when the loop exits.
 	let savedBoard = "";
@@ -1726,9 +1011,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			// held: what clash detection holds the issue back for in the latest fill, else null
 			queue: queue && { ready: queue.ready.map((i) => ({ ...i, held: clashes.has(i.id) ? { with: clashes.get(i.id).with, why: clashes.get(i.id).why } : null })), notReady: queue.notReady },
 			alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
-			checking: checkingSha,
-			waitingOnYou: waiting.map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),
-			merging: [...merging.values()], // issues whose submitted pull request the loop follows (followPulls)
+			checking: mainCheckingSha(),
+			waitingOnYou: waitingOn().map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),
+			merging: merging(), // issues whose submitted pull request the loop follows (followPulls)
 			lock: config.lock ? { holder: holderNow || null } : null,
 			infra: counters.state.infra,
 			done: finished.length,
@@ -1755,7 +1040,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	repeat(() => started && saveBoard(), ms(1000)); // state no say() announced (an alert set after it was said)
 
 	function finishIfDone() {
-		if (draining && !initializing && !admitting && !running.size && !checking && !finalizing.size && !landing && !followingPulls) finish();
+		if (draining && !initializing && !admitting && !running.size && !mainChecking() && !finalizing.size && !landingNow() && !followingPulls()) finish();
 	}
 	function finish() {
 		const counts = {};
@@ -1785,7 +1070,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			await admit();
 			if (!running.size && !idle && !draining && !paused && !windowWait && !lockHeld) {
 				idle = true;
-				say(`${clock()}  ${dim("Nothing is ready.")}${waiting.length ? ` ${yellow(`${waiting.length} waiting on you`)}` : ""}`);
+				say(`${clock()}  ${dim("Nothing is ready.")}${waitingOn().length ? ` ${yellow(`${waitingOn().length} waiting on you`)}` : ""}`);
 				notify("Nothing is ready: waiting on you.");
 			}
 			finishIfDone();
@@ -1863,7 +1148,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (draining) return;
 		draining = true;
 		interrupts = 1; // whatever started the drain, the next Ctrl-C detaches
-		stopCheck?.abort(); // a main check has no deadline: never let it hold the exit
+		stopMainCheck(); // a main check has no deadline: never let it hold the exit
 		say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. Stop now in the Roundhouse block (roundhouse --stop --now) detaches and leaves them running.`));
 		finishIfDone();
 	}
@@ -1874,7 +1159,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		drain("");
 	}
 	function detach() {
-		stopCheck?.abort(); // the check runs in its own process group and would outlive this exit, building in .main-check unowned
+		stopMainCheck(); // the check runs in its own process group and would outlive this exit, building in .main-check unowned
 		say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
 		stopped("detached");
 		exit(0);
@@ -1984,7 +1269,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		pause: () => { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); checkPause(); },
 		resume: () => { rmSync(pauseFile, { force: true }); checkPause(); },
 		tick,
-		state: () => ({ running: [...running.values()], pending: [...pending.values()], finished: [...finished], waiting: [...waiting], draining, paused, idle, checking: checkingSha, admitting }),
+		state: () => ({ running: [...running.values()], pending: [...pending.values()], finished: [...finished], waiting: [...waitingOn()], draining, paused, idle, checking: mainCheckingSha(), admitting }),
 	});
 	detachIfAsked();
 	finishIfDone();
