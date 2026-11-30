@@ -40,7 +40,7 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 		else { writeFileSync(p, ""); chmodSync(p, 0o755); }
 		return p;
 	};
-	for (const t of TOOLS) w.onPath(t);
+	for (const t of [...TOOLS, "lockf"]) w.onPath(t);
 
 	// A repo at dir (made if missing) with branch main checked out there; a first commit of its working tree unless
 	// commit: false (an empty repo: no main).

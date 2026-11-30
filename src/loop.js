@@ -57,13 +57,13 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
 import { nextRun } from "./next.js";
 import { makePulls } from "./pulls.js";
-import { lockf } from "./verify.js";
+import { fileLock } from "./verify.js";
 import { makeWaiting } from "./waiting.js";
 import { makeWorktrees } from "./worktrees.js";
 
@@ -78,7 +78,7 @@ import { makeWorktrees } from "./worktrees.js";
 //   spawn(cmd, opts): what it starts and doesn't wait for, or waits for as long as a session runs (the notify hook,
 //     caffeinate, the gateway, `tern events`, each session's `tern wait`), as Bun.spawn;
 //   clock: { now, setTimeout, clearTimeout, setInterval, clearInterval, sleep }; pid: the pid its lock names;
-//   flock(file): verify's lockf (asks once, without waiting: { code: 0, release } once it is ours, 75 while another
+//   flock(file): verify's fileLock (asks once, without waiting: { code: 0, release } once it is ours, 75 while another
 //     holds it), for the machine's startup lock;
 //   exit(code): called once when it ends, after its cleanup (the script's process exits with that code);
 //   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default.
@@ -86,7 +86,7 @@ import { makeWorktrees } from "./worktrees.js";
 // (SIGTERM/SIGHUP drain, SIGINT interrupts, SIGUSR1 detaches, SIGUSR2 is a reply), stop() (drain), pause(),
 // resume(), tick(), state() (what it holds now) and cleanup() (what an exit releases: the lock, start-error.json).
 export const realClock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval, sleep: (n) => Bun.sleep(n) };
-export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = lockf, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
@@ -304,7 +304,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// started together (Start all, Restart all, Tern starting the kept ones) ran them all at once and timed out long
 	// before an answer (seven loops: 35 omps, the gateway up after about 95 s, past the judge's 30 s). So one loop on this
 	// machine checks at a time: flock(2) on a file in the state home, which the kernel frees if its holder dies, asked
-	// again every 200 ms (lockf -t would block where no signal or fake clock reaches it). The checks' deadlines start
+	// again every 200 ms (lockf -t or flock -w would block where no signal or fake clock reaches it). The checks' deadlines start
 	// once it is this loop's.
 	const startupLock = join(env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local/state"), "roundhouse/startup.lock");
 	mkdirSync(dirname(startupLock), { recursive: true });
@@ -313,7 +313,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		await new Promise((r) => after(r, ms(200)));
 		startup = await flock(startupLock);
 	}
-	if (startup.code !== 0) fail(`Couldn't take the startup lock ${startupLock} (lockf exit ${startup.code}${startup.error ? `: ${startup.error}` : ""}). Nothing was claimed.`);
+	if (startup.code !== 0) fail(`Couldn't take the startup lock ${startupLock}: ${startup.error ?? `${lockTool()} exited ${startup.code}.`} Nothing was claimed.`);
 	let releaseStartup = startup.release;
 	const startupDone = () => { const r = releaseStartup; releaseStartup = null; r?.(); }; // once: its fd number may be reused after
 	handle.cleanups.push(startupDone);

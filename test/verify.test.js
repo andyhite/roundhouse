@@ -14,7 +14,8 @@
 import { expect } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pidAlive, readTimes, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
+import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, pidAlive, readTimes, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
+import { fileLock } from "../src/verify.js";
 import { runCommand } from "../src/command.js";
 import { git as realGit } from "./git.js";
 import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "./loop-fixture.js";
@@ -774,7 +775,7 @@ test("status reports distinct hold and wait durations in text and JSON", async (
 const bodyCheck = 'eval "$VERIFY_BODY"';
 // A real git repo with config committed; verify reads its check from HEAD.
 async function repo(config = { check: bodyCheck }) {
-	needs("lockf"); // a real verify's slot lock
+	needs(...LOCK_TOOLS); // a real verify's slot lock
 	const dir = scratchDir("roundhouse-verify-");
 	const procs = [];
 	onCleanup(() => { for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} } }); // before the dir goes
@@ -816,6 +817,38 @@ function verify(r, name, { env = {}, args = ["--for", name], body } = {}) {
 	};
 	return res;
 }
+
+// The lock itself (fileLock), through each lock tool this host has: asked once without waiting, 75 while another
+// process holds it, and free for the next taker once the kernel sees its holder die, however it died.
+const onlyTool = (tool) => (n) => (n === tool ? Bun.which(n) : null);
+for (const tool of LOCK_TOOLS.filter((n) => Bun.which(n)))
+	test(`with ${tool}: a lock another process holds is 75, and free once that process is SIGKILLed`, async () => {
+		const dir = scratchDir("roundhouse-lock-"), file = join(dir, "lock"), taken = join(dir, "taken");
+		const holder = Bun.spawn([process.execPath, "-e", `
+			const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/verify.js"))});
+			const r = await fileLock(${JSON.stringify(file)}, (n) => (n === ${JSON.stringify(tool)} ? Bun.which(n) : null));
+			require("node:fs").writeFileSync(${JSON.stringify(taken)}, String(r.code));
+			setInterval(() => {}, 60_000);`], { stdout: "ignore", stderr: "inherit" });
+		onCleanup(() => { try { holder.kill("SIGKILL"); } catch {} });
+		await until("the holder to take the lock", () => existsSync(taken) && readFileSync(taken, "utf8") === "0");
+		expect(await fileLock(file, onlyTool(tool))).toEqual({ code: 75 });
+		expect(await fileLock(file, onlyTool(tool))).toEqual({ code: 75 }); // asked again: still not waiting, still 75
+		holder.kill("SIGKILL");
+		await within(exitOf(holder), 10_000, "the holder to die");
+		const mine = await fileLock(file, onlyTool(tool));
+		expect(mine.code).toBe(0);
+		expect(await fileLock(file, onlyTool(tool))).toEqual({ code: 75 }); // ours now: another descriptor, in this process too, is refused
+		mine.release();
+		const next = await fileLock(file, onlyTool(tool));
+		expect(next.code).toBe(0);
+		next.release();
+	});
+
+test("with neither lockf nor flock on PATH the lock is refused naming both and the next step, and no file is opened", async () => {
+	const file = join(scratchDir("roundhouse-lock-"), "lock");
+	expect(await fileLock(file, () => null)).toEqual({ code: 127, error: `${NO_LOCK_TOOL}. ${LOCK_TOOL_NEXT}` });
+	expect(existsSync(file)).toBe(false);
+});
 
 test("as processes: overlapping verifications enter the protected section one at a time; the waiter shows and says who holds it", async () => {
 	const r = await repo()

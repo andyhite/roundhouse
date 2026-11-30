@@ -467,11 +467,11 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 // fed to feed.jsonl from its start on, one entry's text per line, after what it printed), err, p.exited and
 // p.kill(signal) (a signal to the loop), stop() (drains, as --stop does); and handle, startLoop's. asked: the test
 // stopped, signalled or awaited its exit; waitFor fails at once on a loop that exited unasked, rather than time out.
-export function startLoop(fx, args = ["--slots", "1"]) {
+export function startLoop(fx, args = ["--slots", "1"], { flock: lock } = {}) {
 	const file = join(fx.repo, ".git/roundhouse/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
 	const loop = { printed: "", err: "" };
-	// The machine's startup lock (lockf on a file) as the kernel keeps it: fx.locks, file → its holder; a test holds
-	// one by setting it.
+	// The machine's startup lock (fileLock on a file) as the kernel keeps it: fx.locks, file → its holder; a test holds
+	// one by setting it, or passes its own flock (lock).
 	fx.locks ??= new Map();
 	const flock = async (f) => {
 		if (fx.locks.has(f)) return { code: 75 };
@@ -479,7 +479,7 @@ export function startLoop(fx, args = ["--slots", "1"]) {
 		return { code: 0, release: () => { if (fx.locks.get(f) === loop) fx.locks.delete(f); } };
 	};
 	const handle = start({
-		argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, clock: fx.clock, flock, exit: () => {},
+		argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, clock: fx.clock, flock: lock ?? flock, exit: () => {},
 		stdout: (text) => { loop.printed += `${text}\n`; }, stderr: (text) => { loop.err += `${text?.stack ?? text}\n`; },
 	});
 	const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");

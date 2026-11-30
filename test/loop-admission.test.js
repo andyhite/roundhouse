@@ -5,7 +5,8 @@ import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
-import { GUARDED, localTime } from "../src/core.js";
+import { GUARDED, LOCK_TOOL_NEXT, localTime, NO_LOCK_TOOL } from "../src/core.js";
+import { fileLock } from "../src/verify.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { feed, JUDGE, probedOnce, until } from "./loop-helpers.js";
@@ -211,6 +212,14 @@ describe("worker model", () => {
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("with neither lockf nor flock on PATH a loop refuses at startup naming both and the next step, and claims nothing", async () => {
+		const fx = await fixture({});
+		const loop = startLoop(fx, ["--slots", "1"], { flock: (f) => fileLock(f, () => null) });
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect((await status(fx)).startError.error).toContain(`${NO_LOCK_TOOL}. ${LOCK_TOOL_NEXT} Nothing was claimed.`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 60_000);
 
 	// The Tern block shows a stopped project's failed start from status --json; a lock held elsewhere is one too.

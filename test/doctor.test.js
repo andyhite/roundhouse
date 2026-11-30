@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { MIN_BUN, clearSteps, loadConfig, makeChecks, stepLines, toolFindings } from "../src/core.js";
+import { LOCK_TOOL_NEXT, MIN_BUN, NO_LOCK_TOOL, clearSteps, loadConfig, makeChecks, stepLines, toolFindings } from "../src/core.js";
 import { main } from "../src/doctor.js";
 import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
@@ -254,14 +254,16 @@ concurrent("doctor isolates each broken prerequisite with its own next step, rea
 	expect(find("main check", /inconclusive/)[0]).toMatchObject({ status: "unknown", data: { sha, status: "unknown" } });
 });
 
-for (const name of ["lockf"])
-	concurrent(`doctor fails on a PATH without ${name}, naming it`, async () => {
-		const { w } = healthy();
-		rmSync(join(w.bin, name));
-		const { code, find } = await doctor(w);
-		expect(code).toBe(1);
-		expect(find("tools", new RegExp(`^${name} isn't on PATH`))[0]).toMatchObject({ status: "fail", next: `Install ${name}, or put it on PATH.`, data: { name, path: null } });
-	});
+concurrent("doctor fails on a PATH with neither lockf nor flock, naming both, and names flock when it's the one there", async () => {
+	const { w } = healthy();
+	rmSync(join(w.bin, "lockf"));
+	const none = await doctor(w);
+	expect(none.code).toBe(1);
+	expect(none.find("tools", /lockf|flock/)).toEqual([expect.objectContaining({ status: "fail", text: `${NO_LOCK_TOOL}.`, next: LOCK_TOOL_NEXT, data: { name: "lockf or flock", path: null, version: null } })]);
+	const at = w.onPath("flock");
+	const linux = await doctor(w);
+	expect(linux.find("tools", /lockf|flock/)).toEqual([expect.objectContaining({ status: "ok", text: `flock at ${at}`, data: { name: "flock", path: at, version: null } })]);
+});
 
 concurrent("a Bun older than the README's minimum is a failing tools finding naming it", () => {
 	const [old] = toolFindings({ version: "1.3.14", path: "/x/bun" }, () => "/bin/x");

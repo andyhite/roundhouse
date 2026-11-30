@@ -62,7 +62,7 @@ export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, sign
 }
 
 // fn(code, signal), once, when child p has exited: on its exit event, or, since that event can go missing (see
-// runCommand), once p shows a status. For a child whose pipes nobody reads (roundhouse verify's lockf and its check).
+// runCommand), once p shows a status. For a child whose pipes nobody reads (roundhouse verify's lock tool and its check).
 // Returns what stops watching.
 export function onExit(p, fn) {
 	let done = false;

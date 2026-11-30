@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOCK_TOOL_NEXT, NO_LOCK_TOOL } from "../src/core.js";
 import { main as initMain } from "../src/init.js";
 import { answer, repoWorld } from "./repo-world.js";
 import { backstop, concurrent as test, isolatedEnv, patient, scratchDir } from "./loop-fixture.js";
@@ -34,16 +35,15 @@ test("without a check it changes nothing and asks for one", async () => {
 	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
 });
 
-for (const name of ["lockf"])
-	test(`on a PATH without ${name} it lists installing it as a next step`, async () => {
-		const f = (await fixture());
-		unlinkSync(join(f.bin, name));
-		const r = (await f.init("--check", "true"));
-		expect(r.code).toBe(0);
-		const next = r.out.slice(r.out.indexOf("Next:"));
-		expect(next).toContain(`Install ${name}, or put it on PATH.`);
-		expect(next).not.toContain("Install git");
-	});
+test("on a PATH with neither lockf nor flock it refuses naming both and the next step, and changes nothing", async () => {
+	const f = (await fixture());
+	unlinkSync(join(f.bin, "lockf"));
+	const r = (await f.init("--check", "true"));
+	expect(r.code).toBe(1);
+	expect(r.out).toContain(`${NO_LOCK_TOOL}. ${LOCK_TOOL_NEXT} Nothing changed.`);
+	expect(f.kataLog()).toBe("");
+	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
+});
 
 test("a blank --check exits 1 naming the check and writes nothing, and a rerun with a real check works", async () => {
 	const f = (await fixture());

@@ -2,7 +2,9 @@ import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
+import { LOCK_TOOLS } from "../src/core.js";
 import { startMerge } from "../src/merge.js";
+import { fileLock } from "../src/verify.js";
 import { fakeClock } from "./loop-harness.js";
 import { git } from "./git.js";
 import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";
@@ -885,7 +887,7 @@ const run = async (cwd, cmd, env = {}) => {
 	const r = await runCommand(cmd, { cwd, env: isolatedEnv(env) });
 	return { code: r.code, out: [r.out, r.err].filter(Boolean).join("\n") };
 };
-const lockFree = async (f) => (await run(f.root, ["lockf", "-s", "-t", "0", join(f.root, ".git/roundhouse-merge.lock"), "true"])).code === 0;
+const lockFree = async (f) => { const r = await fileLock(join(f.root, ".git/roundhouse-merge.lock")); r.release?.(); return r.code === 0; };
 // the hooks below record the pid of the sleep they start, so a test waits for and kills that pid and never a pattern's matches
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const sleepPids = (file) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number) : []);
@@ -893,7 +895,7 @@ const hook = (dir, name, body) => { const h = join(dir, "hooks", name); writeFil
 
 // A real repo: main with scripts/check as its check, feat one commit ahead in its own worktree.
 async function fixture(checkBody = "exit 0", config = {}) {
-	needs("lockf"); // the publish lock, and lockFree's look at it
+	needs(...LOCK_TOOLS); // the publish lock, and lockFree's look at it
 	const base = scratchDir("gate-"), root = join(base, "repo"), wt = join(base, "wt");
 	mkdirSync(join(root, "scripts"), { recursive: true });
 	await git(root, "init", "-q", "-b", "main");

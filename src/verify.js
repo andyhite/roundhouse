@@ -10,7 +10,7 @@
 //
 // The slots live in verifyDir (src/core.js): <git common dir>/roundhouse/verify in repo scope, $XDG_STATE_HOME
 // (else ~/.local/state)/roundhouse/verify in machine scope, shared by every repo that says machine; a repo uses
-// slots 0..concurrent-1 there. Slot k is flock(2) on lock.<k>, taken by lockf(1) on a descriptor this
+// slots 0..concurrent-1 there. Slot k is flock(2) on lock.<k>, taken by lockf(1) or flock(1) (fileLock) on a descriptor this
 // process keeps open and its command never inherits. A guard (a small sh, in a process group of its own)
 // shares that descriptor while the command runs: if this process dies without seeing its command exit
 // (a SIGKILL), the guard sees its stdin close, TERMs the command's process group (KILL after 10 s) and
@@ -33,7 +33,7 @@
 // its arrival place among the session checks (under the 1800 s wait, so the loop's retry never restarts it). While main is
 // recorded failing (checks.json has a repair issue when it takes its ticket) it goes ahead with the merges instead: admission
 // is narrowed to the repair issue until it passes, so each minute it waits is idle slots. So a waiter only polls (each
-// free slot with lockf -t 0, every 200 ms) and, having got one, lets it go again if a merge got ahead meanwhile
+// free slot with fileLock, every 200 ms) and, having got one, lets it go again if a merge got ahead meanwhile
 // and no other slot is left for it. A free slot with nobody ahead is taken silently. A wait says its place in line
 // and who holds its slots (another repo's named by its repo) on stderr (again when its place changes) and in
 // feed.jsonl; while it holds slot k, holder.<k>.json ({pid, guard, for, session, issue, repo, slot, since, cwd}).
@@ -81,7 +81,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { appendFeed, atomicWrite, CHECKS, checksProblem, inLine, MAIN_CHECK, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { appendFeed, atomicWrite, CHECKS, checksProblem, inLine, LOCK_TOOL_NEXT, lockTool, MAIN_CHECK, NO_LOCK_TOOL, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -94,10 +94,14 @@ kill -0 "$c" 2>/dev/null || exit 0
 kill -TERM -"$c" 2>/dev/null; n=0
 while kill -0 "$c" 2>/dev/null; do sleep 0.2 3>&-; n=$((n+1)); [ $n = 50 ] && kill -KILL -"$c" 2>/dev/null; done`;
 
-// flock(2) on file through lockf(1) on a descriptor of this process (its fd 3), asked once without waiting. The
+// flock(2) on file through the lock tool (lockTool: lockf, else flock) on a descriptor of this process (its fd 3), asked
+// once without waiting: both lock the descriptor they're given and exit 75 while another holds it (flock's -E). The
 // lock is the open file description's: it lasts until every descriptor on it is closed, this one and the guard's.
 // Its exit is read through onExit: a lost exit event would leave a waiter asking for good, its ticket holding its place.
-export function lockf(file) {
+// With neither tool on PATH: { code: 127, error } naming both and the next step; nothing is opened.
+export function fileLock(file, which = Bun.which) {
+	const tool = lockTool(which);
+	if (!tool) return Promise.resolve({ code: 127, error: `${NO_LOCK_TOOL}. ${LOCK_TOOL_NEXT}` });
 	return new Promise((resolve) => {
 		const fd = openSync(file, "a");
 		let done = false;
@@ -108,13 +112,13 @@ export function lockf(file) {
 			if (r.code !== 0) closeSync(fd);
 			resolve(r);
 		};
-		const p = nodeSpawn("lockf", ["-s", "-t", "0", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
+		const p = nodeSpawn(which(tool), tool === "lockf" ? ["-s", "-t", "0", "3"] : ["-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
 		const stop = onExit(p, (code, signal) => end(code === 0 ? { code, fd, release: () => closeSync(fd) } : { code: code ?? exitFor(signal) }));
-		p.on("error", (e) => end({ code: 127, error: e.message }));
+		p.on("error", (e) => end({ code: 127, error: `can't run ${tool}: ${e.message}.` }));
 	});
 }
 
-export function startVerify({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = nodeSpawn, flock = lockf, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = pidAlive, kill = (p, signal) => process.kill(p, signal), exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
+export function startVerify({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = nodeSpawn, flock = fileLock, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = pidAlive, kill = (p, signal) => process.kill(p, signal), exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before verify handles it meets its default action, as a process's would: it ends.
@@ -276,7 +280,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	};
 
 	// The queue: the ticket is taken before anything else, so checks reach the slots in the order they arrived. A waiter
-	// asks the kernel for a slot (lockf, which wakes its waiters in no particular order) only while fewer waiters are
+	// asks the kernel for a slot (fileLock, whose tool wakes its waiters in no particular order) only while fewer waiters are
 	// ahead of it than its slots have no live holder; the rest watch their place. A ticket never grants a slot: it only
 	// decides who may ask for one. The ticket is rewritten with seen (its heartbeat, every TICKET_BEAT) and bumped: how
 	// many merges have started a check since it asked (each holder file a merge wrote after its arrival, counted once),
@@ -302,7 +306,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 			const r = await flock(lockFile(k));
 			asking = false;
 			if (gone()) { r.release?.(); throw STOPPED; } // cancelled while it asked: a slot granted meanwhile goes back
-			if (r.error) die(`roundhouse verify: can't run lockf: ${r.error}; nothing ran.`);
+			if (r.error) die(`roundhouse verify: couldn't take a verification slot: ${r.error} Nothing ran.`);
 			if (r.code === 0) {
 				const now = state(), p = position(now);
 				// a merge got ahead while we asked: keep this slot only if one is left for each waiter ahead
@@ -338,7 +342,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		time(since, clock.now() - since, null, "gave-up");
 		die(`roundhouse verify: ${text}`, 75);
 	}
-	if (got !== 0) die(`roundhouse verify: couldn't take a verification slot in ${slotDir} (lockf exited ${got}); nothing ran.`);
+	if (got !== 0) die(`roundhouse verify: couldn't take a verification slot in ${slotDir} (${lockTool()} exited ${got}); nothing ran.`);
 	// Name the new holder before leaving the line, so the waits behind, told their new place, never see the slot unheld.
 	holderFile = join(slotDir, `holder.${slot}.json`);
 	atomicWrite(holderFile, me(clock.now(), { slot }));

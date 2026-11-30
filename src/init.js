@@ -11,19 +11,20 @@
 // what it wrote.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's, so tests run it in-process. flock(file)
-// takes the lanes.toml lock as verify's lockf does (asked once, without waiting; { code: 75 } while another holds it).
+// takes the lanes.toml lock as verify's fileLock does (asked once, without waiting; { code: 75 } while another holds it).
+// With neither lockf nor flock on PATH it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, prFindings, readJson, sameContent, toolFindings } from "./core.js";
+import { CONFIG, KATA_EXT, LOCK_TOOL_NEXT, NO_LOCK_TOOL, atomicWrite, excludeFromGit, loadConfig, lockTool, prFindings, readJson, sameContent, toolFindings } from "./core.js";
 import { runCommand } from "./command.js";
-import { lockf } from "./verify.js";
+import { fileLock } from "./verify.js";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
 const FAILED = Symbol("failed");
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = lockf, stdout = console.log, stderr = console.error }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error }) {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
 	const wrote = [];
 	let code = 0;
@@ -47,8 +48,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const main = dirname(common);
 		const done = [], todo = [];
 
-		const tools = toolFindings({ version: Bun.version, path: process.execPath }, (name) => Bun.which(name, { PATH: env.PATH ?? "" }));
+		const which = (name) => Bun.which(name, { PATH: env.PATH ?? "" });
+		const tools = toolFindings({ version: Bun.version, path: process.execPath }, which);
 		if (tools.some((f) => f.data.name === "kata" && f.status === "fail")) fail("kata isn't on PATH: install it first.");
+		if (!lockTool(which)) fail(`${NO_LOCK_TOOL}. ${LOCK_TOOL_NEXT}`);
 		todo.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));
 		// A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
 		const kept = readJson(join(here, CONFIG), null);
@@ -86,7 +89,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		try { config = loadConfig(here, env); } catch (e) { fail(e.message); }
 		// publish "pr": gh's setup, each problem a step (and the approvals note a line of what's there).
 		if (config.publish === "pr")
-			for (const f of await prFindings({ run, cwd: here, env, which: (name) => Bun.which(name, { PATH: env.PATH ?? "" }) }))
+			for (const f of await prFindings({ run, cwd: here, env, which }))
 				if (f.status === "ok") done.push(f.text); else todo.push(f.next ? `${f.text} ${f.next}` : f.text);
 
 		// Board lanes: tern-kata reads project.metadata['tern.lanes'], then the machine lanes.toml table keyed by
@@ -111,7 +114,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				try { hold = await flock(lockFile); } catch (e) { fail(`can't open ${lockFile}: ${e.message}`); }
 				if (hold.code !== 75 || Date.now() >= deadline) break;
 			}
-			if (hold.code !== 0) fail(`couldn't lock ${lockFile} (lockf exit ${hold.code}${hold.error ? `: ${hold.error}` : ""}); ${lanes} left untouched.`);
+			if (hold.code !== 0) fail(`couldn't lock ${lockFile}: ${hold.error ?? `${lockTool()} exited ${hold.code}.`} ${lanes} left untouched.`);
 			try {
 				let text = "";
 				try { text = readFileSync(lanes, "utf8"); } catch (e) { if (e.code !== "ENOENT") fail(`can't read ${lanes}: ${e.message}`); }

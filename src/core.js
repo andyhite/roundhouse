@@ -12,9 +12,15 @@ export const WORKING = ["generating", "evaluating"];
 export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── tools ───────────────────────────────────────────────────────────────────────────────────
-// What the loop runs besides bun: roundhouse merge (src/merge.js) and verify take their locks with lockf. MIN_BUN is
+// What the loop runs besides bun, and the lock tool: roundhouse merge (src/merge.js), verify, init and the loop's startup
+// take their locks with lockf (BSD; macOS ships it) where it is on PATH, else flock (util-linux). MIN_BUN is
 // the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069).
-export const TOOLS = ["git", "kata", "tern", "omp", "lockf"];
+export const TOOLS = ["git", "kata", "tern", "omp"];
+export const LOCK_TOOLS = ["lockf", "flock"];
+export const NO_LOCK_TOOL = "neither lockf nor flock is on PATH: the loop needs one";
+export const LOCK_TOOL_NEXT = "Install flock (util-linux) or lockf, or put one on PATH.";
+// The lock tool in use: the first of LOCK_TOOLS which finds, else null.
+export const lockTool = (which = Bun.which) => LOCK_TOOLS.find((n) => which(n)) ?? null;
 export const MIN_BUN = "1.4.3";
 // The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.
 // Only bun reports a version: running tern or omp could start a daemon or a session.
@@ -29,6 +35,10 @@ export function toolFindings({ version, path }, which = Bun.which) {
 			? { area: "tools", status: "ok", text: `${name} at ${at}`, next: null, data: { name, path: at, version: null } }
 			: { area: "tools", status: "fail", text: `${name} isn't on PATH: the loop needs it.`, next: `Install ${name}, or put it on PATH.`, data: { name, path: null, version: null } });
 	}
+	const lock = lockTool(which);
+	out.push(lock
+		? { area: "tools", status: "ok", text: `${lock} at ${which(lock)}`, next: null, data: { name: lock, path: which(lock), version: null } }
+		: { area: "tools", status: "fail", text: `${NO_LOCK_TOOL}.`, next: LOCK_TOOL_NEXT, data: { name: LOCK_TOOLS.join(" or "), path: null, version: null } });
 	return out;
 }
 // Why the installed omp can't make the loop's worktrees (it has no `omp worktree add`), or null. `omp worktree --help`

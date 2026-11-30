@@ -35,7 +35,7 @@
 // is published, and a real record is never replaced). After a publication's record, only the newest KEEP (200) records
 // by mtime stay, except failed or pending ones, kept until a push resolves them, and submitted ones (a pull request
 // still to follow).
-// The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) on a descriptor only this
+// The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) or flock(1) (verify's fileLock) on a descriptor only this
 // process keeps (the check and the push never inherit it), so the kernel frees it the moment this merge dies, however
 // it dies: no stale lock, nothing to remove by hand. The file holds the holder's line, which a waiting merge prints;
 // the holder empties it before letting the lock go, so a finished merge is never named.
@@ -66,7 +66,7 @@
 // bin/roundhouse passes the real ones and wires the process's signals.
 //   argv: its arguments as after `roundhouse` (merge <branch> --verified <sha>); cwd: where it was started; env: its
 //   environment, which git, kata, gh, verify and the push get; run(cmd, opts): git, kata and gh, with runCommand's options and
-//   result; flock(file): verify's lockf (asks once, without waiting: { code: 0, release } once it is ours, 75 while
+//   result; flock(file): verify's fileLock (asks once, without waiting: { code: 0, release } once it is ours, 75 while
 //   another holds it); verify(argv, { cwd }): roundhouse verify's handle (startVerify: exited, signal, cleanup);
 //   push(cmd, { cwd, env, file }): { exited (a promise of { code, out }), kill(signal) (its process group) };
 //   clock: { now, setTimeout, clearTimeout }; pid: the pid its holder line, queue and temp files name; alive(pid):
@@ -79,8 +79,8 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
-import { lockf, startVerify } from "./verify.js";
+import { lockTool, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
+import { fileLock, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
 const rebase = (b) => `Rebase ${b} onto main, then recheck and re-walk affected slices.`;
@@ -137,7 +137,7 @@ export async function runPush(push, cmd, { cwd, env, file, seconds, after, cance
 	return { ok: false, why: why || `git ${cmd[3]} failed`, text };
 }
 
-export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = lockf, verify, push = pushCommand, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = isAlive, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
+export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, verify, push = pushCommand, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = isAlive, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
 	verify ??= (args, opts) => startVerify({ argv: args, cwd: opts.cwd, env, exit: () => {}, stdout, stderr });
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
@@ -409,7 +409,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			mkdirSync(queue, { recursive: true, mode: 0o700 });
 			writeFileSync(qfile(pid), `${JSON.stringify({ pid, branch, sha, wt, at: clock.now() })}\n`);
 		} catch {} // unlisted, it still publishes, only on its own
-		// lockf -t would block where no signal or fake clock reaches it: asked again every 200 ms until the deadline.
+		// A blocking lock (lockf -t, flock -w) would block where no signal or fake clock reaches it: asked again every 200 ms until the deadline.
 		const deadline = clock.now() + Number(timeout) * 1000;
 		while (hold.code === 75) {
 			if (clock.now() >= deadline) {
@@ -423,7 +423,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			hold = await ask();
 		}
 	}
-	if (hold.code !== 0) fail(`couldn't take the publish lock ${lock} (lockf exit ${hold.code}); main untouched.`);
+	if (hold.code !== 0) fail(`couldn't take the publish lock ${lock}: ${hold.error ?? `${lockTool()} exited ${hold.code}.`} Main untouched.`);
 	// Emptied while still ours, so a finished merge is never named as holder; a SIGKILLed one's line stays until the next takes it.
 	handle.cleanups.push(() => { try { writeFileSync(lock, ""); } catch {} hold.release(); });
 	let told = null;

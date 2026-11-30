@@ -230,14 +230,17 @@ export function scratchDir(prefix, root = base) {
 // The env a test gives a spawned bin/roundhouse (and its own git): the parent's, minus every ROUNDHOUSE_, KATA_ and XDG_
 // variable (a managed session's identity, the developer's overrides), with HOME and the XDG dirs in an empty temp dir so
 // the user's ~/.config/roundhouse/config.json (push, notify, ...) and machine-scope verify state are never read or
-// written, and git's own config shut out and fsmonitor off (noFsmonitor). `extra` wins.
+// written, and git's own config shut out and fsmonitor off (noFsmonitor). `extra` wins. Without
+// BUN_FEATURE_FLAG_NO_ORPHANS, which test/check.js's `bun test --no-orphans` exports: nothing roundhouse launches sets it, and
+// on Linux it gives every child of a Bun process PR_SET_PDEATHSIG, so a SIGKILLed verify would take its guard and check
+// down with it.
 let isolatedHome;
 export function isolatedEnv(extra = {}) {
 	if (!isolatedHome) {
 		isolatedHome = mkdtempSync(join(base, "home-"));
 		process.on("exit", () => rmSync(isolatedHome, { recursive: true, force: true }));
 	}
-	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ROUNDHOUSE_|KATA_|XDG_)/.test(k)));
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ROUNDHOUSE_|KATA_|XDG_)/.test(k) && k !== "BUN_FEATURE_FLAG_NO_ORPHANS"));
 	return {
 		...noFsmonitor(env), HOME: isolatedHome, XDG_CONFIG_HOME: join(isolatedHome, ".config"), XDG_STATE_HOME: join(isolatedHome, ".state"),
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
@@ -361,9 +364,10 @@ export async function cli(fx, args, ms = 15_000, cwd) {
 	await r.pumped;
 	return { code, out: r.out, err: r.err };
 }
-// A tool a process test needs on this host's PATH (roundhouse verify and merge take their locks with lockf, which macOS
-// ships; README: Requirements): without it the test stops here, naming it, rather than fail somewhere inside.
-export const needs = (name) => { if (!Bun.which(name)) throw new Error(`this test needs ${name} on PATH (macOS ships it; see the README's requirements), and there is none`); };
+// A tool a process test needs on this host's PATH, or one of several (roundhouse verify and merge take their locks with
+// lockf, which macOS ships, or flock, which Linux does; README: Requirements): without one the test stops here, naming
+// them, rather than fail somewhere inside.
+export const needs = (...names) => { if (!names.some((n) => Bun.which(n))) throw new Error(`this test needs ${names.join(" or ")} on PATH (see the README's requirements), and there is none`); };
 // The tests' one poll: ok() (may be async) looked at until it holds; past a deadline it throws naming `what` and,
 // through why(), what the test waited on. The deadline is ms scaled by the harness's patience (patient) unless the
 // test gives its own scale (a contract's own time: (ms) => ms * slack()). Between looks step() runs: `every` ms of
