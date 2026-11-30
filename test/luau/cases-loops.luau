@@ -158,6 +158,16 @@ local function button(b: any, region: string, key: string): any
 	return fake.find(b.view()[region], "button", key)
 end
 
+-- The item `id` of the menu keyed `key` in main as drawn now, else nil.
+local function menuItem(b: any, key: string, id: string): any
+	for _, it in fake.find(b.view().main, "menu", key).p.items do
+		if type(it) == "table" and it.id == id then
+			return it
+		end
+	end
+	return nil
+end
+
 -- ---- Pause and Resume
 
 case("Pause and Resume run roundhouse --pause and --resume in the project, one at a time, and the card follows the loop's answer", function(w)
@@ -168,16 +178,16 @@ case("Pause and Resume run roundhouse --pause and --resume in the project, one a
 	lacks(b.text("main"), "Resume", "the running loop's card")
 	lacks(b.text("main"), "Stop now", "the card (Stop's choices are in the dock's strip)")
 
-	b.press("main", "pause")
+	b.choose("main", "pause")
 	local pause = S.ran("--pause", { "--pause" })
-	b.press("main", "pause") -- the loop's control is running: a second click does nothing
+	b.choose("main", "pause") -- the loop's control is running: a second click does nothing
 	eq(#w.callsWith("--pause"), 1, "pause runs while one is running")
 	yes(S.finish(pause, { status = 0 }) >= 1, "the watcher asked again after Pause")
 
 	S.answer("loops-paused")
 	has(b.text("main"), "Resume", "the paused loop's card")
 	lacks(b.text("main"), "Pause", "the paused loop's card")
-	b.press("main", "resume")
+	b.choose("main", "resume")
 	local resume = S.ran("--resume", { "--resume" })
 	yes(S.finish(resume, { status = 0 }) >= 1, "the watcher asked again after Resume")
 	S.answer("loops-running")
@@ -188,10 +198,10 @@ end)
 case("a failed Pause shows roundhouse's error in the card and runs again on the next click", function(w)
 	local S = scene(w, "loops-running")
 	S.select()
-	S.b.press("main", "pause")
+	S.b.choose("main", "pause")
 	S.finish(S.ran("--pause", { "--pause" }), { status = 1, stderr = "No loop is running here.\n" })
 	has(S.b.text("main"), "No loop is running here.", "the card")
-	S.b.press("main", "pause")
+	S.b.choose("main", "pause")
 	eq(#w.callsWith("--pause"), 2, "pause runs after a failed one")
 	w.reply(w.callsWith("--pause")[2], { status = 0 })
 	w.flush()
@@ -205,7 +215,7 @@ case("Stop opens its strip in the dock with what each choice does to the running
 	local b = S.b
 	S.select()
 	eq(S.entry(DIR).run, true, "kept running before Stop")
-	b.press("main", "stop")
+	b.choose("main", "stop")
 	local dock = b.text("dock")
 	for _, t in { "Stop alpha's loop?", "g1 (evaluator)", "g2 (generator)", "finish first, then exits", "keep running without a loop", "Cancel", "Let them finish", "Stop now" } do
 		has(dock, t, "Stop's strip")
@@ -219,7 +229,7 @@ case("Stop opens its strip in the dock with what each choice does to the running
 	eq(#w.callsWith("--stop"), 0, "runs after Cancel")
 	eq(S.entry(DIR).run, true, "kept running after Cancel")
 
-	b.press("main", "stop")
+	b.choose("main", "stop")
 	b.press("dock", "stop")
 	local stop = S.ran("--stop", { "--stop" })
 	lacks(b.text("dock"), "Stop alpha's loop?", "the dock once a choice runs")
@@ -233,7 +243,7 @@ end)
 case("Stop now runs roundhouse --stop --now with its 15 s limit, and a stop that fails leaves the project kept running", function(w)
 	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true } } })
 	S.select()
-	S.b.press("main", "stop")
+	S.b.choose("main", "stop")
 	S.b.press("dock", "stop-now")
 	local call = S.ran("--stop", { "--stop", "--now" })
 	S.finish(call, { status = 1, stderr = "Couldn't signal loop 4242: EPERM\n" })
@@ -244,7 +254,7 @@ end)
 case("a stopped project's kept state follows the polls: kept while stopped, dropped once its loop runs again", function(w)
 	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true } } })
 	S.select()
-	S.b.press("main", "stop")
+	S.b.choose("main", "stop")
 	S.b.press("dock", "stop")
 	S.finish(S.ran("--stop", { "--stop" }), { status = 0 })
 	S.answer("loops-draining")
@@ -271,7 +281,7 @@ case("while a loop drains, Stop's strip offers only Stop now: s opens nothing, �
 	eq(b.key("escape"), true, "Esc on the strip")
 	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after Esc")
 	S.select()
-	b.press("main", "stop")
+	b.choose("main", "stop")
 	eq(enterLabel(b), "Stop now", "the Stop button's choice on ↵")
 	lacks(b.text("dock"), "Let them finish", "the Stop button's strip")
 	eq(#w.callsWith("--stop"), 0, "runs while only asking")
@@ -280,11 +290,11 @@ end)
 case("Stop's strip closes once its loop no longer offers its ↵ choice: the loop drained or exited by itself", function(w)
 	local S = scene(w, "loops-running")
 	S.select()
-	S.b.press("main", "stop")
+	S.b.choose("main", "stop")
 	has(S.b.text("dock"), "Let them finish", "the strip")
 	S.answer("loops-draining") -- Let them finish is no longer a choice
 	lacks(S.b.text("dock"), "Stop alpha's loop?", "the strip once the loop drains")
-	S.b.press("main", "stop")
+	S.b.choose("main", "stop")
 	has(S.b.text("dock"), "Stop alpha's loop?", "the draining strip")
 	S.answer("loops-stopped")
 	lacks(S.b.text("dock"), "Stop alpha's loop?", "the strip once the loop exited")
@@ -661,7 +671,7 @@ case("Stop now stops a project for good: it isn't started again and no round ask
 	local S, loop = started(w, nil, nil, 2)
 	S.answer("loops-running")
 	S.select()
-	S.b.press("main", "stop")
+	S.b.choose("main", "stop")
 	S.b.press("dock", "stop-now")
 	S.finish(S.ran("--stop", { "--stop", "--now" }), { status = 0 })
 	eq(S.entry(DIR).run, nil, "kept running after Stop now")
@@ -683,9 +693,9 @@ case("Remove drops the project: its kv entry, the card, and what the watcher is 
 	local S, loop = started(w, nil, nil, 1)
 	S.answer("loops-running")
 	S.select()
-	S.b.press("main", "stop") -- Stop's strip asks about it
+	S.b.choose("main", "stop") -- Stop's strip asks about it
 	has(S.b.text("dock"), "Stop alpha's loop?", "the strip")
-	S.b.press("main", "remove")
+	S.b.choose("main", "remove")
 	w.flush()
 	eq(S.entry(DIR), nil, "the kv entry")
 	lacks(S.b.text("dock"), "Stop alpha's loop?", "the strip goes with the project")
@@ -715,7 +725,7 @@ case("Remove with a project's Start panel open drops the panel: listed again, it
 	b.press("main", "start")
 	w.flush()
 	has(b.text("main"), "With 8 slots", "the panel")
-	b.press("main", "remove")
+	b.choose("main", "remove")
 	w.flush()
 	S.answer("loops-empty")
 	lacks(b.text("main"), "alpha", "the block after Remove")
@@ -815,7 +825,7 @@ case("a loop that exits at startup: supervise says failed, the project isn't kep
 	local t = b.text("main")
 	has(t, "The loop exited at startup: " .. ERR, "the card")
 	has(t, "Start failed", "the card's facts")
-	has(t, "\nfailed\n", "the project's state")
+	has(t, "· failed", "the project's state")
 	yes(button(b, "main", "retry-start"), "Retry")
 	eq(button(b, "main", "start"), nil, "Start")
 	eq(#w.toasts, 1, "toasts with two blocks open")
@@ -881,7 +891,7 @@ case("a loop that exits at once and silent keeps its count across launches; the 
 	S.answer("loops-failed-silent")
 	S.select()
 	has(S.b.text("main"), "The loop exited at startup: " .. SILENT, "the card on the project's row")
-	has(S.b.text("main"), "\nfailed\n", "the project's state")
+	has(S.b.text("main"), "· failed", "the project's state")
 	S.b.press("main", "retry-start")
 	w.flush()
 	eq(S.asks[#S.asks][1].quick, 0, "the count after Retry")
@@ -956,6 +966,7 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 	local S = scene(w, "loops-running", { before = livePlans })
 	local b = S.b
 	S.select()
+	b.choose("main", "slots")
 	local live = "live-slots " .. DIR
 	w.flush()
 	-- the first preview: at the loop's own slots, which the dry run reads from its lock (no --slots)
@@ -994,11 +1005,13 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 	step(b, "inc", live)
 	eq(count(b, live), 3, "the field at 3 again")
 	eq(b.key("escape"), true, "Esc with a draft")
-	eq(count(b, live), 2, "the field after Esc")
+	eq(count(b, live), nil, "the panel after Esc: closed, its draft dropped")
 	-- Esc has no draft left to revert, so it gives the rail the keys (taken), whose hints the bar then shows
 	eq(b.key("escape"), true, "Esc with no draft gives the rail the keys")
 	eq(b.state.railFocus, true, "the rail holds the keys")
 	has(b.text("dock"), " move", "the bar shows the rail's keys")
+	b.choose("main", "slots")
+	eq(count(b, live), 2, "the field when the panel opens again")
 	for _ = 1, 3 do
 		step(b, "inc", live)
 	end
@@ -1032,14 +1045,14 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 	eq(S.entry(DIR).slots, 3, "the entry's kept slots after another change")
 
 	-- Pause: nothing would launch; Resume: the launches are back
-	b.press("main", "pause")
+	b.choose("main", "pause")
 	S.finish(S.ran("--pause", { "--pause" }), { status = 0 })
 	S.loopPaused = true
 	S.answer("loops-slots-3-paused")
 	t = b.text("main")
 	has(t, "The loop is paused: it launches nothing until it's resumed.", "the paused preview")
 	has(t, "With 3 slots, 2 in use it would launch nothing now.", "the paused preview")
-	b.press("main", "resume")
+	b.choose("main", "resume")
 	S.finish(S.ran("--resume", { "--resume" }), { status = 0 })
 	S.loopPaused = false
 	S.answer("loops-slots-3")
@@ -1081,6 +1094,7 @@ case("a Slots Apply that fails shows roundhouse's error in the card and keeps th
 	local S = scene(w, "loops-running")
 	local b = S.b
 	S.select()
+	b.choose("main", "slots")
 	local live = "live-slots " .. DIR
 	step(b, "inc", live)
 	b.press("main", "live-apply")
@@ -1169,10 +1183,10 @@ end
 case("Start all keeps every stopped project running at its kept slots (8 for one with none), one supervise round starting each loop in a session named after it", function(w)
 	local S = fleetScene(w, "loops-fleet-stopped")
 	local b = S.b
-	eq(button(b, "main", "all-start").p.disabled, nil, "Start all with four stopped projects")
-	eq(button(b, "main", "all-stop").p.disabled, "No loop is running", "Stop all with none running")
+	eq(menuItem(b, "more", "start").disabled, nil, "Start all with four stopped projects")
+	eq(menuItem(b, "more", "stop-all").disabled, "No loop is running", "Stop all with none running")
 	eq(button(b, "main", "all-restart").p.disabled, "No loop is running", "Restart all with none running")
-	b.press("main", "all-start")
+	b.choose("main", "start")
 	w.flush()
 	eq(#w.children, 5, "processes: the watcher and four loops")
 	local argvs = {}
@@ -1188,8 +1202,8 @@ case("Start all keeps every stopped project running at its kept slots (8 for one
 	same({ lastAsk(S, TAU).slots, lastAsk(S, TAU).session, lastAsk(S, TAU).restart }, { 1, nil, nil }, "what supervise is asked about tau")
 	-- it keeps running those: Start all is disabled once every project runs
 	S.answer("loops-fleet-four")
-	eq(button(b, "main", "all-start").p.disabled, "No stopped project to start", "Start all once every project runs")
-	eq(button(b, "main", "all-stop").p.disabled, nil, "Stop all once they run")
+	eq(menuItem(b, "more", "start").disabled, "No stopped project to start", "Start all once every project runs")
+	eq(menuItem(b, "more", "stop-all").disabled, nil, "Stop all once they run")
 	eq(button(b, "main", "all-restart").p.disabled, nil, "Restart all once they run")
 end)
 
@@ -1197,7 +1211,7 @@ case("Restart on one project detaches its loop with --stop --now, keeps it runni
 	local S = fleetScene(w, "loops-fleet-three", running(RHO, SIGMA, TAU))
 	local b = S.b
 	S.select(RHO)
-	b.press("main", "restart")
+	b.choose("main", "restart", "project " .. RHO)
 	S.finish(S.ran("--stop", { "--stop", "--now" }, RHO), { status = 0 })
 	local entry = S.entry(RHO)
 	same({ entry.run, entry.slots, entry.session, entry.restart, entry.since }, { true, 2, "rho", 11, nil }, "rho's entry after Restart")
@@ -1220,7 +1234,7 @@ end)
 case("a Restart whose --stop --now fails shows the error in the card and keeps the project as it was", function(w)
 	local S = fleetScene(w, "loops-fleet-three", running(RHO, SIGMA, TAU))
 	S.select(RHO)
-	S.b.press("main", "restart")
+	S.b.choose("main", "restart", "project " .. RHO)
 	S.finish(S.ran("--stop", { "--stop", "--now" }, RHO), { status = 1, stderr = "Couldn't signal loop 11: EPERM\n" })
 	has(S.b.text("main"), "Couldn't signal loop 11: EPERM", "the card")
 	eq(S.entry(RHO).restart, nil, "restart after a failed one")
@@ -1312,7 +1326,7 @@ end
 case("Stop all opens its strip with each choice's effect, Let them finish runs --stop in every running loop, Stop now --stop --now, and the strip closes; Cancel and Esc run nothing", function(w)
 	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
 	local b = S.b
-	b.press("main", "all-stop")
+	b.choose("main", "stop-all")
 	local dock = b.text("dock")
 	for _, t in { "Stop 4 loops?", "Cancel", "Let them finish", "Stop now", "Each starts nothing new, lets its running sessions finish first, then exits.", "Each exits at once" } do
 		has(dock, t, "Stop all's strip")
@@ -1320,12 +1334,12 @@ case("Stop all opens its strip with each choice's effect, Let them finish runs -
 	eq(enterLabel(b), "Let them finish", "the choice on ↵")
 	b.press("dock", "cancel")
 	lacks(b.text("dock"), "Stop 4 loops?", "the dock after Cancel")
-	b.press("main", "all-stop")
+	b.choose("main", "stop-all")
 	eq(b.key("escape"), true, "Esc on the strip")
 	lacks(b.text("dock"), "Stop 4 loops?", "the dock after Esc")
 	eq(#w.callsWith("--stop"), 0, "runs while only asking")
 
-	b.press("main", "all-stop")
+	b.choose("main", "stop-all")
 	b.press("dock", "stop-now")
 	lacks(b.text("dock"), "Stop 4 loops?", "the dock once a choice runs")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
@@ -1340,11 +1354,11 @@ case("Stop all opens its strip with each choice's effect, Let them finish runs -
 	answerIn(w, PHI, "--stop")
 	eq(S.entry(PHI).run, nil, "phi kept running after Stop now")
 	S.answer("loops-fleet-stopped")
-	eq(button(b, "main", "all-start").p.disabled, nil, "Start all once every loop stopped")
+	eq(menuItem(b, "more", "start").disabled, nil, "Start all once every loop stopped")
 
 	-- Let them finish, on ↵: --stop in each
 	S.answer("loops-fleet-four")
-	b.press("main", "all-stop")
+	b.choose("main", "stop-all")
 	eq(b.key("enter"), true, "↵ on the strip")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		eq(#ranIn(w, dir, "--stop"), 2, `runs in {dir}`)
@@ -1360,7 +1374,7 @@ case("a press outside Stop's strip closes it and runs nothing; a press on its ow
 	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true } } })
 	local b = S.b
 	S.select()
-	b.press("main", "stop")
+	b.choose("main", "stop")
 	local before = #w.calls
 	b.outside()
 	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after a press outside")
@@ -1368,7 +1382,7 @@ case("a press outside Stop's strip closes it and runs nothing; a press on its ow
 	eq(S.entry(DIR).run, true, "kept running after a press outside")
 
 	-- its own choice: inside the strip, so the strip stays until the choice runs it
-	b.press("main", "stop")
+	b.choose("main", "stop")
 	b.outside("dock", "stop")
 	has(b.text("dock"), "Stop alpha's loop?", "the strip after a press on its own choice")
 	b.press("dock", "stop")
@@ -1376,27 +1390,27 @@ case("a press outside Stop's strip closes it and runs nothing; a press on its ow
 	lacks(b.text("dock"), "Stop alpha's loop?", "the dock once the choice runs")
 end)
 
-case("a press on another control, with Stop's strip open, closes the strip and runs that control as one click", function(w)
+case("a press elsewhere, with Stop's strip open, closes the strip, and a pick in the card menu then runs as one click", function(w)
 	local S = scene(w, "loops-running")
 	local b = S.b
 	S.select()
-	b.press("main", "stop")
-	b.outside("main", "pause")
+	b.choose("main", "stop")
+	b.outside() -- a press on the card menu is outside the strip
 	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after the press")
 	eq(#w.callsWith("--stop"), 0, "stops run")
-	b.press("main", "pause")
+	b.choose("main", "pause")
 	S.finish(S.ran("--pause", { "--pause" }), { status = 0 })
 end)
 
 case("a press outside Stop all's strip closes it and runs nothing; a press on its own choice still runs that choice", function(w)
 	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
 	local b = S.b
-	b.press("main", "all-stop")
+	b.choose("main", "stop-all")
 	b.outside()
 	lacks(b.text("dock"), "Stop 4 loops?", "the dock after a press outside")
 	eq(#w.callsWith("--stop"), 0, "stops run")
 
-	b.press("main", "all-stop")
+	b.choose("main", "stop-all")
 	b.outside("dock", "stop-now")
 	has(b.text("dock"), "Stop 4 loops?", "the strip after a press on its own choice")
 	b.press("dock", "stop-now")
@@ -1410,6 +1424,7 @@ case("a press outside an edited Slots field puts it back to the count the loop r
 	local S = scene(w, "loops-running", { before = livePlans })
 	local b = S.b
 	S.select()
+	b.choose("main", "slots")
 	w.flush()
 	local live = "live-slots " .. DIR
 	local before = #w.calls
@@ -1451,7 +1466,7 @@ end)
 
 case("Stop all names a project whose stop failed and stops the others", function(w)
 	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
-	S.b.press("main", "all-stop")
+	S.b.choose("main", "stop-all")
 	S.b.press("dock", "stop-now")
 	answerIn(w, PHI, "--stop", { status = 1, stderr = "Couldn't signal loop 1: EPERM\n" })
 	for _, dir in { RHO, SIGMA, TAU } do
