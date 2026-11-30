@@ -2764,7 +2764,7 @@ end
 -- A project's action buttons (towerView's buttons: the one primary, its loop controls, Add or Cancel start, Stop last),
 -- in its Project mode's head and, its loop controls left to its menu (noControls), in its Overview card's. The primary
 -- stays the screen's only one: it yields to an open confirm modal or Start panel (other, primary's).
-local function projectButtons(state: any, s: any, other: string?, noControls: boolean?): { any }
+local function projectButtons(state: any, s: any, other: string?, noControls: boolean?, size: string?): { any }
 	local buttons = {}
 	for _, b in s.buttons do
 		if b.act == "unwant" and procs[s.dir] or noControls and b.control then
@@ -2772,7 +2772,7 @@ local function projectButtons(state: any, s: any, other: string?, noControls: bo
 		end
 		table.insert(buttons, tern.ui.button(b.label, {
 			key = b.act,
-			size = "sm",
+			size = size or "sm",
 			variant = if b.variant == "primary" and other then "default" else b.variant,
 			busy = if b.act == "setup" then state.setups[s.dir] ~= nil and state.setups[s.dir].busy == true
 				elseif b.act == "stop" then state.running[s.dir] == "stop" or state.running[s.dir] == "stop-now"
@@ -3074,8 +3074,8 @@ tern.block.define("loops", {
 		local inboxPage = overview and state.view == "needs" and data ~= nil and #data.sections > 0
 		local headEnd = {}
 		if proj then
-			-- a project's page: its own buttons (its Overview card's)
-			for _, b in projectButtons(state, proj, primary(state)) do
+			-- a project's page: its own buttons (its Overview card's), the head's size, as the Overview's
+			for _, b in projectButtons(state, proj, primary(state), nil, "md") do
 				table.insert(headEnd, b)
 			end
 		elseif inboxPage then
@@ -3097,24 +3097,25 @@ tern.block.define("loops", {
 			end
 			table.insert(headEnd, tern.ui.button("Add project", { key = "add-project", icon = "plus", size = "md", busy = state.adding, actions = { click = "add-project" } }))
 		end
-		-- freshness is towerView's (head.updated); a poll whose projection also failed keeps the old data
-		-- with its error card, and its old freshness isn't drawn
+		-- freshness is towerView's (head.updated); the status bar says it on every page, so the head says it only while
+		-- it's stale (amber). A poll whose projection also failed keeps the old data with its error card, and its old
+		-- freshness isn't drawn
 		local updated, tone = "", "muted"
-		if data and (not state.error or data.head.stale) then
-			updated, tone = " · " .. data.head.updated, if data.head.stale then "warning" else "muted"
+		if data and data.head.stale then
+			updated, tone = " · " .. data.head.updated, "warning"
 		end
 		-- the page from the top: the head row, the stats strip and the tabs directly on it, never in a card,
 		-- then the active view (only it is drawn)
 		local title
 		if proj then
-			-- a project's page: its name, its state's badge (towerView's page), then its path and freshness, which give
-			-- way first when the head is narrow
-			local parts = { tern.ui.node("text", { key = "name", spans = { tern.ui.span(proj.name, "strong") }, shrink = 0 }) }
+			-- a project's page: its name, as large as the Overview's title, its state's badge (towerView's page), then its
+			-- path (cut in the middle, keeping the checkout's own name) and freshness while stale, which give way first
+			local parts = { tern.ui.node("text", { key = "name", spans = { tern.ui.span(proj.name, "title") }, shrink = 0 }) }
 			local badge = proj.page and proj.page.badge
 			if badge then
 				table.insert(parts, tern.ui.node("badge", { key = "state", text = badge.text, tone = badge.tone }))
 			end
-			table.insert(parts, tern.ui.node("text", { key = "path", spans = { tern.ui.span(proj.path, "path muted"), tern.ui.span(updated, tone) }, truncate = "end", shrink = 1 }))
+			table.insert(parts, tern.ui.node("text", { key = "path", spans = { tern.ui.span(proj.path, "path muted"), tern.ui.span(updated, tone) }, truncate = "middle", shrink = 1 }))
 			title = tern.ui.node("row", { key = "title", align = "center", gap = "sm" }, parts)
 		else
 			title = tern.ui.text({

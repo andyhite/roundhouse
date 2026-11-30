@@ -18,6 +18,13 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head'] {
 	align-items: flex-start;
 }
+/* the title (the Overview's text, a project's row) as tall as a head button, its text centred on it: the title sits
+   on the buttons' line rather than at its top */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head'] > :first-child {
+	min-height: 28px;
+	display: flex;
+	align-items: center;
+}
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head'] > [data-id='main.frame.page.head.actions'] {
 	flex-wrap: wrap-reverse;
 	justify-content: flex-end;
