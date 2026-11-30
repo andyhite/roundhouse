@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LOCK_TOOL_NEXT, NO_LOCK_TOOL } from "../src/core.js";
+import { LOCK_TOOL_NEXT, NO_LOCK_TOOL, lanesFile } from "../src/core.js";
 import { main as initMain } from "../src/init.js";
 import { answer, repoWorld } from "./repo-world.js";
 import { backstop, concurrent as test, isolatedEnv, patient, scratchDir } from "./loop-fixture.js";
@@ -294,5 +294,5 @@ test("concurrent inits of different projects in separate processes each keep the
 		return runCommand([join(import.meta.dir, "../bin/roundhouse"), "init", "--check", "true"], { cwd: dir, env, timeout: patient(20_000) });
 	}));
 	for (const r of rs) expect(r).toMatchObject({ code: 0, err: "" });
-	expect(Object.keys(Bun.TOML.parse(readFileSync(join(home, "Library/Application Support/tern-kata/lanes.toml"), "utf8"))).sort()).toEqual(names.map((n) => `uid-${n}`));
+	expect(Object.keys(Bun.TOML.parse(readFileSync(lanesFile(process.platform, env), "utf8"))).sort()).toEqual(names.map((n) => `uid-${n}`)); // real processes: this OS's lanes file
 }, backstop(30_000));
