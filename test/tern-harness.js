@@ -162,60 +162,47 @@ const focusedNodes = () => {
 const shown = () => nodes(MAIN).map((n) => n.text).filter(Boolean).join("\n");
 // The first button labelled label in a plugin block (its label node), or null.
 const button = (label) => nodes(MAIN).find((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label) ?? null;
-// The block's tabs (the Overview's Projects and Needs you; a project's Project mode's Sessions, Needs you, Queue, Recent and
-// Feed): the active one's label, and showView clicks one until it is active.
+// A project page's tabs (Sessions, Needs you, Queue, Recent and Feed; the Overview has none): the active one's label,
+// and showView clicks one until it is active.
 const tabs = () => focusedNodes().filter((n) => /\bsf-tab\b/.test(n.class ?? ""));
 const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
 const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
-// Project mode's trail, the head's breadcrumb: its crumbs' labels, the project's the last; none in the Overview.
-const crumbs = () => focusedNodes().filter((n) => /\bbc-lbl\b/.test(n.class ?? "") && n.text);
-// Project mode's way back to the Overview: the trail's Roundhouse crumb, or null.
-const BACK = "Roundhouse";
-const backCrumb = () => crumbs().find((n) => n.text.trim() === BACK) ?? null;
-// The project whose Project mode the focused block shows (the trail's last crumb), else null in the Overview.
-const modeProject = () => {
-	const labels = crumbs().map((n) => n.text.trim());
-	return labels[0] === BACK && labels.length > 1 ? labels[labels.length - 1] : null;
+// The way between pages: the rail's entries (Overview, Needs you, each project) in a wide block, the dropdown at its
+// top in a narrow one. railItems: the rail's entries' label nodes (none while the dropdown stands in for it).
+const labelOf = (item) => within(item, "sf-item-label")[0] ?? null;
+const railItems = () => focusedNodes().filter((n) => classed(n, "sf-item"));
+const jump = () => focusedNodes().find((n) => classed(n, "sf-select")) ?? null;
+// The entry whose page shows: the rail's selected one, else the dropdown's value.
+const place = () => {
+	const sel = railItems().find((n) => classed(n, "sel"));
+	if (sel) return labelOf(sel)?.text?.trim() ?? null;
+	const j = jump();
+	return j ? within(j, "sf-select-v")[0]?.text?.trim() ?? null : null;
 };
-// The focused block's Projects table row whose Project cell is name.
-const projectRow = (name) => (activeView() === "Projects" ? focusedNodes().find((n) => n.role === "row" && has(n.children, (c) => c.role === "cell" && has(c, (t) => t.text === name))) ?? null : null);
-// A click is hit-tested against what the window last drew, which on a loaded machine can still be tabs a poll's
-// redraw is about to move: such a click is lost, so each of these repeats it, where its target is now, until it shows.
-// Back to the Overview from Project mode (the trail's Roundhouse crumb), until its Projects tab shows.
-const allProjects = async () => {
-	if (!backCrumb()) return;
+// A click is hit-tested against what the window last drew, which on a loaded machine can still be a list a poll's
+// redraw is about to move: such a click is lost, so goTo repeats it, where its target is now, until the page shows. With
+// the dropdown it opens the menu, then picks the entry's option.
+const goTo = async (label) => {
 	let clicked = 0;
-	await until("the Overview", () => {
-		if (tabOf("Projects")) return true;
-		const back = backCrumb();
-		if (back && Date.now() - clicked > 1_000) {
-			click(back);
-			clicked = Date.now();
-		}
-		return false;
-	}, 5_000);
-};
-// Opens name's Project mode: from the Overview, a double-click on its row; until its Sessions tab and its name in the head show.
-const openProject = async (name) => {
-	if (modeProject() === name) return;
-	await allProjects();
-	await until("the Projects tab", () => tabOf("Projects"), 10_000);
-	if (activeView() !== "Projects") click(tabOf("Projects"));
-	let clicked = 0;
-	await until(`${name}'s Project mode`, () => {
-		if (tabOf("Sessions") && modeProject() === name) return true;
-		const row = projectRow(name);
-		if (row && Date.now() - clicked > 1_000) {
-			click(row, "dblclick");
+	await until(`the ${label} page`, () => {
+		if (place() === label) return true;
+		if (Date.now() - clicked < 1_000) return false;
+		const item = railItems().find((n) => labelOf(n)?.text?.trim() === label);
+		const j = item ? null : jump();
+		const option = j && within(j, "sf-select-opt").find((o) => within(o, "sf-select-text")[0]?.text?.trim() === label);
+		const target = item ? labelOf(item) : option ?? (j && within(j, "sf-select-btn")[0]);
+		if (target) {
+			click(target);
 			clicked = Date.now();
 		}
 		return false;
 	}, 10_000);
 };
-// Shows label's view: in project's Project mode when one is named, else in the Overview.
+// Shows label's view: a project's page and its tab when one is named, else the Overview's page (Projects: the
+// Overview entry) or Needs you.
 const showView = async (label, project = null) => {
-	if (project) await openProject(project);
-	else await allProjects();
+	if (!project) return goTo(label === "Projects" ? "Overview" : label);
+	await goTo(project);
 	await until(`the ${label} tab`, () => tabOf(label), 10_000);
 	let clicked = 0;
 	await until(`the ${label} view`, () => {
@@ -293,6 +280,6 @@ const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: n
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	activeView, board, classed, ctl, ends, onEnd, owner, plugin, project, run, running, setProjects, shot, shown,
+	activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, run, running, setProjects, shot, shown,
 	showView, start, stop, test, until, within,
 };

@@ -1,12 +1,13 @@
 // What only a real Tern shows of the plugin, in the full check's one Tern (test/tern-harness.js: one `tern daemon`, one
-// `tern serve`): the installed copy loads and finds its tool, and the block draws each of its views, shot at an
-// ordinary and a narrow width, with no head-row or confirm-strip control clipped (wny7: a head row too wide for its
-// block pushed Add project off its right edge, where no click reaches it). What a view shows and what a control runs
-// are the Luau cases' (test/luau/cases-*.luau). Its tests run in order and share one window.
+// `tern serve`): the installed copy loads and finds its tool, and the block draws each of its pages, shot at an
+// ordinary and a narrow width, reached through the rail (ordinary) or the dropdown that stands in for it (narrow), with
+// no head-row, rail or confirm-strip control clipped (wny7: a head row too wide for its block pushed Add project off
+// its right edge, where no click reaches it). What a view shows and what a control runs are the Luau cases'
+// (test/luau/cases-*.luau). Its tests run in order and share one window.
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { activeView, board, classed, ctl, ends, onEnd, owner, plugin, project, run, running, setProjects, shot, shown, showView, start, stop, test, until, within } from "./tern-harness.js";
+import { activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, run, running, setProjects, shot, shown, showView, start, stop, test, until, within } from "./tern-harness.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -28,43 +29,50 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 	expect(p.blocks.map((b) => b.id)).toEqual(["loops"]);
 }, 30_000);
 
-// The focused block's regions: its main region (the head row is its first child) and its dock (the bar, and an open
-// confirm strip above it).
+// The focused block's regions: its main region, the page's head row and the rail (null in a narrow block) in it, and
+// its dock (the bar, and an open confirm strip above it). `tree SEL` lists a match without its children: the node is
+// the full tree's with the same class and rect.
 const regions = () => {
 	const pane = within(ctl("tree").tree, "tn-pane").find((n) => classed(n, "on"));
 	const main = within(pane, "sf-main")[0], dock = within(pane, "sf-dock")[0];
 	if (!main?.children?.length || !dock) throw new Error("the focused pane shows no Roundhouse block");
-	return { main, head: main.children[0], dock };
+	const byId = (id) => {
+		const [hit] = ctl("tree", `[data-id='${id}']`).nodes;
+		const all = [];
+		const walk = (n) => { all.push(n); (n.children ?? []).forEach(walk); };
+		walk(main);
+		return hit ? all.find((n) => n.class === hit.class && String(n.rect) === String(hit.rect)) ?? null : null;
+	};
+	return { main, head: byId("main.frame.page.head"), rail: byId("main.frame.rail"), dock };
 };
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
-// The head-row and dock controls clipped: each button not wholly inside its region's box (the main region, or the
-// dock), or whose label isn't wholly inside the button, named with its rect and the box it overflows.
+// The head-row, rail and dock controls clipped: each button not wholly inside its region's box (the main region, or
+// the dock), or whose label isn't wholly inside the button, named with its rect and the box it overflows.
 const clipped = () => {
-	const { main, head, dock } = regions(), out = [];
-	for (const [where, root, box] of [["head row", head, main.rect], ["dock", dock, dock.rect]]) {
-		for (const b of within(root, "sf-button")) {
+	const { main, head, rail, dock } = regions(), out = [];
+	for (const [where, root, box] of [["head row", head, main.rect], ["rail", rail, main.rect], ["dock", dock, dock.rect]]) {
+		for (const b of root ? within(root, "sf-button") : []) {
 			const label = within(b, "sf-btn-label")[0];
 			const name = label?.text ?? b.title ?? "?";
 			if (!inside(b.rect, box)) out.push(`${where} ${name} at ${b.rect} outside ${box}`);
 			else if (label && !inside(label.rect, b.rect)) out.push(`${where} ${name}'s label at ${label.rect} outside its button at ${b.rect}`);
-		}
-		// Project mode's trail: each crumb inside the box (its labels are asserted whole where it is drawn)
-		for (const c of within(root, "bc-crumb")) {
-			if (!inside(c.rect, box)) out.push(`${where} crumb ${within(c, "bc-lbl")[0]?.text ?? "?"} at ${c.rect} outside ${box}`);
 		}
 	}
 	return out;
 };
 // The labels of the buttons in the head row, or in the dock.
 const buttons = (where) => within(regions()[where], "sf-btn-label").map((n) => n.text);
+// Every text under node n, joined.
+const textOf = (n) => [n.text, ...(n.children ?? []).map(textOf)].filter(Boolean).join(" ");
 // The window's sizes: the block has its tab to itself, so it takes the window's whole width.
 const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 
-// One project with a loop running a session, so the head row holds Start all, Stop all, Restart all and Add project in
-// the Overview and the project's own buttons in Project mode. Each view, at each width: its tab active, a shot, and
-// what its head row shows clipped; then Stop's confirm strip in the dock, the same. Every clipped control, at every width
-// and view, is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
-test("the block draws each view at an ordinary and a narrow width with no head-row or confirm-strip control clipped", async () => {
+// One project with a loop running a session, so the head row holds Start all, Stop all, Restart all and Add project on
+// the Overview's pages and the project's own buttons on its page. Each page, at each width, reached through the rail
+// (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and rail show clipped; then Stop's
+// confirm strip in the dock, the same. Every clipped control, at every width and view, is named once at the end, so a
+// control clipped only in a narrow block fails it as one clipped at both.
+test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-strip control clipped", async () => {
 	const a = await project("alpha");
 	owner(a, 2);
 	board(a, {});
@@ -83,9 +91,14 @@ test("the block draws each view at an ordinary and a narrow width with no head-r
 	const seen = [];
 	for (const [width, size] of Object.entries(WIDTHS)) {
 		ctl("resize", ...size);
+		// the block draws again at the new size (cx.cols): the rail at the ordinary width, the dropdown at the narrow one
+		await until(`the ${width} layout`, () => (railItems().length > 0) === (width === "ordinary") && (jump() !== null) === (width === "narrow"), 10_000);
 		for (const [view, project] of [["Projects"], ["Needs you"], ["Sessions", "alpha"], ["Needs you", "alpha"], ["Queue", "alpha"], ["Recent", "alpha"], ["Feed", "alpha"]]) {
 			await showView(view, project);
-			expect(activeView()).toBe(view);
+			if (project) expect([place(), activeView()]).toEqual([project, view]);
+			else expect([place(), activeView()]).toEqual([view === "Projects" ? "Overview" : view, null]); // the Overview's pages have no tabs
+			// the rail beside the page in an ordinary block; in a narrow one the dropdown at the top in its place
+			expect([railItems().length > 0, jump() !== null]).toEqual(width === "ordinary" ? [true, false] : [false, true]);
 			// a layout that holds across two reads 300 ms apart: the view drawn after the resize or a poll
 			let last = null;
 			await until(`${view} drawn at the ${width} width`, () => {
@@ -95,8 +108,10 @@ test("the block draws each view at an ordinary and a narrow width with no head-r
 				ctl("wait", "300");
 				return same;
 			}, 10_000);
-			if (project) expect(within(regions().head, "bc-lbl").map((n) => n.text)).toEqual(["Roundhouse", project]);
+			// a project's page: its name in the head (with its state badge and path), no breadcrumb anywhere
+			if (project) expect(textOf(regions().head)).toContain(project);
 			else expect(buttons("head")).toContain("Add project");
+			expect(within(regions().main, "bc-crumb")).toEqual([]);
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
 			seen.push(...clipped().map((c) => `${name}: ${c}`));

@@ -701,6 +701,56 @@ test("all.spent sums today's running and finished sessions across listed project
 	expect(spent(proj("f", true, [run("f1", 2)], [done("f1", 1, 2)])).sessions).toBe(1);
 });
 
+test("the rail lists Overview, Needs you and each project with busy/slots, state, needs-you count and tone; a project's page has its state badge and stats; its rows carry agent props", async () => {
+	const r = root(), now = NOW;
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4, run: now - 60 * 60_000 });
+	a.put("loop.lock/board.json", { draining: false, idle: { slots: 1, reason: null }, waits: [], checking: null, waitingOnYou: [], alerts: {} });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, tab: "7", model: "anthropic/opus", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json"),
+		stateFile: join(a.dir, ".git/roundhouse/runs/r1.state.json") });
+	a.put("runs/r1.state.json", { state: "working", since: new Date(now - 60_000).toISOString(), activity: new Date(now).toISOString(), tool: { name: "edit", command: "src/menubar.rs", since: new Date(now - 3000).toISOString() } });
+	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "t.jsonl") });
+	writeFileSync(join(a.dir, "t.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 1.5 } } } }) + "\n");
+	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Second", state: "running", start: now - 2 * 60_000, tab: "8" });
+	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Third", state: "blocked", reason: "tab vanished", start: now });
+	a.put("checks.json", { results: { [a.sha]: { status: "fail", at: 1 } }, repair: { sha: a.sha, issue: "fix1" } });
+	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", budget: { run: 20 } }));
+	b.put("checks.json", {});
+	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
+
+	const v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "working", 8: "waiting_input" }));
+	expect(v.rail).toEqual([
+		{ id: "overview", label: "Overview", icon: "home" },
+		{ id: "needs", label: "Needs you", icon: "inbox", value: "2", tone: "warning" },
+		{ id: a.dir, label: "alpha", detail: "2/4 · running", icon: "repeat", tone: "error", value: "2" }, // main failing: error
+		{ id: b.dir, label: "beta", detail: "0/? · stopped", icon: "repeat", tone: "muted", value: "" },
+	]);
+	const [alpha, beta] = v.sections;
+	expect(alpha.page).toEqual({ badge: { text: "running", tone: "success" }, stats: [
+		{ label: "Slots", value: "2 / 4", sub: "1 evaluator · 1 generator" },
+		{ label: "Main", value: "failing", tone: "error", sub: "repair fix1" },
+		{ label: "Check", value: "–", sub: "no check recorded" },
+		{ label: "Run budget", value: "$1.50", sub: "of $20.00 · 8%" },
+	] });
+	// no run limit configured: no Run budget tile
+	expect(beta.page.stats.map((s) => s.label)).toEqual(["Slots", "Main", "Check"]);
+	expect(beta.page.stats[0]).toEqual({ label: "Slots", value: "0 / ?", sub: "loop not running" });
+	const agent = (id) => alpha.rows.find((x) => x.id === id).agent;
+	expect(agent("run r1")).toEqual({ name: "a1", task: "First", status: "running", badges: [{ text: "generator", tone: "info" }], model: "opus",
+		tool: { name: "edit", intent: "src/menubar.rs", age: 3000 }, stats: { cost: 1.5, age: 5 * 60_000 } });
+	// a session waiting on you: its state as a badge, a hollow glyph
+	expect(agent("run r2")).toMatchObject({ name: "a2", status: "pending", badges: [{ text: "evaluator", tone: "accent" }, { text: "needs you", tone: "warning" }] });
+	expect(agent("run r3")).toMatchObject({ name: "a3", task: "Third · tab vanished", status: "failed", badges: [{ text: "generator", tone: "info" }, { text: "blocked", tone: "error" }] });
+	expect(agent(`idle ${a.dir}`)).toEqual({ name: "1 idle", task: "Waiting for a ready issue", status: "idle" });
+	// the scoped rows a project's Sessions draws keep them
+	expect(v.scoped[a.dir].rows.map((x) => x.agent.name)).toEqual(["a2", "a1", "1 idle", "a3"]);
+	// Esc on the page goes to the rail; the rail's keys: move, page, then the project's own loop keys
+	expect(v.keys.back).toEqual({ key: "Esc", what: "rail" });
+	expect(v.keys.rail[a.dir].map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s", "⇧S", "⇥"]);
+	expect(v.keys.rail[b.dir].map((k) => k.key)).toEqual(["↑↓", "↵", "⇥"]);
+	expect(v.keys.rail.all.map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s", "⇧S"]);
+});
+
 test("carly: the context names running loops and what needs you in at most 400 characters; loops lists each listed project's state, busy/slots and its waiting items", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), k = await repo(r, "kept");

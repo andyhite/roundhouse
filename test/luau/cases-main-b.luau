@@ -85,6 +85,14 @@ local function main(b: any): string
 	return b.text("main")
 end
 
+-- The page beside the rail: what main held before the rail, so reads of rules, tables and tabs don't see the rail's.
+local function page(b: any): any
+	return find(b.view().main, "col", "page")
+end
+local function home(b: any)
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.overview" })
+end
+
 local function typeText(b: any, s: string)
 	b.key(s, s)
 end
@@ -93,7 +101,7 @@ local function open(b: any, dir: string)
 	b.event({ ev = "action", act = "open", value = dir })
 end
 local function nav(b: any, item: string)
-	b.event({ ev = "select", id = "main.nav", item = item })
+	b.event({ ev = "select", id = "main.frame.page.nav", item = item })
 end
 local function pick(b: any, id: string)
 	b.event({ ev = "select", item = id })
@@ -235,7 +243,7 @@ case("main-b: a plugin reload restores drafts with their carets, the mode and th
 	answer(w, watcher3, "mainb-reload-ups")
 	eq(editor(b3), nil, "no field for the row that's gone")
 	lacks(main(b3), "Can't read the loops", "no error")
-	eq(find(b3.view().main, "breadcrumb", "trail"), nil, "the Overview: tau's mode went with it")
+	eq(b3.state.scope, "all", "the Overview: tau's mode went with it")
 	nav(b3, "projects")
 	has(main(b3), "upsilon", "upsilon's row")
 	lacks(main(b3), "tau", "tau's row is gone")
@@ -246,8 +254,8 @@ case("main-b: a plugin reload restores drafts with their carets, the mode and th
 	answer(w, watcher3, "mainb-reload-both")
 	has(main(b3), "Name the t1 thing", "t1 back")
 	eq(editor(b3), nil, "nothing selected")
-	eq(find(b3.view().main, "breadcrumb", "trail"), nil, "still the Overview")
-	eq(activeTab(b3), "needs", "still Needs you")
+	eq(b3.state.scope, "all", "still the Overview")
+	eq(b3.state.view, "needs", "still Needs you")
 end)
 
 -- ---- the status line
@@ -479,19 +487,22 @@ case("main-b: the head row shows the title, its meta and Add project at its righ
 	end
 	local b = scene(w, paths, "mainb-many")
 	local view = b.view()
-	local head = view.main.c[1]
-	eq(head.p.key, "head", "the first thing in the block is its head row")
+	local frame = view.main.c[1]
+	eq(frame.p.key, "frame", "the first thing in the block is the frame: the rail beside the page")
+	local pg = page(b)
+	local head = pg.c[1]
+	eq(head.p.key, "head", "the page's first thing is its head row")
 	has(fake.text(head), "Roundhouse", "the head row's title")
 	has(fake.text(head), "24 projects · 1 loop running", "the head row's meta")
 	yes(find(head, "button", "add-project"), "Add project in the head row")
 	eq(find(view.dock, "button", "add-project"), nil, "Add project isn't in the bar")
-	-- the stats strip: directly under the head row, above the tabs and the table, in no card
-	eq(view.main.c[2].k, "stats", "the stats strip follows the head row, a child of the page rather than of a card")
+	-- the stats strip: directly under the head row, above the table, in no card
+	eq(pg.c[2].k, "stats", "the stats strip follows the head row, a child of the page rather than of a card")
 	for _, t in { "Busy", "1/1", "1 loop running", "Needs you", "Blocked", "Main", "all ok" } do
-		has(fake.text(view.main.c[2]), t, "the stats strip")
+		has(fake.text(pg.c[2]), t, "the stats strip")
 	end
-	eq(view.main.c[3].k, "tabs", "the tabs follow the stats")
-	eq(#nodes(view.main, "table")[1].p.rows, 24, "every project has a row")
+	eq(find(pg, "tabs", "nav"), nil, "the Overview has no tabs strip: the rail's entries are its pages")
+	eq(#nodes(pg, "table")[1].p.rows, 24, "every project has a row")
 	for _, t in { "select", "pause / resume", "stop", "stop now", "views" } do
 		has(b.text("dock"), t, "the key hints")
 	end
@@ -538,43 +549,40 @@ local function actions(card: any): ({ string }, { any })
 	return labels, variants
 end
 
-case("main-b: the inspector is a pane beside the table's holding an empty state until a row is selected, then its card with its action row; a narrow block stacks it", function(w)
+case("main-b: a view with nothing selected is its list alone; a selected row stacks its card with its action row under the list at any width", function(w)
 	local dir = "/r/inspect"
 	local b = scene(w, { dir }, "mainb-inspect")
-	-- Projects: nothing selected, an empty state in the inspector's place
-	local s = split(b, "projects")
-	eq(s.p.dir, "row", "the inspector beside the table")
-	same(s.p.min, { "30ch", "56ch" }, "the inspector's fixed size beside it")
-	same(s.p.sizes, { 0.999, 0.001 }, "the table takes the rest")
-	eq(s.c[2].k, "empty", "an empty state")
-	has(fake.text(s.c[2]), "No project selected", "the empty state's title")
-	has(fake.text(s.c[2]), "Select a row to see its details here.", "the empty state's text")
-	-- a row selected: its card in the inspector's place, the same split
+	-- Projects: nothing selected, no pane and no empty state
+	yes(find(b.view().main, "col", "projects"), "the list alone")
+	eq(find(b.view().main, "split", "projects"), nil, "no pane with nothing selected")
+	lacks(main(b), "No project selected", "no empty state")
+	-- a row selected: its card under the list, always stacked
 	pick(b, "project " .. dir)
-	s = split(b, "projects")
+	local s = split(b, "projects")
+	eq(s.p.dir, "col", "stacked")
+	same(s.p.min, { "6lines", "16lines" }, "its fixed height")
+	same(s.p.sizes, { 0.999, 0.001 }, "the list takes the rest")
 	eq(s.c[2].k, "card", "the project's card")
-	lacks(main(b), "Select a row to see its details here.", "no empty state")
 	local labels, variants = actions(s.c[2])
 	same(labels, { "Set up", "Pause", "Stop", "Open", "Remove" }, "the project's action row: Set up first, the danger pair around Open")
 	same(variants, { "primary", "default", "danger", "", "danger" }, "Set up the only primary; Stop and Remove danger")
-	-- a block narrower than 110 columns stacks the inspector under the table, at a fixed height
-	b.cx.cols = 109
-	s = split(b, "projects")
-	eq(s.p.dir, "col", "stacked in a narrow block")
-	same(s.p.min, { "6lines", "16lines" }, "its fixed height")
-	b.cx.cols = 110
-	eq(split(b, "projects").p.dir, "row", "beside the table at 110 columns")
-	b.cx.cols = 140
+	rawset(b.cx, "cols", 100)
+	eq(split(b, "projects").p.dir, "col", "stacked in a narrow block too")
+	rawset(b.cx, "cols", 140)
 
-	-- each other view: its own empty state, then the row's card with Evidence and Open issue (no tab to show)
+	-- each other view: the list alone, then the row's card with Evidence and Open issue (no tab to show)
 	open(b, dir)
-	for _, v in { { "sessions", "No session selected", "run s01" }, { "needs", "Nothing selected", "run s00" }, { "recent", "No session selected", "done f00" } } do
+	for _, v in { { "sessions", "run s01" }, { "needs", "run s00" }, { "recent", "done f00" } } do
 		nav(b, v[1])
+		yes(find(b.view().main, "col", v[1]), `{v[1]} nothing selected: the list alone`)
+		eq(find(b.view().main, "split", v[1]), nil, `{v[1]} has no pane`)
+		if v[1] == "sessions" then
+			b.event({ ev = "action", act = "row", value = v[2] })
+		else
+			pick(b, v[2])
+		end
 		s = split(b, v[1])
-		eq(s.c[2].k, "empty", `{v[1]} nothing selected`)
-		has(fake.text(s.c[2]), v[2], `{v[1]}'s empty state`)
-		pick(b, v[3])
-		s = split(b, v[1])
+		eq(s.p.dir, "col", `{v[1]} stacked`)
 		eq(s.c[2].k, "card", `{v[1]}'s card`)
 		same((actions(s.c[2])), { "Evidence", "Open issue" }, `{v[1]}'s action row`)
 	end
@@ -582,11 +590,11 @@ end)
 
 -- ---- the columns the tables declare
 
-case("main-b: each table declares the same columns whatever its texts or selection; narrowing hides them in priority order; a cut cell carries its whole text", function(w)
+case("main-b: each table declares the same columns whatever its texts or selection; narrowing hides them in priority order; Sessions' agent rows carry their texts whole", function(w)
 	local dir = "/r/columns"
 	local b, watcher = scene(w, { dir }, "mainb-columns-p0")
 	open(b, dir)
-	local VIEWS = { "sessions", "needs", "recent", "feed" }
+	local VIEWS = { "needs", "recent", "feed" }
 	local function declared(): { string }
 		local out = {}
 		for _, v in VIEWS do
@@ -607,15 +615,9 @@ case("main-b: each table declares the same columns whatever its texts or selecti
 		same(declared(), first, `the columns after a poll with {tag}`)
 	end
 	-- narrowing hides the lowest priority first, the later of a tie first: Tern's rule, on the priorities the plugin declares
-	nav(b, "sessions")
-	local cols = nodes(b.view().main, "table")[1].p.cols
-	local heads = {}
-	for _, c in cols do
-		table.insert(heads, c.head)
-	end
-	same(heads, { "State", "Role", "Model", "Issue", "Title", "Activity", "Time", "Cost" }, "Sessions' columns")
+	nav(b, "recent")
 	local order = {}
-	for i, c in cols do
+	for i, c in nodes(b.view().main, "table")[1].p.cols do
 		table.insert(order, { head = c.head, priority = c.priority or 0, at = i })
 	end
 	table.sort(order, function(x, y)
@@ -625,29 +627,29 @@ case("main-b: each table declares the same columns whatever its texts or selecti
 	for _, o in order do
 		table.insert(hides, o.head)
 	end
-	same(hides, { "Role", "Activity", "Model", "Cost", "Time", "Issue", "State", "Title" }, "the order narrowing hides them in")
-	-- a text longer than its column is cut with … and carries the whole text, for the hover (p5's texts are short: p4's long)
+	same(hides, { "Role", "Commit", "Criteria", "Model", "Cost", "Title", "Ended", "Outcome", "Issue" }, "the order narrowing hides them in")
+	-- Sessions has no columns: each session is an agent row carrying its whole texts, for the row to cut as it fits
+	nav(b, "sessions")
 	answer(w, watcher, "mainb-columns-p1")
-	local cut = {}
-	for _, r in nodes(b.view().main, "table")[1].p.rows do
-		for _, c in r.cells do
-			if type(c) == "table" and type(c.title) == "string" and string.find(c.title, "p1[ %-]") and string.find(encode(c), "…", 1, true) then
-				table.insert(cut, c.title)
-			end
-		end
-	end
-	yes(#cut >= 2, "the long model and last event are cut, each with its whole text: " .. encode(cut))
-	-- selecting a row changes no column (the inspector's pane is there either way); its row going takes its card, not the columns
+	local agent = nodes(b.view().main, "agent")[1]
+	eq(agent.p.key, "run c1r", "the row's key is its id")
+	eq(agent.p.name, "c1", "the issue id")
+	eq(agent.p.status, "running", "the status")
+	eq(agent.p.badges[1].text, "generator", "the role badge")
+	yes(#agent.p.model > 60 and #agent.p.task > 60, "the long model and title come whole")
+	eq(agent.p.actions.click, "row=run c1r", "a click selects it")
+	-- selecting a row changes no column; its row going takes its card, not the columns
 	answer(w, watcher, "mainb-columns-p3")
 	same(declared(), first, "the columns before a selection")
 	nav(b, "sessions")
-	pick(b, "run c1r")
+	b.event({ ev = "action", act = "row", value = "run c1r" })
 	eq(split(b, "sessions").c[2].k, "card", "c1's card")
+	eq(nodes(b.view().main, "agent")[1].p.role, "roundhouse.picked", "the selected row says so")
 	same(declared(), first, "the columns with a card")
 	nav(b, "sessions")
 	answer(w, watcher, "mainb-columns-gone")
 	eq(#nodes(b.view().main, "card"), 0, "c1 ended: its card with it")
-	eq(split(b, "sessions").c[2].k, "empty", "the empty state back")
+	eq(find(b.view().main, "split", "sessions"), nil, "the list alone again")
 	same(declared(), first, "the columns after it")
 end)
 
@@ -660,26 +662,27 @@ case("main-b: Project mode shows only the opened project's rows and counts in Se
 		eq(#nodes(b.view().main, "select"), 0, "no filter select")
 	end
 	-- the Overview: both projects once, the needs-you count across both, no select
-	eq(tabCount(b, "projects"), "Projects 2", "the Overview's projects")
-	eq(tabCount(b, "needs"), "Needs you 2", "the Overview's needs you")
+	eq(find(page(b), "tabs", "nav"), nil, "the Overview has no tabs strip")
+	local places, projectsList = find(b.view().main, "list", "places"), find(b.view().main, "list", "projects")
+	eq(#projectsList.c, 2, "the rail lists both projects")
+	has(fake.text(find(places, "item", "needs")), "2", "the rail's needs you count across both")
 	has(main(b), "pfa", "the Overview")
 	has(main(b), "pfb", "the Overview")
-	eq(find(b.view().main, "breadcrumb", "trail"), nil, "the Overview's head")
 	noSelect()
 	-- each project's mode: its own rows and counts in every view, the other's in none
 	for _, p in { { "pfa", "pa", "pfb", "pb" }, { "pfb", "pb", "pfa", "pa" } } do
 		local name, id, other, oid = p[1], p[2], p[3], p[4]
 		open(b, "/r/" .. name)
-		yes(find(b.view().main, "breadcrumb", "trail"), `{name}'s head`)
+		yes(find(find(b.view().main, "row", "title"), "text", "name"), `{name}'s head`)
 		has(main(b), `{id} session`, `{name}'s Sessions`)
 		lacks(main(b), `{oid} session`, `{name}'s Sessions`)
-		eq(#nodes(b.view().main, "rule"), 0, `{name}'s Sessions: no heading`)
+		eq(#nodes(page(b), "rule"), 0, `{name}'s Sessions: no heading`)
 		eq(tabCount(b, "sessions"), "Sessions 1", `{name}'s Sessions count`)
 		noSelect()
 		nav(b, "needs")
 		has(main(b), alerts[name], `{name}'s Needs you`)
 		lacks(main(b), alerts[other], `{name}'s Needs you`)
-		eq(#nodes(b.view().main, "rule"), 0, `{name}'s Needs you: no heading`)
+		eq(#nodes(page(b), "rule"), 0, `{name}'s Needs you: no heading`)
 		eq(tabCount(b, "needs"), "Needs you 1", `{name}'s Needs you count`)
 		nav(b, "queue")
 		has(main(b), `{id} queued work`, `{name}'s Queue`)
@@ -690,18 +693,18 @@ case("main-b: Project mode shows only the opened project's rows and counts in Se
 		nav(b, "recent")
 		has(main(b), `{id}2 finished`, `{name}'s Recent`)
 		lacks(main(b), `{oid}2 finished`, `{name}'s Recent`)
-		eq(#nodes(b.view().main, "rule"), 0, `{name}'s Recent: no heading`)
+		eq(#nodes(page(b), "rule"), 0, `{name}'s Recent: no heading`)
 		eq(tabCount(b, "recent"), "Recent 1", `{name}'s Recent count`)
 		nav(b, "feed")
 		has(main(b), `{id} feed entry`, `{name}'s Feed`)
 		lacks(main(b), `{oid} feed entry`, `{name}'s Feed`)
 		eq(tabCount(b, "feed"), "Feed 1", `{name}'s Feed count`)
 		has(main(b), "1 entry, newest first", `{name}'s Feed`)
-		b.event({ ev = "action", act = "back" })
-		eq(find(b.view().main, "breadcrumb", "trail"), nil, "back in the Overview")
+		home(b)
+		eq(b.state.scope, "all", "back in the Overview")
 	end
 	-- back in the Overview: both projects again, and its Needs you lists both alerts
-	eq(tabCount(b, "projects"), "Projects 2", "the Overview again")
+	eq(#find(b.view().main, "list", "projects").c, 2, "the rail's projects again")
 	nav(b, "needs")
 	for _, t in alerts do
 		has(main(b), t, "the Overview's Needs you")
@@ -761,7 +764,8 @@ case("main-b: a selected row a poll no longer lists is dropped from the selectio
 	answer(w, watcher, "mainb-drop-without")
 	lacks(main(b), "vga session", "the row is gone")
 	eq(find(b.view().main, "card", "detail"), nil, "its card with it")
-	has(main(b), "No session selected", "the inspector says so")
+	eq(find(b.view().main, "split", "sessions"), nil, "no pane for the row that's gone")
+	yes(find(b.view().main, "col", "sessions"), "the list alone")
 	-- p with nothing selected in vga's mode acts on vga's own loop only (the mode's loop keys), never vgb's
 	b.key("p", "p")
 	local pause = w.callsWith("--pause")
@@ -772,7 +776,7 @@ case("main-b: a selected row a poll no longer lists is dropped from the selectio
 	answer(w, watcher, "mainb-drop-with") -- the same row again: nothing selects it
 	has(main(b), "vga session", "the row back")
 	eq(find(b.view().main, "card", "detail"), nil, "not selected")
-	has(main(b), "No session selected", "still nothing selected")
+	eq(find(b.view().main, "split", "sessions"), nil, "still nothing selected")
 end)
 
 -- ---- Needs you groups
@@ -782,7 +786,7 @@ case("main-b: the Overview's Needs you groups rows under each project's heading 
 	nav(b, "needs")
 	local function rules(): { string }
 		local out = {}
-		for _, r in nodes(b.view().main, "rule") do
+		for _, r in nodes(page(b), "rule") do
 			table.insert(out, r.p.label[1].t)
 		end
 		return out
@@ -804,7 +808,7 @@ case("main-b: the Overview's Needs you groups rows under each project's heading 
 		end
 	end
 	-- a heading carries no action: nothing selects it, the inspector still says so
-	for _, r in nodes(b.view().main, "rule") do
+	for _, r in nodes(page(b), "rule") do
 		eq(r.p.actions, nil, "a heading has no action")
 	end
 	eq(find(b.view().main, "card", "detail"), nil, "nothing selected")
@@ -824,7 +828,8 @@ case("main-b: the Overview's Needs you groups rows under each project's heading 
 	has(sessions, "ga2 work", "gra's Sessions")
 	yes(not string.find(sessions, "gb%d"), "no grb row")
 	before(sessions, "ga1 work", "ga2 work", "gra's sessions, the alerting one first")
-	eq(#nodes(b.view().main, "table"), 1, "one table")
+	eq(#nodes(b.view().main, "table"), 0, "Sessions draws agent rows, not a table")
+	eq(#nodes(b.view().main, "agent"), 2, "one agent row per session")
 	same(rules(), {}, "no heading")
 	nav(b, "needs")
 	has(main(b), "ga1 work", "gra's alert")
@@ -994,9 +999,9 @@ case("main-b: Stop's strip closes when its loop stops by itself or its project i
 	yes(not asks(), "the strip is gone")
 	yes(find(b.view().main, "button", "start"), "Start in its place")
 	b.key("enter") -- ↵ on the project's row opens its mode
-	yes(find(b.view().main, "breadcrumb", "trail"), "hm's Project mode")
+	yes(find(b.view().main, "row", "title"), "hm's Project mode")
 	yes(not asks(), "no strip")
-	b.event({ ev = "action", act = "back" })
+	home(b)
 	pick(b, "project " .. dir)
 	b.press("main", "start") -- the card's primary: its panel opens
 	yes(find(b.view().main, "button", "start-loop"), "Start's panel")

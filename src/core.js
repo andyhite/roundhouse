@@ -2173,7 +2173,16 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   while it drains, only Stop, offering only Stop now. `live`, for a running loop that isn't draining: { slots, paused,
 //   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
 //   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
-//   positive count. An unknown cost cell reads "?".
+//   positive count. An unknown cost cell reads "?". Each row also carries `agent`: the props of the `agent` node a
+//   project's Sessions draws it as (name its issue id, task its title, status from its state's dot, badges its role and,
+//   unless plain working or running, its state, model, the tool it runs now, stats cost and age; an idle row "N idle", idle).
+//   `page`: its Project page's head badge ({text, tone}: the State it shows) and stats strip ([{label, value, sub?,
+//   tone?}]: Slots busy/slots with the roles busy, Main, Check (the full check's median of its last runs and its wait),
+//   and Run budget only with a run limit configured; with no read, Slots "?" and Main unknown). `rail`: its rail
+//   entry's { detail: "busy/slots · state" (the state alone with no read), tone: error while main fails, else the state's dot }.
+// - rail: the block's rail (and its narrow dropdown), [{ id, label, icon, detail?, value?, tone? }]: Overview (id
+//   "overview"), Needs you (id "needs", value the count its page shows, warning while above 0), then each section (id
+//   its dir, label its scope label, detail and tone its `rail`, value its Needs you count; "" for none).
 // - scopes: the block's modes, [{ id, label }]: the Overview (id "all"), then each section's Project mode (id its dir,
 //   label its name, with its parent folder while another section has that name, its whole path with ~ while even that
 //   is shared; the label heads its group in the Overview's Needs you too). Every row in the lists carries `dir`, its project's.
@@ -2246,7 +2255,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   project's running loop, none when that project has none; a project's row: ↵ open, then its own loop only): p pause / resume, s stop (Let them finish), ⇧S stop now, as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page; back: Esc's
-//   in Project mode, back to the Overview.
+//   on the page, to the rail; rail: { all | [dir]: the keys while the rail holds them: ↑↓ move, ↵ page, then the loop keys of
+//   that entry's page (a project's own loop, the Overview's only running one) and, for a project, ⇥ views }.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error; its sub the issue's title
 //   when the text doesn't already say it), a session whose work reached main (with its push outcome), a publication
 //   whose push failed and is still unpushed, an installed update a running loop waits on (once per loop), an issue
@@ -2495,7 +2505,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const projectRow = (stateShown, sessions, queue, mainCell, needCount) => ({ id: `project ${dir}`, cells: fitRow([name, stateShown, sessions, queue, mainCell, String(needCount), checkCell], PROJECT_W) });
 		if (!s) {
 			loopOf(0, []);
-			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null };
+			// no read: its page says only the state it shows, and the rail the same
+			const tone = stateCell.dot;
+			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null,
+				page: { badge: { text: stateCell.text, tone }, stats: [{ label: "Slots", value: "?", sub: "not read" }, { label: "Main", value: "unknown", tone: "muted" }] }, rail: { detail: stateCell.text, tone } };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
 		const needing = active.filter(needs).length;
@@ -2627,21 +2640,34 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const heldBack = !s.idle?.reason && holds.length;
 		const idleReason = s.idle?.reason ?? (holds.length === 1 ? `held back: ${holds[0]}` : holds.length ? `${holds.length} held back` : null);
 		const idleTip = `${s.idle?.slots === 1 ? "A free slot" : `${s.idle?.slots} free slots`}${heldBack && holds.length > 1 ? `, held back:\n${holds.join("\n")}` : idleReason ? `: ${idleReason}` : ""}`;
+		// Each row also as an `agent` node's props, which a project's Sessions draws (host.luau): its issue id, its role
+		// and, unless it is plain working, its state as badges, its title as the task, model, cost and age (the age
+		// counting on while it runs), and the tool it runs now as the second line; its state's dot gives the glyph
+		const AGENT_STATUS = { success: "running", error: "failed", muted: "idle" };
+		const agentRow = (st, a) => ({ name: a.name, task: a.task, status: stale || partialRepo ? "parked" : AGENT_STATUS[st.dot] ?? "pending",
+			badges: [...(a.role ? [{ text: a.role, tone: a.role === "evaluator" ? "accent" : "info" }] : []), ...(st.text === "working" || st.text === "running" ? [] : [{ text: st.text, tone: st.dot }])],
+			...(a.model ? { model: a.model } : {}), ...(a.tool ? { tool: a.tool } : {}),
+			stats: { ...(typeof a.cost === "number" ? { cost: a.cost } : {}), ...(Number.isFinite(a.start) ? { age: Math.max(0, now - a.start) } : {}) } });
+		const toolNow = (r) => (r.reported?.tool?.name ? { name: r.reported.tool.name, intent: toolLabel(r.reported.tool), ...(Number.isFinite(Date.parse(r.reported.tool.since)) ? { age: Math.max(0, now - Date.parse(r.reported.tool.since)) } : {}) } : null);
+		const sessionTask = (r) => (sessionWait(r) || sessionHold(r) ? `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}` : r.title ?? r.id);
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, ...(toolsOf(r, now)?.current && { tool: toolsOf(r, now).current }), cells: [
-				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}`, s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
-			] })),
+				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: sessionTask(r), s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
+			], agent: agentRow(state(r), { name: r.id, task: sessionTask(r), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start, tool: toolNow(r) }) })),
 			// a loop's free slots fold into one row, so ↑/↓ steps over them once
-			...(s.idle?.slots > 0 ? [{ id: `idle ${dir}`, disabled: idleTip, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(idleReason ?? "free"), "", "", ""] }] : []),
-			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""] })),
-			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""] })),
+			...(s.idle?.slots > 0 ? [{ id: `idle ${dir}`, disabled: idleTip, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(idleReason ?? "free"), "", "", ""],
+				agent: { name: `${s.idle.slots} idle`, task: idleReason ?? "Waiting for a ready issue", status: "idle" } }] : []),
+			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""],
+				agent: agentRow({ dot: tone(h), text: "checking" }, { name: short(h), task: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}` }) })),
+			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""],
+				agent: agentRow({ dot: tone(w), text: "waiting for verification" }, { name: short(w), task: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}` }) })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
-			] })),
+			], agent: agentRow({ dot: "error", text: r.state }, { name: r.id, task: [r.title ?? r.id, r.reason ?? r.lockPending].filter(Boolean).join(" · "), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start }) })),
 			// merging: no slot and nothing to act on here (disabled), its pull request's state, who can approve and its link
 			...merging.map((m) => ({ id: `merging ${dir} ${m.id}`, disabled: `${m.id}: ${m.state} · ${prLine(m)}`, cells: [
 				{ dot: stale || partialRepo ? "muted" : inReview(m) ? "warning" : "info", text: String(m.state).startsWith("not followed") ? "not followed" : m.state }, "", "", m.id, full(`${m.title ?? m.id} · ${prLine(m)}`), "", Number.isFinite(m.since) ? mins(now - m.since) : "", "",
-			] })),
+			], agent: agentRow({ dot: inReview(m) ? "warning" : "info", text: String(m.state).startsWith("not followed") ? "not followed" : m.state }, { name: m.id, task: `${m.title ?? m.id} · ${prLine(m)}` }) })),
 		];
 		// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
 		const live = s.running && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
@@ -2661,10 +2687,25 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		// an installed update waiting for this loop's Restart is what its row's State says, over running, paused or draining
 		const updateReady = Boolean(update && restartable);
 		const stateShown = updateReady ? { dot: stale || partialRepo ? "muted" : LOOP_DOT["update ready"], text: staleText("update ready") } : stateCell;
+		// its Project page: the state badge in its head, then the stats strip (Slots with the roles busy, Main, the full
+		// check's median and wait, and Run budget only with a run limit configured); the rail's entry: busy/slots · state,
+		// toned by main failing (error), else by the state's dot
+		const roles = Object.entries(Object.groupBy(active, (r) => r.role ?? "session")).map(([r, list]) => `${list.length} ${r}${list.length === 1 ? "" : "s"}`);
+		const mainTone = { failing: "error", ok: "success", checking: "info" }[mainWord] ?? "muted";
+		const spent = run ? Math.round(((run.completed?.usd ?? 0) + (run.active?.usd ?? 0)) * 100) / 100 : 0;
+		const stats = [
+			{ label: "Slots", value: `${active.length} / ${s.slots ?? "?"}`, sub: [roles.length ? roles.join(" · ") : s.running ? "none busy" : s.running === null ? "loop unknown" : "loop not running", ...(shrinking ? ["shrinking"] : [])].join(" · ") },
+			{ label: "Main", value: mainWord, tone: mainTone, ...(mainWord === "failing" ? { sub: repair ? `repair ${repair}` : "its check fails" } : mainWord === "checking" ? { sub: main.t.replace(/^main( ·)? /, "") } : {}) },
+			recent?.runs ? { label: "Check", value: dur(recent.median), sub: `median of ${recent.runs}${recent.wait === null ? "" : ` · wait ${dur(recent.wait)}`}${fullTimes.slower ? " · slower" : ""}`, ...(fullTimes.slower ? { tone: "warning" } : {}) }
+				: { label: "Check", value: "–", sub: "no check recorded" },
+			...(run && run.limit != null ? [{ label: "Run budget", value: usd(spent), sub: `of ${usd(run.limit)} · ${Math.round((spent / run.limit) * 100)}%`, ...(BUDGET_TONE[run.state] !== "muted" ? { tone: BUDGET_TONE[run.state] } : {}) }] : []),
+		];
+		const railTone = stale || partialRepo ? "muted" : mainWord === "failing" ? "error" : stateShown.dot;
 		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued.length) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			// landed: issues that reached main per day (landedByDay); null when no read says (a status from before landings)
-			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByDay(s.landings, now) : null };
+			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByDay(s.landings, now) : null,
+			page: { badge: { text: stateShown.text, tone: stateShown.dot }, stats }, rail: { detail: `${active.length}/${s.slots ?? "?"} · ${stateShown.text}`, tone: railTone } };
 	});
 	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last
 	const dock = finished.sort((a, b) => endMs(b.r) - endMs(a.r)).slice(0, DOCK).map(({ repo, r }) => {
@@ -2788,6 +2829,15 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		{ id: "sessions", label: "Sessions", count: own(selectable, s.dir).length, empty: "Nothing is running" }, needsView(own(neededRows, s.dir)),
 		{ id: "queue", label: "Queue", count: s.queued.length, empty: s.controls.length ? "Nothing is ready" : "Its loop isn't running" },
 		{ id: "recent", label: "Recent", count: own(dock, s.dir).length, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: own(feedRows, s.dir).length, empty: "No loop events yet" }]) };
+	// The block's rail (its dropdown in a narrow block): Overview, Needs you with the count its page shows, then each
+	// section by its scope label, its busy/slots · state, the needs-you count of its own page and its tone (main failing:
+	// error, else its state's dot). An entry's id is what the block opens: "overview", "needs" or the project's dir.
+	const shownCount = (n) => (n ? String(n) : "");
+	const rail = [
+		{ id: "overview", label: "Overview", icon: "home" },
+		{ id: "needs", label: "Needs you", icon: "inbox", value: shownCount(neededRows.length), ...(neededRows.length ? { tone: "warning" } : {}) },
+		...sections.map((s) => ({ id: s.dir, label: labelOf(s), detail: s.rail.detail, icon: "repeat", tone: s.rail.tone, value: shownCount(own(neededRows, s.dir).length) })),
+	];
 	const shown = toastOf([...alerted, ...notices], sections, seen);
 	// The loop sessions whose agent waits for input, by pane (a waiting agent no loop session runs isn't one), and the window's
 	// Next waiting agent as a lookup: after[at + 1] is the pick for focused pane at below the last waiting pane, `first` for any other
@@ -2795,7 +2845,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const waiting = Object.entries(sessions).filter(([pane]) => agents[pane] === "waiting_input")
 		.map(([pane, s]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, asked: asked[pane] ?? "" })).sort((a, b) => a.pane - b.pane);
 	const next = waiting.length ? { first: waiting[0].pane, after: Array.from({ length: waiting[waiting.length - 1].pane }, (_, at) => nextWaiting(waiting, at).pane) } : null;
-	return { title, head, stats, all, views, scopes, scoped, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen,
+	return { title, head, stats, all, views, scopes, scoped, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
 		select: selection({ sections, rows, needs: needList, dock, scoped, recent, feed, targets }), sessions, waiting, next, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 
@@ -2831,7 +2881,11 @@ function hintKeys(sections, dock, targets, tabs) {
 	const any = Object.keys(targets).length > 0 || sections.length > 0;
 	// nothing selected in a project's Project mode: its own loop's keys, not the only running loop's
 	const scoped = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, ...loopKeys(s), ...views]]));
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" }, back: { key: "Esc", what: "all projects" } };
+	// the rail holding the keys (Esc from the page, where nothing else takes it): ↑↓ move to the next entry (showing its
+	// page), ↵ back to the page, then the keys of the loop its entry's page acts on: a project's own, the Overview's only one
+	const railLead = [{ key: "↑↓", what: "move" }, { key: "↵", what: "page" }];
+	const rail = { all: [...railLead, ...only], ...Object.fromEntries(sections.map((s) => [s.dir, [...railLead, ...loopKeys(s), ...views]])) };
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "send" }, { key: "Esc", what: "closes" }], proposal: [{ key: "Esc", what: "closes" }], rows, pages: { key: "←→", what: "pages" }, back: { key: "Esc", what: "rail" }, rail };
 }
 
 // A running loop's buttons. Stop asks first, its choices saying what happens to the running sessions. Restart (a listed

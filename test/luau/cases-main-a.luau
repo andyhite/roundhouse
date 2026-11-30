@@ -135,6 +135,7 @@ local function rowWith(b: any, text: string): any
 	error("no row with a cell " .. text, 2)
 end
 
+-- A project's tabs. The Overview has none (its two pages are the rail's entries), so the cases read its view's id.
 local function tabs(b: any): { string }
 	local out = {}
 	for _, i in keyed(b, "tabs", "nav").p.items do
@@ -144,20 +145,67 @@ local function tabs(b: any): { string }
 end
 
 local function activeTab(b: any): string
-	return keyed(b, "tabs", "nav").p.active
+	local t = keyed(b, "tabs", "nav")
+	return if t then t.p.active else b.state.view
 end
 
--- The head row's text (name, meta, freshness; in Project mode the text after its Roundhouse button), and every
--- button's label in the view, in order.
+-- The page: everything in main but the rail (or the dropdown), for reads the rail's own rules and text would confuse.
+local function page(b: any): any
+	return fake.find(b.view().main, "col", "page")
+end
+
+-- Every node of `kind` in the page, in tree order.
+local function pageNodes(b: any, kind: string): { any }
+	local out = {}
+	walk(page(b), function(n)
+		if n.k == kind then
+			table.insert(out, n)
+		end
+	end)
+	return out
+end
+
+-- The rail's entries, { key, label, detail, value }: Overview and Needs you, then a project each.
+local function railItems(b: any): { any }
+	local out = {}
+	for _, list in { "places", "projects" } do
+		for _, i in fake.find(b.view().main, "list", list).c do
+			table.insert(out, { key = i.p.key, label = i.p.label, detail = i.p.detail, value = i.p.value })
+		end
+	end
+	return out
+end
+
+-- The agent rows of a project's Sessions, { id, p = the node's props }: unselectable ones (an idle slot, a merge) have
+-- no actions.
+local function agentsOf(b: any): { any }
+	local out = {}
+	for _, n in nodesOf(b, "agent") do
+		table.insert(out, { id = n.p.key, p = n.p })
+	end
+	return out
+end
+
+-- The head row's text (name, state badge, path and freshness in a project's; the Overview's name, meta, freshness), and
+-- every button's label in the page, in order (the rail's Add project is the rail's own).
 local function headText(b: any): string
 	local first = keyed(b, "row", "head").c[1]
-	return cellText((if first.k == "row" then first.c[2] else first).p.spans)
+	if first.k == "text" then
+		return cellText(first.p.spans)
+	end
+	local parts = {}
+	for _, c in first.c do
+		table.insert(parts, cellText(c.p.spans or c.p.text, " "))
+	end
+	return table.concat(parts, " ")
 end
 
 local function buttonLabels(b: any): { string }
 	local out = {}
 	for _, n in nodesOf(b, "button") do
-		table.insert(out, n.p.text)
+		if n.p.variant ~= "quiet" or n.p.key ~= "add-project" then
+			table.insert(out, n.p.text)
+		end
 	end
 	return out
 end
@@ -180,7 +228,7 @@ local function bar(b: any): string
 end
 
 local function showView(b: any, id: string)
-	b.event({ ev = "select", id = "main.nav", item = id })
+	b.event({ ev = "select", id = "main.frame.page.nav", item = id })
 end
 
 local function openProject(b: any, dir: string)
@@ -215,6 +263,7 @@ case("the block draws a skeleton until the first poll answers, never No projects
 	lacks(b.text("main"), "Busy", "no stats tiles with no project")
 	eq(b.view().dock, nil, "no key hints: nothing to select or act on")
 	same(buttonLabels(b), { "Add project", "Add project" }, "the head's Add project, then the empty state's")
+	yes(fake.find(b.view().main, "button", "add-project"), "the rail's own Add project")
 	-- the empty state's Add project asks `roundhouse project candidates` (no listed project to pass) and opens the picker
 	b.press("main", "add")
 	local runs = w.callsWith("candidates")
@@ -234,12 +283,18 @@ end)
 
 -- ---- the Overview
 
-case("the Overview lists the four projects with their counts; the title, the tabs and the stats strip count what needs you across all of them, the gamma and delta that can't be read as unknown, not counted", function(w)
+case("the Overview lists the four projects in the rail with their counts; the title, the rail and the stats strip count what needs you across all of them, the gamma and delta that can't be read as unknown, not counted; it has no tabs strip", function(w)
 	local b = scene(w, OVERVIEW, "overview")
 	eq(b.state.scope, "all", "the mode")
 	eq(activeTab(b), "projects", "the view the block opens on")
 	eq(w.blockDefs.loops.title(b.state), "Roundhouse · 2/5 busy · 2 need you", "the title: a2's approval and a3's blocked run")
-	same(tabs(b), { "Projects 4", "Needs you 2" }, "the tabs")
+	eq(keyed(b, "tabs", "nav"), nil, "no tabs strip: Projects and Needs you are the rail's Overview and Needs you")
+	local rail = {}
+	for _, i in railItems(b) do
+		table.insert(rail, `{i.label}={i.value}`)
+	end
+	same(rail, { "Overview=nil", "Needs you=2", "alpha=2", "beta=", "delta=", "gamma=" }, "the rail's entries and what needs you in each")
+	eq(fake.find(b.view().main, "list", "places").p.selected, "main.frame.rail.places.overview", "the Overview is the entry shown")
 	has(headText(b), "4 projects · 2 loops running", "the head row's meta")
 	same(keyed(b, "stats", "stats").p.items, {
 		{ label = "Busy", value = "2/5", sub = "2 loops running" },
@@ -248,12 +303,14 @@ case("the Overview lists the four projects with their counts; the title, the tab
 		{ label = "Main", value = "1 failing", sub = "alpha", tone = "error" },
 	}, "the stats strip")
 	eq(keyed(b, "card", "detail"), nil, "no card while no row is selected")
-	has(b.text("main"), "No project selected", "the inspector's empty state")
+	yes(keyed(b, "col", "projects"), "the list alone takes the view")
+	eq(keyed(b, "split", "projects"), nil, "no split with nothing selected")
+	lacks(b.text("main"), "No project selected", "no empty inspector")
 end)
 
 case("the Projects table has a row per project: its state, sessions, queue, main, needs you and check, the slower check in warning; selecting one shows its card with its slots, main, budget, Pause and Stop, and a project that can't be read its errors, each path as the project's own", function(w)
 	local b = scene(w, OVERVIEW, "overview")
-	same(tabs(b), { "Projects 4", "Needs you 2" }, "the tabs")
+	eq(keyed(b, "tabs", "nav"), nil, "no tabs strip")
 	local rows = rowsOf(b)
 	same({ rows[1].cells, rows[2].cells, rows[3].cells, rows[4].cells }, {
 		{ "alpha", "running", "3", "3", "failing", "2", "6m00s· wait 45s· slower" }, -- sessions and needs you: a2's approval, a3's blocked run
@@ -325,7 +382,7 @@ case("Needs you across all projects lists a2's alert and a3's blocked run, then 
 	eq(keyed(b, "card", "detail"), nil, "no card while nothing is selected")
 	-- one table per project under a rule naming it, in the Projects table's order (delta before gamma)
 	local heads = {}
-	for _, r in nodesOf(b, "rule") do
+	for _, r in pageNodes(b, "rule") do
 		table.insert(heads, cellText(r.p.label))
 	end
 	same(heads, { "alpha", "delta", "gamma" }, "the project headings")
@@ -350,8 +407,8 @@ case("the Queue lists alpha's picks in its loop's order, the held-back one in it
 	showView(b, "queue")
 	local tbls = nodesOf(b, "table")
 	eq(#tbls, 2, "the ready table and the not-ready one")
-	eq(#nodesOf(b, "rule"), 1, "the Not ready rule")
-	eq(cellText(nodesOf(b, "rule")[1].p.label), "Not ready", "the rule's label")
+	eq(#pageNodes(b, "rule"), 1, "the Not ready rule")
+	eq(cellText(pageNodes(b, "rule")[1].p.label), "Not ready", "the rule's label")
 	local flat = {}
 	for i, t in tbls do
 		flat[i] = {}
@@ -379,54 +436,61 @@ end)
 
 -- ---- alpha's Project mode: Sessions
 
-case("alpha's Project mode lists its sessions in one table, the ones that need you first, an idle slot as a muted placeholder saying why and a held-back issue in no row of its own; beta's two free slots are one row", function(w)
+case("alpha's Project mode lists its sessions as agent rows, the ones that need you first, an idle slot as a muted placeholder saying why and a held-back issue in no row of its own; beta's two free slots are one row", function(w)
 	local b = scene(w, OVERVIEW, "overview")
 	openProject(b, "/r/alpha")
 	eq(b.state.scope, "/r/alpha", "the mode")
+	-- the head: name, the state's badge, then its path; no breadcrumb, no back button
+	local head = keyed(b, "row", "head")
+	same({ keyed(b, "text", "name").p.spans[1].t, keyed(b, "badge", "state").p.text, keyed(b, "text", "path").p.spans[1].t }, { "alpha", "running", "/r/alpha" }, "the head's name, state and path")
+	yes(fake.find(head, "row", "actions"), "the project's buttons")
 	has(headText(b), "alpha", "the head names the project")
 	has(headText(b), "/r/alpha", "the head names its path")
 	eq(activeTab(b), "sessions", "the view Project mode opens on")
 	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Recent 0", "Feed 0" }, "alpha's tabs")
-	eq(keyed(b, "stats", "stats"), nil, "no stats strip in Project mode")
-	eq(#nodesOf(b, "table"), 1, "one table: no project rule, no Project column")
-	local heads = {}
-	for _, c in nodesOf(b, "table")[1].p.cols do
-		table.insert(heads, c.head)
+	local labels = {}
+	for _, i in keyed(b, "stats", "stats").p.items do
+		table.insert(labels, i.label)
 	end
-	yes(not table.find(heads, "Project"), "no Project column in Project mode")
-	eq(#nodesOf(b, "rule"), 0, "no project rule")
+	same(labels, { "Slots", "Main", "Check" }, "the project's own stats strip, no run budget without a limit")
+	eq(#nodesOf(b, "table"), 0, "no table: the sessions are agent rows")
+	eq(#pageNodes(b, "rule"), 0, "no project rule")
 	local held = "held back: Update the docs waits for Parse the config (both touch the parser)"
-	local rows = rowsOf(b)
-	same({ rows[1].cells, rows[2].cells, rows[3].cells, rows[4].cells }, {
-		{ "wants approval", "evaluator", "", "a2", "Check the parser", "no recorded activity", "3m", "?" },
-		{ "running", "generator", "", "a1", "Parse the config", "no recorded activity", "12m", "$2.25" },
-		{ "1 idle", "", "", "", held, "", "", "" },
-		{ "blocked", "generator", "", "a3", "claim intent left by a crashed loop", "", "12m", "" },
-	}, "the sessions' rows: needs you first, then running, the idle slot, the blocked run")
-	-- (the Sessions table's cells above are trimmed: a column's padding is a span of spaces of its own)
-	-- a title or a reason too long for its column carries its whole text as the cell's title
+	local rows = agentsOf(b)
+	local seen = {}
 	for _, r in rows do
-		for _, c in r.row.cells do
-			if type(c) == "table" and type(c.title) == "string" then
-				eq(c.title, cellText(c.text), "a cell's title is its whole text")
-			end
+		local badges = {}
+		for _, x in r.p.badges or {} do
+			table.insert(badges, x.text)
 		end
+		table.insert(seen, { r.p.name, r.p.task, r.p.status, table.concat(badges, "/") })
 	end
-	-- an idle slot is a placeholder: disabled, the reason its tooltip; the held issue has no row of its own
-	eq(rows[3].row.disabled, "A free slot: " .. held, "the idle row's tooltip")
-	eq(rows[1].row.disabled, nil, "a session row is no placeholder")
+	same(seen, {
+		{ "a2", "Check the parser", "pending", "evaluator/wants approval" },
+		{ "a1", "Parse the config", "running", "generator" }, -- plain running: the glyph says it, no badge
+		{ "1 idle", held, "idle", "" },
+		{ "a3", "Old claim · claim intent left by a crashed loop", "failed", "generator/blocked" },
+	}, "the sessions' rows: needs you first, then running, the idle slot, the blocked run")
+	same({ rows[1].id, rows[2].id, rows[4].id }, { "run r2", "run r1", "run r3" }, "a row's key is its id")
+	-- a session row is clickable (select, open its tab, a right-click menu); an idle slot is a placeholder with its reason as the tooltip
+	same({ rows[1].p.actions.click, rows[1].p.actions.dblclick, rows[1].p.actions.menu[1].id }, { "row=run r2", "open-row=run r2", "rowmenu=open-issue run r2" }, "a session row's actions")
+	eq(rows[1].p.role, "roundhouse.row", "an unselected row")
+	eq(rows[3].p.actions, nil, "the idle row takes no click")
+	eq(rows[3].p.title, "A free slot: " .. held, "the idle row's tooltip")
+	eq(rows[1].p.title, nil, "a session row is no placeholder")
 	lacks(b.text("main"), "a4", "the held issue has no row")
-	for _, r in rowsOf(b) do
-		yes(not table.find(r.cells, "waiting"), "the held issue is no row of its own")
-	end
 	lacks(b.text("main"), "Unreadable state:", "only the active view is drawn: no project card or errors")
 	eq(keyed(b, "card", "detail"), nil, "no card until a row is selected")
+	eq(keyed(b, "split", "sessions"), nil, "no split with nothing selected")
+	-- clicking a row selects it: it draws as picked and its card stacks under the list
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	eq(agentsOf(b)[1].p.role, "roundhouse.picked", "the selected row")
+	eq(keyed(b, "split", "sessions").p.dir, "col", "the card stacks under the list")
 	-- beta's: its two free slots, one row saying why; none of alpha's rows
 	openProject(b, "/r/beta") -- Project mode of another project, from this one
-	rows = rowsOf(b)
+	rows = agentsOf(b)
 	eq(#rows, 1, "beta's rows")
-	same(rows[1].cells, { "2 idle", "", "", "", "nothing is ready", "", "", "" }, "beta's idle row")
-	eq(rows[1].row.disabled, "2 free slots: nothing is ready", "beta's tooltip")
+	same({ rows[1].p.name, rows[1].p.task, rows[1].p.title }, { "2 idle", "nothing is ready", "2 free slots: nothing is ready" }, "beta's idle row")
 	lacks(b.text("main"), "Parse the config", "none of alpha's rows")
 	same(tabs(b), { "Sessions 0", "Needs you 0", "Queue 0", "Recent 0", "Feed 0" }, "beta's tabs")
 end)
@@ -546,14 +610,14 @@ local function spansOf(v: any, out: { any }?): { any }
 	return o
 end
 
-case("selecting the blocked run shows, in its card beside the table, its reason and the steps to clear it numbered, each command in code style, then its facts and its issue's budget", function(w)
+case("selecting the blocked run shows, in its card under the list, its reason and the steps to clear it numbered, each command in code style, then its facts and its issue's budget", function(w)
 	local b = scene(w, OVERVIEW, "overview draining")
 	openProject(b, "/r/alpha")
 	b.event({ ev = "select", item = "run r3" })
-	-- the card is the second pane beside the table's, not under its row
+	-- the card is the second pane of a stacked split, under the list's
 	local split = keyed(b, "split", "sessions")
-	eq(split.p.dir, "row", "the table and the card side by side")
-	eq(split.c[1].k, "col", "the table's pane first")
+	eq(split.p.dir, "col", "the list and the card stacked")
+	eq(split.c[1].k, "col", "the list's pane first")
 	eq(split.c[2].k, "card", "the card second")
 	local card = split.c[2]
 	local text = fake.text(card)
@@ -591,72 +655,72 @@ case("selecting the blocked run shows, in its card beside the table, its reason 
 	end
 	lacks(text, "Issue limit", "no issue limit configured")
 	lacks(text, "limit configured", "no limit configured")
-	same(buttonLabels(b), { "Stop", "Evidence", "Open issue" }, "the head's and the card's buttons (a draining loop has no Pause; the way back is the trail)")
+	same(buttonLabels(b), { "Stop", "Evidence", "Open issue" }, "the head's and the card's buttons (a draining loop has no Pause)")
 end)
 
 case("↑ and ↓ step over the sessions and past the idle placeholder, r3 → r1 → r2 and back down to r3, no further; a placeholder is no row to select", function(w)
 	local b = scene(w, OVERVIEW, "overview draining")
 	openProject(b, "/r/alpha")
-	b.event({ ev = "select", item = "run r3" })
+	b.event({ ev = "action", act = "row", value = "run r3" })
 	local titles = {}
-	for _, r in rowsOf(b) do
-		titles[r.id] = r.cells[5]
+	for _, r in agentsOf(b) do
+		titles[r.id] = r.p.task
 	end
 	local moves = {}
 	for _, k in { "up", "up", "down", "down", "down" } do
 		b.key(k)
 		table.insert(moves, titles[b.state.sel])
 	end
-	same(moves, { "Parse the config", "Check the parser", "Parse the config", "claim intent left by a crashed loop", "claim intent left by a crashed loop" }, "the selection after each key")
+	same(moves, { "Parse the config", "Check the parser", "Parse the config", "Old claim · claim intent left by a crashed loop", "Old claim · claim intent left by a crashed loop" }, "the selection after each key")
 	local placeholder = nil
-	for _, r in rowsOf(b) do
-		if r.row.disabled then
+	for _, r in agentsOf(b) do
+		if r.p.actions == nil then
 			placeholder = r.id
 		end
 	end
 	yes(placeholder, "the idle row is a placeholder")
 	eq(b.state.data.ids[placeholder], nil, "a placeholder is no row the block can select")
 	yes(not table.find(b.state.data.select.pages["/r/alpha"].sessions[1], placeholder), "↑/↓ pass over it")
+	-- a click on a placeholder's row selects nothing: it has no action to send, and a stray event is dropped
+	b.event({ ev = "action", act = "row", value = placeholder })
+	yes(b.state.sel ~= placeholder, "a placeholder isn't selected")
 end)
 
-case("a title too long for its column keeps its whole text as the cell's title; each active row shows its issue's last event with its age, else no recorded activity; Projects says gamma and delta are not fully read", function(w)
+case("a long title stays whole in its agent row; Projects says gamma and delta are not fully read", function(w)
 	local long = "Make the parser accept every config file the old loader took, including the ones with comments after values and tabs before keys"
 	local b, watcher = scene(w, OVERVIEW, "overview long")
 	openProject(b, "/r/alpha")
 	local found = nil
-	for _, r in rowsOf(b) do
-		if r.cells[4] == "a9" then
-			found = r.row.cells[5]
+	for _, r in agentsOf(b) do
+		if r.p.name == "a9" then
+			found = r.p.task
 		end
 	end
-	yes(found, "the long title's row")
-	eq(found.title, long, "the cell's title")
-	eq(cellText(found.text), long, "the cell's text")
-	-- the last event naming a1 since it started, with its age (4m ago), a2's none
+	eq(found, long, "the row's task is the whole title")
+	-- a feed event naming a1 is no longer drawn as its activity (only towerView's cells hold it): the row shows its tool
 	w.say(watcher, fx("overview feed"))
-	local s = b.text("main")
-	has(s, "a1: handoff written", "a1's last event")
-	has(s, "no recorded activity", "a2's activity")
-	local ages, heads = {}, {}
-	for _, sp in spansOf(rowsOf(b)[2].row.cells[6]) do
-		table.insert(ages, trim(sp.t))
+	lacks(b.text("main"), "a1: handoff written", "a feed event is no activity on an agent row")
+	for _, r in agentsOf(b) do
+		if r.p.name == "a1" then
+			eq(r.p.tool, nil, "no tool before the session reports one")
+		end
 	end
-	same(ages, { "4m ago ·", "a1: handoff written" }, "a1's activity cell: its age, then the event without the loop's clock")
-	for _, c in nodesOf(b, "table")[1].p.cols do
-		table.insert(heads, c.head)
-	end
-	yes(table.find(heads, "Activity"), "the Activity column")
 	b.event({ ev = "action", act = "back" })
 	has(headText(b), "not fully read", "the head: gamma and delta are unavailable, not a fresh block")
 end)
 
-case("a session's own reported state replaces its feed event as its activity: what it does now, and for how long", function(w)
+case("a session's own reported state is drawn on its row: the tool it runs now, its cost and its age", function(w)
 	local b, watcher = scene(w, OVERVIEW, "overview feed")
 	openProject(b, "/r/alpha")
-	has(b.text("main"), "a1: handoff written", "a1's feed event")
 	w.say(watcher, fx("overview reported"))
-	has(b.text("main"), "running bun test · 4 min", "a1's reported state")
-	lacks(b.text("main"), "a1: handoff written", "the feed event it replaces")
+	local a1 = nil
+	for _, r in agentsOf(b) do
+		if r.p.name == "a1" then
+			a1 = r.p
+		end
+	end
+	same({ a1.tool.name, a1.tool.intent, a1.tool.age, a1.status, a1.stats.age, a1.stats.cost }, { "bash", "bun test", 4 * 60_000, "running", 12 * 60_000, 2.25 }, "a1's tool, state, age and cost")
+	lacks(b.text("main"), "a1: handoff written", "the feed event never drew")
 end)
 
 case("a failed status read keeps alpha's last rows, stale, with the error; the next read that succeeds clears it; a running loop's card carries its run budget, unknown running costs never $0", function(w)
@@ -664,7 +728,11 @@ case("a failed status read keeps alpha's last rows, stale, with the error; the n
 	openProject(b, "/r/alpha")
 	lacks(b.text("main"), "(stale)", "a fresh read")
 	w.say(watcher, fx("overview stale"))
-	has(b.text("main"), "running (stale)", "alpha's session rows, stale")
+	for _, r in agentsOf(b) do
+		if r.p.name == "a1" then
+			eq(r.p.status, "parked", "alpha's session rows, stale")
+		end
+	end
 	has(b.text("main"), "Parse the config", "its last rows stay")
 	b.event({ ev = "action", act = "back" })
 	local head = headText(b)
@@ -730,9 +798,9 @@ case("Feed (Project mode) lists each project's own entries newest first, each na
 	same({ cellText(beta[1].row.cells[1]), cellText(beta[2].row.cells[1]) }, { "1m ago", "2m ago" }, "beta's ages")
 	lacks(b.text("main"), "a1: handoff written", "beta's feed holds none of alpha's")
 	has(b.text("main"), "2 entries, newest first", "beta's count")
-	-- the Overview: no Feed tab, no Feed or Hide feed button
+	-- the Overview: no tabs at all, no Feed or Hide feed button
 	b.event({ ev = "action", act = "back" })
-	same(tabs(b), { "Projects 4", "Needs you 2" }, "the Overview's tabs")
+	eq(keyed(b, "tabs", "nav"), nil, "the Overview has no tabs strip")
 	for _, label in { "Feed", "Hide feed" } do
 		yes(not table.find(buttonLabels(b), label), `no {label} button`)
 	end
@@ -752,7 +820,7 @@ local function strings(n: any): { string }
 end
 
 local ZETA = FIXTURES["main-a zeta dir"] -- under the fixtures' private HOME, so the block shows its paths with ~
-local LOOP_KEYS = "p pause / resume s stop ⇧S stop now ⇥ views Esc all projects"
+local LOOP_KEYS = "p pause / resume s stop ⇧S stop now ⇥ views Esc rail"
 
 -- What the block asked its host to open (cx:open), in order.
 local function opened(w: any): { string }
@@ -783,22 +851,19 @@ local function card(b: any): any
 	return keyed(b, "card", "detail")
 end
 
-case("selecting the running session shows its card beside the table with its action row (Show tab, Evidence, Open issue), its facts under HOME with ~, its history and its agent, the Sessions table's model column and the keys that act on it", function(w)
+case("selecting the running session shows its card under its agent row with its action row (Show tab, Evidence, Open issue), its facts under HOME with ~, its history and its agent, the row's model and the keys that act on it", function(w)
 	local b = zeta(w)
-	local rows = rowsOf(b)
+	local rows = agentsOf(b)
 	eq(#rows, 1, "zeta's rows")
-	eq(rows[1].cells[3], "claude-sonnet-5-5:low", "the model column")
-	lacks(b.text("main"), "· light", "the routing tier stays out of the table")
-	local heads = {}
-	for _, c in nodesOf(b, "table")[1].p.cols do
-		table.insert(heads, c.head)
-	end
-	yes(table.find(heads, "Model"), "the Model column")
+	eq(rows[1].p.model, "claude-sonnet-5-5:low", "the row's model")
+	lacks(b.text("main"), "· light", "the routing tier stays out of the row")
 	-- the bar: only the keys that act on the selection; zeta's loop runs, so its keys show
 	eq(bar(b), "↑↓ select " .. LOOP_KEYS, "the keys with nothing selected")
-	b.event({ ev = "select", item = "run z1" })
+	b.event({ ev = "action", act = "row", value = "run z1" })
+	eq(agentsOf(b)[1].p.role, "roundhouse.picked", "the row is picked")
 	local split = keyed(b, "split", "sessions")
-	eq(split.c[2].k, "card", "the card beside the table")
+	eq(split.p.dir, "col", "the card stacked under the list")
+	eq(split.c[2].k, "card", "the card under the list")
 	local texts = strings(card(b))
 	for _, t in { "z1", "Zeta at work", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Handoff", "Attempts", "generator", "Total", "Acceptance", "Criteria", "Evidence links", "Links" } do
 		yes(table.find(texts, t), `the card says {t}`)
@@ -902,7 +967,7 @@ case("e on a session with no evidence folder says so, its folder with ~; Evidenc
 	eq(toastTexts(w)[3], "success: Opened z1 in kata's web UI", "the toast once kata ran")
 end)
 
-case("Recent lists the finished sessions newest first with their model, outcome, criteria, commit with its push outcome and cost, beside an empty inspector; selecting one shows its card, its issue's history, its worktree with ~ (removed once gone, not recorded for an old record); e opens its evidence folder, o does nothing, Open issue opens its issue", function(w)
+case("Recent lists the finished sessions newest first with their model, outcome, criteria, commit with its push outcome and cost, with no inspector until a row is selected; selecting one shows its card, its issue's history, its worktree with ~ (removed once gone, not recorded for an old record); e opens its evidence folder, o does nothing, Open issue opens its issue", function(w)
 	kataOpens(w)
 	local b, watcher = zeta(w)
 	showView(b, "recent")
@@ -911,7 +976,9 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 	same(rows[1].cells, { "20m ago", "z0", "Merged", "evaluator", "claude-opus-5-5:high", "closed", "2/3", "01234567 pushed", "$1.25" }, "z0's evaluator record")
 	same({ rows[2].cells[1], rows[2].cells[3], rows[2].cells[5], rows[2].cells[6], rows[2].cells[7] }, { "40m ago", "Older", "", "sent back", "1/2" }, "z8's record: it predates models, so no model")
 	lacks(b.text("main"), "· heavy", "the routing tier stays out")
-	has(b.text("main"), "No session selected", "no session selected yet: the inspector's empty state")
+	yes(keyed(b, "col", "recent"), "the list alone takes the view")
+	eq(keyed(b, "split", "recent"), nil, "no split, no empty inspector, until a row is selected")
+	lacks(b.text("main"), "No session selected", "no empty inspector")
 	for _, t in { "omp default", "anthropic/" } do
 		lacks(b.text("main"), t, "a model shows without its provider, and an old record none")
 	end
@@ -1066,7 +1133,7 @@ case("with 60 finished sessions Recent shows 20 and its pager moves through all 
 		return keyed(b, "pager", "pager").p
 	end
 	local function to(p: number)
-		b.event({ ev = "change", id = "main.recent.pane.list.pager", value = p })
+		b.event({ ev = "change", id = "main.frame.page.recent.pane.list.pager", value = p })
 	end
 	eq(issues(), page(0), "Recent's first page")
 	eq(tabs(b)[4], "Recent 60", "the tab counts all of them")
@@ -1091,7 +1158,8 @@ case("with 60 finished sessions Recent shows 20 and its pager moves through all 
 	eq(issues(), page(20), "page 2")
 	eq(b.state.sel, nil, "the selection dropped")
 	eq(card(b), nil, "its card too")
-	has(b.text("main"), "No session selected", "the empty inspector")
+	yes(keyed(b, "col", "recent"), "the list alone again")
+	lacks(b.text("main"), "No session selected", "no empty inspector")
 	b.key("down")
 	eq(b.state.sel, "done o39", "↓ takes page 2's first row")
 	-- roundhouse#1eaf (q6dg): the block steps through towerView's select.pages (the order the rows draw in), not rules of its own
@@ -1128,7 +1196,7 @@ local function filterScene(w: any, view: string): any
 	return b
 end
 
-case("on Feed, / opens a filter field and typing ab12 leaves only ab12's rows, counted and paged as matches; Esc brings every row back and closes the field, a second Esc goes back to the Overview", function(w)
+case("on Feed, / opens a filter field and typing ab12 leaves only ab12's rows, counted and paged as matches; Esc brings every row back and closes the field, a second Esc gives the rail the keys", function(w)
 	local b = filterScene(w, "feed")
 	eq(filterOpen(b), nil, "no field before /")
 	has(b.text("main"), "63 entries, newest first", "every entry")
@@ -1148,7 +1216,7 @@ case("on Feed, / opens a filter field and typing ab12 leaves only ab12's rows, c
 	has(b.text("main"), "60 entries, newest first", "the matches are counted")
 	local pager = keyed(b, "pager", "pager").p
 	same({ pager.page, pager.total, pager.size }, { 1, 60, 50 }, "the pager counts the matches")
-	b.event({ ev = "change", id = "main.feed.entries.pager", value = 2 })
+	b.event({ ev = "change", id = "main.frame.page.feed.entries.pager", value = 2 })
 	eq(#rowsOf(b), 10, "the second page holds the other ten matches")
 	for _, issue in column(b, 4) do
 		has(issue, "ab12", "page 2 holds only matches")
@@ -1160,7 +1228,8 @@ case("on Feed, / opens a filter field and typing ab12 leaves only ab12's rows, c
 	eq(#rowsOf(b), 50, "from the first page")
 	same({ keyed(b, "pager", "pager").p.page, keyed(b, "pager", "pager").p.total }, { 1, 63 }, "the pager counts them all again")
 	b.key("escape")
-	eq(b.state.scope, "all", "a second Esc goes back to the Overview")
+	eq(b.state.scope, "/r/filt", "a second Esc stays in the project")
+	eq(b.state.railFocus, true, "it gives the rail the keys")
 end)
 
 case("a filter matches an entry's text, ignoring case, and one matching nothing says so in one line", function(w)
@@ -1195,7 +1264,7 @@ case("on Recent a filter matches a session's id or title, pages through its matc
 		yes(string.sub(id, 1, 2) == "ab", "only ab sessions: " .. id)
 	end
 	eq(b.state.sel, nil, "a selected row the filter hides is dropped")
-	b.event({ ev = "change", id = "main.recent.pane.list.pager", value = 2 })
+	b.event({ ev = "change", id = "main.frame.page.recent.pane.list.pager", value = 2 })
 	eq(issues(), "ab4 ab3 ab2 ab1 ab0", "the last five matches")
 	-- a title match (the ids lack "job")
 	for _ = 1, 2 do
@@ -1235,9 +1304,9 @@ case("the filter field edits at a caret: ←/→, Home, End, ⌫ and an editor's
 	eq(filterOpen(b).p.cursor, 1, "a UTF-16 offset")
 	b.key("end")
 	eq(filterOpen(b).p.cursor, 5, "End")
-	b.event({ ev = "edit", id = "main.filter", from = 0, to = 1, cursor = 0, len = 5, text = "" })
+	b.event({ ev = "edit", id = "main.frame.page.filter", from = 0, to = 1, cursor = 0, len = 5, text = "" })
 	eq(filterOpen(b).p.text, "ab12", "the editor's own edit")
-	b.event({ ev = "edit", id = "main.filter", from = 0, to = 0, cursor = 1, len = 99, text = "stale" })
+	b.event({ ev = "edit", id = "main.frame.page.filter", from = 0, to = 0, cursor = 1, len = 99, text = "stale" })
 	eq(filterOpen(b).p.text, "ab12", "an edit against other text is dropped")
 	eq(#rowsOf(b), 50, "ab12's rows")
 	b.key("tab")

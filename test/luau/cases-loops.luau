@@ -995,7 +995,10 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 	eq(count(b, live), 3, "the field at 3 again")
 	eq(b.key("escape"), true, "Esc with a draft")
 	eq(count(b, live), 2, "the field after Esc")
-	eq(b.key("escape"), false, "Esc with no draft")
+	-- Esc has no draft left to revert, so it gives the rail the keys (taken), whose hints the bar then shows
+	eq(b.key("escape"), true, "Esc with no draft gives the rail the keys")
+	eq(b.state.railFocus, true, "the rail holds the keys")
+	has(b.text("dock"), " move", "the bar shows the rail's keys")
 	for _ = 1, 3 do
 		step(b, "inc", live)
 	end
@@ -1052,7 +1055,7 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 
 	-- a refresh while a reply is half typed keeps the selected row and the draft
 	local key = "ask " .. DIR .. "#h1"
-	b.event({ ev = "select", id = "main.nav", item = "needs" })
+	b.event({ ev = "select", id = "main.frame.page.nav", item = "needs" })
 	b.event({ ev = "select", item = key })
 	for c in string.gmatch("Half a rep", ".") do
 		b.key(c, c)
@@ -1064,9 +1067,9 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 	eq(b.state.drafts[key], "Half a rep", "the draft after refreshes")
 	eq(b.state.sel, key, "the selected row after refreshes")
 	has(b.text("main"), "Slotted h1", "h1's card")
-	b.event({ ev = "select", id = "main.nav", item = "projects" })
+	b.event({ ev = "select", id = "main.frame.page.nav", item = "projects" })
 	has(b.text("main"), "With 4 slots, 2 in use it would launch now:", "the preview behind the Needs you view")
-	b.event({ ev = "select", id = "main.nav", item = "needs" })
+	b.event({ ev = "select", id = "main.frame.page.nav", item = "needs" })
 	eq(b.state.drafts[key], "Half a rep", "the draft after the views")
 	-- nothing in kata: the block ran only dry runs and the loop's controls
 	for _, c in w.calls do

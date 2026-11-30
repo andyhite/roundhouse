@@ -5,22 +5,26 @@
 -- window says its agents changed (and they differ from what the watcher last got), a block opens, or an action or Start
 -- runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the backstop for
 -- what neither shows. What it answers feeds:
--- - the `roundhouse.loops` blocks, each in one of two modes (towerView's scopes). The Overview (the default): a head row
---   (the name, towerView's head meta and freshness, and at its right Start all, Stop all, Restart all and Add project),
---   the update notice and the stats strip under it (towerView's all and stats, none while no project is listed), then
---   two tabs: Projects, one table of the projects (state, sessions, queue, main, needs you) beside the selected one's
---   card, its buttons under its head; and Needs you, every project's questions, waiting agents, alerts and blocked runs
---   (and a project that can't be read, as unknown) beside the selected one's card, one table per project under a rule
---   naming it. ↵, a double-click or Open on a project's row opens its Project mode (as does the block's project
---   argument, or window.luau's Go to project): a `Roundhouse › <project>` breadcrumb (its Roundhouse crumb goes back to the
---   Overview, as Esc does), the project's path and freshness after it, its own buttons, then its tabs, each with only that project's rows (towerView's views and scoped
---   lists): Sessions, its sessions, idle slots, waits and blocked runs beside the selected row's card; Needs you; Queue,
+-- - the `roundhouse.loops` blocks: a resizable rail (towerView's rail: Overview, Needs you with its count, then each
+--   project with its busy/slots · state, needs-you count and tone, Add project at its bottom) beside the page of the
+--   entry selected; a block narrower than RAIL_COLS shows a dropdown of the same entries at its top instead. The
+--   Overview's page: a head row (the name, towerView's head meta and freshness, and at its right Start all, Stop all,
+--   Restart all and Add project), the update notice and the stats strip under it (towerView's all and stats, none while
+--   no project is listed), then Projects, one table of the projects (state, sessions, queue, main, needs you). Needs
+--   you's page: the same head, then every project's questions, waiting agents, alerts and blocked runs (and a project
+--   that can't be read, as unknown), one table per project under a rule naming it. ↵, a double-click or Open on a
+--   project's row opens its page (as do its rail entry, the block's project argument, or window.luau's Go to project):
+--   its name, state badge, path and freshness, its own buttons at the right, its stats strip (towerView's section page),
+--   then its tabs, each with only that project's rows (towerView's views and scoped lists): Sessions, its sessions,
+--   idle slots, waits and blocked runs as agent rows; Needs you; Queue,
 --   its loop's ready issues in the order it picks them (towerView's queue, which the loop's own next-issue --queue
---   gives) and, muted, what isn't ready yet and why; Recent, its latest finished sessions (a range pager under them)
---   beside the selected one's card; Feed, its loop's feed entries newest first with a range pager. Tab/⇧Tab, [ and ] or
+--   gives) and, muted, what isn't ready yet and why; Recent, its latest finished sessions (a range pager under them);
+--   Feed, its loop's feed entries newest first with a range pager. A selected row's card stacks under its list (none
+--   while nothing is selected). Tab/⇧Tab, [ and ] or
 --   a click switch tabs; ←/→ page Recent and Feed, dropping a selected row the new page doesn't show; `/` there opens a
 --   one-line filter (a row's `find` text holds what's typed, ignoring case; the pager counts the matches; Esc clears it
---   and closes the field; a tab change clears it too). A bar pinned under
+--   and closes the field; a tab change clears it too). Esc, where nothing else takes it, gives the rail (or dropdown)
+--   the keys: ↑/↓ show the entry before or after, ↵, → or Esc give them back to the page. A bar pinned under
 --   the view (the view's dock) holds the hints for the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title), `waiting` (the loop
 --   sessions whose agent waits, by pane, and `next`, the lookup Next waiting agent picks by: towerView's own),
@@ -170,20 +174,6 @@ end
 local function roundhouse(args: { string }, cwd: string, timeout: number, done: (any) -> ())
 	tern.process.run(roundhouseArgv(args), { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 end
--- The Sessions view's tables, towerView's rows, one per project (see tableView). When narrow, the role hides first,
--- then the model and the last event, then time and cost, state and issue; Title, its one grow column, last.
--- Each table's cells come cut and padded to its columns' widths (core.js fitCell, SESSION_W and its siblings, in
--- these columns' order), so which columns show depends only on the block's width and the inspector.
-local COLS = {
-	{ id = "state", head = "State", priority = 4 },
-	{ id = "role", head = "Role" },
-	{ id = "model", head = "Model", mono = true, priority = 1 },
-	{ id = "issue", head = "Issue", mono = true, priority = 4 },
-	{ id = "title", head = "Title", grow = 1, priority = 5 },
-	{ id = "activity", head = "Activity", priority = 1 },
-	{ id = "time", head = "Time", align = "end", mono = true, priority = 2 },
-	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
-} :: { any }
 -- The Needs you view's tables, towerView's needs, one per project. Issue (a title, its id after it) and Reason share the spare width,
 -- cut rather than hidden; they hide last.
 local NEEDS_COLS = {
@@ -2033,8 +2023,8 @@ local function switch(state: any, to: string)
 	dropHidden(state)
 end
 
--- Project mode for dir (↵ or a double-click on its Overview row, the block's project argument, the palette's Go to
--- project): its Sessions first, Recent and Feed on their first page. Nothing for a dir no scope names.
+-- A project's page for dir (its rail entry, ↵ or a double-click on its Overview row, the block's project argument, the
+-- palette's Go to project): its Sessions first, Recent and Feed on their first page. Nothing for a dir no scope names.
 local function enter(state: any, dir: string): boolean
 	if not (state.data and state.data.views[dir]) or state.scope == dir then
 		return false
@@ -2045,7 +2035,7 @@ local function enter(state: any, dir: string): boolean
 	return true
 end
 
--- Back to the Overview (Esc, or All projects in the head), with the project's row selected.
+-- Back to the Overview (the rail's Overview or Needs you, window.luau's Open overview), with the project's row selected.
 local function leave(state: any): boolean
 	if state.scope == "all" then
 		return false
@@ -2053,6 +2043,56 @@ local function leave(state: any): boolean
 	local row = "project " .. state.scope
 	state.scope, state.view, state.confirm, state.filter = "all", "projects", nil, nil
 	state.sel = if state.data and state.data.ids[row] then row else nil
+	return true
+end
+
+-- The view tree's ids the events name: the page beside the rail (main.frame, a split: the rail and the page; in a narrow
+-- block the page alone, the dropdown JUMP above it), its tabs, and the rail's two lists, whose items' ids are theirs,
+-- a dot and the entry's id.
+local PAGE = "main.frame.page"
+local TABS = PAGE .. ".nav"
+local JUMP = "main.jump"
+local PLACES = "main.frame.rail.places"
+local PROJECT_LIST = "main.frame.rail.projects"
+-- A block narrower than this many columns has no room for the rail beside a readable page: the dropdown stands in for it.
+local RAIL_COLS = 140
+
+-- The rail entry (towerView's rail id) whose page shows: the project's dir, else Needs you or the Overview.
+local function here(state: any): string
+	if state.scope ~= "all" then
+		return state.scope
+	end
+	return if state.view == "needs" then "needs" else "overview"
+end
+
+-- Shows rail entry id's page: the Overview's Projects or Needs you, or a project's page. False when it shows already
+-- or no entry has that id.
+local function go(state: any, id: string): boolean
+	if id == "overview" or id == "needs" then
+		if here(state) == id then
+			return false
+		end
+		leave(state)
+		switch(state, if id == "needs" then "needs" else "projects")
+		return true
+	end
+	return enter(state, id)
+end
+
+-- ↑/↓ while the rail holds the keys: the entry before or after the one shown, and its page.
+local function railStep(state: any, by: number): boolean
+	local entries = state.data and state.data.rail
+	if not entries then
+		return false
+	end
+	local at = 1
+	for i, e in entries do
+		if e.id == here(state) then
+			at = i
+		end
+	end
+	local to = entries[math.clamp(at + by, 1, #entries)]
+	go(state, to.id)
 	return true
 end
 
@@ -2205,29 +2245,36 @@ local function rowKey(state: any, cx: BlockCx, k: string): boolean
 	return true
 end
 
--- The key hints in the bar: towerView's keys for an open reply or answer field, else for the selected row,
--- else for nothing selected; then ←→ pages while the view has more than one.
+-- The key hints in the bar: while the rail holds the keys, towerView's for the rail on the entry shown; else its keys
+-- for an open reply or answer field, else for the selected row, else for nothing selected; then ←→ pages while the view
+-- has more than one, and Esc to the rail where nothing else takes it.
 local function hint(state: any): any
 	local keys = state.data and state.data.keys
 	if not keys then
 		return nil
 	end
-	local sel = state.sel
-	local picked = sel and state.data.targets[sel]
-	local field = sel and (isQuestion(sel) or answering(state))
-	local list = if field then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
 	local spans = {}
 	local function add(k: any)
 		table.insert(spans, tern.ui.span(k.key, "key"))
 		table.insert(spans, tern.ui.span(` {k.what}   `, "muted"))
 	end
+	if state.railFocus and keys.rail then
+		for _, k in keys.rail[state.scope] or keys.rail.all do
+			add(k)
+		end
+		return tern.ui.text(spans)
+	end
+	local sel = state.sel
+	local picked = sel and state.data.targets[sel]
+	local field = sel and (isQuestion(sel) or answering(state))
+	local list = if field then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
 	for _, k in list do
 		add(k)
 	end
 	if #pagesOf(state) > 1 then
 		add(keys.pages)
 	end
-	if state.scope ~= "all" and not field then
+	if not field and #spans > 0 then
 		add(keys.back)
 	end
 	return if #spans > 0 then tern.ui.text(spans) else nil
@@ -2258,26 +2305,23 @@ local function keyed(node: any, key: string): any
 	return node
 end
 
--- The selected row's card beside the Sessions, Needs you and Recent tables (towerView's target detail): under its
+-- The selected row's card under the Sessions, Needs you, Recent and Projects lists (towerView's target detail): under its
 -- head the action row (buttons for ↵ and e), then its facts,
 -- a session's agent with its live timer, what the loop's watch alerts about it, a blocked run's clear steps, a
 -- waiting agent's answer field, an issue waiting on you's question and reply field (Send stays in its editor),
 -- then its issue's history (detail.history: a rule and a kv per part, a table for Attempts, which hides its least
 -- useful columns first in a narrow pane: ATTEMPT_COLS' priorities).
 --
--- The inspector: the card is the second pane of a split with the table, as tall as the view (styles.css), each pane
--- scrolling on its own. Its size is fixed (INSPECTOR, whatever the block's width): the split's shares only ask for
--- the least of it, which its minimum then holds, and styles.css takes the divider's drag away. A block narrower
--- than STACK_COLS stacks it under the table instead, at a fixed height. With no row of the view selected the pane
--- stays, holding an empty state that says what to select (NOTHING), so the view's frame and the table's width don't
--- change with the selection.
-local INSPECTOR = { row = { "30ch", "56ch" }, col = { "6lines", "16lines" } }
-local STACK_COLS = 110
-local NOTHING = { sessions = "No session selected", needs = "Nothing selected", projects = "No project selected", recent = "No session selected" }
-local function beside(state: any, key: string, list: any, card: any): any
-	card = card or tern.ui.node("empty", { key = "detail", grow = 1, icon = "info", title = NOTHING[key], text = "Select a row to see its details here." })
-	local dir = if state.cols < STACK_COLS then "col" else "row"
-	return tern.ui.node("split", { key = key, grow = 1, dir = dir, sizes = { 0.999, 0.001 }, min = INSPECTOR[dir] }, { list, card })
+-- With a row selected the card is the second pane of a stacked split under the list, at a fixed height (INSPECTOR's
+-- least: the split's shares only ask for the least of it, which its minimum then holds, and styles.css takes the
+-- divider's drag away), each pane scrolling on its own. With nothing selected there is no second pane: the list
+-- alone takes the view. ponytail: until the session sheet (its own issue) shows a row's details over the page.
+local INSPECTOR = { "6lines", "16lines" }
+local function beside(key: string, list: any, card: any): any
+	if not card then
+		return tern.ui.node("col", { key = key, grow = 1 }, { list })
+	end
+	return tern.ui.node("split", { key = key, grow = 1, dir = "col", sizes = { 0.999, 0.001 }, min = INSPECTOR }, { list, card })
 end
 
 local function detailCard(state: any, asking: any): any
@@ -2388,8 +2432,42 @@ local function tableView(state: any, key: string, cols: { any }, rows: { any }, 
 	if recent then
 		table.insert(list, pager(p, shownCount(state, key), state.data.recent.size, "sessions"))
 	end
-	return beside(state, key, tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
+	return beside(key, tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
 		tern.ui.node("scroll", { key = "list" }, list),
+	}), detailCard(state, asking))
+end
+
+-- A project's Sessions: each of its rows as an `agent` row (towerView's row agent: issue id, role badge, title, model,
+-- cost, age and state), its free slots one idle row. Agent rows aren't a table's: a click on one selects it (`row`), a
+-- double-click shows its tab (`open-row`), a right-click offers towerView's menu for it (`rowmenu`, as a table row's), and
+-- the selected one draws as such (styles.css, its role). A disabled row (idle slots, a merge) takes none, its reason
+-- its tooltip. The selected row's card stacks under the list (beside).
+local function menuLabel(name: string): string
+	local words = string.gsub(name, "%-", " ")
+	return string.upper(string.sub(words, 1, 1)) .. string.sub(words, 2)
+end
+local function sessionsView(state: any, asking: any): any
+	local list = {}
+	for _, r in state.data.scoped[state.scope].rows do
+		local a = table.clone(r.agent or { name = r.id, status = "pending" })
+		a.key = r.id
+		if r.disabled then
+			a.title = if type(r.disabled) == "string" then r.disabled else nil
+		else
+			local menu = {}
+			for _, name in r.menu or {} do
+				table.insert(menu, { id = `rowmenu={name} {r.id}`, label = menuLabel(name) })
+			end
+			a.actions = { click = "row=" .. r.id, dblclick = "open-row=" .. r.id, menu = if #menu > 0 then menu else nil }
+			a.role = if r.id == state.sel then "roundhouse.picked" else "roundhouse.row"
+		end
+		table.insert(list, tern.ui.node("agent", a))
+	end
+	if #list == 0 then
+		table.insert(list, tern.ui.text(tern.ui.span(emptyLine(state, "sessions") or "", "muted")))
+	end
+	return beside("sessions", tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
+		tern.ui.node("scroll", { key = "list" }, { tern.ui.node("col", { key = "agents", gap = "xs" }, list) }),
 	}), detailCard(state, asking))
 end
 
@@ -2505,7 +2583,7 @@ local function projectsView(state: any): any
 		tern.ui.table(PROJECT_COLS, rows, { selectable = true, selected = state.sel }),
 	})
 	list.c[2].p.grow = 1
-	return beside(state, "projects", tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { list }), card)
+	return beside("projects", tern.ui.node("scroll", { key = "list", grow = 1, basis = 0 }, { list }), card)
 end
 
 -- The tabs strip: the scope's views with their counts (towerView's views).
@@ -2519,7 +2597,7 @@ end
 
 -- Recent's and Feed's filter field (`/`, in Project mode), a one-line field between the tabs and the view. It is the
 -- block's input node "filter"; its caret is UTF-16 like the drafts'.
-local FILTER = "main.filter"
+local FILTER = PAGE .. ".filter"
 local function filterField(state: any): any
 	local f = state.filter
 	return tern.ui.node("input", { key = "filter", text = f.text, cursor = f.carets.text or u16(f.text), placeholder = "Filter by issue or text (Esc clears)", icon = "search" })
@@ -2569,6 +2647,48 @@ local function filterKey(state: any, key: Key, cx: BlockCx): boolean?
 		return nil
 	end
 	return true
+end
+
+-- The rail's entries (towerView's rail), or before the first answer Overview and Needs you alone.
+local BARE_RAIL = { { id = "overview", label = "Overview", icon = "home" }, { id = "needs", label = "Needs you", icon = "inbox" } }
+local function railEntries(state: any): { any }
+	return if state.data and state.data.rail then state.data.rail else BARE_RAIL
+end
+
+-- The rail, the frame's left pane: Overview and Needs you (its count), then under a Projects rule each project with its
+-- busy/slots · state, its needs-you count and its tone, the entry shown selected; Add project at its bottom. A click
+-- shows that entry's page and gives the rail the keys (↑↓ walk it); its role says so while it holds them (styles.css).
+local function railNode(state: any): any
+	local places, projects = {}, {}
+	for i, e in railEntries(state) do
+		table.insert(if i <= 2 then places else projects, tern.ui.node("item", { key = e.id, label = e.label, detail = e.detail, value = e.value, icon = e.icon, tone = e.tone }))
+	end
+	local at = here(state)
+	local place = at == "overview" or at == "needs"
+	return tern.ui.node("col", { key = "rail", gap = "sm", role = if state.railFocus then "roundhouse.rail-focused" else "roundhouse.rail" }, {
+		tern.ui.node("list", { key = "places", selected = if place then `{PLACES}.{at}` else nil }, places),
+		keyed(tern.ui.rule("Projects"), "rule"),
+		tern.ui.node("list", { key = "projects", selected = if place then nil else `{PROJECT_LIST}.{at}` }, projects),
+		tern.ui.node("spacer", { key = "fill", grow = 1 }),
+		tern.ui.button("Add project", { key = "add-project", icon = "plus", variant = "quiet", busy = state.adding, actions = { click = "add-project" } }),
+	})
+end
+
+-- The narrow block's dropdown at its top, in the rail's place: the same entries, the projects under their group, each
+-- with its busy/slots · state and needs-you count; choosing one shows its page (a `change`).
+local function jumpNode(state: any): any
+	local options = {}
+	for i, e in railEntries(state) do
+		local detail = {}
+		if e.detail and e.detail ~= "" then
+			table.insert(detail, e.detail)
+		end
+		if e.value and e.value ~= "" then
+			table.insert(detail, `{e.value} need you`)
+		end
+		table.insert(options, { value = e.id, label = e.label, icon = e.icon, detail = if #detail > 0 then table.concat(detail, " · ") else nil, group = if i > 2 then "Projects" else nil })
+	end
+	return tern.ui.node("select", { key = "jump", value = here(state), options = options, role = if state.railFocus then "roundhouse.rail-focused" else "roundhouse.rail" })
 end
 
 tern.block.define("loops", {
@@ -2635,13 +2755,13 @@ tern.block.define("loops", {
 	end,
 	view = function(state, cx)
 		local data = state.data
-		state.cols = cx.cols -- beside's split stacks in a narrow block
+		state.cols = cx.cols -- the rail gives way to its dropdown in a narrow block
 		local overview = state.scope == "all"
-		local here = if overview then nil else section(state, state.scope)
+		local proj = if overview then nil else section(state, state.scope)
 		local headEnd = {}
-		if here then
-			-- Project mode: the project's own buttons (its Overview card's); the way back is the head's title (below)
-			for _, b in projectButtons(state, here, primary(state)) do
+		if proj then
+			-- a project's page: its own buttons (its Overview card's)
+			for _, b in projectButtons(state, proj, primary(state)) do
 				table.insert(headEnd, b)
 			end
 		else
@@ -2661,26 +2781,28 @@ tern.block.define("loops", {
 		if data and (not state.error or data.head.stale) then
 			updated, tone = " · " .. data.head.updated, if data.head.stale then "warning" else "muted"
 		end
-		-- the page from the top: the head row, the stats strip and the tabs directly in main, never in a card,
+		-- the page from the top: the head row, the stats strip and the tabs directly on it, never in a card,
 		-- then the active view (only it is drawn)
+		local title
+		if proj then
+			-- a project's page: its name, its state's badge (towerView's page), then its path and freshness, which give
+			-- way first when the head is narrow
+			local parts = { tern.ui.node("text", { key = "name", spans = { tern.ui.span(proj.name, "strong") }, shrink = 0 }) }
+			local badge = proj.page and proj.page.badge
+			if badge then
+				table.insert(parts, tern.ui.node("badge", { key = "state", text = badge.text, tone = badge.tone }))
+			end
+			table.insert(parts, tern.ui.node("text", { key = "path", spans = { tern.ui.span(proj.path, "path muted"), tern.ui.span(updated, tone) }, truncate = "end", shrink = 1 }))
+			title = tern.ui.node("row", { key = "title", align = "center", gap = "sm" }, parts)
+		else
+			title = tern.ui.text({
+				tern.ui.span("Roundhouse", "title"),
+				tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
+				tern.ui.span(updated, tone),
+			})
+		end
 		local nodes = {
-			tern.ui.node("row", { key = "head", justify = "between", align = "center" }, {
-				if here then tern.ui.node("row", { key = "crumbs", align = "center" }, {
-					-- the trail Roundhouse › project: a click on Roundhouse goes back to the Overview (Esc does too); the
-					-- project, the current place, is the last crumb and sends nothing
-					tern.ui.node("breadcrumb", { key = "trail", shrink = 0, items = { { id = "all", label = "Roundhouse" }, { id = "project", label = here.name } } }),
-					-- the path and freshness give way first when the head is narrow, never the trail
-					tern.ui.node("text", { spans = {
-						tern.ui.span("   " .. here.path, "muted"),
-						tern.ui.span(updated, tone),
-					}, truncate = "end", shrink = 1 }),
-				}) else tern.ui.text({
-					tern.ui.span("Roundhouse", "title"),
-					tern.ui.span(if data then "   " .. data.head.meta else "", "muted"),
-					tern.ui.span(updated, tone),
-				}),
-				tern.ui.node("row", { key = "actions", gap = "sm" }, headEnd),
-			}),
+			tern.ui.node("row", { key = "head", justify = "between", align = "center" }, { title, tern.ui.node("row", { key = "actions", gap = "sm" }, headEnd) }),
 		}
 		-- the update notice, the Overview's: the loops running older code than this install, and Restart for exactly those
 		local update = overview and data and data.all and data.all.update
@@ -2688,12 +2810,12 @@ tern.block.define("loops", {
 			table.insert(nodes, tern.ui.card({ tern.ui.span(update.text) }, {
 				tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button(update.label, { key = "restart", size = "sm", actions = { click = "all=update" } }) }),
 				tern.ui.text(tern.ui.span(update.sub, "muted")),
-			}, { key = "update", tone = "warning", ["end"] = "main.update.end" }))
+			}, { key = "update", tone = "warning", ["end"] = PAGE .. ".update.end" }))
 		end
-		-- Project mode: what the project's buttons leave to show (a failed control, its errors, its Start panel, Set up's notes)
-		local notes = if here then projectNotes(state, here, primary(state)) else {}
+		-- a project's page: what its buttons leave to show (a failed control, its errors, its Start panel, Set up's notes)
+		local notes = if proj then projectNotes(state, proj, primary(state)) else {}
 		if #notes > 0 then
-			table.insert(nodes, tern.ui.card({ tern.ui.span(here.name, "strong") }, notes, { key = "project" }))
+			table.insert(nodes, tern.ui.card({ tern.ui.span(proj.name, "strong") }, notes, { key = "project" }))
 		end
 		-- the last all-action's failures, each naming its project, until the next one or Dismiss
 		local failed = {}
@@ -2703,13 +2825,16 @@ tern.block.define("loops", {
 		end
 		if #failed > 0 then
 			table.insert(failed, 1, tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button("Dismiss", { key = "dismiss", size = "sm", variant = "quiet", actions = { click = "all-dismiss" } }) }))
-			table.insert(nodes, tern.ui.card({ tern.ui.span(`{state.all.label}: {#failed - 1} project{if #failed == 2 then "" else "s"} failed`) }, failed, { key = "all-failed", tone = "error", ["end"] = "main.all-failed.end" }))
+			table.insert(nodes, tern.ui.card({ tern.ui.span(`{state.all.label}: {#failed - 1} project{if #failed == 2 then "" else "s"} failed`) }, failed, { key = "all-failed", tone = "error", ["end"] = PAGE .. ".all-failed.end" }))
 		end
-		if overview and data and data.stats then
-			table.insert(nodes, tern.ui.node("stats", { key = "stats", items = data.stats }))
+		-- the stats strip: the Overview's across the projects, a project's own (towerView's page)
+		local stats = if overview then data and data.stats else proj and proj.page and proj.page.stats
+		if stats then
+			table.insert(nodes, tern.ui.node("stats", { key = "stats", items = stats }))
 		end
 		local any = data ~= nil and #data.sections > 0
-		if any then
+		-- a project's tabs; the Overview's two pages are the rail's entries
+		if any and not overview then
 			table.insert(nodes, nav(state))
 		end
 		if state.filter and any and (state.view == "recent" or state.view == "feed") then
@@ -2722,7 +2847,7 @@ tern.block.define("loops", {
 			table.insert(nodes, tern.ui.card({ tern.ui.span("Can't read the loops") }, {
 				tern.ui.button("Retry", { key = "end", icon = "repeat", keys = { "r" }, actions = { click = "retry" } }),
 				tern.ui.code(state.error),
-			}, { key = key, tone = "error", ["end"] = `main.{key}.end` }))
+			}, { key = key, tone = "error", ["end"] = `{PAGE}.{key}.end` }))
 		end
 		if any then
 			local asking = answering(state)
@@ -2731,7 +2856,7 @@ tern.block.define("loops", {
 				elseif state.view == "needs" then tableView(state, "needs", NEEDS_COLS, needRows(state), asking)
 				elseif state.view == "feed" then feedView(state)
 				elseif state.view == "queue" then queueView(state)
-				else tableView(state, "sessions", COLS, data.scoped[state.scope].rows, asking))
+				else sessionsView(state, asking))
 		elseif not data and not state.error then
 			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
 		elseif not state.error then
@@ -2744,10 +2869,19 @@ tern.block.define("loops", {
 				tern.ui.button("Add project", { key = "add", variant = "primary", icon = "plus", busy = state.adding, actions = { click = "add-project" } }),
 			}))
 		end
+		-- the frame: the rail beside the page, resizable; a block too narrow for both shows the page alone (a split of one
+		-- pane, so the page's ids stay the same) under the dropdown
+		local page = tern.ui.node("col", { key = "page", grow = 1 }, nodes)
+		local wide = (state.cols or RAIL_COLS) >= RAIL_COLS
+		local frame = if wide
+			then tern.ui.node("split", { key = "frame", grow = 1, sizes = { 0.2, 0.8 }, min = { "22ch", "60ch" } }, { railNode(state), page })
+			else tern.ui.node("split", { key = "frame", grow = 1 }, { page })
+		local mainNodes = if wide then { frame } else { jumpNode(state), frame }
+		-- the answer window.luau reads by its id, main.ask: a child of main itself, whatever the frame holds
 		if state.ask then
-			table.insert(nodes, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
+			table.insert(mainNodes, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
-		local main = tern.ui.col(nodes)
+		local main = tern.ui.col(mainNodes)
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live.
 		-- Ops queued here apply after this view's frame, which adds the field.
 		state.field = editorId(main, "main")
@@ -2792,19 +2926,41 @@ tern.block.define("loops", {
 			end
 		elseif ev.ev == "focus" and type(ev.id) == "string" then
 			cx:frame({ { "focus", ev.id } })
-		elseif ev.ev == "select" and ev.id == "main.nav" and type(ev.item) == "string" then
+		elseif ev.ev == "select" and ev.id == TABS and type(ev.item) == "string" then
 			switch(state, ev.item)
+			state.railFocus = false -- a click on the page's tabs: the page holds the keys
 			cx:render()
-		elseif ev.ev == "select" and type(ev.id) == "string" and string.match(ev.id, "%.trail$") then
-			-- Project mode's trail: Roundhouse goes back to the Overview, as Esc does; the project crumb (the current place) does nothing
-			if ev.item == "all" then
-				leave(state)
+		elseif (ev.ev == "select" or ev.ev == "activate") and (ev.id == PLACES or ev.id == PROJECT_LIST) and type(ev.item) == "string" then
+			-- a rail entry: its page, and the rail takes the keys (↑↓ walk it)
+			go(state, string.sub(ev.item, #ev.id + 2))
+			state.railFocus = true
+			cx:render()
+		elseif ev.ev == "change" and ev.id == JUMP and type(ev.value) == "string" then
+			-- the narrow block's dropdown: the entry chosen's page
+			go(state, ev.value)
+			cx:render()
+		elseif ev.ev == "action" and (ev.act == "row" or ev.act == "open-row") and type(ev.value) == "string" then
+			-- an agent row of a project's Sessions: a click selects it, a double-click also shows its tab
+			if state.data and state.data.ids[ev.value] then
+				state.sel, state.railFocus = ev.value, false
+				if ev.act == "open-row" then
+					reveal(state, cx)
+				end
+				cx:render()
+			end
+		elseif ev.ev == "action" and ev.act == "rowmenu" and type(ev.value) == "string" then
+			-- an agent row's right-click choice: as a table row's (below), the row selected, then its key run on it
+			local name, id = string.match(ev.value, "^(%S+) (.+)$")
+			local k = name and state.data and state.data.menuKeys and state.data.menuKeys[name]
+			if k and id and state.data.ids[id] then
+				state.sel, state.railFocus = id, false
+				rowKey(state, cx, k)
 				cx:render()
 			end
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
-			state.sel = ev.item
+			state.sel, state.railFocus = ev.item, false
 			if ev.ev == "activate" then
-				-- a double-click: a session's tab, or a project's Project mode
+				-- a double-click: a session's tab, or a project's page
 				if not reveal(state, cx) and state.view == "projects" and picked(state) then
 					enter(state, picked(state).dir)
 				end
@@ -3004,6 +3160,20 @@ tern.block.define("loops", {
 		if key.name == "tab" then
 			return step(if key.shift then -1 else 1)
 		end
+		-- While the rail holds the keys (Esc from the page, or a click on it): ↑/↓ show the entry before or after, ↵, → and
+		-- Esc give the keys back to the page, and p, s and ⇧S act on the loop of the page shown (rowKey), as there
+		if state.railFocus then
+			if key.name == "up" or key.name == "down" then
+				return railStep(state, if key.name == "down" then 1 else -1)
+			elseif key.name == "enter" or key.name == "right" or key.name == "escape" then
+				state.railFocus = false
+				return true
+			elseif key.text == "r" and state.error then
+				retry()
+				return true
+			end
+			return rowKey(state, cx, key.text or "")
+		end
 		-- `/` and the open filter's keys come before the draft's and the row keys
 		local filtered = filterKey(state, key, cx)
 		if filtered ~= nil then
@@ -3043,9 +3213,10 @@ tern.block.define("loops", {
 				return false
 			end
 		end
-		-- Esc, where nothing above took it, goes from Project mode back to the Overview
+		-- Esc, where nothing above took it, gives the rail the keys (it no longer goes back: the rail is the way to any page)
 		if key.name == "escape" then
-			return leave(state)
+			state.railFocus = true
+			return true
 		end
 		if key.text == "[" or key.text == "]" then
 			return step(if key.text == "[" then -1 else 1)

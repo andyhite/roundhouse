@@ -31,7 +31,7 @@ end
 case("Needs you lists the answer's question and waiting agent, each with what it asks", function(w)
 	local b = hostScene(w, "running")
 	lacks(b.text("main"), "Red or blue?", "the Overview's Projects view")
-	b.event({ ev = "select", id = "main.nav", item = "needs" })
+	b.event({ ev = "select", id = "main.frame.page.nav", item = "needs" })
 	local main = b.text("main")
 	for _, t in { "question", "Which colour?", "q1", "Red or blue?", "agent asks", "Fix the widget", "g1", "Proceed?" } do
 		has(main, t, "the Needs you table")

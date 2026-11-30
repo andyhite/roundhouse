@@ -48,7 +48,7 @@ local function pick(b: any, id: string)
 	b.event({ ev = "select", item = id })
 end
 local function tab(b: any, id: string)
-	b.event({ ev = "select", id = "main.nav", item = id })
+	b.event({ ev = "select", id = "main.frame.page.nav", item = id })
 end
 
 -- Types text into whatever the block takes keys for (an overlay's field, a reply draft), one key a character.
@@ -399,7 +399,7 @@ local function tabCount(b: any, id: string): string?
 	return nil
 end
 
-case("views: a project's mode shows only its rows, its tab counts equal the Overview row's, and Esc returns", function(w)
+case("views: a project's mode shows only its rows, its tab counts equal the Overview row's, and Esc gives the rail the keys, whose Overview entry returns", function(w)
 	local b = scene(w, MODES, "views_modes")
 	local pma = projectCells(b.state.data.sections[1])
 	pick(b, "project /r/pma")
@@ -407,10 +407,11 @@ case("views: a project's mode shows only its rows, its tab counts equal the Over
 	for _, key in { "pause", "stop" } do
 		yes(find(b.view().main, "button", key), `project mode's {key} button`)
 	end
-	eq(find(b.view().main, "button", "back"), nil, "no back button: the way back is the trail")
-	local trail = find(b.view().main, "breadcrumb", "trail")
-	yes(trail, "project mode's trail")
-	same({ trail.p.items[1].label, trail.p.items[2].label }, { "Roundhouse", "pma" }, "its crumbs")
+	eq(find(b.view().main, "button", "back"), nil, "no back button: the way back is the rail")
+	eq(find(b.view().main, "breadcrumb", "trail"), nil, "no trail")
+	local title = find(b.view().main, "row", "title")
+	yes(title, "project mode's title row")
+	eq(find(title, "text", "name").p.spans[1].t, "pma", "its name")
 	eq(find(b.view().main, "button", "open"), nil, "project mode's Open button")
 	has(b.text("main"), "pma", "the head")
 	local mine = {
@@ -432,21 +433,23 @@ case("views: a project's mode shows only its rows, its tab counts equal the Over
 	-- the title still counts every project's needs
 	has(w.blockDefs.loops.title(b.state), "3 need you", "the title in a project's mode")
 	eq(b.key("escape"), true, "Esc taken")
-	eq(find(b.view().main, "breadcrumb", "trail"), nil, "the trail in the Overview")
+	eq(b.state.railFocus, true, "Esc gives the rail the keys")
+	eq(b.state.scope, "/r/pma", "Esc doesn't leave the project")
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.overview" })
+	eq(b.state.scope, "all", "the rail's Overview entry")
+	eq(find(b.view().main, "tabs", "nav"), nil, "no tabs strip in the Overview")
 	yes(find(b.view().main, "button", "pause"), "the Overview, pma still selected: its Pause")
 	eq(b.state.sel, "project /r/pma", "the selected row")
 end)
 
-case("views: selecting the Roundhouse crumb goes back to the Overview with the project's row selected; the project crumb does nothing", function(w)
+case("views: selecting the rail's Overview entry goes back to the Overview with the project's row selected; the project's own entry does nothing new", function(w)
 	local b = scene(w, MODES, "views_modes")
 	pick(b, "project /r/pma")
 	b.key("enter")
-	local id = "main.head.crumbs.trail"
-	b.event({ ev = "select", id = id, item = "project" })
-	yes(find(b.view().main, "breadcrumb", "trail"), "still in the project's mode after the project crumb")
-	eq(b.state.scope, "/r/pma", "the project's scope")
-	b.event({ ev = "select", id = id, item = "all" })
-	eq(find(b.view().main, "breadcrumb", "trail"), nil, "the Overview")
+	local places, projects = "main.frame.rail.places", "main.frame.rail.projects"
+	b.event({ ev = "select", id = projects, item = projects .. "./r/pma" })
+	eq(b.state.scope, "/r/pma", "still the project's mode after its own entry")
+	b.event({ ev = "select", id = places, item = places .. ".overview" })
 	eq(b.state.scope, "all", "the Overview's scope")
 	eq(b.state.sel, "project /r/pma", "the project's row selected, as Esc leaves it")
 end)
@@ -471,7 +474,7 @@ case("views: the palette's Go to project opens the focused pane's project mode i
 	eq(openProjectFrom(w, b, "/r/pmb"), 5, "the pane the command shows")
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "project", value = "/r/pmb" } }, "the event it sent")
 	eq(#w.newBlocks, 0, "blocks it opened")
-	yes(find(b.view().main, "breadcrumb", "trail"), "pmb's mode: the trail")
+	eq(find(find(b.view().main, "row", "title"), "text", "name").p.spans[1].t, "pmb", "pmb's mode: its head")
 	has(b.text("main"), "xb1 session", "pmb's rows")
 	lacks(b.text("main"), "xa1", "pmb's rows")
 end)
@@ -495,7 +498,7 @@ case("views: the palette's Go to project with no block open opens one, which ope
 	w.flush()
 	eq(b.state.scope, "all", "the mode before an answer")
 	w.say(w.children[1], FIXTURES.views_modes)
-	yes(find(b.view().main, "breadcrumb", "trail"), "pmb's mode: the trail")
+	eq(find(find(b.view().main, "row", "title"), "text", "name").p.spans[1].t, "pmb", "pmb's mode: its head")
 	has(b.text("main"), "xb1 session", "pmb's rows")
 	lacks(b.text("main"), "xa1", "pmb's rows")
 end)
@@ -513,14 +516,14 @@ case("views: two projects with the same folder name have distinct Overview rows 
 	same({ rows[1][1], rows[2][1] }, { "app", "app" }, "the Overview's two rows")
 	-- each Project mode's head tells them apart by path, and lists only its own session
 	for _, x in { { "/r/side/app", "s1 work", "w1 work" }, { "/r/work/app", "w1 work", "s1 work" } } do
-		b.key("escape")
+		b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.overview" })
 		openProjectFrom(w, b, x[1])
 		local main = b.text("main")
 		has(main, x[1], "the head")
 		has(main, x[2], `{x[1]}'s session`)
 		lacks(main, x[3], `{x[1]}'s mode`)
 	end
-	b.key("escape")
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.overview" })
 	eq(b.state.scope, "all", "the Overview again")
 end)
 

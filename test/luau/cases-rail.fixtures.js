@@ -1,0 +1,30 @@
+// The tower answers (towerView, src/core.js) the rail cases draw: three listed projects, every answer computed.
+//   ralpha: running 3 slots with a1 (generator, its agent waits for input), a2 (evaluator, working), a blocked run, one
+//           idle slot, a failing main and a run limit
+//   rbeta:  running 2 slots, nothing busy, main ok, no run limit
+//   rcarol: stopped
+import { towerView } from "../../src/core.js";
+
+const NOW = 1_800_000_000_000, MIN = 60_000;
+const good = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });
+const repo = (name, status, over = {}) => ({ dir: `/r/${name}`, name, listed: true, last: null, error: null, waiting: [], feed: [], status, ...over });
+const run = (runId, id, role, title, tab, over = {}) => ({ runId, id, role, title, state: "running", start: NOW - 12 * MIN, tab, model: "anthropic/claude-sonnet-5-5:low", omp: { cost: 1.5 }, ...over });
+const check = { full: { last20: { runs: 10, median: 120_000, wait: 45_000 }, slower: false } };
+
+const alpha = () => repo("ralpha", good({
+	slots: 3, main: { status: "fail", repair: { issue: "fix1" } }, times: check, idle: { slots: 1, reason: null },
+	active: [run("r1", "a1", "generator", "Parse the config", "11"), run("r2", "a2", "evaluator", "Check the parser", "12")],
+	pending: [{ runId: "r3", id: "a3", role: "generator", title: "Old claim", state: "blocked", reason: "claim intent left by a crashed loop", start: NOW - 9 * MIN }],
+	budget: { run: { limit: 5, state: "ok", text: "$1.00 of $5.00", spentText: "$1.00", completed: { usd: 1 }, active: { usd: 0 } }, issues: {} },
+}));
+const beta = () => repo("rbeta", good({ slots: 2, idle: { slots: 2, reason: "nothing is ready" }, times: check }));
+const carol = () => repo("rcarol", good({ running: false, slots: null, main: {} }));
+
+const view = (agents) => JSON.stringify(towerView([alpha(), beta(), carol()], NOW, agents, { 11: "" }));
+
+export function fixtures() {
+	return {
+		// a1's agent waits for input; a2's works
+		rail: view({ 11: "waiting_input", 12: "working" }),
+	};
+}

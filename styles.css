@@ -1,69 +1,80 @@
 /* The Roundhouse block (plugin.toml `styles`). tern.ui has no prop for height: Tern's layout keeps a node at
-   least as tall as its content unless it clips (overflow), and grow/basis size only across a row. So the active
-   view takes the height left under the head, stats and tabs, its table (a `scroll` node) or its split of table
-   and inspector (host.luau's beside) fills it, each scrolling on its own, and the block's own page never scrolls. */
-.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.queue'], [data-id='main.projects'], [data-id='main.recent'], [data-id='main.feed']) {
+   least as tall as its content unless it clips (overflow), and grow/basis size only across a row. So the frame (a split
+   of the rail and the page, host.luau's view) fills the block, the page fills its pane, and the active view takes the
+   height left under the head, stats and tabs: its list (a `scroll` node), or its split of list and the selected row's
+   card (host.luau's beside), fills it, each scrolling on its own, and neither the block nor the page ever scrolls. */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split-body > :is([data-id='main.frame.page'], [data-id='main.frame.rail']) {
+	height: 100%;
+	min-height: 0;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] > :is([data-id='main.frame.page.sessions'], [data-id='main.frame.page.needs'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects'], [data-id='main.frame.page.recent'], [data-id='main.frame.page.feed']) {
 	flex: 1 1 0px;
 	min-height: 0;
 	overflow: hidden;
 }
-/* the head row: the title and meta, then Start all, Stop all, Restart all and Add project. In a block too narrow
-   for all of it the buttons wrap onto more lines at the right, never off the block's right edge, where nothing can
-   click them; wrap-reverse keeps the last line (Add project's) at the top, beside the title */
-.sf-main[data-surface='plugin.roundhouse.loops'] > [data-id='main.head'] {
+/* the head row: the title and meta, then the page's buttons. In a page too narrow for all of it the buttons wrap onto
+   more lines at the right, never off the block's right edge, where nothing can click them; wrap-reverse keeps the last
+   line (Add project's) at the top, beside the title */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head'] {
 	align-items: flex-start;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] > [data-id='main.head'] > [data-id='main.head.actions'] {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head'] > [data-id='main.frame.page.head.actions'] {
 	flex-wrap: wrap-reverse;
 	justify-content: flex-end;
 	row-gap: 6px;
 	min-width: 0;
 	flex-shrink: 1;
 }
+/* a project's title (name, state badge, path): the path gives way first */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.head.title'] {
+	min-width: 0;
+	flex-shrink: 1;
+}
 /* the Feed's entries and the Queue's tables under their toolbar */
-.sf-main[data-surface='plugin.roundhouse.loops'] > :is([data-id='main.feed'], [data-id='main.queue']) > .sf-scroll {
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.queue']) > .sf-scroll {
 	flex: 1 1 0px;
 	overflow: hidden;
 }
-/* a table view's column: the Project filter's toolbar, the table scrolling under it; alone in the view, or the first
-   pane of its split with the inspector (as tall as the pane, so the pane itself doesn't scroll) */
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] {
+/* a list view's column: its list scrolling in it; alone in the view, or the first pane of its split with the
+   selected row's card (as tall as the pane, so the pane itself doesn't scroll) */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] [data-id$='.pane'] {
+	flex: 1 1 0px;
 	min-height: 0;
 	overflow: hidden;
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-split-body > [data-id$='.pane'] {
 	height: 100%;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] [data-id$='.pane'] > .sf-scroll {
 	flex: 1 1 0px;
 	overflow: hidden;
 }
-/* each project's heading over its table in Sessions, Needs you and Recent (host.luau's tableView, its name a strong
-   span): left, not centred on the rule, a step larger than the rule's own text, at Tern's text size (--sf-fs, which
-   follows its font size setting), with room above it to set the groups apart */
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule {
+/* each project's heading over its table in the Overview's Needs you (host.luau's tableView, its name a strong span):
+   left, not centred on the rule, a step larger than the rule's own text, at Tern's text size (--sf-fs, which follows
+   its font size setting), with room above it to set the groups apart */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule {
 	margin: 24px 0 4px;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule:first-child {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule:first-child {
 	margin-top: 4px;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule::before {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule::before {
 	display: none;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.sessions'], [data-id='main.needs'], [data-id='main.recent']) [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule > .sf-rule-label {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id$='.pane'] > .sf-scroll > .sf-scroll-view > .sf-rule > .sf-rule-label {
 	padding-left: 0;
 	font-size: var(--sf-fs, 13px);
 	font-weight: 600;
 }
-/* six view tabs in a narrow block: each gives up width (clipping its end) rather than the last ones falling off
+/* five view tabs in a narrow page: each gives up width (clipping its end) rather than the last ones falling off
    the edge, where nothing can click them */
-.sf-main[data-surface='plugin.roundhouse.loops'] > [data-id='main.nav'] > .sf-tab {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.nav'] > .sf-tab {
 	flex: 0 1 auto;
 	min-width: 0;
 	overflow: hidden;
 }
-/* the inspector is a pane of the view's split (host.luau's beside), which frames and pads it: its card draws no
-   ring and no padding of its own at the top and sides, so its head's content is as far under the pane's edge as in */
+/* the selected row's card is a pane of the view's split (host.luau's beside), which frames and pads it: its card draws
+   no ring and no padding of its own at the top and sides, so its head's content is as far under the pane's edge as in */
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-pane > .sf-split-body > .sf-card {
 	border: none;
 	box-shadow: none;
@@ -76,16 +87,33 @@
 	padding-left: 0;
 	padding-right: 0;
 }
-/* the inspector's size is fixed (host.luau's beside): its divider takes no drag and shows no grip, only its hairline;
-   its pane scrolls only down (a card's table measures itself wider than the pane, which let it scroll sideways) */
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-pane:last-child > .sf-split-body {
+/* the card's size is fixed (host.luau's beside): its divider takes no drag and shows no grip, only its hairline; its
+   pane scrolls only down (a card's table measures itself wider than the pane, which let it scroll sideways). The
+   frame's divider (rail | page) is the one the user drags. */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame']) > .sf-split-box > .sf-split-pane:last-child > .sf-split-body {
 	overflow-x: hidden;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-handle {
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame']) > .sf-split-box > .sf-split-handle {
 	pointer-events: none;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split > .sf-split-box > .sf-split-handle > :is(.sf-split-grip, .sf-split-tip) {
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame']) > .sf-split-box > .sf-split-handle > :is(.sf-split-grip, .sf-split-tip) {
 	display: none;
+}
+/* a project's Sessions (host.luau's sessionsView): agent rows a click selects, the selected one drawn as a list's */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-agent:is([data-role='roundhouse.row'], [data-role='roundhouse.picked']) > .sf-agent-row {
+	cursor: pointer;
+	border-radius: 6px;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-agent[data-role='roundhouse.picked'] > .sf-agent-row {
+	background: var(--sf-sel, color-mix(in srgb, var(--accent) 12%, transparent));
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+/* the rail (or the narrow block's dropdown) while it holds the keys (Esc from the page): its entry ringed */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.rail-focused'] .sf-item.sel {
+	box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-select[data-role='roundhouse.rail-focused'] > .sf-select-btn {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 /* the Overview's Projects grips (host.luau's projectsView): the drag handles in a column beside the table, one per row,
    each as tall as a table row (a text line and 6px), the first, empty one standing for the table's header */
