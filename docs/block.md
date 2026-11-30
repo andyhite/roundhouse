@@ -49,6 +49,8 @@ A bar pinned to the block's bottom holds hints for the keys that act on what's s
 | ↵, double-click, Open on a project's row | Open its Project mode |
 | Esc, the head's Roundhouse | In Project mode, where nothing else takes Esc (an open field, strip or Slots change): back to the Overview, the project's row selected |
 | ← / →, the pager's arrows | Previous or next page of Recent or Feed; a selected row the new page doesn't show is dropped |
+| `/` (Recent, Feed) | Open a one-line filter field above the table, with the same caret editing as the block's other fields (←/→, Home, End, ⌫, a click). While it has text the tab shows only the rows whose issue id, title or text contains it, ignoring case (a Recent row's text is its outcome), and the pager and the count count those rows, paging through them alone. A filter that matches nothing shows `No rows match "<text>"`. While it is open ←/→ move its caret (the pager's arrows still page); ↑/↓ and ↵ act on the rows as before |
+| Esc (filter open) | Clear the filter and close its field; a second Esc goes back to the Overview. Changing tab clears it too |
 | ↑ / ↓, click | Select a row in the view (placeholders are skipped). A selected row that leaves the view (its session ends, its project is removed) is dropped |
 | ↵, double-click, Show tab | Show a running session's Tern tab |
 | ↵ on a project's row with its Start panel open | Start loop (the panel's primary button) |

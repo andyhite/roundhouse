@@ -1099,6 +1099,167 @@ case("with 60 finished sessions Recent shows 20 and its pager moves through all 
 	eq(b.state.sel, "done o38", "page 2's second row")
 end)
 
+-- ---- the filter on Recent and Feed
+
+local function typed(b: any, s: string)
+	for i = 1, #s do
+		local c = string.sub(s, i, i)
+		b.key(c, c)
+	end
+end
+
+local function filterOpen(b: any): any
+	return keyed(b, "input", "filter")
+end
+
+-- The cells of column n of the view's table, one string per row.
+local function column(b: any, n: number): { string }
+	local out = {}
+	for _, r in rowsOf(b) do
+		table.insert(out, r.cells[n])
+	end
+	return out
+end
+
+local function filterScene(w: any, view: string): any
+	local b = scene(w, { "/r/filt" }, "filter")
+	openProject(b, "/r/filt")
+	showView(b, view)
+	return b
+end
+
+case("on Feed, / opens a filter field and typing ab12 leaves only ab12's rows, counted and paged as matches; Esc brings every row back and closes the field, a second Esc goes back to the Overview", function(w)
+	local b = filterScene(w, "feed")
+	eq(filterOpen(b), nil, "no field before /")
+	has(b.text("main"), "63 entries, newest first", "every entry")
+	local all = column(b, 4)
+	has(table.concat(all, "|"), "cd34", "cd34's rows are on the unfiltered page")
+	eq(b.key("slash", "/"), true, "/ opens it")
+	yes(filterOpen(b), "the field shows")
+	eq(filterOpen(b).p.text, "", "empty")
+	eq(#rowsOf(b), 50, "an empty filter hides nothing")
+	typed(b, "ab12")
+	eq(filterOpen(b).p.text, "ab12", "what's typed")
+	local rows = column(b, 4)
+	eq(#rows, 50, "the first page of the matches")
+	for _, issue in rows do
+		has(issue, "ab12", "only ab12's rows")
+	end
+	has(b.text("main"), "60 entries, newest first", "the matches are counted")
+	local pager = keyed(b, "pager", "pager").p
+	same({ pager.page, pager.total, pager.size }, { 1, 60, 50 }, "the pager counts the matches")
+	b.event({ ev = "change", id = "main.feed.entries.pager", value = 2 })
+	eq(#rowsOf(b), 10, "the second page holds the other ten matches")
+	for _, issue in column(b, 4) do
+		has(issue, "ab12", "page 2 holds only matches")
+	end
+	eq(b.key("escape"), true, "Esc")
+	eq(filterOpen(b), nil, "the field closed")
+	eq(b.state.scope, "/r/filt", "still in the project")
+	has(b.text("main"), "63 entries, newest first", "every row back")
+	eq(#rowsOf(b), 50, "from the first page")
+	same({ keyed(b, "pager", "pager").p.page, keyed(b, "pager", "pager").p.total }, { 1, 63 }, "the pager counts them all again")
+	b.key("escape")
+	eq(b.state.scope, "all", "a second Esc goes back to the Overview")
+end)
+
+case("a filter matches an entry's text, ignoring case, and one matching nothing says so in one line", function(w)
+	local b = filterScene(w, "feed")
+	b.key("slash", "/")
+	typed(b, "STEP 5")
+	eq(#rowsOf(b), 11, "step 5 and step 50 to 59")
+	has(b.text("main"), "11 entries, newest first", "counted")
+	for i = 1, 6 do
+		b.key("backspace")
+	end
+	typed(b, "nothing like it")
+	eq(#rowsOf(b), 0, "no rows")
+	eq(nodesOf(b, "table")[1].p.empty, `No rows match "nothing like it"`, "the no-match line, as typed")
+	has(b.text("main"), "0 entries, newest first", "none counted")
+end)
+
+case("on Recent a filter matches a session's id or title, pages through its matches only, drops a selection it hides, and a no-match shows the line", function(w)
+	local b = filterScene(w, "recent")
+	local function issues(): string
+		return table.concat(column(b, 2), " ")
+	end
+	eq(#rowsOf(b), 20, "the first page")
+	b.event({ ev = "select", item = "done cd3" })
+	yes(card(b), "cd3's card")
+	b.key("slash", "/")
+	typed(b, "AB")
+	local pager = keyed(b, "pager", "pager").p
+	same({ pager.page, pager.total, pager.size }, { 1, 25, 20 }, "25 matches, 20 a page")
+	eq(#rowsOf(b), 20, "a page of matches")
+	for _, id in column(b, 2) do
+		yes(string.sub(id, 1, 2) == "ab", "only ab sessions: " .. id)
+	end
+	eq(b.state.sel, nil, "a selected row the filter hides is dropped")
+	b.event({ ev = "change", id = "main.recent.pane.list.pager", value = 2 })
+	eq(issues(), "ab4 ab3 ab2 ab1 ab0", "the last five matches")
+	-- a title match (the ids lack "job")
+	for _ = 1, 2 do
+		b.key("backspace")
+	end
+	typed(b, "job ab1")
+	eq(#rowsOf(b), 11, "Job ab1 and Job ab10 to Job ab19")
+	eq(keyed(b, "pager", "pager").p.page, 1, "a new filter shows its first page")
+	b.key("down")
+	eq(b.state.sel, "done ab19", "↓ steps through the matches")
+	for _ = 1, 7 do
+		b.key("backspace")
+	end
+	typed(b, "zz")
+	eq(#rowsOf(b), 0, "no rows")
+	eq(nodesOf(b, "table")[1].p.empty, `No rows match "zz"`, "the no-match line")
+	b.key("escape")
+	eq(#rowsOf(b), 20, "Esc brings the page back")
+	eq(keyed(b, "pager", "pager").p.total, 45, "all 45")
+end)
+
+case("the filter field edits at a caret: ←/→, Home, End, ⌫ and an editor's own edit event; Tab switches tab and clears it", function(w)
+	local b = filterScene(w, "feed")
+	b.key("slash", "/")
+	typed(b, "ab12")
+	eq(filterOpen(b).p.cursor, 4, "the caret after the text")
+	b.key("left")
+	b.key("left")
+	typed(b, "X")
+	eq(filterOpen(b).p.text, "abX12", "typed at the caret")
+	eq(filterOpen(b).p.cursor, 3, "the caret after it")
+	b.key("backspace")
+	eq(filterOpen(b).p.text, "ab12", "⌫ at the caret")
+	b.key("home")
+	b.key("é", "é")
+	eq(filterOpen(b).p.text, "éab12", "Home, then text before everything")
+	eq(filterOpen(b).p.cursor, 1, "a UTF-16 offset")
+	b.key("end")
+	eq(filterOpen(b).p.cursor, 5, "End")
+	b.event({ ev = "edit", id = "main.filter", from = 0, to = 1, cursor = 0, len = 5, text = "" })
+	eq(filterOpen(b).p.text, "ab12", "the editor's own edit")
+	b.event({ ev = "edit", id = "main.filter", from = 0, to = 0, cursor = 1, len = 99, text = "stale" })
+	eq(filterOpen(b).p.text, "ab12", "an edit against other text is dropped")
+	eq(#rowsOf(b), 50, "ab12's rows")
+	b.key("tab")
+	eq(activeTab(b), "sessions", "Tab went on")
+	eq(filterOpen(b), nil, "the field is gone")
+	showView(b, "feed")
+	eq(#rowsOf(b), 50, "Feed's first page, unfiltered")
+	has(b.text("main"), "63 entries, newest first", "every entry")
+	eq(b.key("slash", "/"), true, "/ opens it again")
+	eq(filterOpen(b).p.text, "", "empty")
+end)
+
+case("/ opens no filter in the Overview or on Sessions", function(w)
+	local b = filterScene(w, "feed")
+	showView(b, "sessions")
+	yes(b.key("slash", "/") ~= true, "/ on Sessions")
+	eq(filterOpen(b), nil, "no field")
+	b.event({ ev = "action", act = "back" })
+	yes(b.key("slash", "/") ~= true, "/ in the Overview")
+	eq(filterOpen(b), nil, "no field")
+end)
+
 -- ---- what the block tells Tern (cx:status)
 
 case("the block reports to Tern: a question waiting on you as blocked until it's answered, a failing main as an error naming the project", function(w)

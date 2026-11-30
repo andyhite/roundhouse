@@ -2114,6 +2114,7 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   its level's tone for alert, error and warn). The Queue and Feed tables' project cell is
 //   projectTag's badge, one tone per name. { size (FEED_PAGE), pages: { [dir]: that project's entries cut into
 //   pages of size } }.
+// - dock and feed rows carry `find`: their issue id, title and text, lower case, which the block's `/` filter searches.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
 //   Tern action names: Sessions: show-tab (↵), open-evidence (e), open-issue (i: kata's web UI for it), pause-loop or
 //   resume-loop (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field), show-tab,
@@ -2328,7 +2329,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "" });
 		}
 		// time muted, project its tag, level a badge in its tone; warn, alert and error text tinted that tone
-		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { id: `feed ${dir} ${i}`, dir, cells: fitRow([
+		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { id: `feed ${dir} ${i}`, dir, find: findText(e.issue, titles.get(e.issue), e.text), cells: fitRow([
 			[{ t: now - Date.parse(e.time) < 86_400_000 ? ago(now, Date.parse(e.time)) : Number.isFinite(Date.parse(e.time)) ? String(e.time).slice(0, 10) : "", s: "muted" }],
 			projectTag(name), { badge: { text: e.level, tone: FEED_TONE[e.level] ?? "muted" } }, issueCell(e.issue, titles.get(e.issue)),
 			FEED_TINT.has(e.level) ? [{ t: e.text.replace(/\s+/g, " "), s: FEED_TONE[e.level] }] : e.text.replace(/\s+/g, " "),
@@ -2526,7 +2527,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
-		return { id, dir: repo.dir, cells: fitRow([
+		return { id, dir: repo.dir, find: findText(r.id, r.title, outcome), cells: fitRow([
 			when, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
@@ -2778,6 +2779,9 @@ export function fitCell(cell, w) {
 	return { ...(isText ? cell : {}), text, ...(over && !cell?.title ? { title: plain } : {}) };
 }
 const fitRow = (cells, widths) => cells.map((c, i) => fitCell(c, widths[i]));
+// What Recent's and Feed's filter searches in a row, lower case (the block lowers what's typed): the issue's id and title and
+// the row's text, whole (the cells are cut to their columns).
+const findText = (...parts) => parts.filter(Boolean).join(" ").toLowerCase();
 // A feed level's tone (its badge, and the text of the levels in FEED_TINT).
 const FEED_TONE = { alert: "error", error: "error", warn: "warning", ok: "success", info: "info" };
 const FEED_TINT = new Set(["alert", "error", "warn"]);

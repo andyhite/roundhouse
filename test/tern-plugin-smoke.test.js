@@ -89,6 +89,17 @@ test("the block draws each view at an ordinary and a narrow width with no head-r
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
 			seen.push(...clipped().map((c) => `${name}: ${c}`));
+			// Recent and Feed's filter field (`/`), shot open: its whole box inside the block, Esc closing it
+			if (view === "Recent" || view === "Feed") {
+				ctl("type", '"/"');
+				await until(`${view}'s filter field at the ${width} width`, () => within(regions().main, "sf-input").length > 0, 5_000);
+				ctl("wait", "300");
+				shot(`${name}-filter`);
+				const main = regions().main;
+				for (const f of within(main, "sf-input")) if (!inside(f.rect, main.rect)) seen.push(`${name}-filter: the field at ${f.rect} outside ${main.rect}`);
+				ctl("key", "Escape");
+				await until(`${view}'s filter field closed`, () => within(regions().main, "sf-input").length === 0, 5_000);
+			}
 		}
 		// Stop's confirm strip in the dock, from the Overview's Projects table (its first row selected)
 		await showView("Projects");

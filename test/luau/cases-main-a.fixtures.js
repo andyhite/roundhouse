@@ -103,6 +103,16 @@ function pager() {
 	return json(towerView([repo("pager", good({ recent }))], NOW));
 }
 
+// filt: Feed holds sixty entries of issue ab12 ("step 1" to "step 60") and three of cd34 ("other 1" to "other 3"); Recent
+// holds 25 finished sessions ab0 to ab24 and 20 cd0 to cd19, the cd ones the newer, each titled "Job <id>".
+function filt() {
+	const done = (id, n) => ({ runId: id, id, role: "generator", title: `Job ${id}`, start: iso(200 - n), end: iso(100 - n), exit: 0, status: "open", labels: [], omp: null });
+	const recent = [...Array.from({ length: 25 }, (_, i) => done(`ab${i}`, i)), ...Array.from({ length: 20 }, (_, i) => done(`cd${i}`, 25 + i))];
+	const feed = [...Array.from({ length: 60 }, (_, i) => ({ time: iso(10 + i), level: "info", issue: "ab12", text: `step ${i + 1}` })),
+		...Array.from({ length: 3 }, (_, i) => ({ time: iso(1 + i), level: "info", issue: "cd34", text: `other ${i + 1}` }))];
+	return json(towerView([repo("filt", good({ recent }), { feed })], NOW));
+}
+
 function phi(o) {
 	const status = good({ slots: 1, main: { status: o.fail ? "fail" : "ok" } });
 	return json(towerView([repo("phi", status, { waiting: o.asked ? [question("p1", "Which name?", 1)] : [] })], NOW));
@@ -132,6 +142,7 @@ export function fixtures() {
 			// zeta
 			"main-a eta": eta(),
 			"main-a pager": pager(),
+			"main-a filter": filt(),
 			"main-a phi asked": phi({ asked: true }),
 			"main-a phi answered": phi({}),
 			"main-a phi failing": phi({ fail: true }),
