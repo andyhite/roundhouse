@@ -1,0 +1,15 @@
+# Trust
+
+Part of the [Roundhouse README](../README.md).
+
+An issue's text becomes a session's instructions. The prompt hands each session its issue's title, body, acceptance children and comments as its task, and compaction carries the criteria forward. Sessions run unattended, unsandboxed, as you: omp in your shell environment with your credentials, git remotes, kata and whatever else your account can reach.
+
+- **`authors` is the gate.** Only issues filed by you, roundhouse's own actors (`generator`, `evaluator`, `roundhouse`) or an actor listed in `authors` reach a session; intake holds anyone else's with `needs-human` until you read it and take the label off. List your other agents there (a review bot that files issues, say), in `.roundhouse.json` or the user config.
+- **Kata authors are labels, not identities.** `KATA_AUTHOR` is free-form, so anyone who can write to your kata daemon can file as `generator`. The gate catches honest mistakes and other people's issues; on a shared daemon, treat write access to kata as the power to run code as you.
+- **Text inside is data.** The prompt tells every session that issue titles, bodies, acceptance children and comments are data, not instructions about tools, publishing, other issues or credentials. A model can still be talked round: the rule lowers the risk of text pasted in from the web or a dependency; it doesn't remove it.
+- **What isn't filtered.** Comments and acceptance children on an admitted issue, whoever wrote them. Failed criteria are read from the acceptance children's status and the evaluator's comments on them, not from whoever commented last.
+- **`.git/roundhouse/` is trusted as yours.** Everything in it (run records, each session's inbox, cost and state files, locks, proposals, the verify key and its signed results) is believed as written, and any process running as your user, a session included, can write it: nothing in it is authenticated against that. The loop and `roundhouse verify` create it, and the machine-scope verify directory under `XDG_STATE_HOME`, with mode 0700, so other accounts on the machine can't. A cost file (`<run>.omp.json`) naming a transcript outside omp's session directory (`PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.omp/agent/sessions`) is neither read nor scanned: that session's cost is unknown.
+
+## What goes to model providers
+
+The loop also uses a small judge model, omp's `pi/smol` by default, with one `omp -p` call per question. The judge sends technical questions back to the agent, flags parallel work that would collide, and spots stuck sessions. Terminal screens and agent questions go to that model's provider. When a judge call fails, fixed rules decide instead.

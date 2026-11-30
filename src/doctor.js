@@ -66,7 +66,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		await check("config", async () => {
 			// The loop reads the main checkout's working copy; it judges main by the check committed on main.
 			try { config = loadConfig(root, env); } catch (e) {
-				add("config", "fail", `${join(root, CONFIG)}: ${e.message}`, existsSync(join(root, CONFIG)) ? `Fix ${join(root, CONFIG)} (the README's .roundhouse.json table lists every key), then start the loop again.` : `Run roundhouse init --check '<command>' in ${root}.`);
+				add("config", "fail", `${join(root, CONFIG)}: ${e.message}`, existsSync(join(root, CONFIG)) ? `Fix ${join(root, CONFIG)} (Roundhouse's docs/configuration.md lists every key), then start the loop again.` : `Run roundhouse init --check '<command>' in ${root}.`);
 			}
 			if (config) add("config", "ok", `${join(root, CONFIG)} is valid (what the loop reads at startup)`, null, { file: join(root, CONFIG), check: config.check, push: config.push, worktrees: config.worktrees, lock: config.lock });
 			if (!hasMain) return; // the repo finding already says so; a second fail would double-report one cause

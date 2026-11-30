@@ -133,6 +133,6 @@ with `tern new tab <session> --keep-open -- omp …`: the window's kv `agents` l
 
 ## Conventions
 
-- Keep the command and `.roundhouse.json` tables in step with behaviour changes: the full ones in `docs/cli.md` and `docs/configuration.md`, and the short ones in the README.
+- Keep the command and `.roundhouse.json` tables (`docs/cli.md`, `docs/configuration.md`) in step with behaviour changes. The README stays short: detail goes in `docs/`.
 - Comments explain why; the file header comments describe each file's contract.
 - A session's branch never changes `AGENTS.md`, `.roundhouse.json` or `.omp`: the generator's handoff refuses it and the loop launches no evaluator for it. Put the wording you want in the handoff's comment for a human to merge.
