@@ -34,7 +34,7 @@ describe("signals and controls", () => {
 		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0); // it admitted nothing on its way out
 	}, 30_000);
 
-	test("a loop starts and runs when caffeinate isn't installed", async () => {
+	test("a loop starts and runs when caffeinate is on PATH but can't start", async () => {
 		const fx = await fixture();
 		const real = fx.loopSpawn;
 		fx.loopSpawn = (cmd, opts) => {
@@ -44,6 +44,19 @@ describe("signals and controls", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the session to start", () => existsSync(fx.f("omp-g1.argv")));
 		expect(loop.out).toContain('caffeinate couldn\'t start (Executable not found in $PATH: "caffeinate")');
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 30_000);
+
+	test("on Linux, where nothing keeps the machine awake, the feed says so once, nothing spawns caffeinate, and the loop runs", async () => {
+		const fx = await fixture();
+		const real = fx.loopSpawn, spawned = [];
+		fx.loopSpawn = (cmd, opts) => { spawned.push(cmd[0]); return real(cmd, opts); };
+		const loop = startLoop(fx, undefined, { platform: "linux" });
+		await waitFor(fx, "the session to start", () => existsSync(fx.f("omp-g1.argv")));
+		expect(loop.out.split("keep-awake unavailable: nothing implements it on Linux; the machine may sleep while sessions run.").length - 1).toBe(1);
+		expect(spawned).not.toContain("caffeinate");
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);

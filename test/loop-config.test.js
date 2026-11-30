@@ -700,6 +700,16 @@ describe("status --json", () => {
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
+
+	for (const platform of ["linux", "win32"])
+		test(`holdWhenLocked on ${platform}, where nothing detects a locked screen, stops the loop at startup naming the key and the file; nothing is claimed`, async () => {
+			const fx = await fixture({ holdWhenLocked: true });
+			const loop = startLoop(fx, undefined, { platform });
+			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+			expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is unavailable: nothing implements it on ${platform === "linux" ? "Linux" : "Windows"}`);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			expect(fx.lines("ioreg.log")).toEqual([]);
+		}, 30_000);
 });
 
 

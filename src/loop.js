@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -81,12 +81,13 @@ import { makeWorktrees } from "./worktrees.js";
 //   flock(file): verify's fileLock (asks once, without waiting: { code: 0, release } once it is ours, 75 while another
 //     holds it), for the machine's startup lock;
 //   exit(code): called once when it ends, after its cleanup (the script's process exits with that code);
-//   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default.
+//   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default;
+//   platform: the OS (process.platform's names), which picks the OS-dependent features (platformFeatures in src/core.js).
 // The handle: exited (a promise of that code), ready (settles once startup is done or failed), signal(name)
 // (SIGTERM/SIGHUP drain, SIGINT interrupts, SIGUSR1 detaches, SIGUSR2 is a reply), stop() (drain), pause(),
 // resume(), tick(), state() (what it holds now) and cleanup() (what an exit releases: the lock, start-error.json).
 export const realClock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval, sleep: (n) => Bun.sleep(n) };
-export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform }) {
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
@@ -99,7 +100,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 		resolveExit(code);
 		exit(code);
 	};
-	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, stdout, stderr }, handle).catch((e) => {
+	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, stdout, stderr, platform }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		handle.error = e;
 		stderr(e);
@@ -109,7 +110,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 }
 const STOPPED = Symbol("stopped"); // what a startup exit throws, so nothing after it runs (process.exit doesn't return)
 
-async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr }, handle) {
+async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform }, handle) {
 	// Once it has exited nothing more happens, as with a process that's gone: no output, timers or commands.
 	const gone = () => handle.code !== undefined;
 	const exit = (code) => handle.end(code);
@@ -252,6 +253,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	if (!args.session) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here
 
 	const { config, sources } = (() => { try { return readConfig(root, env); } catch (e) { return fail(e.message); } })();
+	// What this OS and PATH offer: holdWhenLocked needs screen-lock detection, so without it the loop doesn't start
+	// (it would never hold); keep-awake is said once below and otherwise skipped.
+	const features = platformFeatures({ platform, env, which: (n) => Bun.which(n, { PATH: env.PATH ?? "" }) });
+	if (config.holdWhenLocked && features.screenLock.state !== "on") fail(`holdWhenLocked is true in ${join(root, CONFIG)}, but screen-lock detection is ${features.screenLock.state}: ${features.screenLock.why}. Set holdWhenLocked to false there, then start again. Nothing was claimed.`);
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
 	// Without route.judge, the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
@@ -1102,7 +1107,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			// Idle, nothing uses the screen: forget the last lock reading so the first watch after
 			// sessions start alerts for a lock that began (or came back) while idle.
 			if (!active.length) { screenLocked = false; return; }
-			const locked = await screenIsLocked();
+			const locked = features.screenLock.state === "on" && await screenIsLocked();
 			if (locked && !screenLocked) alert("The screen is locked: sessions that use the screen can't see it. Unlock it.");
 			screenLocked = locked;
 			for (const t of active) {
@@ -1199,7 +1204,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (slots > was && !initializing) void tick();
 	}
 
-	try { spawn(["caffeinate", "-dims", "-w", String(pid)]); } // the evaluator needs an awake, unlocked screen
+	if (features.keepAwake.state !== "on") say(yellow(featureLine(features.keepAwake)));
+	else try { spawn(["caffeinate", "-dims", "-w", String(pid)]); } // the evaluator needs an awake, unlocked screen
 	catch (e) { say(yellow(`caffeinate couldn't start (${e.message}): the screen may sleep or lock while sessions run.`)); }
 	started = true;
 	say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);

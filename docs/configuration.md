@@ -79,6 +79,8 @@ Running sessions are left alone.
 
 Held issues aren't launched, so they count toward no limit.
 
+Screen-lock detection needs `ioreg`, so it exists on macOS only: where it's off or unavailable (`roundhouse doctor`'s `platform` area says which), a loop with `holdWhenLocked: true` refuses to start, naming the key and the file, and claims nothing.
+
 ### `ask`
 
 `0` skips the ask: straight to `needs-human`.

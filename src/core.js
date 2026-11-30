@@ -3,7 +3,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep, win32 } from "node:path";
 import { runCommand } from "./command.js";
 
 export const WORKING = ["generating", "evaluating"];
@@ -35,12 +35,47 @@ export function toolFindings({ version, path }, which = Bun.which) {
 			? { area: "tools", status: "ok", text: `${name} at ${at}`, next: null, data: { name, path: at, version: null } }
 			: { area: "tools", status: "fail", text: `${name} isn't on PATH: the loop needs it.`, next: `Install ${name}, or put it on PATH.`, data: { name, path: null, version: null } });
 	}
-	const lock = lockTool(which);
-	out.push(lock
-		? { area: "tools", status: "ok", text: `${lock} at ${which(lock)}`, next: null, data: { name: lock, path: which(lock), version: null } }
-		: { area: "tools", status: "fail", text: `${NO_LOCK_TOOL}.`, next: LOCK_TOOL_NEXT, data: { name: LOCK_TOOLS.join(" or "), path: null, version: null } });
 	return out;
 }
+
+// ── platform ────────────────────────────────────────────────────────────────────────────────
+// The OS-dependent features, for a platform (process.platform's names, passed in so tests cover every OS) and a PATH
+// (which): each { feature, required, state, tool, path, why, next }. state is "on" (its tool found, at path), "off" (its
+// tool isn't on PATH: why) or "unavailable" (nothing implements it on this OS: why). Locks are required (lockTool);
+// keep-awake (caffeinate) and screen-lock detection (ioreg, for holdWhenLocked and the locked-screen alert) are macOS's
+// alone; board lanes are tern-kata's machine lanes.toml, path being lanesFile's. doctor reports them (platformFindings),
+// init seeds the lanes there and the loop's startup acts on them.
+const OS_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
+// tern-kata's lanes.toml on platform, or null (Windows without APPDATA).
+export function lanesFile(platform, env = process.env) {
+	if (platform === "win32") return env.APPDATA ? win32.join(env.APPDATA, "tern-kata", "lanes.toml") : null;
+	const home = env.HOME || homedir();
+	if (platform === "darwin") return join(home, "Library/Application Support/tern-kata/lanes.toml");
+	return join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(home, ".config"), "tern-kata/lanes.toml");
+}
+export function platformFeatures({ platform = process.platform, which = Bun.which, env = process.env } = {}) {
+	const macOnly = (feature, tool, effect) => {
+		const path = platform === "darwin" ? which(tool) ?? null : null;
+		const state = platform !== "darwin" ? "unavailable" : path ? "on" : "off";
+		const why = state === "unavailable" ? `nothing implements it on ${OS_NAMES[platform] ?? platform}` : state === "off" ? `${tool} isn't on PATH` : null;
+		return { feature, required: false, state, tool, path, why: why && `${why}; ${effect}`, next: null };
+	};
+	const lock = lockTool(which), lanes = lanesFile(platform, env);
+	return {
+		locks: { feature: "locks", required: true, state: lock ? "on" : "off", tool: lock ?? LOCK_TOOLS.join(" or "), path: lock && which(lock), why: lock ? null : NO_LOCK_TOOL, next: lock ? null : LOCK_TOOL_NEXT },
+		keepAwake: macOnly("keep-awake", "caffeinate", "the machine may sleep while sessions run"),
+		screenLock: macOnly("screen-lock detection", "ioreg", "holdWhenLocked can't be on and a locked screen isn't alerted"),
+		lanes: { feature: "board lanes", required: false, state: lanes ? "on" : "off", tool: null, path: lanes, why: lanes ? null : "APPDATA isn't set; init can't seed tern-kata's board lanes", next: null },
+	};
+}
+// One line saying a feature's state: what doctor's finding and the loop's startup note print.
+export const featureLine = (f) => f.state === "on" ? (f.tool ? `${f.feature} on: ${f.tool} at ${f.path}` : `${f.feature}: ${f.path}`)
+	: f.required ? `${f.why}.` : `${f.feature} ${f.state}: ${f.why}.`;
+// doctor's platform area: one finding per feature; a required one that isn't on fails, an optional one is a note.
+export const platformFindings = (features) => Object.values(features).map((f) => ({
+	area: "platform", status: f.state === "on" ? "ok" : f.required ? "fail" : "note", text: featureLine(f), next: f.state === "on" ? null : f.next,
+	data: { feature: f.feature, state: f.state, tool: f.tool, path: f.path, why: f.why },
+}));
 // Why the installed omp can't make the loop's worktrees (it has no `omp worktree add`), or null. `omp worktree --help`
 // only prints: it starts no session or daemon.
 export async function ompWorktreeProblem(run) {

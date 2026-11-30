@@ -1,6 +1,7 @@
 // roundhouse doctor [--json]: a read-only report on whether this repo is ready for the loop and where a
 // stalled one needs you. Each finding is { area, status, text, next, data }: status ok, fail (something
-// to fix; next is one manual step) or unknown (couldn't be told from here). The human form prints the
+// to fix; next is one manual step), unknown (couldn't be told from here) or note (an optional feature
+// that is off or unavailable here: never a failure). The human form prints the
 // same findings as --json, failures first; exit 1 when any fails, 2 on a usage error.
 // Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
 // runs the project's check or lock or tern, and never fetches or pushes. Its outside
@@ -10,19 +11,19 @@
 // readCi: one GraphQL query for the CI status of main).
 // Recovery steps are printed, never run.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
-// cwd with env through run, HOME and PATH are env's, so tests run it in-process.
+// cwd with env through run, HOME and PATH are env's and platform is the OS (process.platform's names), so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ompWorktreeProblem, ownerAlive, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
   publish remote, loop and run records. Exits 1 when a finding needs fixing. Changes nothing.`;
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, alive = pidAlive }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, alive = pidAlive, platform = process.platform }) {
 	const args = argv.slice(1);
 	if (args.includes("--help") || args.includes("-h")) { stdout(usage); return 0; }
 	if (args.some((a) => a !== "--json")) { stderr(usage); return 2; }
@@ -39,6 +40,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	let here = null, root = null, common = null, config = null, hasMain = false;
 
 	await check("tools", () => findings.push(...toolFindings({ version: Bun.version, path: process.execPath }, which)));
+	await check("platform", () => findings.push(...platformFindings(platformFeatures({ platform, which, env }))));
 
 	await check("repo", async () => {
 		const r = await git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");
@@ -285,12 +287,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		add("tool", "unknown", "the Tern plugin's installed copy isn't checked: asking tern could start its daemon. tern plugin list shows it.");
 	});
 
-	const rank = { fail: 0, unknown: 1, ok: 2 };
+	const rank = { fail: 0, unknown: 1, note: 2, ok: 3 };
 	findings.sort((a, b) => rank[a.status] - rank[b.status]); // stable: areas keep their order within a status
 	const failed = findings.filter((f) => f.status === "fail").length;
 	if (json) stdout(JSON.stringify({ ok: !failed, failed, findings }, null, 2));
 	else {
-		const mark = { fail: "✗", unknown: "?", ok: "✓" };
+		const mark = { fail: "✗", unknown: "?", note: "·", ok: "✓" };
 		stdout([failed ? `${failed} problem${failed === 1 ? "" : "s"} to fix:` : "Nothing to fix.",
 			...findings.flatMap((f) => [`${mark[f.status]} ${f.area}: ${f.text}`, ...(f.next ? f.next.split("\n").map((l, i) => `    ${i ? "" : "next: "}${l}`) : [])])].join("\n"));
 	}

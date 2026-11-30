@@ -8,8 +8,9 @@ import { backstop, concurrent as test, isolatedEnv, patient, scratchDir } from "
 import { runCommand } from "../src/command.js";
 
 // Runs roundhouse init in-process on a repoWorld: git comes from the world's model, kata is answered here (project
-// uid UID1, metadata from a test) and every kata call is logged. Nothing touches the real tracker.
-function fixture({ commit = false } = {}) {
+// uid UID1, metadata from a test) and every kata call is logged. Nothing touches the real tracker. platform: the OS init
+// is told it runs on (macOS unless a test says), env: additions to the world's.
+function fixture({ commit = false, platform = "darwin", env = {} } = {}) {
 	const w = repoWorld({ prefix: "init-" });
 	const r = w.repo(join(w.base, "Repo"), { commit }), repo = r.dir, home = w.home, log = [];
 	let metadata = "{}";
@@ -19,9 +20,9 @@ function fixture({ commit = false } = {}) {
 		if (cmd[1] === "projects") return answer(0, `{"kata_api_version":1,"project":{"uid":"UID1","name":"${cmd[3]}","metadata":${metadata}},"aliases":[]}`);
 		return undefined; // init: the world's fake kata writes .kata.toml
 	});
-	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo }); return { code: o.code, out: o.out + o.err }; };
-	// tern-kata's lanes file as src/init.js finds it, under the world's HOME: the path is macOS's, but the test reads no host file, so it runs anywhere.
-	const lanes = join(home, "Library/Application Support/tern-kata/lanes.toml");
+	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo, platform, env }); return { code: o.code, out: o.out + o.err }; };
+	// tern-kata's lanes file as src/init.js finds it on that platform, under the world's HOME: the test reads no host file, so it runs anywhere.
+	const lanes = { darwin: join(home, "Library/Application Support/tern-kata/lanes.toml"), linux: join(home, ".config/tern-kata/lanes.toml") }[platform];
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
 	return { w, r, repo, init, lanes, seed, bin: w.bin, metadata: (json) => { metadata = json; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };
 }
@@ -232,6 +233,21 @@ test("seeds the board lanes under the project's real uid, and a rerun leaves the
 	const bytes = readFileSync(f.lanes, "utf8");
 	expect((await f.init()).code).toBe(0);
 	expect(readFileSync(f.lanes, "utf8")).toBe(bytes);
+});
+
+test("on Linux the lanes go to ~/.config/tern-kata/lanes.toml without an absolute XDG_CONFIG_HOME, and under it with one", async () => {
+	for (const xdg of [undefined, "relative/config"]) {
+		const f = await fixture({ platform: "linux", env: { XDG_CONFIG_HOME: xdg } });
+		const r = await f.init("--check", "make test");
+		expect(r.code).toBe(0);
+		expect(r.out).toContain(`added board lanes for repo to ${f.lanes}`);
+		expect(lanesOf(f)).toEqual({ UID1: { name: "repo", labels: ordered } });
+		expect(existsSync(join(f.w.home, "Library"))).toBe(false);
+	}
+	const xdg = scratchDir("init-xdg-");
+	const f = await fixture({ platform: "linux", env: { XDG_CONFIG_HOME: xdg } });
+	expect((await f.init("--check", "make test")).code).toBe(0);
+	expect(Bun.TOML.parse(readFileSync(join(xdg, "tern-kata/lanes.toml"), "utf8"))).toEqual({ UID1: { name: "repo", labels: ordered } });
 });
 
 test("an existing local mapping, other projects and Done settings survive byte for byte", async () => {

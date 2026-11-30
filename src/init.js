@@ -4,19 +4,20 @@
 // links it into each worktree) and, user-level, every prompt in prompts/: /roundhouse-next, which every session starts
 // with, and the commands you run yourself (a project's .omp/commands/<name>.md overrides one), to this tool so every
 // repo runs the current version. Outside the repo it also adds the loop's board
-// lanes for the project to tern-kata's lanes.toml (macOS: ~/Library/Application Support/tern-kata/) when neither kata
+// lanes for the project to tern-kata's lanes.toml (lanesFile in src/core.js: macOS ~/Library/Application Support/tern-kata/,
+// Linux $XDG_CONFIG_HOME or ~/.config/tern-kata/, Windows %APPDATA%\tern-kata\) when neither kata
 // nor that file has them, under flock(2) on lanes.toml.lock beside it, so concurrent inits keep each other's entries.
 // Never overwrites a file; a link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked. For a publish "pr" project it also
 // reports gh's setup (prFindings), each problem as a step. Run it on a branch, then commit
 // what it wrote.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
-// cwd with env through run, HOME and PATH (the tools it looks for) are env's, so tests run it in-process. flock(file)
+// cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process. flock(file)
 // takes the lanes.toml lock as verify's fileLock does (asked once, without waiting; { code: 75 } while another holds it).
 // With neither lockf nor flock on PATH it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, LOCK_TOOL_NEXT, NO_LOCK_TOOL, atomicWrite, excludeFromGit, loadConfig, lockTool, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, LOCK_TOOL_NEXT, NO_LOCK_TOOL, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { fileLock } from "./verify.js";
 
@@ -24,7 +25,7 @@ const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--
 const tool = resolve(import.meta.dir, "..");
 const FAILED = Symbol("failed");
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error, platform = process.platform }) {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
 	const wrote = [];
 	let code = 0;
@@ -107,7 +108,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const home = env.HOME || homedir();
 		if (info.metadata?.["tern.lanes"]) done.push(`kept the shared board lanes of ${proj}`);
 		else {
-			const lanes = join(home, "Library/Application Support/tern-kata/lanes.toml"), lockFile = `${lanes}.lock`;
+			const lanes = lanesFile(platform, env);
+			if (!lanes) fail("APPDATA isn't set: can't place tern-kata's board lanes file.");
+			const lockFile = `${lanes}.lock`;
 			// Held through the read and the write, so concurrent inits each append to the file the other left. Asked
 			// every 200 ms for up to 30 s; the kernel frees it however init ends.
 			mkdirSync(dirname(lanes), { recursive: true });
