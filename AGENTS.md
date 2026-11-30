@@ -49,7 +49,7 @@ the transcript or output of that run in `.evidence/<id>/`. `roundhouse next` (`s
 `test/next-issue.test.js`, on an in-memory fake kata.
 
 What the loop decides (admission, budget, limits, waiting and replies, main checks, config, models, notify,
-dry run) is tested in-process in `test/loop.test.js`: `test/loop-harness.js` runs `startLoop` on a
+dry run) is tested in-process in `test/loop-*.test.js` (one file per decision area: `docs/development.md` says which): `test/loop-harness.js` runs `startLoop` on a
 `test/loop-fixture.js` fixture with its fake commands answered in-process and a fake clock, which `waitFor` and
 `exited` move only while the loop waits on no command. Its `cli` runs `status`, `history`, `tower`, `waiting`, `reply`,
 `--dry-run` and the loop's controls in the same process. A new decision test goes there; `test/cli.test.js` keeps
