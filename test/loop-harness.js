@@ -3,7 +3,7 @@
 // dir), its repo made in a git model (test/git-model.js) instead of by git, plus: fx.clock, the loop's fake clock;
 // fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
 // test/fake-loop-kata.js on the fixture's files (so does roundhouse next, src/next.js, which the loop runs in-process);
-// tern, omp, pgrep, ioreg and caffeinate are answered here as the fixture's fake commands answer them, a tab's command running its fake agent in-process
+// tern, omp, ioreg and caffeinate are answered here as the fixture's fake commands answer them, a tab's command running its fake agent in-process
 // on the fake clock; `tern events` is a stream fx.event(e) writes to (the fake tern's new and close write theirs, and
 // a pane_closed written there closes that tab) and fx.breakEvents() ends; each `tern wait` is a child that answers
 // once the tab's agent has exited or the tab is closed. git is answered from the model (fx.model; fx.r is the repo,
@@ -11,13 +11,13 @@
 // cli(fx, ["verify", ...]) as a test's own) runs in-process in fx.vw, a verifyWorld on the loop's clock and the model,
 // so a wait for a slot is time on that clock: its check runs fx.checks' effect for its command (`exit N` and `true`
 // need none; see fx.runCheck). A project's lock and other programs are fx.programs' (path -> fn(args) -> result), a
-// notify hook fx.hooks' (command -> fn(text) -> exit code; NOTIFY_LOG's appends to hook.log), `cp` copies in-process
-// unless fx.programs has one; anything else fails the test. No real time passes for the loop: waitFor and exited
+// notify hook fx.hooks' (command -> fn(text) -> exit code; NOTIFY_LOG's appends to hook.log); anything else
+// fails the test (cp and pgrep too: the loop runs neither). No real time passes for the loop: waitFor and exited
 // (test/loop-fixture.js) move the clock (fx.step) to its next timer whenever the loop isn't waiting on a command, until
 // what they wait for is true; fx.check fails them at once on a fake's failure or a loop that exited unasked.
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { LANDING_PROMPT, paneless, parseArgs, pidAlive, questionWrites } from "../src/core.js";
 import { main as dryMain } from "../src/dry-run.js";
@@ -103,6 +103,25 @@ async function ompPrint(argv, dir) {
 	}
 	appendFileSync(join(dir, "judge.models"), `${model}\n`);
 	return existsSync(join(dir, "judge.answer")) ? result(0, readFileSync(join(dir, "judge.answer"), "utf8")) : result(1, "", "fake judge is down");
+}
+
+// omp worktree, as the fixture's fake omp answers it: --help lists add (omp-no-worktree: an omp without it);
+// `add -q --detach -C <source> <path> <commit>` is git worktree add -f --detach, then the source's ignored files
+// copied in (never .git or a nested checkout's), as omp's clone carries them; clone-fallback: a plain checkout, with omp's
+// warning on stderr. Each call goes on a line of omp-worktree.log.
+async function ompWorktree(fx, git, argv) {
+	appendFileSync(fx.f("omp-worktree.log"), `${argv.join(" ")}\n`);
+	if (argv[0] === "--help") return result(0, existsSync(fx.f("omp-no-worktree")) ? "List or clear managed worktrees\n\nUSAGE\n  $ omp worktree [ACTION]" : "List or clear managed Git and ovnfs worktrees, or add a linked Git worktree at a path\n\nEXAMPLES\n  omp worktree add ../feature");
+	const src = argv[argv.indexOf("-C") + 1], [path, commit] = argv.slice(-2);
+	const r = await git(["worktree", "add", "-f", "--detach", path, commit], src);
+	if (r.code) return r;
+	if (existsSync(fx.f("clone-fallback"))) return result(0, "", "\x1b[2mwarning: worktree clone fell back to plain checkout: clonefile: Operation not supported\x1b[22m");
+	for (const e of (await git(["status", "--porcelain", "--ignored", "--untracked-files=all"], src)).out.split("\n")) {
+		if (!e.startsWith("!! ") || e.endsWith("/")) continue;
+		mkdirSync(join(path, dirname(e.slice(3))), { recursive: true });
+		cpSync(join(src, e.slice(3)), join(path, e.slice(3)), { verbatimSymlinks: true });
+	}
+	return result();
 }
 
 // The agent a tab's command starts (env PATH=… KATA_AUTHOR=… … omp … '/roundhouse-next <role> <id>', in cwd), as the
@@ -376,10 +395,9 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 			case "omp":
 				// probe-hold: a model probe waits (in real time, the clock stopped) until the file goes, as a slow provider's does.
 				while (cmd.at(-1) === "Reply with OK." && existsSync(fx.f("probe-hold"))) await Bun.sleep(5);
+				if (cmd[1] === "worktree") return ompWorktree(fx, async (a, cwd) => (realGit ? runCommand(["git", ...a], { cwd, env }) : model.git(a, cwd)), cmd.slice(2));
 				return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), fx.f("."));
-			case "pgrep": return result(1);
 			case "ps": return result(1); // no verify of the harness has a real pid
-			case "cp": cpSync(cmd.at(-2), cmd.at(-1), { recursive: true, verbatimSymlinks: true }); return result(); // cp -c -R from to
 			case "ioreg": // each watch reads it once (ioreg.log counts them); screen-locked: the screen is locked
 				appendFileSync(fx.f("ioreg.log"), "ioreg\n");
 				return result(0, existsSync(fx.f("screen-locked")) ? '"CGSSessionScreenIsLocked"=Yes' : "");

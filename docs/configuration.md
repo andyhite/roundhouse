@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`caches`](#caches), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`ask`](#ask), [`route` and `checks`](#notes-on-route-and-checks)
+- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`ask`](#ask), [`route` and `checks`](#notes-on-route-and-checks)
 - [User config](#user-config): settings every project inherits
 - [Models](#models): which model each role runs on, and routing by issue
 - [Budget](#budget): cost limits per issue and per run
@@ -17,8 +17,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `precheck` | | none | Optional command, run like `check`, meant to be the check's fast part (types, lint, the tests that need no slow fixture). [Details](#precheck). |
 | `worktrees` | | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
 | `shared` | | `[]` | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. [Details](#shared). |
-| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders, through `<path>.partial` renamed once whole; a `.partial` an interrupted copy left is removed and copied again on the next launch. [Details](#caches). |
-| `busy` | | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
+| `clone` | | `true` | `true`: each new worktree (and the loop's `.main-check`) is made by `omp worktree add` as a copy-on-write clone of the main checkout, so ignored files such as `node_modules` and build folders come along. `false`: plain checkouts, with no ignored files carried. [Details](#clone). |
 | `lock` | | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
 | `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
 | `publish` | | `"local"` | How `roundhouse merge` publishes: `"local"` (the default) runs the full check and fast-forwards `main`, then pushes; `"pr"` opens a pull request with auto-merge and leaves `main` to CI. [Details](#publish). |
@@ -50,11 +49,13 @@ A missing path is left for whoever creates it; until then its links dangle.
 
 Sessions keep their evidence in their worktree's own `.evidence/` (kept out of git), never in the main checkout: it goes with the worktree once the issue lands, so it doesn't pile up. Don't list `.evidence` here.
 
-### `caches`
+### `clone`
 
-Relative, without a `..` segment.
+With `clone` on (the default), the loop makes each session's worktree, detached at `main`, and its `.main-check`, detached at the commit being checked, with `omp worktree add`. The clone's source is always the main checkout. omp leaves out `.git`, other worktrees and untracked `.env` files; the loop then removes the clone's copy of the main checkout's `.evidence/` and of the worktrees folder, and links the `shared` paths, replacing any copy the clone made of one main doesn't track.
 
-The source is the loop's main-check folder once it exists and isn't running; the main checkout is used only when `busy` is set and nothing matching it runs, so the first worktrees, before a main check has run, build from scratch unless `busy` is set.
+omp clones copy-on-write where the disk supports it (APFS, btrfs, XFS reflinks and others) and otherwise falls back to a plain checkout; the feed then says so once for that worktree, and the session starts anyway, building from scratch. The loop and `doctor` need an omp with `omp worktree add`: without one the loop refuses to start and `doctor` fails, both naming it. With `"clone": false` neither needs it.
+
+`caches` and `busy`, the keys that used to copy build folders into worktrees, are gone: a project file with either stops the loop at startup and fails `doctor`, naming the key, the file and `clone`.
 
 ### `publish`
 
@@ -100,7 +101,7 @@ Other keys, or a value that isn't a whole number 0 or more, stop the loop at sta
 
 Settings that belong to you rather than the repo go in `$XDG_CONFIG_HOME/roundhouse/config.json`, or `~/.config/roundhouse/config.json` when `XDG_CONFIG_HOME` isn't set. Every project inherits it; without the file nothing changes.
 
-- It takes `model`, `route`, `budget`, `limits`, `notify`, `push` and `authors`. Any other key, such as `check`, `worktrees`, `shared`, `caches`, `busy`, `lock`, `publish`, `publishMethod`, `intake`, `ask` or `checks`, which describe one repo, stops the loop at startup, naming the key and the file.
+- It takes `model`, `route`, `budget`, `limits`, `notify`, `push` and `authors`. Any other key, such as `check`, `worktrees`, `shared`, `clone`, `lock`, `publish`, `publishMethod`, `intake`, `ask` or `checks`, which describe one repo, stops the loop at startup, naming the key and the file.
 - A project's `.roundhouse.json` wins key by key. `limits`, `budget` and `model` (when both are objects) merge one level, the project's entries winning. `route` merges `tiers` and `roles` (when both are objects) entry by entry; the project's `judge` and `subagents` replace the user's.
 - A project's `null` turns a user setting off, back to the default above: `"route": null` routes nothing in that project.
 - The loop validates the merged result; each error names the file the bad value came from (`<project file> merged over <user file>` for a merged object).

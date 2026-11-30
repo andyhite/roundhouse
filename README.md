@@ -8,7 +8,7 @@
 <p align="center">
   <img alt="Tern 0.9.40 or newer" src="https://img.shields.io/badge/Tern-%E2%89%A5%200.9.40-2f6f62">
   <img alt="Bun 1.4.3 or newer" src="https://img.shields.io/badge/Bun-%E2%89%A5%201.4.3-f472b6">
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-APFS-lightgrey">
+  <img alt="macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -28,7 +28,7 @@ Roundhouse works through a project's [kata](https://katatracker.com) issues unat
 
 ## Install
 
-Needs macOS (the checkout on APFS), [Tern](https://docs.stencil.so/tern/) 0.9.40+, [Bun](https://bun.sh) 1.4.3+, [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) and git.
+Needs macOS, [Tern](https://docs.stencil.so/tern/) 0.9.40+, [Bun](https://bun.sh) 1.4.3+, [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add`, and git.
 
 ```sh
 tern plugin install github.com/andyhite/roundhouse

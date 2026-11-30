@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -298,6 +298,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// Startup awaits probes of up to 60 s with the lock already held: a Stop, hangup or Ctrl-C there has nothing to drain
 	// (nothing is claimed), so it is a clean exit a supervisor reads as asked-for, not a crash. Replaced below once startup's awaits are done.
 	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) handle.handlers[signal] = () => { stopped("drained"); exit(0); };
+	// Worktrees are made by omp worktree add (src/worktrees.js): an omp without it makes none, so nothing is claimed.
+	if (config.clone) { const why = await ompWorktreeProblem(run); if (why) fail(`${why} Nothing was claimed.`); }
 	// The startup check below starts omps (the judge's gateway, or without it a probe per model), each a few seconds of CPU alone. Loops
 	// started together (Start all, Restart all, Tern starting the kept ones) ran them all at once and timed out long
 	// before an answer (seven loops: 35 omps, the gateway up after about 95 s, past the judge's 30 s). So one loop on this
@@ -405,10 +407,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// each gets the state and effects it uses (the loop's changing state as getters) and keeps its own.
 	const isDraining = () => draining, isInitializing = () => initializing;
 	const mainCheck = join(wtDir, ".main-check");
-	const { worktree, seedCaches, linkShared, seeding } = makeWorktrees({ config, root, common, wtDir, tool, mainCheck, run, must, checking: () => mainChecking(), syncMain: () => syncMain() });
+	const { worktree, add, linkShared } = makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)) });
 	const { checkMain, syncMain, fetchMain, fastForward, checking: mainChecking, checkingSha: mainCheckingSha, stop: stopMainCheck } = makeMainCheck({
 		config, env, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
-		after, ms, round, tick, finishIfDone, draining: isDraining, seeding, seedCaches, linkShared,
+		after, ms, round, tick, finishIfDone, draining: isDraining, add, linkShared,
 	});
 	const { checkLandings, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
 	const { followPulls, submittedHead, adoptMerging, merging, following: followingPulls } = makePulls({

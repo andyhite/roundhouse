@@ -30,7 +30,8 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 	// whole world, so a transcript a test writes anywhere in it is one ompUsage reads.
 	const env = { HOME: home, PATH: bin, TMPDIR: tmp, XDG_CONFIG_HOME: join(home, ".config"), XDG_STATE_HOME: join(home, ".state"), TERN_PLUGIN_DATA: "", PI_CODING_AGENT_SESSION_DIR: base };
 	const model = gitModel(), overrides = [];
-	const w = { base, home, bin, tmp, env, repos: model.repos, calls: [], modelRoles: null, tern: { sessions: [] }, toolHead: "70017001".padEnd(40, "0") };
+	// ompWorktree false: the world's omp has no `omp worktree add`
+	const w = { base, home, bin, tmp, env, repos: model.repos, calls: [], modelRoles: null, ompWorktree: true, tern: { sessions: [] }, toolHead: "70017001".padEnd(40, "0") };
 
 	// name on PATH (w.bin): an empty executable (Bun.which only looks), or a link to target.
 	w.onPath = (name, target = null) => {
@@ -57,6 +58,7 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 			} else if (cmd[0] === "kata") {
 				try { r = fakeKata(cmd.slice(1), { cwd: opts.cwd ?? base, home: (opts.env ?? env).HOME }); } catch (e) { r = answer(1, "", e.message); }
 			} else if (cmd.join(" ") === "omp config get modelRoles --json") r = w.modelRoles ? answer(0, JSON.stringify({ value: w.modelRoles })) : answer(1, "", "omp: can't read modelRoles");
+			else if (cmd.join(" ") === "omp worktree --help") r = answer(0, w.ompWorktree === false ? "List or clear managed worktrees" : "List or clear managed Git and ovnfs worktrees, or add a linked Git worktree at a path\n  omp worktree add ../feature");
 			else if (cmd.join(" ") === "tern inspect --json") r = w.tern ? answer(0, JSON.stringify(w.tern)) : answer(1, "", "tern: daemon not answering");
 			else throw new Error(`the world runs no ${cmd.join(" ")}`);
 		}

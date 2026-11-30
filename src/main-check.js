@@ -4,14 +4,14 @@
 // remote's for publish "pr" (syncMain). makeMainCheck(deps) is called once by the loop, which passes the state and
 // effects it uses: config, env, root, common, tool, statusDir, mainCheck, records, checks (checks.json), the commands
 // (run, must, as, kataDo, showIssue), the feed (say, alert, clock, clip and its colours), its timers (after, ms, round),
-// tick and finishIfDone, and its state as getters: draining() and seeding() (src/worktrees.js), with seedCaches and
-// linkShared. It returns checkMain, syncMain, fetchMain and fastForward (src/pulls.js lands a merged pull request with
+// tick and finishIfDone, and its state as getters: draining(), with add and linkShared (src/worktrees.js). It returns
+// checkMain, syncMain, fetchMain and fastForward (src/pulls.js lands a merged pull request with
 // them), checking() and checkingSha() (board.json's checking), and stop() (a drain or detach aborts a running check).
 import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, CONFIG, MAIN_CHECK, pidAlive, readCi, verifyDir, verifyState } from "./core.js";
 
-export function makeMainCheck({ config, env, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, seeding, seedCaches, linkShared }) {
+export function makeMainCheck({ config, env, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, add, linkShared }) {
 	let checking = false, checkingSha = null, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
 	// ── main stays green ────────────────────────────────────────────────────────────────────────
 	// Checked by SHA, saved in checks.json. Failing: a harness issue, and admission narrows to it.
@@ -69,7 +69,7 @@ export function makeMainCheck({ config, env, root, common, tool, statusDir, main
 		if (typeof check !== "string" || !check.trim()) throw new Error(`${CONFIG} at ${sha.slice(0, 8)} has no check command`);
 		return check;
 	}
-	// null when .main-check is a detached, clean checkout of sha (ignored caches don't count), else why not.
+	// null when .main-check is a detached, clean checkout of sha (ignored build folders don't count), else why not.
 	async function mainCheckDrift(sha) {
 		const git = (...a) => run(["git", ...a], { cwd: mainCheck });
 		const head = await git("rev-parse", "HEAD");
@@ -80,10 +80,11 @@ export function makeMainCheck({ config, env, root, common, tool, statusDir, main
 		return null;
 	}
 	// Only the loop's own .main-check is reset: tracked changes dropped, untracked (not ignored) files cleaned,
-	// then detached at sha. Ignored build caches stay. Anything that isn't that worktree is left alone.
+	// then detached at sha. Ignored build folders stay. Anything that isn't that worktree is left alone. A new one is
+	// made as a session's worktree is (src/worktrees.js add), at sha.
 	async function refreshMainCheck(sha) {
 		const fresh = !existsSync(mainCheck);
-		if (fresh) await must(["git", "worktree", "add", "-f", "--detach", mainCheck, sha]); // -f: see worktree()
+		if (fresh) await add(mainCheck, sha);
 		else {
 			const git = (...a) => must(["git", ...a], { cwd: mainCheck });
 			const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
@@ -92,8 +93,7 @@ export function makeMainCheck({ config, env, root, common, tool, statusDir, main
 			await git("clean", "-fdq");
 			await git("switch", "--detach", "-q", sha);
 		}
-		await seedCaches(mainCheck, fresh);
-		linkShared(mainCheck); // the check reads shared inputs (fixtures, models' references) like any worktree's
+		await linkShared(mainCheck, fresh); // the check reads shared inputs (fixtures, models' references) like any worktree's
 		const drift = await mainCheckDrift(sha);
 		if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
 	}
@@ -148,7 +148,7 @@ export function makeMainCheck({ config, env, root, common, tool, statusDir, main
 	}
 	async function checkMainRound() {
 		if (checking) return void stopIfMainMoved().catch((e) => say(red(`${clock()}  checking whether main moved: ${e.message}`)));
-		if (seeding() || draining()) return; // a draining loop exits; the next one checks main
+		if (draining()) return; // a draining loop exits; the next one checks main
 		checking = true;
 		stopCheck = new AbortController();
 		movedTo = null;
@@ -180,7 +180,7 @@ export function makeMainCheck({ config, env, root, common, tool, statusDir, main
 				why = r.why ?? why;
 			} else try {
 				check = await committedCheck(sha); // missing or invalid is never a pass
-				// Always in the pristine .main-check, even if roundhouse merge just ran it: merge's worktree can hold ignored files (node_modules, .env) that a fresh checkout lacks.
+				// Always in the pristine .main-check, even if roundhouse merge just ran it: merge's worktree can hold files (untracked .env, a build of other sources) that a fresh clone of the main checkout lacks.
 				// --fresh: verify shares passes by SHA across worktrees, and merge's would otherwise stand in for this one.
 				await refreshMainCheck(sha);
 				checkingSha = sha;

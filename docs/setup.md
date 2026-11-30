@@ -14,7 +14,7 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
 
 ## Requirements
 
-- macOS, with the project's checkout on APFS (worktree caches are APFS clones, `cp -c`). The loop also uses `lockf`, `uuidgen`, `caffeinate` and `pgrep`, which ship with macOS.
+- macOS. The loop also uses `lockf`, `uuidgen` and `caffeinate`, which ship with macOS. The checkout can be on any file system: worktrees are clones `omp worktree add` makes, copy-on-write where the disk supports it (see [`clone`](configuration.md#clone)).
 - [Tern](https://docs.stencil.so/tern/) 0.9.40 or newer
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
-- [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) and git
+- [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add` (unless `"clone": false`), and git

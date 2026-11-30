@@ -10,7 +10,7 @@
 //   under .git, first-parent history (merge-base, A...B diffs, log: each commit's -m message and --stat). Checking out,
 //   resetting, switching and stashing rewrite the working tree's tracked files and leave untracked ones, as git does.
 // - git config (r.config: branch.main.remote, remote.<name>.url ...), worktrees (r.worktree(), `worktree add`), and
-//   check-ignore [-q] <path>... (the ignore patterns above, a tracked path never ignored).
+//   check-ignore [-q] <path>... (the ignore patterns above, a tracked path never ignored), and ls-files -z -- <path>... (HEAD's files).
 // - fetch <remote> <ref> brings nothing (a test writes what it would, r.remoteBranch); merge --ff-only <rev>; update-ref
 //   with an old value compares first.
 // What isn't modelled throws, naming the command, so a test never gets a made-up answer.
@@ -149,6 +149,12 @@ export function gitModel() {
 			const skip = ignored(c.dir, r.common), tracked = r.files(r.headOf(c));
 			const hits = rest.filter((p) => { const rel = relative(c.dir, resolve(cwd, p)); return skip(rel) && !tracked.has(rel); });
 			return answer(hits.length ? 0 : 1, flags.has("-q") ? "" : hits.join("\n"));
+		}
+		case "ls-files": { // -z -- <path>...: HEAD's files at or under each path
+			const dash = a.indexOf("--");
+			if (dash < 0 || a.slice(0, dash).some((f) => f !== "-z")) break;
+			const paths = a.slice(dash + 1), files = [...r.files(r.headOf(c)).keys()].filter((p) => paths.some((q) => p === q || p.startsWith(`${q}/`))).sort();
+			return answer(0, a.includes("-z") ? files.map((f) => `${f}\0`).join("") : files.join("\n"));
 		}
 		case "show": {
 			if (a.length !== 1 || !a[0].includes(":")) break;

@@ -6,7 +6,7 @@
 // runs the project's check or lock or tern, and never fetches or pushes. Its outside
 // calls are read-only: git, `kata projects show`, `kata list --status closed` (the leftovers of closed issues)
 // and `omp config get modelRoles` (readModelRoles in src/core.js, for the models findings; it never starts an
-// omp session), and for a publish "pr" project gh's reads (prFindings in src/core.js: auth status, repo view, two GETs;
+// omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "pr" project gh's reads (prFindings in src/core.js: auth status, repo view, two GETs;
 // readCi: one GraphQL query for the CI status of main).
 // Recovery steps are printed, never run.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
@@ -15,7 +15,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ompWorktreeProblem, ownerAlive, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 
 const usage = `usage: roundhouse doctor [--json]
@@ -65,8 +65,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (root) {
 		await check("config", async () => {
 			// The loop reads the main checkout's working copy; it judges main by the check committed on main.
-			try { config = loadConfig(root, env); } catch (e) {
-				add("config", "fail", `${join(root, CONFIG)}: ${e.message}`, existsSync(join(root, CONFIG)) ? `Fix ${join(root, CONFIG)} (Roundhouse's docs/configuration.md lists every key), then start the loop again.` : `Run roundhouse init --check '<command>' in ${root}.`);
+			try { config = loadConfig(root, env); } catch (e) { // the loop's own startup message, naming the file once
+				add("config", "fail", e.message.startsWith(join(root, CONFIG)) ? e.message : `${join(root, CONFIG)}: ${e.message}`, existsSync(join(root, CONFIG)) ? `Fix ${join(root, CONFIG)} (Roundhouse's docs/configuration.md lists every key), then start the loop again.` : `Run roundhouse init --check '<command>' in ${root}.`);
 			}
 			if (config) add("config", "ok", `${join(root, CONFIG)} is valid (what the loop reads at startup)`, null, { file: join(root, CONFIG), check: config.check, push: config.push, worktrees: config.worktrees, lock: config.lock });
 			if (!hasMain) return; // the repo finding already says so; a second fail would double-report one cause
@@ -82,6 +82,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				if (typeof wc === "string" && wc !== committed)
 					add("config", "ok", `the working copy in ${dir} says check ${JSON.stringify(wc)}, which differs from main's; the loop and roundhouse merge use main's committed ${JSON.stringify(committed)}.`, null, { checkout: dir, workingCheck: wc, committedCheck: committed });
 			}
+		});
+
+		// The loop makes worktrees with omp worktree add unless clone is false; `omp worktree --help` only prints.
+		if (config?.clone && which("omp")) await check("tools", async () => {
+			const why = await ompWorktreeProblem((cmd, o) => run(cmd, { ...o, cwd: root, env }));
+			if (why) add("tools", "fail", why, "Update omp (an omp with `omp worktree add`), or set \"clone\": false.");
+			else add("tools", "ok", "omp has worktree add (the loop's worktrees are clones of the main checkout)");
 		});
 
 		await check("models", async () => {

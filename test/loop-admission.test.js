@@ -52,6 +52,8 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify") return ok("check passed");
 			if (name === "omp" && cmd.at(-1) === "Reply with OK.") return ok("OK");
 			if (name === "omp" && cmd.slice(1).join(" ") === "config get modelRoles --json") return ok(JSON.stringify({ key: "modelRoles", value: { default: "anthropic/claude-opus-5-5:medium" } }));
+			if (name === "omp" && cmd.slice(1).join(" ") === "worktree --help") return ok("List or clear managed Git and ovnfs worktrees, or add a linked Git worktree at a path\n  omp worktree add ../feature");
+			if (name === "omp" && cmd[1] === "worktree" && cmd[2] === "add") { mkdirSync(cmd.at(-2), { recursive: true }); return ok(); } // omp worktree add -q --detach -C <root> <path> <commit>
 			if (name === "tern") {
 				const a = cmd.slice(1);
 				if (a[0] === "inspect") return ok(JSON.stringify({ sessions: [{ id: "7", name: "pane", tabs: [{ blocks: tab ? [{ id: Number(tab), exited: null, cwd: join(repo, ".worktrees/g1"), program: "/bin/zsh" }] : [] }] }], clients: [{ kind: "window" }] }));
@@ -111,7 +113,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		expect(log).toMatchObject([{ id: "g1", role: "generator", exit: 0, status: "open", labels: ["needs-review"], model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" }]);
 		expect(calls.filter((c) => c.startsWith("tern new"))).toHaveLength(1); // drained: no evaluator after it
 		expect(calls).toContain("tern close 101");
-		expect(unknown).toEqual([]);
+		expect(unknown).toEqual([]); // so no cp or pgrep either
 		expect(spawned.filter((c) => c.split(" ")[0] !== "caffeinate")).toEqual(["tern events", "tern wait"]); // one tern events for the whole run, one tern wait for its session
 		expect(clock.now() - started).toBeGreaterThan(0); // time passed on the fake clock alone
 	}
@@ -738,7 +740,7 @@ describe("launch failures", () => {
 		const fx = await fixture();
 		const real = fx.loopRun;
 		let loop;
-		fx.loopRun = (cmd, opts) => { if (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "add") loop.stop(); return real(cmd, opts); };
+		fx.loopRun = (cmd, opts) => { if (cmd[0] === "omp" && cmd[1] === "worktree" && cmd[2] === "add") loop.stop(); return real(cmd, opts); };
 		loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
 		expect(loop.out).toContain("Draining");

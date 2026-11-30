@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { MIN_BUN, clearSteps, makeChecks, stepLines, toolFindings } from "../src/core.js";
+import { MIN_BUN, clearSteps, loadConfig, makeChecks, stepLines, toolFindings } from "../src/core.js";
 import { main } from "../src/doctor.js";
 import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
@@ -59,8 +59,8 @@ function snapshot(root) {
 }
 
 // What doctor may run: git, the read-only `kata projects show` and `kata list --status closed`, omp's `config get modelRoles`
-// and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
-const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || cmd.slice(1).join(" ") === "list --status closed --limit 0 --json")) || cmd.join(" ") === "omp config get modelRoles --json"
+// and `worktree --help`, and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
+const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || cmd.slice(1).join(" ") === "list --status closed --limit 0 --json")) || ["omp config get modelRoles --json", "omp worktree --help"].includes(cmd.join(" "))
 	|| (cmd[0] === "gh" && (["auth status", "repo view"].includes(cmd.slice(1, 3).join(" ")) || (cmd[1] === "api" && (cmd.length === 3 || cmd[2] === "graphql"))));
 
 // Runs doctor (human, then --json) and proves it changed nothing and called nothing outside that list.
@@ -453,6 +453,34 @@ concurrent("doctor reports an unparseable config once and still shows a worktree
 	expect(plain.status).toBe("fail");
 	expect(plain.next).not.toContain("git rm");
 	expect(find("main check", /passes/)[0].data.sha).toBe(sha);
+});
+
+concurrent("doctor fails a config that still has caches or busy with the loop's own message, naming the key, the file and clone", async () => {
+	for (const key of ["caches", "busy"]) {
+		const { w, r } = healthy();
+		writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, [key]: key === "caches" ? ["node_modules"] : "xcodebuild" }));
+		let said = null;
+		try { loadConfig(r.dir, w.env); } catch (e) { said = e.message; } // what the loop's startup fails with
+		expect(said).toContain(join(r.dir, ".roundhouse.json"));
+		expect(said).toContain(`${key} is no longer a setting`);
+		expect(said).toContain('"clone"');
+		const { code, find } = await doctor(w);
+		expect(code).toBe(1);
+		expect(find("config", /./).filter((f) => f.status === "fail")).toEqual([expect.objectContaining({ text: said })]);
+	}
+});
+
+concurrent("doctor fails when the installed omp has no worktree add, naming it; clone false doesn't need it", async () => {
+	const { w, r } = healthy();
+	w.ompWorktree = false;
+	const { code, find } = await doctor(w);
+	expect(code).toBe(1);
+	expect(find("tools", /omp worktree add/)[0]).toMatchObject({ status: "fail", text: expect.stringContaining("The installed omp has no `omp worktree add`") });
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "lock.sh", model: { generator: "g/model", judge: "j/model" }, clone: false }));
+	r.commit();
+	const plain = await doctor(w);
+	expect(plain.find("tools", /worktree/)).toEqual([]);
+	expect(plain.report.findings.filter((f) => f.status === "fail")).toEqual([]);
 });
 
 concurrent("doctor fails a prompt link whose target's content differs from the tool's, naming link and target; a byte-identical copy is ok", async () => {

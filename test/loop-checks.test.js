@@ -367,16 +367,18 @@ describe("main check", () => {
 		expect(loop.out).not.toContain("roundhouse merge ran it");
 	}, 60_000);
 
-	test("a SHA that passes only with ignored state is recorded as failing on main, and a repair issue is filed", async () => {
+	test("a SHA that passes only with a session worktree's ignored state is recorded as failing on main, and a repair issue is filed", async () => {
 		const fx = await fixture();
 		const check = "test -e node_modules";
 		writeFileSync(join(fx.repo, ".gitignore"), "node_modules\n");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "a check that needs ignored state");
-		writeFileSync(join(fx.repo, "node_modules"), ""); // the session worktree's ignored file: git status is clean, a fresh checkout lacks it
-		expect(fx.runCheck({ command: check, cwd: fx.repo })).toBe(0);
-		expect(await gitIn(fx, "status", "--porcelain", "--untracked-files=all")).toBe("");
-		expect((await cli(fx, ["verify", "--main", "--for", "merge feat"])).code).toBe(0); // the pass merge records
+		const wt = join(fx.repo, ".worktrees/feat"); // a session's worktree, inside the folder the main check's clone leaves out
+		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
+		writeFileSync(join(wt, "node_modules"), ""); // its ignored file: git status is clean, the main checkout (the clone's source) lacks it
+		expect(fx.runCheck({ command: check, cwd: wt })).toBe(0);
+		expect(await gitIn(fx, "-C", wt, "status", "--porcelain", "--untracked-files=all")).toBe("");
+		expect((await cli(fx, ["verify", "--main", "--for", "merge feat"], 15_000, wt)).code).toBe(0); // the pass merge records
 		startLoop(fx);
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("fail");

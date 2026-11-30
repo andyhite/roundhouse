@@ -125,7 +125,7 @@ describe("routing", () => {
 			expect(new Set(judged.map((r) => r.id)).size).toBe(3);
 			expect(new Set(judged.map((r) => `${r.method} ${r.body.model}`))).toEqual(new Set(["POST typesafe/jev-1.14.0"]));
 			expect(seen).toHaveLength(judged.length);
-			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p")).toEqual([]); // never `omp token`
+			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p" && c[1] !== "worktree")).toEqual([]); // never `omp token`
 			const g2 = seen.find((r) => r.state.title === "Issue two").state;
 			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
 			probedOnce(fx, ["cfg/fallback", "p/heavy", "p/light", "p/std"]);
@@ -806,48 +806,99 @@ describe("config", () => {
 		expect(existsSync(wt)).toBe(false);
 	}, 60_000);
 
-	test("a cache copy that fails leaves no partial cache in the new worktree", async () => {
-		const fx = await fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
-		mkdirSync(join(fx.repo, ".build"));
-		writeFileSync(join(fx.repo, ".build/object"), "");
-		fx.programs.set("cp", (args) => { // copies part of the cache, then fails
-			appendFileSync(fx.f("cp.log"), `${args.join(" ")}\n`);
-			mkdirSync(args.at(-1), { recursive: true });
-			writeFileSync(join(args.at(-1), "partial"), "");
-			return { code: 1, out: "", err: "cp: failed", signal: null, timedOut: false };
-		});
-		const wt = join(fx.repo, ".worktrees/g1");
+	// The main checkout's ignored files: what omp's clone carries into a new worktree.
+	const ignored = (fx, files) => {
+		appendFileSync(join(fx.repo, ".git/info/exclude"), `${Object.keys(files).map((p) => p.split("/")[0]).join("\n")}\n`);
+		for (const [p, text] of Object.entries(files)) { mkdirSync(join(fx.repo, p, ".."), { recursive: true }); writeFileSync(join(fx.repo, p), text); }
+	};
+	test("a new worktree is omp's clone of the main checkout: ignored files carried, detached at main, none of its .evidence; the main check's folder too", async () => {
+		const fx = await fixture();
+		ignored(fx, { "node_modules/x": "x", ".evidence/old/run.txt": "main's" });
+		for (const p of ["cp", "pgrep"]) fx.programs.set(p, (args) => { appendFileSync(fx.f("spawned.log"), `${p} ${args.join(" ")}\n`); return { code: 0, out: "", err: "", signal: null, timedOut: false }; });
+		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		expect(fx.lines("cp.log").some((l) => l.endsWith(` ${join(wt, ".build.partial")}`))).toBe(true); // seeded from the main checkout or .main-check
-		expect(existsSync(join(wt, ".build"))).toBe(false);
-		expect(existsSync(join(wt, ".build.partial"))).toBe(false);
+		const wt = join(fx.repo, ".worktrees/g1");
+		expect(fx.lines("omp-worktree.log")).toContain(`add -q --detach -C ${fx.repo} ${wt} main`);
+		expect(readFileSync(join(wt, "node_modules/x"), "utf8")).toBe("x");
+		expect(existsSync(join(wt, ".evidence"))).toBe(false);
+		expect(existsSync(join(wt, ".worktrees"))).toBe(false); // no copy of the worktrees folder
+		expect(await gitIn(fx, "worktree", "list", "--porcelain")).toContain(`worktree ${wt}\nHEAD ${sha}\ndetached`);
+		expect(await gitIn(fx, "-C", wt, "status", "--porcelain")).toBe("");
+		await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]);
+		const mc = join(fx.repo, ".worktrees/.main-check");
+		expect(fx.lines("omp-worktree.log")).toContain(`add -q --detach -C ${fx.repo} ${mc} ${sha}`);
+		expect(readFileSync(join(mc, "node_modules/x"), "utf8")).toBe("x");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.lines("spawned.log")).toEqual([]); // the loop spawned no cp or pgrep
+		expect(loop.out).not.toContain("plain checkout");
+	}, 60_000);
+
+	test('"clone": false makes plain checkouts: no ignored files carried, and no omp worktree call', async () => {
+		const fx = await fixture({ clone: false });
+		ignored(fx, { "node_modules/x": "x" });
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(existsSync(join(fx.repo, ".worktrees/g1/node_modules"))).toBe(false);
+		await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]);
+		expect(existsSync(join(fx.repo, ".worktrees/.main-check/node_modules"))).toBe(false);
+		expect(fx.lines("omp-worktree.log")).toEqual([]);
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("a cache copy a killed loop left half done (<cache>.partial) is removed and copied again, even into an existing worktree", async () => {
-		const fx = await fixture({ caches: [".build"], busy: "xcodebuild" }); // fake pgrep: nothing busy, so the main checkout is a source
-		mkdirSync(join(fx.repo, ".build"));
-		writeFileSync(join(fx.repo, ".build/object"), "");
-		const wt = join(fx.repo, ".worktrees/g1");
-		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
-		mkdirSync(join(wt, ".build.partial")); // what a loop killed mid-copy leaves
-		writeFileSync(join(wt, ".build.partial/half"), "");
-		const sha = await gitIn(fx, "rev-parse", "main");
+	test("a shared path the clone carried as a regular file or folder is a link to the main checkout's once the session launches", async () => {
+		const fx = await fixture({ shared: ["models/weights.bin", "fixtures"] });
+		ignored(fx, { "models/weights.bin": "w", "fixtures/a.json": "{}" });
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		expect(readdirSync(join(wt, ".build"))).toEqual(["object"]);
-		expect(existsSync(join(wt, ".build.partial"))).toBe(false);
-		await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]);
-		const mc = join(fx.repo, ".worktrees/.main-check"); // a new worktree: copied whole, nothing partial left
-		expect(readdirSync(join(mc, ".build"))).toEqual(["object"]);
-		expect(existsSync(join(mc, ".build.partial"))).toBe(false);
+		const wt = join(fx.repo, ".worktrees/g1");
+		expect(fx.lines("omp-worktree.log").some((l) => l.startsWith("add "))).toBe(true);
+		expect(readlinkSync(join(wt, "models/weights.bin"))).toBe(join(fx.repo, "models/weights.bin"));
+		expect(readlinkSync(join(wt, "fixtures"))).toBe(join(fx.repo, "fixtures"));
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
+
+	test("omp falling back to a plain checkout is said once for that worktree, and the session launches", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("clone-fallback"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		const wt = join(fx.repo, ".worktrees/g1");
+		expect(loop.out.split("\n").filter((l) => l.includes(`omp made a plain checkout in ${wt}`))).toEqual([
+			expect.stringContaining("g1: omp made a plain checkout in"),
+		]);
+		expect(loop.out).toContain("clonefile: Operation not supported");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("an omp without worktree add stops the loop at startup, naming it; nothing is claimed", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("omp-no-worktree"), "");
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain("The installed omp has no `omp worktree add`");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
+	for (const [key, value] of [["caches", ["node_modules"]], ["busy", "xcodebuild"]]) {
+		test(`a config with ${key} stops the loop at startup, naming ${key}, the file and clone`, async () => {
+			const fx = await fixture({ [key]: value });
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse.json")}: ${key} is no longer a setting`);
+			expect(loop.err).toContain('"clone" replaces it');
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		}, 30_000);
+	}
 
 	test("a missing config refuses to start and points at init", async () => {
 		const fx = await fixture();

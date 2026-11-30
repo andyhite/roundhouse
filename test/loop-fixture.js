@@ -20,7 +20,7 @@ const fixtures = [];
 // repo (roundhouse#z9x8), or the real tern or omp. Shared and never removed, so no orphan outlives it.
 const guard = join(tmpdir(), "roundhouse-test-guard");
 mkdirSync(guard, { recursive: true });
-for (const name of ["kata", "tern", "omp", "caffeinate", "ioreg", "pgrep"]) {
+for (const name of ["kata", "tern", "omp", "caffeinate", "ioreg"]) {
 	const tmp = join(guard, `${name}.${process.pid}`); // atomic: other test processes may be running it
 	writeFileSync(tmp, `#!/bin/sh\necho "$0: this test fixture's fake ${name} is gone" >&2\nexit 127\n`);
 	chmodSync(tmp, 0o755);
@@ -152,11 +152,27 @@ exit 0
 // A model probe (omp -p ... "Reply with OK.") logs its --model in probe.log and fails bad/*
 // selectors the way omp does. A judge call (any other omp -p) records its --model in judge.models, then
 // prints judge.answer if it exists; otherwise it fails with a stderr line, so askModel answers null and the loop warns once.
+// `omp worktree --help` lists add (omp-no-worktree: an omp without it); `omp worktree add … -C <source> <path> <commit>`
+// is git worktree add -f --detach, then the source's ignored files copied in (never a nested checkout's), as omp's clone
+// carries them; clone-fallback: a plain checkout, with omp's warning on stderr.
 // Otherwise: records itself, waits (at most 60 s) for release-<id>, hands the issue to review, exits 0.
 // With cost-<id>, its transcript costs that many USD. With exit-<id>, there as it starts or written while it waits,
 // it exits with that file's code at once and leaves the issue as it was.
 const fakeOmp = `#!/bin/sh
 [ "$1 $2" = "auth-gateway stdio" ] && exec ${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-gateway.js"))}
+if [ "$1" = worktree ]; then
+	[ -e "$FAKE_DIR/omp-no-worktree" ] && { echo "List or clear managed worktrees"; exit 0; }
+	[ "$2" = add ] || { printf 'List or clear managed Git and ovnfs worktrees, or add a linked Git worktree at a path\\n\\n  omp worktree add ../feature\\n'; exit 0; }
+	src=; path=; commit=; next=
+	for a; do [ "$next" = C ] && src=$a; next=; [ "$a" = -C ] && next=C; path=$commit; commit=$a; done
+	git -C "$src" worktree add -q -f --detach "$path" "$commit" || exit
+	[ -e "$FAKE_DIR/clone-fallback" ] && { echo "warning: worktree clone fell back to plain checkout: not supported" >&2; exit 0; }
+	git -C "$src" ls-files --others --ignored --exclude-standard | while IFS= read -r f; do
+		case $f in */) continue ;; esac
+		mkdir -p "$path/$(dirname "$f")" && cp -R "$src/$f" "$path/$f"
+	done
+	exit 0
+fi
 if [ "$1 $2 $3" = "config get modelRoles" ]; then
 	[ -e "$FAKE_DIR/model-roles.json" ] || { echo "omp config is down" >&2; exit 1; }
 	roles=$(while IFS= read -r l || [ -n "$l" ]; do printf %s "$l"; done < "$FAKE_DIR/model-roles.json") # sh builtins only: no host tool but sh
@@ -242,7 +258,6 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);
 	for (const name of ["caffeinate", "ioreg"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
-	put(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
 	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", ...config }));
 	// g1 has passed intake (intake.done): the tests that predate intake admit it at once, as before; intake's own tests clear it.
 	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" } };

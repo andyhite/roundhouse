@@ -31,6 +31,13 @@ export function toolFindings({ version, path }, which = Bun.which) {
 	}
 	return out;
 }
+// Why the installed omp can't make the loop's worktrees (it has no `omp worktree add`), or null. `omp worktree --help`
+// only prints: it starts no session or daemon.
+export async function ompWorktreeProblem(run) {
+	const r = await run(["omp", "worktree", "--help"], { timeout: 15_000 });
+	if (/\bworktree add\b/.test(`${r.out}\n${r.err}`)) return null;
+	return `The installed omp has no \`omp worktree add\`${r.code ? ` (omp worktree --help: ${(r.err || r.out || `status ${r.code}`).split("\n")[0]})` : ""}: roundhouse makes its worktrees with it. Update omp, or set "clone": false in ${CONFIG} for plain checkouts.`;
+}
 
 // The setup a publish "pr" project needs, as doctor's findings (area publish), which init turns into steps: gh on PATH
 // and signed in, the repo allowing merge commits and auto-merge, and whether main's protection or rulesets require
@@ -341,8 +348,8 @@ export const dur = (ms) => {
 // worktree, that passes with exit 0. precheck (optional): the check's fast part, which a generator's verify tool runs
 // instead (src/verify.js --pre); the full check still runs at merge.
 // worktrees: where sessions' worktrees go, relative to the root.
-// shared: root paths (globs allowed), files or folders, symlinked into every worktree. caches: paths cloned into a new
-// worktree from an idle source; busy: pgrep -f pattern that means the main checkout is building.
+// shared: root paths (globs allowed), files or folders, symlinked into every worktree. clone: whether new worktrees are
+// made by omp worktree add as clones of the main checkout (ignored files such as build folders carried), or plain checkouts.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
 // publish: "local" (merge checks and fast-forwards main itself) or "pr" (merge opens a pull request with auto-merge and
@@ -363,8 +370,10 @@ export const dur = (ms) => {
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify reads main's committed copy.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors"];
-export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), caches: Object.freeze([]), busy: null, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
+export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
 export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks"];
+// Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
+const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
 // Why publish/publishMethod (missing: their defaults) are refused, or null. Only "merge" keeps the verified sha in
 // main: GitHub's rebase and squash both give main new commits, so "already published" (main contains the sha) would
 // never hold. "pr" pushes the branch, so it needs push. merge checks main's committed copy the same way.
@@ -399,6 +408,8 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 	const userOnly = raw === null;
 	if (userOnly) raw = {};
 	if (!isObject(raw)) throw new Error(`${projectFile} must be a JSON object`);
+	const removed = Object.keys(raw).filter((k) => k in REMOVED);
+	if (removed.length) { const it = removed.length > 1 ? "them" : "it"; throw new Error(`${projectFile}: ${removed.map((k) => `${k} is no longer a setting (${REMOVED[k]})`).join("; ")}: remove ${it}; "clone" replaces ${it} (true by default; false makes plain checkouts that carry no ignored files)`); }
 	const unknown = Object.keys(raw).filter((k) => !PROJECT_KEYS.includes(k));
 	if (unknown.length) throw new Error(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`);
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
@@ -419,8 +430,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["precheck", c.precheck !== undefined && (typeof c.precheck !== "string" || !c.precheck.trim()) && "precheck must be a command (or left out)"],
 		["worktrees", (typeof c.worktrees !== "string" || !c.worktrees) && "worktrees must be a path"],
 		["shared", !strings(c.shared) ? "shared must be a list of relative paths" : escaping("shared")],
-		["caches", !strings(c.caches) ? "caches must be a list of relative paths" : escaping("caches")],
-		["busy", c.busy !== null && typeof c.busy !== "string" && "busy must be a pgrep pattern or null"],
+		["clone", typeof c.clone !== "boolean" && "clone must be true or false"],
 		["lock", c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null"],
 		["model", !validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors"],
 		["push", typeof c.push !== "boolean" && "push must be true or false"],
