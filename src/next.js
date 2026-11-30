@@ -8,8 +8,9 @@
 // --only <id> asks what comes next for that one issue (the loop, between sessions);
 //   owned and generating/evaluating issues are skipped for it too.
 // --claim takes the pick atomically (kata claim --if-unowned as that role, lane label,
-// work.attention ok) and prints it. If another session claimed it first, the next eligible
-// issue is tried; any other kata error exits 1. Without --claim nothing changes. The loop picks without
+// work.attention ok) and prints it. If another session claimed it first, or its setup failed and it was
+// released, the next eligible issue is tried (exit 1 only if none was claimed and a setup failed; a release
+// that fails stops at once, exit 1); any other kata error exits 1. Without --claim nothing changes. The loop picks without
 // --claim, then claims its pick with --only <id> --role <role> --run <token>: the token (work.run) is
 // one it saved first, so a crash mid-claim can be told from someone else's claim. --role (with --claim) skips picks of the other role.
 // --released <id> (repeatable) picks as if that issue's claim were already given back (no owner, no
@@ -108,6 +109,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (!ready.length) return 0;
 	if (!claim) { stdout(`${ready[0].role} ${ready[0].id}`); return 0; }
 
+	let failed = false; // a candidate's setup failed and was released: exit 1 only if no later one is claimed
 	for (const { role: r, id } of ready) {
 		const as = (...a) => kata("--as", r, ...a);
 		const c = await as("claim", id, "--if-unowned");
@@ -130,9 +132,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			return 1;
 		}
 		stderr(`Setup of ${id} failed after claiming; released it.`);
-		return 1;
+		failed = true;
 	}
-	return 0;
+	return failed ? 1 : 0;
 }
 
 // `roundhouse next <argv…>` in this process, for the loop and --dry-run: runCommand's result ({code, out, err,

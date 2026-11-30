@@ -6,7 +6,7 @@ import { main, nextRun, picks, queue as listing } from "../src/next.js";
 
 const result = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
 
-// fail: what fails: "claim <id>" (a kata error other than a conflict), "meta", "label" (label add) or "unassign".
+// fail: what fails: "claim <id>" (a kata error other than a conflict), "meta", "label" or "label <id>" (label add), or "unassign".
 function fixture() {
   const f = { ready: [], list: [], owner: new Map(), labels: {}, meta: {}, fail: new Set(), calls: [] };
   f.run = async (cmd) => {
@@ -23,7 +23,7 @@ function fixture() {
         f.owner.set(a[1], role);
         return result();
       case "label":
-        if (a[1] === "add") { if (f.fail.has("label")) return result(1, "", "kata: label add failed"); (f.labels[a[2]] ??= []).push(a[3]); }
+        if (a[1] === "add") { if (f.fail.has("label") || f.fail.has(`label ${a[2]}`)) return result(1, "", "kata: label add failed"); (f.labels[a[2]] ??= []).push(a[3]); }
         else delete f.labels[a[2]];
         return result();
       case "meta":
@@ -196,6 +196,30 @@ test("--claim whose lane label alone fails releases the claim, unlabelled", asyn
   expect(r.err).toBe("kata: label add failed\nSetup of a failed after claiming; released it.\n");
   expect(f.owner.has("a")).toBe(false);
   expect(f.labels.a).toBeUndefined();
+});
+
+test("--claim whose first issue's setup fails releases it and claims the next ready issue", async () => {
+  const f = fixture();
+  f.ready = [issue("a"), issue("b", { n: 2 })];
+  f.fail.add("label a");
+  const r = await f.next("--claim");
+  expect(r).toEqual({ code: 0, out: "generator b\n", err: "kata: label add failed\nSetup of a failed after claiming; released it.\n" });
+  expect(f.owner.has("a")).toBe(false);
+  expect(f.labels.a).toBeUndefined();
+  expect(f.owner.get("b")).toBe("generator");
+  expect(f.labels.b).toEqual(["generating"]);
+});
+
+test("--claim whose release fails stops at once, without claiming the next issue", async () => {
+  const f = fixture();
+  f.ready = [issue("a"), issue("b", { n: 2 })];
+  f.fail.add("label a");
+  f.fail.add("unassign");
+  const r = await f.next("--claim");
+  expect(r.code).toBe(1);
+  expect(r.out).toBe("");
+  expect(r.err).toContain("run: kata --as generator unassign a --expect-owner generator");
+  expect(f.owner.has("b")).toBe(false);
 });
 
 test("--claim --run stamps the caller's token, which is how a loop recognises its own claim", async () => {
