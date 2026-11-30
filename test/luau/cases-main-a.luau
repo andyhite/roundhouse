@@ -213,10 +213,11 @@ local function headText(b: any): string
 	return fake.text(keyed(b, "row", "head").c[1])
 end
 
+-- Every button's label but the rail's own (Add project and Settings, quiet).
 local function buttonLabels(b: any): { string }
 	local out = {}
 	for _, n in nodesOf(b, "button") do
-		if n.p.variant ~= "quiet" or n.p.key ~= "add-project" then
+		if n.p.variant ~= "quiet" or (n.p.key ~= "add-project" and n.p.key ~= "settings") then
 			table.insert(out, n.p.text)
 		end
 	end

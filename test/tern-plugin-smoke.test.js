@@ -235,6 +235,26 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		expect(within(box, "sf-btn-label").map((n) => n.text)).toEqual(["Cancel", "Let them finish", "Stop now"]);
 		ctl("key", "Escape");
 		await until("the modal gone", () => !modal(), 5_000);
+		// the settings page, in main in the frame's place: the rail's Settings (ordinary), the palette's Roundhouse: Settings
+		// (narrow, at 720 px: the prefs page turns its nav into an icon rail under 760 px, below the narrow width). Esc closes
+		// it, back to the page shown before
+		const prefs = () => within(ctl("tree").tree, "pf")[0] ?? null;
+		if (width === "ordinary") {
+			const entry = within(ctl("tree").tree, "sf-btn-label").find((n) => n.text === "Settings");
+			expect(entry).toBeTruthy();
+			ctl("click", String(entry.rect[0] + entry.rect[2] / 2), String(entry.rect[1] + entry.rect[3] / 2));
+		} else {
+			ctl("resize", "720", "800");
+			ctl("plugins", "run", "plugin.roundhouse.settings");
+		}
+		await until(`the settings page at the ${width} width`, () => textOf(prefs() ?? {}).includes("limits.rounds"), 10_000);
+		ctl("wait", "400");
+		shot(`${width}-settings`);
+		expect(classed(prefs(), "rail")).toBe(width === "narrow");
+		expect(textOf(prefs())).toContain("alpha");
+		ctl("key", "Escape");
+		await until("the settings page closed", () => !prefs() && place() === "Overview", 5_000);
+		if (width === "narrow") ctl("resize", ...size);
 	}
 	// a block narrower still: the bar drops its lowest-priority segs first, keeping the ? and spend (full: the
 	// Overview's bar at the narrow width, where every seg shows)

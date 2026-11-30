@@ -3,7 +3,8 @@
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main as configMain, leaf } from "../src/config.js";
+import { main as configMain, fromText, leaf, SCHEMA } from "../src/config.js";
+import { settingsView } from "../src/settings.js";
 import { bashRefusal } from "../src/core.js";
 import { cli, fixture, gitIn as fakeGit, status } from "./loop-harness.js";
 import { cleanup, concurrent as test } from "./loop-fixture.js";
@@ -107,6 +108,61 @@ describe("roundhouse config", () => {
 		expect(bashRefusal("roundhouse config set --project limits.rounds 9", { role: "generator" })).toContain("never runs `roundhouse config set`");
 		expect(bashRefusal("cd x && roundhouse config unset --user notify", { role: "evaluator" })).toContain("never runs `roundhouse config set`");
 		expect(bashRefusal("roundhouse config --json", { role: "generator" })).toBeNull();
+	});
+
+	test("view: the settings page's pages, rows and controls, from both files; a dir with no config is a disabled page", async () => {
+		const fx = await fixture({ push: false, shared: [".env"], limits: { infra: 4 } });
+		putUser(fx, { limits: { rounds: 5 } });
+		const none = join(fx.env.HOME, "plain");
+		mkdirSync(none);
+		const r = await cli(fx, ["config", "view", fx.repo, none]);
+		expect(r.code).toBe(0);
+		const v = JSON.parse(r.out);
+		expect(v.pages.map((p) => [p.id, p.group, p.changed, p.disabled])).toEqual([["global", undefined, 1, undefined], [fx.repo, "Projects", 4, undefined], [none, "Projects", undefined, expect.stringContaining("not in a git repository")]]);
+		const rows = Object.fromEntries(v.sections.flatMap((s) => s.rows.map((row) => [row.id, { ...row, page: s.page, section: s.title }])));
+		// Global: only the user config's keys
+		expect(Object.keys(rows).filter((id) => id.endsWith("@global") && ["check", "checks.", "intake.", "ask."].some((k) => id.startsWith(k)))).toEqual([]);
+		expect(rows["limits.rounds@global"]).toMatchObject({ page: "global", section: "Budget and limits", changed: true, defaultLabel: "Default: 3", control: { k: "number", value: 5, min: 1 } });
+		// a project: every key, its effective value, changed where its file sets it, the inherited value as defaultLabel
+		const at = (k) => rows[`${k}@${fx.repo}`];
+		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).length).toBe(SCHEMA.length);
+		expect(at("push")).toMatchObject({ changed: true, defaultLabel: "Default: true", control: { k: "switch", on: false } });
+		expect(at("limits.rounds")).toMatchObject({ changed: false, defaultLabel: "Global: 5", control: { k: "number", value: 5 } });
+		expect(at("limits.infra")).toMatchObject({ changed: true, control: { value: 4 } });
+		expect(at("publish").control).toEqual({ k: "choice", value: "local", options: [{ value: "local", label: "local" }, { value: "pr", label: "pr" }], mono: true });
+		expect(at("route.subagents").control.options[0]).toEqual({ value: "", label: "Not set" });
+		expect(at("shared")).toMatchObject({ section: "Worktrees", control: { k: "text", value: ".env", mono: true } });
+		expect(at("notify")).toMatchObject({ section: "Notifications", changed: false, control: { k: "text", value: "" } });
+		expect(at("ask.timeoutSeconds").control).toMatchObject({ k: "number", step: 60 });
+		expect(at("check")).toMatchObject({ section: "Checks", changed: true, control: { k: "text", value: "exit 0" } });
+		// no loop runs: no restart notice
+		expect([v.leads, at("restart")]).toEqual([{}, undefined]);
+	});
+
+	test("settingsView: a running loop's page leads with the notice and a Restart row; Global lists the running loops with Restart all", () => {
+		const keys = (user) => SCHEMA.filter((s) => !user || s.user).map((s) => ({ ...s, value: s.default }));
+		const v = settingsView({ keys: keys(true) }, [{ dir: "/r/a", name: "a", report: { running: true, keys: keys(false) } }, { dir: "/r/b", name: "b", report: { running: false, keys: keys(false) } }]);
+		expect(v.leads).toEqual({ global: "Running loops read settings when they start. Running now: a.", "/r/a": "Running loops read settings when they start. This project's loop is running." });
+		const first = (page) => v.sections.find((s) => s.page === page);
+		expect(first("global").rows).toEqual([expect.objectContaining({ id: "restart-all@global", control: { k: "action", act: "restart-all", label: "Restart all" } })]);
+		expect(first("/r/a").rows).toEqual([expect.objectContaining({ id: "restart@/r/a", control: { k: "action", act: "restart", label: "Restart" } })]);
+		expect(first("/r/b").title).toBe("Models");
+	});
+
+	test("set --text reads a settings field's text by the key's schema; a blank check is refused with the loop's message", async () => {
+		const fx = await fixture();
+		const cases = [["shared", " .env , .envrc,", [".env", ".envrc"]], ["limits.rounds", "6", 6], ["budget.run", " ", null], ["push", "false", false], ["notify", "say hi", "say hi"], ["route.subagents", "", null], ["publish", "pr", "pr"]];
+		for (const [key, text, value] of cases) expect([key, fromText(key, text)]).toEqual([key, value]);
+		expect(() => fromText("limits.rounds", "five")).toThrow("limits.rounds must be a number");
+		let r = await cli(fx, ["config", "set", "--user", "--text", "limits.rounds", "6"]);
+		expect(r.code).toBe(0);
+		expect(JSON.parse(read(userFile(fx)))).toEqual({ limits: { rounds: 6 } });
+		const before = await fakeGit(fx, "rev-parse", "main");
+		r = await cli(fx, ["config", "set", "--project", "--text", "check", ""]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("check must be a command");
+		expect(await fakeGit(fx, "rev-parse", "main")).toBe(before);
+		expect((await cli(fx, ["config", "unset", "--project", "--text", "check"])).code).toBe(2);
 	});
 });
 

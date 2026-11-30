@@ -1,0 +1,81 @@
+// settingsView(user, projects): the block's settings page (a Tern `prefs` node, host.luau's settingsNode), from what
+// `roundhouse config --json` reports (src/config.js report): user is the --user report, projects [{ dir, name, report }]
+// for each listed project, or [{ dir, name, error }] for one that can't be read (its page disabled with the error).
+// Returns { pages, leads, sections }:
+// - pages: Global (the user config), then each project under the Projects group; `changed` is how many leaves that
+//   scope's file sets.
+// - leads: page id -> the line under its title, while a loop it affects runs.
+// - sections: every page's, each with its `page`; a row id is `<key>@<page id>` (a page id is "global" or the
+//   project's dir), so a search across pages names each row apart. A row's control follows its schema: boolean a
+//   switch, enum a choice, integer a stepper, the rest text (a list comma-separated). A project row shows the effective
+//   value, `changed` when the project file sets it, and `defaultLabel` the value it falls back to and where from. A page
+//   whose loop runs starts with an Applying section: Restart (Restart all on Global, for the loops running).
+// host.luau sends a row's change as `roundhouse config set --<scope> --text <key> <text>` (fromText reads it), Reset
+// as unset.
+
+const SECTIONS = [
+	["models", "Models", (k) => k.startsWith("model.")],
+	["routing", "Routing", (k) => k.startsWith("route.")],
+	["budget", "Budget and limits", (k) => /^(budget|limits)\.|^holdWhenLocked$/.test(k)],
+	["checks", "Checks", (k) => /^(check|precheck|busy|lock)$|^checks\./.test(k)],
+	["worktrees", "Worktrees", (k) => ["worktrees", "shared", "caches"].includes(k)],
+	["publishing", "Publishing", (k) => ["push", "publish", "publishMethod"].includes(k)],
+	["intake", "Intake and questions", (k) => k === "authors" || /^(intake|ask)\./.test(k)],
+	["notifications", "Notifications", (k) => k === "notify"],
+];
+const RESTART = "Running loops read settings when they start";
+// Steppers whose unit is too small to step by one.
+const STEPS = { "ask.timeoutSeconds": 60 };
+
+const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) ? v.join(", ") || "none" : String(v));
+const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join(", ") : String(v));
+
+// One key's control, showing value.
+export function control(k, value) {
+	if (k.type === "boolean") return { k: "switch", on: value === true };
+	if (k.type === "enum") {
+		const options = [...(k.default === null ? [{ value: "", label: "Not set" }] : []), ...k.enum.map((v) => ({ value: v, label: v }))];
+		return { k: "choice", value: value ?? "", options, mono: true };
+	}
+	if (k.type === "integer") return { k: "number", value: value ?? k.default ?? k.min ?? 0, min: k.min, max: k.max, step: STEPS[k.key] ?? 1 };
+	return { k: "text", value: text(value), mono: true, placeholder: k.type === "string[]" ? "None (comma-separated)" : "Not set" };
+}
+
+function rows(page, keys, row) {
+	return SECTIONS.map(([id, title, has]) => ({ id: `${id}@${page}`, title, page, rows: keys.filter((k) => has(k.key)).map(row) })).filter((s) => s.rows.length);
+}
+
+export function settingsView(user, projects) {
+	const running = projects.filter((p) => p.report?.running);
+	const pages = [{ id: "global", label: "Global", icon: "globe", changed: user.keys.filter((k) => k.userValue !== undefined).length }];
+	const leads = {};
+	const sections = [];
+	if (running.length) {
+		leads.global = `${RESTART}. Running now: ${running.map((p) => p.name).join(", ")}.`;
+		sections.push({ id: "applying@global", title: "Applying", page: "global", rows: [{ id: "restart-all@global", label: "Restart all", hint: `Restarts ${running.map((p) => p.name).join(", ")}.`, control: { k: "action", act: "restart-all", label: "Restart all" } }] });
+	}
+	sections.push(...rows("global", user.keys, (k) => ({
+		id: `${k.key}@global`, label: k.key, hint: k.doc,
+		changed: k.userValue !== undefined, defaultLabel: `Default: ${shown(k.default)}`,
+		control: control(k, k.userValue === undefined ? k.default : k.userValue),
+	})));
+	for (const p of projects) {
+		if (p.error) {
+			pages.push({ id: p.dir, label: p.name, group: "Projects", icon: "folder", disabled: p.error });
+			continue;
+		}
+		const keys = p.report.keys;
+		pages.push({ id: p.dir, label: p.name, group: "Projects", icon: "folder", changed: keys.filter((k) => k.projectValue !== undefined).length });
+		if (p.report.running) {
+			leads[p.dir] = `${RESTART}. This project's loop is running.`;
+			sections.push({ id: `applying@${p.dir}`, title: "Applying", page: p.dir, rows: [{ id: `restart@${p.dir}`, label: "Restart loop", hint: RESTART, control: { k: "action", act: "restart", label: "Restart" } }] });
+		}
+		sections.push(...rows(p.dir, keys, (k) => ({
+			id: `${k.key}@${p.dir}`, label: k.key, hint: k.doc,
+			changed: k.projectValue !== undefined,
+			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
+			control: control(k, k.value),
+		})));
+	}
+	return { pages, leads, sections };
+}

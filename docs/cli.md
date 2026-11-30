@@ -25,7 +25,8 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse approve <id> [--now]` | Apply the change a session proposed to `AGENTS.md`, `.roundhouse.json` or `.omp` (its handoff's `proposal`, kept in `.git/roundhouse/proposals/`) to main as one commit naming the issue, once the issue's branch is in main (or, the branch deleted, the issue is closed); `--now` applies it before. [Details](#roundhouse-approve). |
 | `roundhouse approve <id> --reject -m <why>` | Drop the proposal and comment the reason on the issue. |
 | `roundhouse config [--user] [--json]` | Every setting, one row per leaf (`limits.rounds`, `route.tiers.light`): with `--json`, its schema (type, enum or range, default, a doc line, whether the user config takes it), the user value, the project value, the effective value and its source (`user`, `project` or `default`). In a repo it reads the main checkout's `.roundhouse.json` over the user config, as `status --json` does; `--user` reads the user config alone, anywhere. [Details](#roundhouse-config). |
-| `roundhouse config set (--user \| --project) <key> <json-value>` / `unset (--user \| --project) <key>` | Change one setting in the [user config](configuration.md#user-config) or in `main`'s committed `.roundhouse.json`, validated first as the loop validates them at startup. [Details](#roundhouse-config). |
+| `roundhouse config set (--user \| --project) [--text] <key> <value>` / `unset (--user \| --project) <key>` | Change one setting in the [user config](configuration.md#user-config) or in `main`'s committed `.roundhouse.json`, validated first as the loop validates them at startup. [Details](#roundhouse-config). |
+| `roundhouse config view [<dir>...]` | The block's [settings page](block.md#settings) as JSON: the user config and each dir's project, pages, sections and rows. [Details](#roundhouse-config). |
 | `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
 | `roundhouse --slots N` | Change the running loop's slot count without a restart. More slots launch work at once; fewer stop nothing: running sessions finish and nothing new starts, hand-offs included, until it is under N. A new `run` uses its own `--slots`. |
 | `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. Either one stops a main check in progress. |
@@ -102,7 +103,7 @@ Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`).
 
 ### `roundhouse config`
 
-Keys are dotted to reach a leaf (`limits.rounds`, `route.tiers.light`) or name a whole key (`route`). The value is JSON: quote strings (`'"local"'`).
+Keys are dotted to reach a leaf (`limits.rounds`, `route.tiers.light`) or name a whole key (`route`). The value is JSON: quote strings (`'"local"'`). With `--text` it is what a settings field holds instead, read by the key's type: a list comma-separated (`.env, .envrc`), a number as typed, a blank value `null` where the key takes one, anything else as typed.
 
 Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`, `limits.rounds -1`, `publishMethod "squash"`) prints the loop's own message, naming the key and file, changes nothing and exits 1.
 
@@ -111,6 +112,8 @@ Before writing, the changed file is merged with the other and validated exactly 
 `unset --project` removes the key, back to the user value or the default; `set --project <key> null` turns a user setting off for that project (`route null`: no routing).
 
 Changes apply at the next loop start; the output says so when this repo's loop is running. Writes refuse in a loop's session (`ROUNDHOUSE_MANAGED=1`).
+
+`roundhouse config view <dir>...` prints what the block's [settings page](block.md#settings) draws: a Global page for the user config, then one per dir (a dir whose config can't be read, or that isn't set up, a disabled page saying why), each setting a row with its control, value, whether that file sets it and the value it falls back to.
 
 ### `roundhouse --dry-run`
 

@@ -157,8 +157,8 @@ case("rail: a block narrower than 140 columns has the dropdown first and no rail
 		table.insert(values, o.value)
 		table.insert(labels, o.label)
 	end
-	same(values, { "overview", "needs", ALPHA, BETA, CAROL }, "its entries")
-	same(labels, { "Overview", "Needs you", "ralpha", "rbeta", "rcarol" }, "their labels")
+	same(values, { "overview", "needs", ALPHA, BETA, CAROL, "settings" }, "its entries, Settings last")
+	same(labels, { "Overview", "Needs you", "ralpha", "rbeta", "rcarol", "Settings" }, "their labels")
 	eq(jump.p.value, "overview", "the entry shown")
 	b.event({ ev = "change", id = "main.jump", value = BETA })
 	eq(jumped(b), BETA, "the dropdown follows")

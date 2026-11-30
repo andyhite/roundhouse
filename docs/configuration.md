@@ -9,7 +9,7 @@ Part of the [Roundhouse README](../README.md).
 
 ## `.roundhouse.json`
 
-Every key except `check` is optional. A key not in this table stops the loop at startup, naming the key and the file, so a typo such as `budjet` can't silently leave a limit unset. The loop reads this file, over the [user config](#user-config), when it starts, so restart the loop to apply changes. The User config column marks the keys the user config also takes. Both files can also be changed with [`roundhouse config set`](cli.md#roundhouse-config) or from the block's settings page, which validate a change as the loop does before writing it.
+Every key except `check` is optional. A key not in this table stops the loop at startup, naming the key and the file, so a typo such as `budjet` can't silently leave a limit unset. The loop reads this file, over the [user config](#user-config), when it starts, so restart the loop to apply changes. The User config column marks the keys the user config also takes. Both files can also be changed with [`roundhouse config set`](cli.md#roundhouse-config) or from the block's [settings page](block.md#settings), which validate a change as the loop does before writing it.
 
 | Key | User config | Default | Meaning |
 |---|---|---|---|

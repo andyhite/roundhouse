@@ -2,7 +2,7 @@
 -- Window half (runs in the UI):
 -- - palette commands, all going to the window's one Roundhouse block (the host's `loops`; shown, switching Tern session
 --   if needed), else opening it: Roundhouse: Open overview (ctrl+alt+shift+r) shows its Overview; Add project… asks
---   for Add project; Go to project opens the focused pane's project's page; Start all, Stop all and Restart all
+--   for Add project; Settings opens its settings page; Go to project opens the focused pane's project's page; Start all, Stop all and Restart all
 --   run the block's head action; Answer waiting agent… and Next waiting agent
 --   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input (kv `tower`'s waiting, towerView's),
 --   answer it from a pick and prompt, or show its tab (kv `tower`'s next says which), cycling through the waiting ones;
@@ -204,6 +204,16 @@ tern.command({
 	icon = "repeat",
 	run = function(cx)
 		toBlock(cx, { ev = "action", act = "add" }, { "add" })
+	end,
+})
+
+-- Roundhouse: Settings: the block's settings page (the global and each project's config).
+tern.command({
+	id = "settings",
+	title = "Roundhouse: Settings",
+	icon = "repeat",
+	run = function(cx)
+		toBlock(cx, { ev = "action", act = "settings" }, { "settings" })
 	end,
 })
 

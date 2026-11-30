@@ -14,17 +14,22 @@
 //   turns a user setting off.
 //   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (core bashRefusal refuses
 //   them typed). Changes apply at the next loop start.
+// roundhouse config view [<dir>...]: the block's settings page (settingsView, src/settings.js) for the user config and
+//   each dir's project, as JSON; a dir whose config can't be read is a disabled page saying why.
+// set --text <key> <text>: the value is what a settings field holds, read by the key's schema (fromText) instead of JSON.
 // main(deps) as src/reply.js's: argv as after `roundhouse`, commands through run, returns the exit code (0 done, 1
 // refused or failed, 2 usage).
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { commitToMain, mainWorktree } from "./approve.js";
 import { runCommand } from "./command.js";
 import { atomicWrite, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, ownerAlive, pidAlive, readJson, readJsonSafe, TIERS, USER_KEYS, userConfigFile } from "./core.js";
+import { settingsView } from "./settings.js";
 
-const usage = "usage: roundhouse config [--user] [--json] | roundhouse config set (--user | --project) <key> <json-value> | roundhouse config unset (--user | --project) <key>";
-const FAILED = Symbol("failed");
+const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [<dir>...] | roundhouse config set (--user | --project) [--text] <key> <value> | roundhouse config unset (--user | --project) <key>";
+// A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse.json).
+const fail = (text, code = 1, why = null) => { throw Object.assign(new Error(text), { code, why }); };
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const ROUTE_TIERS = ["auto", ...TIERS];
 
@@ -99,9 +104,47 @@ export function edited(obj, path, value) {
 	return set(obj, 0);
 }
 
+// The value a settings field's text stands for, by the key's schema: a list is comma-separated, a number parsed, a
+// blank nullable value null; anything else as typed, for the loop's validation to judge.
+export function fromText(key, text) {
+	const s = SCHEMA.find((x) => x.key === key);
+	if (!s) fail(`${key} is not a setting. Nothing changed.`);
+	const t = text.trim(), nullable = s.type.endsWith("|null") || (s.type === "enum" && s.default === null);
+	if (t === "" && nullable) return null;
+	if (s.type === "string[]") return t.split(",").map((x) => x.trim()).filter(Boolean);
+	if (s.type === "boolean") return t === "true" ? true : t === "false" ? false : fail(`${key} must be true or false. Nothing changed.`);
+	if (/^(number|integer)/.test(s.type)) return t !== "" && Number.isFinite(Number(t)) ? Number(t) : fail(`${key} must be a number, got ${JSON.stringify(text)}. Nothing changed.`);
+	return s.type === "enum" ? t : text;
+}
+
+// Where cwd's config lives and what both files hold; refusals throw (fail).
+async function where({ cwd, env, run, alive }) {
+	const userFile = userConfigFile(env);
+	const readFile = (file, fallback) => { try { return readJson(file, fallback); } catch (e) { fail(`${file} isn't valid JSON: ${e.message}. Nothing changed.`); } };
+	const user = readFile(userFile, {});
+	const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
+	const common = r.code ? null : r.out.trim();
+	const root = common && dirname(common), projectFile = root && join(root, CONFIG);
+	const running = Boolean(common) && ownerAlive(readJsonSafe(join(common, "roundhouse/loop.lock/owner.json"), null), alive);
+	const merge = (raw, u) => { try { return mergeConfig(raw, u, { projectFile: projectFile ?? CONFIG, userFile }); } catch (e) { fail(`${e.message}. Nothing changed.`); } };
+	return { userFile, readFile, user, common, root, projectFile, running, merge };
+}
+
+// What `config --json` prints for cwd: the user scope alone, or cwd's project over it.
+async function report(deps, userScope) {
+	const { userFile, readFile, user, common, root, projectFile, running, merge } = await where(deps);
+	if (!userScope && !common) fail("roundhouse config: not in a git repository; roundhouse config --user reads the user config alone.");
+	const project = userScope ? null : readFile(projectFile, null);
+	if (!userScope && project === null) fail(`${CONFIG} is missing in ${root}: run roundhouse init, or roundhouse config --user for the user config alone.`, 1, "unset");
+	const { config, sources } = merge(project, user);
+	const keys = SCHEMA.filter((s) => !userScope || s.user).map((s) => {
+		const path = s.key.split("."), v = leaf(config, path);
+		return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project) };
+	});
+	return { scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys };
+}
+
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }) {
-	let code = 0;
-	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
 	const must = async (cmd, opts = {}) => {
 		const r = await run(cmd, { cwd, env, ...opts });
 		if (r.code) fail(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
@@ -109,44 +152,41 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	};
 	let tmp = null;
 	try {
-		const [, verb, ...rest] = argv;
+		const [, verb, ...args] = argv;
 		const write = verb === "set" || verb === "unset";
+		const text = write && args[1] === "--text";
+		const rest = text ? [args[0], ...args.slice(2)] : args;
 		if (write) {
-			if (rest.length !== (verb === "set" ? 3 : 2) || !["--user", "--project"].includes(rest[0]) || !rest[1] || rest[1].split(".").some((k) => !k)) fail(usage, 2);
-		} else if (!argv.slice(1).every((a) => a === "--user" || a === "--json")) fail(usage, 2);
+			if (rest.length !== (verb === "set" ? 3 : 2) || (text && verb !== "set") || !["--user", "--project"].includes(rest[0]) || !rest[1] || rest[1].split(".").some((k) => !k)) fail(usage, 2);
+		} else if (verb !== "view" && !argv.slice(1).every((a) => a === "--user" || a === "--json")) fail(usage, 2);
 		if (write && env.ROUNDHOUSE_MANAGED === "1") fail("roundhouse config set and unset are the human's: they refuse in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
 
-		const userFile = userConfigFile(env);
-		const readFile = (file, fallback) => { try { return readJson(file, fallback); } catch (e) { fail(`${file} isn't valid JSON: ${e.message}. Nothing changed.`); } };
-		const user = readFile(userFile, {});
-		const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-		const common = r.code ? null : r.out.trim();
-		const root = common && dirname(common), projectFile = root && join(root, CONFIG);
-		const running = Boolean(common) && ownerAlive(readJsonSafe(join(common, "roundhouse/loop.lock/owner.json"), null), alive);
-		const merge = (raw, u) => { try { return mergeConfig(raw, u, { projectFile: projectFile ?? CONFIG, userFile }); } catch (e) { fail(`${e.message}. Nothing changed.`); } };
-		const restart = running ? " The loop running here keeps its settings until it restarts." : "";
-
+		if (verb === "view") {
+			const deps = { env, run, alive };
+			const user = await report({ ...deps, cwd }, true);
+			const projects = await Promise.all(args.map(async (dir) => {
+				try { return { dir, name: basename(dir), report: await report({ ...deps, cwd: dir }, false) }; }
+				catch (e) { return { dir, name: basename(dir), error: e.why === "unset" ? "Set up first" : e.message }; }
+			}));
+			stdout(JSON.stringify(settingsView(user, projects)));
+			return 0;
+		}
 		if (!write) {
-			const userScope = argv.includes("--user");
-			if (!userScope && !common) fail("roundhouse config: not in a git repository; roundhouse config --user reads the user config alone.");
-			const project = userScope ? null : readFile(projectFile, null);
-			if (!userScope && project === null) fail(`${CONFIG} is missing in ${root}: run roundhouse init, or roundhouse config --user for the user config alone.`);
-			const { config, sources } = merge(project, user);
-			const keys = SCHEMA.filter((s) => !userScope || s.user).map((s) => {
-				const path = s.key.split("."), v = leaf(config, path);
-				return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project) };
-			});
-			if (argv.includes("--json")) stdout(JSON.stringify({ scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys }, null, 2));
+			const r = await report({ cwd, env, run, alive }, argv.includes("--user"));
+			if (argv.includes("--json")) stdout(JSON.stringify(r, null, 2));
 			else {
-				const w = Math.max(...keys.map((k) => k.key.length));
-				stdout(`${userScope ? userFile : `${projectFile} over ${userFile}`}:\n${keys.map((k) => `  ${k.key.padEnd(w)}  ${JSON.stringify(k.value)}  (${k.source})`).join("\n")}`);
+				const w = Math.max(...r.keys.map((k) => k.key.length));
+				stdout(`${r.projectFile ? `${r.projectFile} over ${r.userFile}` : r.userFile}:\n${r.keys.map((k) => `  ${k.key.padEnd(w)}  ${JSON.stringify(k.value)}  (${k.source})`).join("\n")}`);
 			}
 			return 0;
 		}
 
-		const [scope, key, text] = rest, path = key.split(".");
+		const { userFile, readFile, user, common, projectFile, running, merge } = await where({ cwd, env, run, alive });
+		const restart = running ? " The loop running here keeps its settings until it restarts." : "";
+		const [scope, key, raw] = rest, path = key.split(".");
 		let value;
-		if (verb === "set") try { value = JSON.parse(text); } catch { fail(`${JSON.stringify(text)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2); }
+		if (verb === "set" && text) value = fromText(key, raw);
+		else if (verb === "set") try { value = JSON.parse(raw); } catch { fail(`${JSON.stringify(raw)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2); }
 		const said = verb === "set" ? `set ${key} to ${JSON.stringify(value)}` : `unset ${key}`;
 
 		if (scope === "--user") {
@@ -183,8 +223,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		stdout(`${CONFIG}: ${said}, committed to main as ${commit.slice(0, 12)}. Not pushed: the next roundhouse merge pushes main. It applies at the next loop start.${restart}`);
 		return 0;
 	} catch (e) {
-		if (e !== FAILED) { stderr(e.message); return 1; }
-		return code;
+		stderr(e.message);
+		return e.code ?? 1;
 	} finally {
 		if (tmp) rmSync(tmp, { recursive: true, force: true });
 	}

@@ -6,7 +6,7 @@
 -- runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the backstop for
 -- what neither shows. What it answers feeds:
 -- - the `roundhouse.loops` blocks: a resizable rail (towerView's rail: Overview, Needs you with its count, then each
---   project with its busy/slots · state, needs-you count and tone, Add project at its bottom) beside the page of the
+--   project with its busy/slots · state, needs-you count and tone, Add project and Settings at its bottom) beside the page of the
 --   entry selected; a block narrower than RAIL_COLS shows a dropdown of the same entries at its top instead. The
 --   Overview's page: a head row (the name, towerView's head meta and freshness, and at its right Restart all as a split
 --   button whose menu holds Start all and Stop all, then Add project), the update notice and the stats strip under it
@@ -3051,6 +3051,7 @@ local function railNode(state: any): any
 		tern.ui.node("list", { key = "projects", selected = if place then nil else `{PROJECT_LIST}.{at}` }, projects),
 		tern.ui.node("spacer", { key = "fill", grow = 1 }),
 		tern.ui.button("Add project", { key = "add-project", icon = "plus", variant = "quiet", busy = state.adding, actions = { click = "add-project" } }),
+		tern.ui.button("Settings", { key = "settings", icon = "gear", variant = "quiet", actions = { click = "settings" } }),
 	})
 end
 
@@ -3068,7 +3069,176 @@ local function jumpNode(state: any): any
 		end
 		table.insert(options, { value = e.id, label = e.label, icon = e.icon, detail = if #detail > 0 then table.concat(detail, " · ") else nil, group = if i > 2 then "Projects" else nil })
 	end
+	table.insert(options, { value = "settings", label = "Settings", icon = "gear" })
 	return tern.ui.node("select", { key = "jump", value = here(state), options = options, role = if state.railFocus then "roundhouse.rail-focused" else "roundhouse.rail" })
+end
+
+-- ── the settings page ──────────────────────────────────────────────────────────────────────────
+-- Settings (the rail's entry, the dropdown's, window.luau's Roundhouse: Settings) draws a Tern `prefs` page in main, in
+-- the frame's place: Global (the user config), then a page per listed project. What it shows is settingsView's
+-- (src/settings.js), from `roundhouse config view <dirs>`, read again after every write. A row's id is
+-- `<key>@<page>` (a page is "global" or a project's dir). A change runs `roundhouse config set --<scope> --text <key>
+-- <value>`, Reset `unset`, in that project's repo (Global's in HOME); a refusal shows as the row's warning and the row
+-- keeps the file's value. A text row edits in the key handler (editing.draft at editing.cursor; ↵ commits, Esc
+-- cancels); with no row editing, typing goes to the search, which keeps the rows whose label or hint holds it, across
+-- pages. Close, or Esc with no search, shows the page that was there before.
+local SETTINGS = "main.settings"
+local HOME = tern.getenv("HOME") or "/"
+
+local function readSettings(state: any, cx: BlockCx)
+	local args = { "config", "view" }
+	for _, dir in listed() do
+		table.insert(args, dir)
+	end
+	roundhouse(args, HOME, 30000, function(r)
+		local st = state.settings
+		if not (blocks[cx] and st) then
+			return
+		end
+		local ok, v = pcall(tern.json.decode, r.stdout or "")
+		if r.status == 0 and ok and type(v) == "table" then
+			st.view, st.error = v, nil
+		else
+			st.error = failureText(r, "roundhouse config view", 30000)
+		end
+		cx:render()
+	end)
+end
+
+local function openSettings(state: any, cx: BlockCx)
+	if not state.settings then
+		state.settings = { page = "global", query = "", warn = {} }
+	end
+	readSettings(state, cx)
+	cx:render()
+end
+
+-- The row with id `id` as settingsView drew it, else nil.
+local function settingsRow(st: any, id: string): any
+	for _, s in (if st.view then st.view.sections else {}) do
+		for _, r in s.rows do
+			if r.id == id then
+				return r
+			end
+		end
+	end
+	return nil
+end
+
+-- Runs row id's change: value as its text, or nil for Reset (unset).
+local function settingsSet(state: any, cx: BlockCx, id: string, value: string?)
+	local key, page = string.match(id, "^([^@]+)@(.+)$")
+	if not (key and page) then
+		return
+	end
+	local scope = if page == "global" then "--user" else "--project"
+	local args = if value == nil then { "config", "unset", scope, key :: string } else { "config", "set", scope, "--text", key :: string, value }
+	roundhouse(args, if page == "global" then HOME else page :: string, 30000, function(r)
+		local st = state.settings
+		if not (blocks[cx] and st) then
+			return
+		end
+		st.warn[id] = if r.status == 0 then nil else failureText(r, "roundhouse config", 30000)
+		readSettings(state, cx)
+		cx:render()
+	end)
+end
+
+-- The prefs node: the page's sections, or with a search every page's rows whose label or hint holds it.
+local function settingsNode(state: any): any
+	local st = state.settings
+	local v = st.view or { pages = { { id = "global", label = "Global", icon = "globe" } }, leads = {}, sections = {} }
+	local q = string.lower(trim(st.query))
+	local sections = {}
+	for _, s in v.sections do
+		local rows = {}
+		for _, r in s.rows do
+			if (q == "" and s.page == st.page) or (q ~= "" and string.find(string.lower(`{r.label} {r.hint or ""}`), q, 1, true)) then
+				local row = table.clone(r)
+				row.warning = st.warn[r.id]
+				table.insert(rows, row)
+			end
+		end
+		if #rows > 0 then
+			table.insert(sections, { id = s.id, title = s.title, page = s.page, rows = rows })
+		end
+	end
+	local lead = if st.error then st.error elseif st.view then v.leads[st.page] else "Reading the settings…"
+	return tern.ui.node("prefs", { key = "settings", title = "Roundhouse", pages = v.pages, page = st.page, lead = lead, sections = sections,
+		query = st.query, cursor = if st.editing then nil else u16(st.query), editing = st.editing })
+end
+
+local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
+	local st = state.settings
+	if ev.ev == "action" and ev.act == "close" and ev.value == nil then
+		state.settings = nil
+	elseif ev.ev == "action" and ev.act == "close" then
+		st.editing = nil -- an open menu's button again, or a click outside it
+	elseif ev.ev == "action" and ev.act == "page" and type(ev.value) == "string" then
+		st.page, st.query, st.editing = ev.value, "", nil
+	elseif ev.ev == "action" and ev.act == "restart" and type(ev.value) == "string" then
+		press(state, cx, string.match(ev.value, "@(.+)$") or "", "restart")
+	elseif ev.ev == "action" and ev.act == "restart-all" then
+		allAction(state, cx, "restart")
+	elseif ev.ev == "activate" and type(ev.item) == "string" then
+		-- a text field: its draft, the caret at its end; a popup choice: its menu
+		local r = settingsRow(st, ev.item)
+		if r and r.control.k == "text" then
+			st.editing = { row = ev.item, draft = r.control.value, cursor = u16(r.control.value) }
+		elseif r then
+			st.editing = { row = ev.item }
+		end
+	elseif ev.ev == "change" and type(ev.item) == "string" then
+		st.editing = nil
+		settingsSet(state, cx, ev.item, if ev.value == nil then nil else tostring(ev.value))
+	else
+		return
+	end
+	cx:render()
+end
+
+-- Keys while the settings page shows: a text row's draft while one edits, else the search; Esc cancels the edit,
+-- then clears the search, then closes the page.
+local function settingsKey(state: any, key: Key, cx: BlockCx): boolean
+	local st = state.settings
+	local e = st.editing
+	if key.name == "escape" then
+		if e then
+			st.editing = nil
+		elseif st.query ~= "" then
+			st.query = ""
+		else
+			state.settings = nil
+		end
+		return true
+	end
+	if e and e.draft == nil then
+		return false -- an open menu: its clicks choose
+	end
+	local texts = { d = if e then e.draft else st.query }
+	local carets = { d = if e then e.cursor else u16(st.query) }
+	local c = carets.d
+	if e and key.name == "enter" then
+		st.editing = nil
+		settingsSet(state, cx, e.row, e.draft)
+		return true
+	elseif e and (key.name == "left" or key.name == "right") then
+		carets.d = step16(texts.d, c, if key.name == "left" then -1 else 1)
+	elseif e and (key.name == "home" or key.name == "end") then
+		carets.d = if key.name == "home" then 0 else u16(texts.d)
+	elseif key.name == "backspace" then
+		splice(texts, carets, "d", step16(texts.d, c, -1), c, "")
+	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
+		splice(texts, carets, "d", c, c, key.text)
+	else
+		return false
+	end
+	if e then
+		e.draft, e.cursor = texts.d, carets.d
+	else
+		st.query = texts.d
+	end
+	return true
 end
 
 tern.block.define("loops", {
@@ -3107,6 +3277,14 @@ tern.block.define("loops", {
 				end
 			end)
 		end
+		-- window.luau's Roundhouse: Settings opens it with { "settings" }
+		if not saved and type(args) == "table" and table.find(args, "settings") then
+			tern.timer(0, function()
+				if blocks[cx] then
+					openSettings(state, cx)
+				end
+			end)
+		end
 		-- its Restart all, Stop all and Start all open it, when no block is open in that session, with { "all", act }:
 		-- acted on once the first answer is in (publish)
 		if not saved and type(args) == "table" and args[1] == "all" and type(args[2]) == "string" then
@@ -3136,6 +3314,9 @@ tern.block.define("loops", {
 	view = function(state, cx)
 		local data = state.data
 		state.cols = cx.cols -- the rail gives way to its dropdown in a narrow block
+		if state.settings then
+			return { main = tern.ui.col({ settingsNode(state) }) }
+		end
 		local overview = state.scope == "all"
 		local proj = if overview then nil else section(state, state.scope)
 		-- the Overview's Needs you page: its head is the inbox's (its count and the filter), with no stats strip
@@ -3305,7 +3486,13 @@ tern.block.define("loops", {
 		return { main = main, dock = if bar then tern.ui.col({ bar }) else nil, layer = layer }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
-		if ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then
+		if state.settings and ev.id == SETTINGS then
+			settingsEvent(state, ev, cx)
+		elseif ev.ev == "action" and ev.act == "settings" then
+			openSettings(state, cx) -- the rail's Settings, or window.luau's Roundhouse: Settings in a block open already
+		elseif ev.ev == "change" and ev.id == JUMP and ev.value == "settings" then
+			openSettings(state, cx)
+		elseif ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then
 			-- Native editing: Tern's selection typed or deleted over, or the caret placed by a click. An edit
 			-- computed against another text than the draft (len) is stale: dropped.
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(state.drafts[state.sel] or "") then
@@ -3605,6 +3792,9 @@ tern.block.define("loops", {
 		end
 	end,
 	key = function(state: any, key: Key, cx: BlockCx): boolean?
+		if state.settings then
+			return settingsKey(state, key, cx)
+		end
 		-- An open Add project or Set up overlay takes every key; what it doesn't use does nothing.
 		if state.dialog then
 			return dialogKey(state, key, cx)
