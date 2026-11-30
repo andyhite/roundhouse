@@ -602,6 +602,83 @@ case("Start loop runs the loop as bun in the project under the plugin's PATH (bu
 	eq(S.watcher.env.PATH, S.path, "the watcher's PATH")
 end)
 
+-- Every process the host started (runs and spawns): none goes through /usr/bin/env, and each is a bun script.
+local function allBun(w: any)
+	local argvs = {}
+	for _, c in w.calls do
+		table.insert(argvs, c.argv)
+	end
+	for _, c in w.children do
+		table.insert(argvs, c.argv)
+	end
+	yes(#argvs >= 3, "the host ran its processes")
+	for _, argv in argvs do
+		eq(argv[1], "bun", "program of " .. table.concat(argv, " "))
+		eq(table.find(argv, "/usr/bin/env"), nil, "no /usr/bin/env in " .. table.concat(argv, " "))
+	end
+end
+
+case("on Linux the plugin's PATH is `:`-joined from bun's folders, ~/.local/bin, PATH and /usr/local/bin, with no macOS folder, and every process starts as bun", function(w)
+	w.os = "linux"
+	local home = "/home/u"
+	local want = `{home}/.bun/bin:{home}/.local/bin:/usr/bin:/bin:/usr/local/bin`
+	local S, loop = started(w, "loops-stopped", {
+		paths = {
+			[home .. "/.bun/bin"] = {}, [home .. "/.local/bin"] = {}, ["/usr/local/bin"] = {},
+			-- macOS's folders exist here too: Linux must not take them
+			[home .. "/Library/Application Support/Tern/omp/bin"] = {}, ["/opt/homebrew/bin"] = {},
+		},
+		path = want,
+	}, 2)
+	eq(S.path, want, "the expected PATH")
+	eq(loop.env.PATH, want, "the loop's PATH")
+	eq(S.watcher.env.PATH, want, "the watcher's PATH")
+	eq(string.find(loop.env.PATH, "Library", 1, true), nil, "no Library folder")
+	eq(string.find(loop.env.PATH, "homebrew", 1, true), nil, "no Homebrew folder")
+	same(loop.argv, { "bun", BIN, "run", "--session", "alpha-work", "--slots", "2" }, "the loop's command")
+	allBun(w)
+end)
+
+case("on Windows the plugin's PATH is `;`-joined, its folders built with `\\` from USERPROFILE, and no process goes through /usr/bin/env", function(w)
+	w.os = "windows"
+	w.env.USERPROFILE = "C:\\Users\\u"
+	w.env.PATH = "C:\\Windows\\System32;C:\\Tools"
+	local want = "C:\\Users\\u\\.bun\\bin;C:\\Windows\\System32;C:\\Tools"
+	local S, loop = started(w, "loops-stopped", {
+		paths = {
+			["C:\\Users\\u\\.bun\\bin"] = {}, ["C:\\Windows\\System32"] = {}, ["C:\\Tools"] = {},
+			-- POSIX folders exist here too: Windows must not take them
+			["/usr/local/bin"] = {}, ["/home/u/.bun/bin"] = {},
+		},
+		path = want,
+	}, 2)
+	eq(loop.env.PATH, want, "the loop's PATH")
+	eq(S.watcher.env.PATH, want, "the watcher's PATH")
+	same(loop.argv, { "bun", BIN, "run", "--session", "alpha-work", "--slots", "2" }, "the loop's command")
+	allBun(w)
+end)
+
+case("with no bun in any PATH folder the block's error names bun and the folders it looked in", function(w)
+	w.os = "linux"
+	w.noBun = true
+	w.paths["/home/u/.local/bin"] = {}
+	w.spawnFails = function(_argv)
+		return "No such file or directory (os error 2)"
+	end
+	w.respond(function(call)
+		return if table.find(call.argv, "--outage") then { status = 1, stderr = "no snapshot" } else nil
+	end)
+	w.kv.set("projects", { { path = DIR } })
+	w.load("host")
+	w.flush()
+	local b = w.open(5)
+	w.flush()
+	local main = b.text("main")
+	has(main, "Can't read the loops", "the error card")
+	has(main, "roundhouse tower couldn't start: bun not found in /home/u/.local/bin, /usr/bin, /bin", "the error names bun and the folders")
+	lacks(main, "No such file", "the OS's own words")
+end)
+
 case("supervise rounds come 500 ms after load, then every 10 s, only while some project is kept running", function(w)
 	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true, since = EPOCH_MS } } })
 	eq(#S.asks, 0, "rounds at load")

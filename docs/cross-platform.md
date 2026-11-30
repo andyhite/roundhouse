@@ -36,7 +36,7 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | `caffeinate -dims -w <pid>` | `src/loop.js:1200` | Keeping the Mac awake while a loop runs | A warning; the loop goes on |
 | `ioreg` (`CGSSessionScreenIsLocked`) | `src/loop.js:597` | `holdWhenLocked`, the screen-locked alert | Reads as unlocked |
 | `~/Library/Application Support/tern-kata/lanes.toml` | `src/init.js:105` | Board lanes | Written to a folder nothing reads |
-| `~/Library/Application Support/Tern/omp/bin`, Homebrew folders | `host.luau:163-168` | The plugin's PATH | Skipped when absent |
+| `~/Library/Application Support/Tern/omp/bin`, Homebrew folders | `host.luau`'s `buildPath` | The plugin's PATH on macOS only; Linux and Windows get their own folders | Skipped when absent |
 
 ### POSIX only (works on Linux, not on Windows)
 
@@ -49,8 +49,8 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | `ps -o command= -p`, `pgrep -f` | `src/main-check.js:113`, `src/worktrees.js:35` | A killed loop's leftover verify; `busy` |
 | `symlinkSync` | `src/init.js:146`, `src/worktrees.js:61`, `:81` | Prompts, the kata extension, `shared` |
 | `env K=V … omp` as a tab's program | `src/loop.js:675-681`, `src/unblock.js:35` | Launching a session |
-| `:` as the PATH separator | `src/loop.js:675`, `src/unblock.js:35`, `host.luau:164-171` | Sessions' and the plugin's PATH |
-| `/usr/bin/env bun` | `host.luau:176`, `bin/roundhouse:1` | Starting the tool |
+| `:` as the PATH separator | `src/loop.js:675`, `src/unblock.js:35` | Sessions' PATH |
+| `/usr/bin/env` | `bin/roundhouse:1` | The tool's shebang (the plugin runs `bun <plugin dir>/bin/roundhouse` itself) |
 | Paths compared as text with `/` | `src/supervise.js:24`, `src/tower.js:160`, `src/project.js:69-70`, `src/approve.js:40`, `src/core.js:407`, `:954`, `:1033` | Matching projects, guarded files |
 | `mode & 0o111` | `src/doctor.js:207` | Doctor's "lock isn't executable" |
 | XDG folders as the only defaults | `src/core.js:221`, `:376`, `src/loop.js:307` | User config, machine-scope state |

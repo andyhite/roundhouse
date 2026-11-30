@@ -280,7 +280,7 @@ case("the block draws a skeleton until the first poll answers, never No projects
 	local runs = w.callsWith("candidates")
 	eq(#runs, 1, "candidates runs")
 	same({ table.unpack(runs[1].argv, 1, 5) }, { "/usr/bin/env", "bun", PLUGIN, "project", "candidates" }, "the candidates' command")
-	eq(#runs[1].argv, 5, "no project listed: no --listed")
+	eq(#runs[1].argv, 4, "no project listed: no --listed")
 	eq(runs[1].cwd, "/plugin", "the candidates' directory")
 	w.reply(runs[1], { status = 0, stdout = '{"items":[{"name":"kata-one","detail":"/r/one","path":"/r/one","group":"Kata projects"}]}' })
 	w.flush()

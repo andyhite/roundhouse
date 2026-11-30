@@ -14,6 +14,8 @@
 --   call; timers and events get w.cx, whose agents list is w.agents.
 --   The window's cx lists the open blocks in cx.session:panes() and records cx:pick in w.picks; w.kvReadOnly and
 --   w.spawnFails make tern.kv.set and tern.process.spawn raise.
+--   w.os is what tern.runtime.os reports (default "macos"); bun is found in every folder `w.paths` lists (tern.fs.exists of
+--   <folder>/bun, or <folder>\bun.exe) unless w.noBun.
 --   Window cx also has the agents' ask / interrupt (w.asks, w.interrupts) and transcript (w.transcripts by pane, w.transcriptCalls), the session's focused / tab_of / sessions
 --   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx:new_block (w.newBlocks), cx:prompt
 --   (w.prompts, like w.picks) and session:surface of an open block (w.blocks[pane]); b.key takes modifiers as a third argument.
@@ -397,7 +399,7 @@ function M.world(sources: { [string]: (any, any) -> () })
 	local w: any = {
 		now = 0,
 		env = { HOME = "/home/u", PATH = "/usr/bin:/bin" } :: { [string]: string? },
-		paths = {} :: { [string]: { string } }, -- directory -> its entries, for tern.fs.exists / list
+		paths = { ["/usr/bin"] = {}, ["/bin"] = {} } :: { [string]: { string } }, -- directory -> its entries, for tern.fs.exists / list (the default PATH's folders exist)
 		store = {} :: { [string]: string }, -- kv: key -> JSON text, as the SDK keeps it
 		logs = {},
 		calls = {}, -- every tern.process.run: { argv, cwd, env, timeout, answered }
@@ -417,6 +419,8 @@ function M.world(sources: { [string]: (any, any) -> () })
 		events = {}, -- every cx.session:event the window sent
 		picks = {}, -- every cx:pick the window asked, { opts, cb }
 		spawnFails = nil, -- fn(argv) -> why: a tern.process.spawn that raises (a program that can't start)
+		os = "macos", -- tern.runtime.os: "macos", "linux" or "windows"
+		noBun = false, -- true: no folder holds bun (every other path in `paths` exists as listed)
 		kvReadOnly = false, -- tern.kv.set raises while true (a case's own w.kv.set still works)
 		asks = {}, -- every cx.agents:ask the window made, { pane, text }
 		interrupts = {} :: { number }, -- every cx.agents:interrupt
@@ -785,6 +789,10 @@ function M.world(sources: { [string]: (any, any) -> () })
 		}, "tern.log"),
 		fs = strict({
 			exists = function(path: string): boolean
+				-- bun is in every folder the case lists, unless w.noBun
+				if not w.noBun and (string.match(path, "[/\\]bun$") or string.match(path, "[/\\]bun%.exe$")) then
+					return true
+				end
 				return w.paths[path] ~= nil
 			end,
 			list = function(path: string): { string }
@@ -795,6 +803,16 @@ function M.world(sources: { [string]: (any, any) -> () })
 				return table.clone(entries)
 			end,
 		}, "tern.fs"),
+		runtime = setmetatable({}, { -- read at each call: a case sets w.os before it loads the host
+			__index = function(_, k)
+				if k == "os" then
+					return w.os
+				elseif k == "jit" then
+					return false
+				end
+				error(`fake tern.runtime has no member {tostring(k)}`, 2)
+			end,
+		}),
 		process = strict({ run = run, spawn = spawn }, "tern.process"),
 		pane = strict({
 			list = function()

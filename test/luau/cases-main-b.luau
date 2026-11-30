@@ -1146,14 +1146,14 @@ case("main-b: a feed line the watcher answers shows at once with no new tower pr
 	eq(#w.children, 1, "not before 1 s")
 	w.advance(1)
 	eq(#w.children, 2, "the watcher started again")
-	same({ w.children[2].argv[4], w.children[2].argv[5] }, { "tower", "--watch" }, "the new watcher's command")
+	same({ w.children[2].argv[3], w.children[2].argv[4] }, { "tower", "--watch" }, "the new watcher's command")
 	answer(w, w.children[2], "mainb-watched-two")
 	lacks(main(b), "stale", "live again")
 	has(main(b), "watched line two", "following the feed as before")
 	-- HEAD's starts() == ["--watch", "--outage", "--watch"]: the two watchers are spawned (children), the outage a run between them
 	local starts = {}
 	for _, c in w.children do
-		table.insert(starts, c.argv[5])
+		table.insert(starts, c.argv[4])
 	end
 	same(starts, { "--watch", "--watch" }, "the watchers spawned, the first and its restart")
 	eq(#w.callsWith("--outage"), 1, "one outage run, between them")
