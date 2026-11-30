@@ -58,7 +58,7 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
    - Children labelled `acceptance` are what the evaluator checks.
    - `priority` orders the queue.
    - Put project specifics, such as how to build, test and verify, in the project's `AGENTS.md`.
-4. **Start.** Choose how many sessions run at once (8 by default). The panel previews what would launch and why every other open issue is skipped. **Start loop** runs the loop in the background, with no pane of its own. The plugin restarts it if it crashes and keeps it running until you stop it.
+4. **Start.** Choose how many sessions run at once (8 by default). The panel previews what would launch and why every other open issue is skipped. **Start loop** runs the loop in the background, with no pane of its own. The plugin restarts it if it crashes and keeps it running until you stop it. A loop that exits within 10 s with no output 5 times in a row is shown as failed (`exited <status> after <seconds> s with no output, 5 times in a row`), not restarted again; a longer run or a new Start counts from 0.
 
 ## How a loop works
 

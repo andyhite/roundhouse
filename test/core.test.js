@@ -525,7 +525,7 @@ describe("supervision", () => {
 		expect(supervision({ own: false, since: 5, exit: ran(300_000) }, repo({ startError: { at: 6, error: "Model bad/x failed its startup probe" } }))).toEqual({ act: "failed", error: "Model bad/x failed its startup probe" });
 		expect(supervision({ own: false, since: 5, exit: ran(200, { status: 127, stderr: "env: bun: No such file or directory\n" }) }, repo({ startError: { at: 4, error: "old" } })))
 			.toEqual({ act: "failed", error: "env: bun: No such file or directory", save: true });
-		expect(supervision({ own: false, since: 5, exit: ran(200) }, repo({ startError: { at: 4, error: "old" } }))).toEqual({ act: "start", delay: 1_000 }); // killed, saying nothing
+		expect(supervision({ own: false, since: 5, exit: ran(200) }, repo({ startError: { at: 4, error: "old" } }))).toEqual({ act: "start", delay: 1_000, quick: 1 }); // killed, saying nothing
 		expect(supervision({ own: false, since: 5, exit: ran(30_000, { stderr: "boom" }) }, repo()).act).toBe("start"); // past its first seconds: a crash
 	});
 	test("a crash or kill starts it again, backing off 1 s doubling to 60 s, from 1 s after a healthy minute", () => {
@@ -537,6 +537,22 @@ describe("supervision", () => {
 		expect(delay(ran(20_000), 32_000)).toBe(60_000);
 		expect(delay(ran(20_000), 60_000)).toBe(60_000);
 		expect(delay(ran(5_000, { timedOut: true, stderr: "x" }), 60_000)).toBe(1_000); // its week ran out
+	});
+	test("four fast silent exits in a row start again, doubling the delay and counting; the fifth fails with its text, saved as the start error", () => {
+		const step = (quick, backoff, exit = ran(200)) => supervision({ own: false, since: 5, exit, backoff, quick }, repo());
+		expect(step(0, 0)).toEqual({ act: "start", delay: 1_000, quick: 1 });
+		expect(step(1, 1_000)).toEqual({ act: "start", delay: 2_000, quick: 2 });
+		expect(step(2, 2_000)).toEqual({ act: "start", delay: 4_000, quick: 3 });
+		expect(step(3, 4_000)).toEqual({ act: "start", delay: 8_000, quick: 4 });
+		expect(step(4, 8_000, ran(300, { status: 137 }))).toEqual({ act: "failed", error: "exited 137 after 0.3 s with no output, 5 times in a row", save: true });
+		expect(step(4, 8_000, ran(3_000)).error).toBe("exited 1 after 3 s with no output, 5 times in a row");
+	});
+	test("a run of 60 s or more, a timed-out week, or no exit (a reload) starts the count again; a fast exit that said why still fails at once", () => {
+		expect(supervision({ own: false, since: 5, exit: ran(60_000), backoff: 8_000, quick: 4 }, repo())).toEqual({ act: "start", delay: 1_000 });
+		expect(supervision({ own: false, since: 5, exit: ran(30_000), backoff: 8_000, quick: 4 }, repo())).toEqual({ act: "start", delay: 16_000 }); // past its first seconds: not fast
+		expect(supervision({ own: false, since: 5, exit: ran(200, { timedOut: true }), backoff: 8_000, quick: 4 }, repo())).toEqual({ act: "start", delay: 1_000 });
+		expect(supervision({ own: false, since: 5, exit: null, backoff: 8_000, quick: 4 }, repo())).toEqual({ act: "start", delay: 1_000 });
+		expect(supervision({ own: false, since: 5, exit: ran(200, { stderr: "boom\n" }), quick: 0 }, repo())).toEqual({ act: "failed", error: "boom", save: true });
 	});
 });
 

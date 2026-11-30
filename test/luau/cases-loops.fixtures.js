@@ -27,6 +27,7 @@ export function fixtures() {
 		"loops-stopped": JSON.stringify(before),
 		"loops-starting": json([alpha(stopped(), { wanted: true })]),
 		"loops-failed": json([alpha(stopped({ startError: { at: NOW - 5_000, error: "Model bad/nope (generator, evaluator) failed its startup probe" } }))], before.seen),
+		"loops-failed-silent": json([alpha(stopped({ startError: { at: NOW - 5_000, error: "exited 137 after 0.2 s with no output, 5 times in a row" } }))], before.seen),
 		// alpha's loop running g1 (evaluator) and g2 (generator), with h1 waiting on a reply: at 2 slots, paused, draining, at other slot counts
 		"loops-running": json([alpha(loop("alpha", { active: two }), { waiting })]),
 		"loops-paused": json([alpha(loop("alpha", { active: two, paused: true }), { waiting })]),

@@ -836,6 +836,58 @@ case("a loop that exits at startup: supervise says failed, the project isn't kep
 	lacks(b.text("main"), "The loop exited at startup", "the card once the loop runs")
 end)
 
+local SILENT = "exited 137 after 0.2 s with no output, 5 times in a row"
+
+case("a loop that exits at once and silent keeps its count across launches; the fifth is failed and the card shows the text, and Retry starts the count again", function(w)
+	local S, loop = started(w, "loops-stopped", nil, 3)
+	S.sup = function(p) -- supervision()'s rule for fast silent exits (core.test.js has it): the delay doubles, the count rides on the answer
+		if p.own then
+			return { dir = p.dir, act = "running" }
+		elseif p.exit and p.quick >= 4 then
+			return { dir = p.dir, act = "failed", error = SILENT }
+		end
+		local args = { "run", "--session", "alpha-work", "--slots", tostring(p.slots) }
+		if not p.exit then
+			return { dir = p.dir, act = "start", delay = 0, args = args }
+		end
+		return { dir = p.dir, act = "start", delay = math.max(1000, p.backoff * 2), quick = p.quick + 1, args = args }
+	end
+	local delays, counts = {}, {}
+	for _ = 1, 4 do
+		w.advance(200)
+		w.exit(loop, 137, "")
+		w.flush()
+		local ask = S.asks[#S.asks][1]
+		table.insert(counts, ask.quick)
+		table.insert(delays, ask.backoff)
+		local children = #w.children
+		w.advance(1)
+		w.advance(ask.backoff * 2 + 1000) -- past any delay of the doubling
+		eq(#w.children, children + 1, "launched again")
+		loop = w.children[#w.children]
+	end
+	same(counts, { 0, 1, 2, 3 }, "the count supervise was given at each exit")
+	same(delays, { 0, 1000, 2000, 4000 }, "the backoff it was given")
+	w.advance(200)
+	w.exit(loop, 137, "")
+	w.flush()
+	eq(S.asks[#S.asks][1].quick, 4, "the count at the fifth exit")
+	eq(S.entry(DIR).run, nil, "kept running after the fifth")
+	has(table.concat(w.logs, "\n"), `roundhouse: {DIR}: {SILENT}`, "the log")
+	local children = #w.children
+	w.advance(60000)
+	eq(#w.children, children, "processes: not started again")
+
+	S.answer("loops-failed-silent")
+	S.select()
+	has(S.b.text("main"), "The loop exited at startup: " .. SILENT, "the card on the project's row")
+	has(S.b.text("main"), "\nfailed\n", "the project's state")
+	S.b.press("main", "retry-start")
+	w.flush()
+	eq(S.asks[#S.asks][1].quick, 0, "the count after Retry")
+	eq(#w.children, children + 1, "Retry starts the loop")
+end)
+
 case("a loop that ends after a plugin reload reaches supervise through Tern's process_exit with its status, time and the tail of its stderr: the project fails fast, not started again", function(w)
 	local line = "omega loop crashed: known stderr line"
 	local since = EPOCH_MS - 120000

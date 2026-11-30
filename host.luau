@@ -372,6 +372,7 @@ local STDERR_KEEP = 4000 -- bytes of a loop's stderr kept for supervise
 local procs: { [string]: boolean } = {} -- dirs whose loop process this VM started and that still runs
 local exits: { [string]: any } = {} -- how that process ended ({ status, ms, stderr, timedOut }), until the next launch
 local backoff: { [string]: number } = {} -- the delay its last restart waited
+local quick: { [string]: number } = {} -- fast silent exits in a row up to its last launch (supervise's `quick`)
 local due: { [string]: number } = {} -- tern.now() at which a start supervise answered may launch
 local retrying: { [string]: number } = {} -- supervise's `now` on the first of an unbroken run of retry answers
 local supervising = false
@@ -406,9 +407,9 @@ local function wanted(): { any }
 	return out
 end
 
-local function launch(p: any, args: { string }, since: number, delay: number)
+local function launch(p: any, args: { string }, since: number, delay: number, fast: number)
 	local dir, started = p.path, tern.now()
-	procs[dir], exits[dir], due[dir], backoff[dir] = true, nil, nil, delay
+	procs[dir], exits[dir], due[dir], backoff[dir], quick[dir] = true, nil, nil, delay, fast
 	for cx in blocks do -- its card stops offering Cancel start now, not a poll later
 		cx:render()
 	end
@@ -463,7 +464,7 @@ function supervise()
 	local ask, restarts = {}, {}
 	for _, p in want do
 		restarts[p.path] = p.restart or false
-		table.insert(ask, { dir = p.path, slots = p.slots, session = p.session, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0, retrying = retrying[p.path], restart = p.restart })
+		table.insert(ask, { dir = p.path, slots = p.slots, session = p.session, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0, quick = quick[p.path] or 0, retrying = retrying[p.path], restart = p.restart })
 	end
 	local ok = pcall(roundhouse, { "supervise", "--projects", tern.json.encode(ask) }, tern.plugin.dir, 15000, function(r)
 		supervising = false
@@ -494,14 +495,14 @@ function supervise()
 					tern.log.warn(`roundhouse: {d.dir}: {d.error}`)
 				end
 				setEntry(d.dir, { run = false })
-				exits[d.dir], due[d.dir], backoff[d.dir] = nil, nil, nil
+				exits[d.dir], due[d.dir], backoff[d.dir], quick[d.dir] = nil, nil, nil, nil
 			elseif d.act == "start" then
 				if not due[d.dir] and d.delay > 0 then
 					tern.timer(d.delay, supervise) -- when it falls due, not a backstop round later
 				end
 				due[d.dir] = due[d.dir] or tern.now() + d.delay
 				if tern.now() >= due[d.dir] then
-					launch(p, d.args, answer.now, d.delay)
+					launch(p, d.args, answer.now, d.delay, d.quick or 0)
 				end
 			elseif d.act ~= "retry" and d.act ~= "restarting" then -- retry: git couldn't answer this round; keep everything, ask again next round. restarting: the detached loop is still going
 				due[d.dir] = nil
@@ -527,7 +528,7 @@ tern.timer(500, superviseTick)
 -- for to go (supervision's restarting). Start clears both: supervise picks the session, as for a first start.
 local function keepRunning(dir: string, slots: number, session: string?, restart: number?)
 	setEntry(dir, { slots = slots, run = true, since = false, session = session or false, restart = restart or false })
-	exits[dir], backoff[dir], due[dir] = nil, nil, nil
+	exits[dir], backoff[dir], quick[dir], due[dir] = nil, nil, nil, nil
 	supervise()
 end
 
@@ -1027,7 +1028,7 @@ local function remove(cx: BlockCx, dir: string)
 		cx:toast("error", "Can't remove that project", errorLine(why))
 		return
 	end
-	exits[dir], due[dir], backoff[dir], retrying[dir], kept[dir], lives[dir] = nil, nil, nil, nil, nil, nil
+	exits[dir], due[dir], backoff[dir], quick[dir], retrying[dir], kept[dir], lives[dir] = nil, nil, nil, nil, nil, nil, nil
 	for _, st in blocks do
 		st.setups[dir], st.starts[dir], st.liveSlots[dir], st.ctlFailed[dir] = nil, nil, nil, nil
 		if st.all then

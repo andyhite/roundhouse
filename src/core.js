@@ -1878,7 +1878,8 @@ export function reportedText(r, now) {
 // p: what the plugin knows: own (the loop process it started still runs), exit ({ status, ms, stderr,
 // timedOut } of that process's end, or null: none ended since it last started one, or it can't know, after a
 // reload), since (epoch ms of its last launch, null when it hasn't launched one since Start) and backoff (the
-// delay its last restart waited), restart (the pid of the loop the block's Restart detached, until it's gone). repo:
+// delay its last restart waited), quick (how many exits in a row, up to that launch, were faster than startupMs and said
+// nothing; 0 after a healthy run or a Start), restart (the pid of the loop the block's Restart detached, until it's gone). repo:
 // what the project's state says: alive (a loop holds its lock: the plugin's or one started by hand) and pid (that
 // loop's), stopped ({ at } the loop wrote when it drained or detached) and startError ({ at, error }, start-error.json).
 // Returns { act } and, by act:
@@ -1887,10 +1888,11 @@ export function reportedText(r, now) {
 //   Once it's gone, the plugin's Restart has cleared since, so it's started at once, its stopped.json no stop.
 // - stopped: it drained, detached or exited 0 (asked to stop): drop it from the projects to keep running.
 // - failed: it failed at startup (start-error.json since the launch, or a nonzero exit in its first seconds
-//   that said why on stderr: `save`, for start-error.json); stopped too, `error` shown, not retried.
+//   that said why on stderr, or the quickExits-th in a row that said nothing: `save`, for start-error.json); stopped
+//   too, `error` shown, not retried.
 // - start: launch after `delay` ms: at once when nothing was launched yet, else a crash or kill, backing off
-//   1 s doubling to 60 s, from 1 s again after a run of 60 s.
-export const SUPERVISE = { startupMs: 10_000, healthyMs: 60_000, minDelay: 1_000, maxDelay: 60_000 };
+//   1 s doubling to 60 s, from 1 s again after a run of 60 s. `quick` (when above 0) is the plugin's count to keep.
+export const SUPERVISE = { startupMs: 10_000, healthyMs: 60_000, minDelay: 1_000, maxDelay: 60_000, quickExits: 5 };
 export function supervision(p, repo) {
 	if (repo.alive) return p.restart != null && repo.pid === p.restart ? { act: "restarting" } : { act: "running" };
 	if (p.own) return { act: "starting" };
@@ -1899,9 +1901,12 @@ export function supervision(p, repo) {
 	if (since(repo.stopped) || p.exit?.status === 0) return { act: "stopped" };
 	if (since(repo.startError)) return { act: "failed", error: repo.startError.error };
 	const said = (p.exit?.stderr ?? "").trim().split("\n").slice(-8).join("\n");
-	if (p.exit && !p.exit.timedOut && p.exit.ms < SUPERVISE.startupMs && said) return { act: "failed", error: said, save: true };
+	const fast = p.exit && !p.exit.timedOut && p.exit.ms < SUPERVISE.startupMs;
+	if (fast && said) return { act: "failed", error: said, save: true };
+	const quick = fast ? (p.quick ?? 0) + 1 : 0;
+	if (quick >= SUPERVISE.quickExits) return { act: "failed", error: `exited ${p.exit.status} after ${+(p.exit.ms / 1000).toFixed(1)} s with no output, ${quick} times in a row`, save: true };
 	const healthy = !p.exit || p.exit.timedOut || p.exit.ms >= SUPERVISE.healthyMs;
-	return { act: "start", delay: healthy ? SUPERVISE.minDelay : Math.min(SUPERVISE.maxDelay, Math.max(SUPERVISE.minDelay, (p.backoff ?? 0) * 2)) };
+	return { act: "start", delay: healthy ? SUPERVISE.minDelay : Math.min(SUPERVISE.maxDelay, Math.max(SUPERVISE.minDelay, (p.backoff ?? 0) * 2)), ...(quick ? { quick } : {}) };
 }
 
 // ── control tower ───────────────────────────────────────────────────────────────────────────
