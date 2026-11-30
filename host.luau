@@ -3100,15 +3100,21 @@ local function jumpNode(state: any): any
 end
 
 -- ── the settings page ──────────────────────────────────────────────────────────────────────────
--- Settings (the rail's entry, the dropdown's, window.luau's Roundhouse: Settings) draws a Tern `prefs` page in main, in
--- the frame's place: Global (the user config), then a page per listed project. What it shows is settingsView's
+-- Settings (the rail's entry, the dropdown's, window.luau's Roundhouse: Settings) draws a Tern `prefs` page in the
+-- block's layer, where Tern draws it as a modal window over the block (as its own Settings): the rail, the page and
+-- the bar stay drawn, dimmed, behind it and keep following the polls. (Inside an `overlay` node the installed Tern
+-- draws prefs as an empty 32 px strip, so it goes in the layer itself.)
+-- Its pages: Global (the user config), then a page per listed project. What it shows is settingsView's
 -- (src/settings.js), from `roundhouse config view <dirs>`, read again after every write. A row's id is
 -- `<key>@<page>` (a page is "global" or a project's dir). A change runs `roundhouse config set --<scope> --text <key>
 -- <value>`, Reset `unset`, in that project's repo (Global's in HOME); a refusal shows as the row's warning and the row
 -- keeps the file's value. A text row edits in the key handler (editing.draft at editing.cursor; ↵ commits, Esc
 -- cancels); with no row editing, typing goes to the search, which keeps the rows whose label or hint holds it, across
--- pages. Close, or Esc with no search, shows the page that was there before.
-local SETTINGS = "main.settings"
+-- pages. Close and a press on the backdrop (both its plain `close`; an edit or open menu closes first) and Esc with no
+-- edit or search close it, leaving the page behind as it was. While it is open it is the layer's only node (the
+-- session sheet, Add project and a confirm stay in state for after) and every event not its own is dropped, so
+-- nothing behind reacts.
+local SETTINGS = "layer.prefs"
 local HOME = tern.getenv("HOME") or "/"
 
 local function readSettings(state: any, cx: BlockCx)
@@ -3190,14 +3196,22 @@ local function settingsNode(state: any): any
 		end
 	end
 	local lead = if st.error then st.error elseif st.view then v.leads[st.page] else "Reading the settings…"
-	return tern.ui.node("prefs", { key = "settings", title = "Roundhouse", pages = v.pages, page = st.page, lead = lead, sections = sections,
+	return tern.ui.node("prefs", { key = "prefs", title = "Roundhouse", pages = v.pages, page = st.page, lead = lead, sections = sections,
 		query = st.query, cursor = if st.editing then nil else u16(st.query), editing = st.editing })
 end
 
 local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 	local st = state.settings
+	if ev.id ~= SETTINGS then
+		return -- the page behind: it takes nothing while the settings show
+	end
 	if ev.ev == "action" and ev.act == "close" and ev.value == nil then
-		state.settings = nil
+		-- Close, or a press on the backdrop (Tern sends the same): an edit or an open menu closes first
+		if st.editing then
+			st.editing = nil
+		else
+			state.settings = nil
+		end
 	elseif ev.ev == "action" and ev.act == "close" then
 		st.editing = nil -- an open menu's button again, or a click outside it
 	elseif ev.ev == "action" and ev.act == "page" and type(ev.value) == "string" then
@@ -3340,9 +3354,6 @@ tern.block.define("loops", {
 	view = function(state, cx)
 		local data = state.data
 		state.cols = cx.cols -- the rail gives way to its dropdown in a narrow block
-		if state.settings then
-			return { main = tern.ui.col({ settingsNode(state) }) }
-		end
 		local overview = state.scope == "all"
 		local proj = if overview then nil else section(state, state.scope)
 		-- the Overview's Needs you page: its head is the inbox's (its count and the filter), with no stats strip
@@ -3482,18 +3493,24 @@ tern.block.define("loops", {
 			table.insert(mainNodes, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
 		local main = tern.ui.col(mainNodes)
-		-- the layer: the selected session's sheet, under an open Add project or Set up overlay, under an open confirmation
+		-- the layer: the selected session's sheet, under an open Add project or Set up overlay, under an open confirmation;
+		-- while the settings show, only their prefs node (Tern's modal Settings window; it narrows its nav to an icon strip
+		-- in a narrow block). Nothing in the settings asks a confirm (Restart all doesn't).
 		local overlays = {}
-		local sheet = sessionSheet(state, answering(state))
-		if sheet then
-			table.insert(overlays, sheet)
-		end
-		if state.dialog then
-			table.insert(overlays, dialogOverlay(state.dialog))
-		end
-		local confirm = confirmOverlay(state)
-		if confirm then
-			table.insert(overlays, confirm)
+		if state.settings then
+			table.insert(overlays, settingsNode(state))
+		else
+			local sheet = sessionSheet(state, answering(state))
+			if sheet then
+				table.insert(overlays, sheet)
+			end
+			if state.dialog then
+				table.insert(overlays, dialogOverlay(state.dialog))
+			end
+			local confirm = confirmOverlay(state)
+			if confirm then
+				table.insert(overlays, confirm)
+			end
 		end
 		local layer = if #overlays > 0 then tern.ui.col(overlays) else nil
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live (a session's
@@ -3503,16 +3520,17 @@ tern.block.define("loops", {
 		-- the field is one line (a structured question's Something else…): ↵ sends there, as ⌘↵ does
 		state.oneLine = state.field ~= nil and string.sub(state.field, -10) == ".ask.other"
 		local want = state.field and `{state.sel} {state.field}`
-		if want and want ~= state.focused and not state.dialog then
+		local held = state.dialog or state.settings
+		if want and want ~= state.focused and not held then
 			cx:frame({ { "focus", state.field } })
 		end
 		-- while an overlay holds the focus, forget it so the field takes it back when the overlay closes
-		state.focused = if state.dialog then nil else want
+		state.focused = if held then nil else want
 		local bar = statusBar(state)
 		return { main = main, dock = if bar then tern.ui.col({ bar }) else nil, layer = layer }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
-		if state.settings and ev.id == SETTINGS then
+		if state.settings then
 			settingsEvent(state, ev, cx)
 		elseif ev.ev == "action" and ev.act == "settings" then
 			openSettings(state, cx) -- the rail's Settings, or window.luau's Roundhouse: Settings in a block open already

@@ -1,6 +1,6 @@
 --!strict
--- The settings page cases on the fake SDK: the rail's Settings, the dropdown's and the palette command open a `prefs`
--- page in main (Close and Esc go back to the page before); its pages and rows are settingsView's (fixture
+-- The settings cases on the fake SDK: the rail's Settings, the dropdown's and the palette command open a `prefs` page in
+-- the block's layer, a modal over the frame (Close, a press on its backdrop and Esc close it); its pages and rows are settingsView's (fixture
 -- cases-settings.fixtures.js: ralpha runs and sets push false and limits.infra 4, rbeta sets only its check, rcarol isn't
 -- set up, the user config sets limits.rounds 5), each control's event runs its `roundhouse config` command, a refusal
 -- shows on its row, a running project's Restart restarts it, and typing searches every page. The tower answer is
@@ -10,7 +10,7 @@ local case, eq, same, yes, has = fake.case, fake.eq, fake.same, fake.yes, fake.h
 local find = fake.find
 
 local ALPHA, BETA, CAROL = "/r/ralpha", "/r/rbeta", "/r/rcarol"
-local SETTINGS = "main.settings"
+local SETTINGS = "layer.prefs"
 
 -- The host half with the three projects listed, a block open in pane 5 and the tower drawn. `config view` answers
 -- FIXTURES.settings until a write succeeds, then FIXTURES.settingsAfter; `config set`/`unset` answer refuse(call)'s
@@ -41,7 +41,8 @@ local function scene(w: any, refuse: ((any) -> any?)?): any
 end
 
 local function prefs(b: any): any?
-	return find(b.view().main, "prefs", "settings")
+	local layer = b.view().layer
+	return layer and find(layer, "prefs", "prefs")
 end
 
 local function open(b: any, w: any): any
@@ -82,22 +83,83 @@ local function page(b: any, id: string)
 	b.event({ ev = "action", id = SETTINGS, act = "page", value = id })
 end
 
-case("settings: the rail's Settings opens the prefs page in main in place of the frame; Close and Esc go back to the page shown before", function(w)
+case("settings: the rail's Settings opens the prefs page in the layer over the frame, which stays drawn; Close, a press on its backdrop and Esc close it, leaving the page as it was", function(w)
 	local b = scene(w)
 	b.event({ ev = "select", id = "main.frame.rail.projects", item = "main.frame.rail.projects." .. ALPHA })
+	local mainBefore = b.text("main")
 	local p = open(b, w)
-	eq(find(b.view().main, "split", "frame"), nil, "no frame while it shows")
-	eq(b.view().dock, nil, "no status bar")
+	local v = b.view()
+	yes(find(v.main, "split", "frame"), "the frame stays drawn behind it")
+	yes(find(v.main, "col", "rail"), "the rail too")
+	yes(v.dock, "and the status bar")
+	same({ #v.layer.c, v.layer.c[1].k }, { 1, "prefs" }, "the layer holds only the settings")
+	eq(find(v.main, "prefs", "prefs"), nil, "nothing of it in main")
+	eq(b.text("main"), mainBefore, "the page behind as it was")
 	eq(args(configCalls(w, "view")[1]), `config view {ALPHA} {BETA} {CAROL}`, "it reads every listed project")
 	eq(p.p.page, "global", "Global first")
+	-- the tower's polls still reach the page behind
+	local polls = #w.children
+	w.say(w.children[1], FIXTURES.settingsTower)
+	yes(find(b.view().main, "split", "frame") and polls == #w.children, "still drawn after a poll")
 	b.event({ ev = "action", id = SETTINGS, act = "close" })
 	eq(prefs(b), nil, "Close closes it")
-	yes(find(b.view().main, "split", "frame"), "the frame is back")
+	eq(b.view().layer, nil, "nothing left in the layer")
 	eq(b.state.scope, ALPHA, "on ralpha's page, as before")
+	eq(b.text("main"), mainBefore, "the page unchanged")
 	open(b, w)
 	b.key("escape")
 	eq(prefs(b), nil, "Esc closes it")
 	eq(b.state.scope, ALPHA, "ralpha's page again")
+end)
+
+case("settings: a press on the backdrop (Tern sends prefs' plain close, as Close does) closes an edit or an open menu first, then the settings", function(w)
+	local b = scene(w)
+	open(b, w)
+	page(b, ALPHA)
+	b.event({ ev = "activate", id = SETTINGS, item = "notify@" .. ALPHA })
+	b.key("x", "x")
+	b.event({ ev = "action", id = SETTINGS, act = "close" })
+	same({ prefs(b) ~= nil, (prefs(b) :: any).p.editing, #configCalls(w, "set") }, { true, nil, 0 }, "the text edit closes, nothing sent, the settings stay")
+	b.event({ ev = "activate", id = SETTINGS, item = "route.roles.generator@" .. ALPHA })
+	same((prefs(b) :: any).p.editing, { row = "route.roles.generator@" .. ALPHA }, "a menu open")
+	b.event({ ev = "action", id = SETTINGS, act = "close" })
+	same({ prefs(b) ~= nil, (prefs(b) :: any).p.editing }, { true, nil }, "the menu closes, the settings stay")
+	b.event({ ev = "action", id = SETTINGS, act = "close" })
+	eq(prefs(b), nil, "the next press closes the settings")
+	eq(b.state.scope, "all", "the page behind as it was")
+end)
+
+case("settings: while they show, keys and events reach only them: the page's keys, its rail, palette commands and native edits do nothing, and no sheet, dialog or confirm draws under them", function(w)
+	local b = scene(w)
+	b.event({ ev = "select", id = "main.frame.rail.projects", item = "main.frame.rail.projects." .. ALPHA })
+	local view, sel, rail = b.state.view, b.state.sel, b.state.railFocus
+	open(b, w)
+	for _, k in { { "]", "]" }, { "[", "[" }, { "/", "/" }, { "s", "s" }, { "p", "p" } } do
+		eq(b.key(k[1], k[2]), true, `{k[1]} taken by the settings`)
+	end
+	b.key("tab")
+	b.key("down")
+	same({ (prefs(b) :: any).p.query, b.state.view == view, b.state.sel == sel, b.state.filter == nil, b.state.confirm == nil, b.state.railFocus == rail }, { "][/sp", true, true, true, true, true }, "typed into the search; the page's view, selection, filter and controls untouched")
+	local calls = #w.calls
+	b.event({ ev = "select", id = "main.frame.rail.projects", item = "main.frame.rail.projects." .. BETA })
+	b.event({ ev = "action", act = "add-project" })
+	b.event({ ev = "action", act = "all", value = "stop" })
+	b.event({ ev = "edit", id = "main.frame.page.draft", from = 0, to = 0, text = "hi", cursor = 2, len = 0 })
+	b.click("stop=" .. ALPHA)
+	same({ b.state.scope, b.state.dialog, b.state.confirm, b.state.adding }, { ALPHA, nil, nil, false }, "nothing behind reacted")
+	eq(#w.calls, calls, "and nothing ran")
+	same({ #b.view().layer.c, b.view().layer.c[1].k }, { 1, "prefs" }, "the layer still holds only the settings")
+	-- a sheet or confirm open before the palette's Settings waits under them, drawn again once they close
+	b.key("escape")
+	b.key("escape")
+	eq(prefs(b), nil, "closed")
+	b.key("s", "s")
+	yes(b.state.confirm, "Stop's modal, from the page")
+	b.event({ ev = "action", act = "settings" })
+	w.flush()
+	same({ #b.view().layer.c, b.view().layer.c[1].k }, { 1, "prefs" }, "the settings over it, alone")
+	b.key("escape")
+	yes(b.view().layer and find(b.view().layer, "overlay", "confirm"), "Stop's modal again once they close")
 end)
 
 case("settings: the narrow block's dropdown and the palette command open it", function(w)

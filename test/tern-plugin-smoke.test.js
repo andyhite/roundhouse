@@ -235,10 +235,14 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		expect(within(box, "sf-btn-label").map((n) => n.text)).toEqual(["Cancel", "Let them finish", "Stop now"]);
 		ctl("key", "Escape");
 		await until("the modal gone", () => !modal(), 5_000);
-		// the settings page, in main in the frame's place: the rail's Settings (ordinary), the palette's Roundhouse: Settings
-		// (narrow, at 720 px: the prefs page turns its nav into an icon rail under 760 px, below the narrow width). Esc closes
-		// it, back to the page shown before
+		// the settings, Tern's modal Settings window over the block (a prefs node in its layer): the rail's Settings
+		// (ordinary), the palette's Roundhouse: Settings (narrow, at 720 px, where the window takes nearly the block's width
+		// and turns its nav into an icon strip). The rail (or the dropdown), the page's head and the bar stay drawn behind
+		// it, the same after it closes; every control of the window that shows is whole inside it, and it inside the pane.
+		// A press on the backdrop closes it (ordinary), as Esc does (narrow), back to the page shown before
 		const prefs = () => within(ctl("tree").tree, "pf")[0] ?? null;
+		const behind = () => JSON.stringify([railItems().map((n) => n.text), jump() !== null, regions().head !== null, segs().length > 0]);
+		const was = behind();
 		if (width === "ordinary") {
 			const entry = within(ctl("tree").tree, "sf-btn-label").find((n) => n.text === "Settings");
 			expect(entry).toBeTruthy();
@@ -247,13 +251,30 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			ctl("resize", "720", "800");
 			ctl("plugins", "run", "plugin.roundhouse.settings");
 		}
-		await until(`the settings page at the ${width} width`, () => textOf(prefs() ?? {}).includes("limits.rounds"), 10_000);
+		await until(`the settings at the ${width} width`, () => textOf(prefs() ?? {}).includes("Review rounds"), 10_000);
 		ctl("wait", "400");
 		shot(`${width}-settings`);
-		expect(classed(prefs(), "rail")).toBe(width === "narrow");
-		expect(textOf(prefs())).toContain("alpha");
-		ctl("key", "Escape");
-		await until("the settings page closed", () => !prefs() && place() === "Overview", 5_000);
+		const win = prefs();
+		expect(classed(win, "wide")).toBe(width === "ordinary");
+		expect(textOf(win)).toContain("alpha");
+		if (width === "ordinary") expect(behind()).toBe(was);
+		else expect(jump()).not.toBeNull();
+		const pane = within(ctl("tree").tree, "tn-pane").find((n) => classed(n, "on"));
+		if (!inside(win.rect, pane.rect)) seen.push(`${width}-settings: the window at ${win.rect} outside the pane ${pane.rect}`);
+		for (const cls of ["btn", "icon-btn", "nav-row", "pf-sw", "pf-step", "pf-pick", "pf-in", "pf-reset"]) {
+			for (const b of within(win, cls)) {
+				const mid = b.rect[1] + b.rect[3] / 2;
+				if (b.rect[3] > 0 && mid > win.rect[1] && mid < win.rect[1] + win.rect[3] && (b.rect[0] < win.rect[0] - 0.5 || b.rect[0] + b.rect[2] > win.rect[0] + win.rect[2] + 0.5)) {
+					seen.push(`${width}-settings: ${cls} ${textOf(b) || b.title || ""} at ${b.rect} outside the window ${win.rect}`);
+				}
+			}
+		}
+		if (width === "ordinary") {
+			const main = regions().main;
+			ctl("click", String((main.rect[0] + win.rect[0]) / 2), String(win.rect[1] + win.rect[3] / 2));
+		} else ctl("key", "Escape");
+		await until("the settings closed", () => !prefs() && place() === "Overview", 5_000);
+		if (width === "ordinary") expect(behind()).toBe(was);
 		if (width === "narrow") ctl("resize", ...size);
 	}
 	// a block narrower still: the bar drops its lowest-priority segs first, keeping the ? and spend (full: the
