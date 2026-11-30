@@ -2328,6 +2328,16 @@ export function selection({ sections, rows, needs, dock, scoped, recent, feed, t
 export function nextWaiting(waiting, at) {
 	return waiting.find((w) => w.pane > at) ?? waiting[0] ?? null;
 }
+// Today's spend across the listed projects' sessions: running ones (all of them: they end today) and finished ones that
+// ended at or after local midnight, each run once. A session without a known cost makes the total partial, never $0.
+// ponytail: finished sessions come from status's recent list (100 newest per project), so a project that finishes more than
+// 100 sessions in a day undercounts; make status read back to midnight if that happens.
+function spentToday(running, finished, now) {
+	const midnight = new Date(now).setHours(0, 0, 0, 0), seen = new Set(running.map((r) => r.runId));
+	const today = finished.filter((r) => Date.parse(r.end) >= midnight && !seen.has(r.runId) && seen.add(r.runId));
+	const t = tally([...running, ...today]);
+	return { usd: t.usd, sessions: t.sessions, unknown: t.unknown, text: t.usd === null ? "unknown" : `${usd(t.usd)}${t.unknown ? "+" : ""}` };
+}
 export function towerView(repos, now = Date.now(), agents, asked, outage = null, seen = null) {
 	agents ??= {}; asked ??= {}; // null from a caller is no map, as undefined is
 	let busy = 0, slots = 0, loops = 0, oldest = null;
@@ -2335,6 +2345,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const failing = [], startFailed = [];
 	let questions = 0;
 	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
+	const ranToday = { running: [], finished: [] }; // the listed projects' sessions, for spentToday
 	// the Needs you view: one { rank, row } per condition key, the first kept, so a condition shows once
 	const needed = new Map();
 	const need = (key, rank, id, [kind, dot], dir, issue, reason, at, disabled = null) => needed.has(key) || needed.set(key, { rank, row: {
@@ -2480,6 +2491,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		loopOf(active.length, active.filter(needs).map((r) => ({ kind: "session", issue: r.id, title: r.title ?? r.id, role: r.role, pane: r.tab ? Number(r.tab) : null,
 			why: carlyCap(r.alert ? ALERT_STATE[r.alert]?.text ?? r.alert : "waiting for input"), question: carlyCap(asked[r.tab]) })));
 		if (inTotals) { busy += active.length; slots += s.slots ?? 0; loops++; }
+		if (listed) { ranToday.running.push(...s.active); ranToday.finished.push(...(s.recent ?? [])); }
 		// a session's alert from the loop's watch (approval, stuck, provider), its agent's question, a blocked run: while they hold
 		if (!unreadAll) {
 			for (const r of active) if (needs(r)) {
@@ -2688,6 +2700,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const offers = (act) => dirsWith((s) => s.controls.some((c) => c.act === act || c.confirm?.choices.some((x) => x.act === act)));
 	const loopCount = (n) => `${n} loop${n === 1 ? "" : "s"}`;
 	const stops = offers("stop-now"), finishing = dirsWith((s) => s.controls.some((c) => c.confirm?.choices.some((x) => x.act === "stop"))), updates = sections.filter((s) => s.listed && s.update);
+	const spent = spentToday(ranToday.running, ranToday.finished, now);
 	const all = {
 		start: { act: "start", label: "Start all", dirs: dirsWith((s) => s.startable), none: "No stopped project to start" },
 		stop: { act: "stop", label: "Stop all", dirs: stops, none: "No loop is running", confirm: { head: `Stop ${loopCount(stops.length)}?`, choices: [
@@ -2696,6 +2709,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		] } },
 		restart: { act: "restart", label: "Restart all", dirs: offers("restart"), none: "No loop is running" },
 		update: updates.length ? { act: "restart", text: `Update ready: restart ${loopCount(updates.length)}`, sub: updates.map((s) => s.name).join(", "), label: "Restart", dirs: updates.map((s) => s.dir) } : null,
+		// today's spend ("$14.20", "$14.20+" when some cost is unknown) and the sessions it covers, from local midnight
+		spent: { ...spent, sub: `${count(spent.sessions, "session")}${spent.unknown ? ` · ${spent.unknown} cost${spent.unknown === 1 ? "" : "s"} unknown` : ""}` },
 	};
 	// Right-click menus. Tern (0.9.16) takes a table row's menu as action names only, labelled from the name
 	// (show-tab reads Show tab): no keys, disabled rows or danger tone, so an action its key can't run on that row is

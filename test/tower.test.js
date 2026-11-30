@@ -680,6 +680,27 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 	expect([none.head, none.stats]).toEqual([{ meta: "0 projects · 0 loops running", updated: "updated just now", stale: false, error: null }, null]);
 });
 
+test("all.spent sums today's running and finished sessions across listed projects from local midnight; an unknown cost makes it partial, not $0", () => {
+	const now = new Date(2026, 5, 15, 14, 0).getTime(), at = (hoursAgo) => new Date(now - hoursAgo * 3_600_000).toISOString();
+	const run = (runId, cost) => ({ runId, id: runId, role: "generator", title: runId, state: "running", start: now - 60_000, omp: cost === null ? null : { cost }, alert: null });
+	const done = (runId, hoursAgo, cost) => ({ runId, id: runId, role: "generator", title: runId, start: Date.parse(at(hoursAgo + 1)), end: at(hoursAgo), exit: 0, status: "ok", omp: cost === null ? null : { cost } });
+	const proj = (name, listed, active, recent) => ({ dir: `/x/${name}`, name, listed, status: { running: true, slots: 2, main: { status: "ok" }, pending: [], active, recent }, last: null, error: null, waiting: [] });
+	const spent = (...repos) => towerView(repos, now).all.spent;
+	// two projects' today (14:00 now: 3 hours ago is 11:00 today, 15 hours ago is yesterday 23:00); yesterday's, and an unlisted project's, are not counted
+	const alpha = proj("alpha", true, [run("a1", 1.5)], [done("a2", 3, 2.25), done("a3", 15, 9)]);
+	const beta = proj("beta", true, [], [done("b1", 3, 3.1)]);
+	const other = proj("other", false, [run("o1", 100)], [done("o2", 3, 100)]);
+	expect(spent(alpha, beta, other)).toEqual({ text: "$6.85", usd: 6.85, sessions: 3, unknown: 0, sub: "3 sessions" });
+	// a session today without a cost: the known sum, a plus, and the unknown count
+	const partial = proj("gamma", true, [run("g1", null)], [done("g2", 2, 0.4)]);
+	expect(spent(alpha, beta, partial)).toEqual({ text: "$7.25+", usd: 7.25, sessions: 5, unknown: 1, sub: "5 sessions · 1 cost unknown" });
+	// every cost unknown is unknown, not $0; no sessions today is genuinely $0.00
+	expect(spent(proj("d", true, [run("d1", null), run("d2", null)], []))).toEqual({ text: "unknown", usd: null, sessions: 2, unknown: 2, sub: "2 sessions · 2 costs unknown" });
+	expect(spent(proj("e", true, [], [done("e1", 15, 5)]))).toEqual({ text: "$0.00", usd: 0, sessions: 0, unknown: 0, sub: "0 sessions" });
+	// a run in both lists counts once
+	expect(spent(proj("f", true, [run("f1", 2)], [done("f1", 1, 2)])).sessions).toBe(1);
+});
+
 test("carly: the context names running loops and what needs you in at most 400 characters; loops lists each listed project's state, busy/slots and its waiting items", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), k = await repo(r, "kept");
