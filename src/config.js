@@ -32,36 +32,41 @@ const usage = "usage: roundhouse config [--user] [--json] | roundhouse config vi
 const fail = (text, code = 1, why = null) => { throw Object.assign(new Error(text), { code, why }); };
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const ROUTE_TIERS = ["auto", ...TIERS];
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+const TIER_NAMES = Object.fromEntries(TIERS.map((t) => [t, cap(t)]));
+const TIER_LABELS = { auto: "Auto (the judge picks)", ...TIER_NAMES };
 
-// Every leaf: key, type, default, doc, and enum or min/max where the value is bounded.
+// Every leaf: key, type, default, label (the settings row's name: sentence case, a few words), doc, and enum or min/max
+// where the value is bounded. An enum's optionLabels name the values that aren't readable as they are; the value written
+// stays the raw one.
 export const SCHEMA = [
-	{ key: "check", type: "string", default: null, doc: "Command (sh -c) that passes with exit 0; required." },
-	{ key: "precheck", type: "string", default: null, doc: "The check's fast part, run by a generator's verify tool; the full check runs at merge." },
-	{ key: "worktrees", type: "string", default: DEFAULTS.worktrees, doc: "Where session worktrees go, relative to the repo root." },
-	{ key: "shared", type: "string[]", default: DEFAULTS.shared, doc: "Main-checkout paths (globs) symlinked into every worktree." },
-	{ key: "clone", type: "boolean", default: DEFAULTS.clone, doc: "New worktrees are clones of the main checkout (omp worktree add), ignored files carried; false: plain checkouts." },
-	{ key: "lock", type: "string|null", default: null, doc: "Executable guarding a resource one session uses at a time." },
-	{ key: "push", type: "boolean", default: DEFAULTS.push, doc: "Push main after publishing." },
-	{ key: "publish", type: "enum", enum: ["local", "pr"], default: DEFAULTS.publish, doc: "How roundhouse merge publishes: local fast-forward, or a pull request." },
-	{ key: "publishMethod", type: "enum", enum: ["merge"], default: DEFAULTS.publishMethod, doc: "How a pr pull request merges; only merge keeps the verified sha." },
-	{ key: "holdWhenLocked", type: "boolean", default: DEFAULTS.holdWhenLocked, doc: "Hold new sessions while the Mac's screen is locked." },
-	...["default", "generator", "evaluator", "judge"].map((r) => ({ key: `model.${r}`, type: "string|null", default: null, doc: `omp model selector for ${r === "default" ? "generator and evaluator sessions" : r === "judge" ? "the judge's yes/no checks" : `${r} sessions`}.` })),
-	{ key: "budget.issue", type: "number|null", min: 0, default: null, doc: "USD an issue's sessions may spend before it stops being launched." },
-	{ key: "budget.run", type: "number|null", min: 0, default: null, doc: "USD a run may spend before the loop drains." },
-	{ key: "limits.noProgress", type: "integer", min: 1, default: LIMITS.noProgress, doc: "Sessions in a row that may leave an issue unchanged." },
-	{ key: "limits.rounds", type: "integer", min: 1, default: LIMITS.rounds, doc: "Evaluations in a row that may send an issue back." },
-	{ key: "limits.infra", type: "integer", min: 1, default: LIMITS.infra, doc: "Crashed sessions or Tern failures in a row that drain the loop." },
-	{ key: "notify", type: "string|null", default: null, doc: "Command (sh -c) run for every loop notification, the message as $1." },
-	{ key: "route.judge", type: "string", default: null, doc: "omp selector of the SystemOne judge that picks each session's tier." },
-	...TIERS.map((t) => ({ key: `route.tiers.${t}`, type: "string", default: null, doc: `omp selector for ${t} issues.` })),
-	...["generator", "evaluator"].map((r) => ({ key: `route.roles.${r}`, type: "enum", enum: ROUTE_TIERS, default: "auto", doc: `The ${r}'s tier: auto (the judge picks) or one pinned.` })),
-	{ key: "route.subagents", type: "enum", enum: TIERS, default: null, doc: "The tier every subagent of a routed session runs on." },
-	{ key: "authors", type: "string[]", default: DEFAULTS.authors, doc: "Kata actors, besides you and roundhouse's own, whose new issues intake admits." },
-	{ key: "intake.defaultPriority", type: "integer", min: 0, max: 4, default: 2, doc: "Priority intake gives an issue that has none when no judge is set." },
-	{ key: "ask.timeoutSeconds", type: "integer", min: 0, default: 600, doc: "Seconds a session's question waits for you before needs-human; 0 skips the ask." },
-	{ key: "checks.concurrent", type: "integer", min: 1, default: CHECKS.concurrent, doc: "How many checks roundhouse verify runs at once." },
-	{ key: "checks.scope", type: "enum", enum: ["repo", "machine"], default: CHECKS.scope, doc: "Share the check slots within this repo or across the machine." },
-	{ key: "checks.timeout", type: "number", min: 0, default: CHECKS.timeout, doc: "Seconds one run of the check may take." },
+	{ key: "check", label: "Check command", type: "string", default: null, doc: "Command (sh -c) that passes with exit 0; required." },
+	{ key: "precheck", label: "Precheck command", type: "string", default: null, doc: "The check's fast part, run by a generator's verify tool; the full check runs at merge." },
+	{ key: "worktrees", label: "Worktrees folder", type: "string", default: DEFAULTS.worktrees, doc: "Where session worktrees go, relative to the repo root." },
+	{ key: "shared", label: "Shared paths", type: "string[]", default: DEFAULTS.shared, doc: "Main-checkout paths (globs) symlinked into every worktree." },
+	{ key: "clone", label: "Clone worktrees", type: "boolean", default: DEFAULTS.clone, doc: "New worktrees are clones of the main checkout (omp worktree add), ignored files carried; false: plain checkouts." },
+	{ key: "lock", label: "Resource lock", type: "string|null", default: null, doc: "Executable guarding a resource one session uses at a time." },
+	{ key: "push", label: "Push main after publishing", type: "boolean", default: DEFAULTS.push, doc: "Push main after publishing." },
+	{ key: "publish", label: "Publish method", type: "enum", enum: ["local", "pr"], optionLabels: { local: "Local fast-forward", pr: "Pull request" }, default: DEFAULTS.publish, doc: "How roundhouse merge publishes: local fast-forward, or a pull request." },
+	{ key: "publishMethod", label: "Pull request merge method", type: "enum", enum: ["merge"], optionLabels: { merge: "Merge commit" }, default: DEFAULTS.publishMethod, doc: "How a pr pull request merges; only merge keeps the verified sha." },
+	{ key: "holdWhenLocked", label: "Hold while screen is locked", type: "boolean", default: DEFAULTS.holdWhenLocked, doc: "Hold new sessions while the Mac's screen is locked." },
+	...["default", "generator", "evaluator", "judge"].map((r) => ({ key: `model.${r}`, label: `${cap(r)} model`, type: "string|null", default: null, doc: `omp model selector for ${r === "default" ? "generator and evaluator sessions" : r === "judge" ? "the judge's yes/no checks" : `${r} sessions`}.` })),
+	{ key: "budget.issue", label: "Budget per issue", type: "number|null", min: 0, default: null, doc: "USD an issue's sessions may spend before it stops being launched." },
+	{ key: "budget.run", label: "Budget per run", type: "number|null", min: 0, default: null, doc: "USD a run may spend before the loop drains." },
+	{ key: "limits.noProgress", label: "No-progress sessions", type: "integer", min: 1, default: LIMITS.noProgress, doc: "Sessions in a row that may leave an issue unchanged." },
+	{ key: "limits.rounds", label: "Review rounds", type: "integer", min: 1, default: LIMITS.rounds, doc: "Evaluations in a row that may send an issue back." },
+	{ key: "limits.infra", label: "Infrastructure failures", type: "integer", min: 1, default: LIMITS.infra, doc: "Crashed sessions or Tern failures in a row that drain the loop." },
+	{ key: "notify", label: "Notification command", type: "string|null", default: null, doc: "Command (sh -c) run for every loop notification, the message as $1." },
+	{ key: "route.judge", label: "Routing judge", type: "string", default: null, doc: "omp selector of the SystemOne judge that picks each session's tier." },
+	...TIERS.map((t) => ({ key: `route.tiers.${t}`, label: `${cap(t)} tier model`, type: "string", default: null, doc: `omp selector for ${t} issues.` })),
+	...["generator", "evaluator"].map((r) => ({ key: `route.roles.${r}`, label: `${cap(r)} tier`, type: "enum", enum: ROUTE_TIERS, optionLabels: TIER_LABELS, default: "auto", doc: `The ${r}'s tier: auto (the judge picks) or one pinned.` })),
+	{ key: "route.subagents", label: "Subagent tier", type: "enum", enum: TIERS, optionLabels: TIER_NAMES, default: null, doc: "The tier every subagent of a routed session runs on." },
+	{ key: "authors", label: "Trusted authors", type: "string[]", default: DEFAULTS.authors, doc: "Kata actors, besides you and roundhouse's own, whose new issues intake admits." },
+	{ key: "intake.defaultPriority", label: "Default priority", type: "integer", min: 0, max: 4, default: 2, doc: "Priority intake gives an issue that has none when no judge is set." },
+	{ key: "ask.timeoutSeconds", label: "Question timeout", type: "integer", min: 0, default: 600, doc: "Seconds a session's question waits for you before needs-human; 0 skips the ask." },
+	{ key: "checks.concurrent", label: "Concurrent checks", type: "integer", min: 1, default: CHECKS.concurrent, doc: "How many checks roundhouse verify runs at once." },
+	{ key: "checks.scope", label: "Check slot scope", type: "enum", enum: ["repo", "machine"], optionLabels: { repo: "This repo", machine: "This machine" }, default: CHECKS.scope, doc: "Share the check slots within this repo or across the machine." },
+	{ key: "checks.timeout", label: "Check timeout", type: "number", min: 0, default: CHECKS.timeout, doc: "Seconds one run of the check may take." },
 ].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
 
 // A string where an object is expected stands for one: model "x" is { default: "x" }, route.roles "heavy" both roles'.

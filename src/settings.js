@@ -11,7 +11,8 @@
 //   value, `changed` when the project file sets it, and `defaultLabel` the value it falls back to and where from. A page
 //   whose loop runs starts with an Applying section: Restart (Restart all on Global, for the loops running).
 // host.luau sends a row's change as `roundhouse config set --<scope> --text <key> <text>` (fromText reads it), Reset
-// as unset.
+// as unset. A row is named by its schema label; its hint is the doc line with the keypath after it, so the search (on
+// label and hint) finds a row by either. A choice's options carry the schema's optionLabels; the value stays raw.
 
 const SECTIONS = [
 	["models", "Models", (k) => k.startsWith("model.")],
@@ -28,14 +29,15 @@ const RESTART = "Running loops read settings when they start";
 const STEPS = { "ask.timeoutSeconds": 60 };
 
 const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) ? v.join(", ") || "none" : String(v));
+const hint = (k) => `${k.doc} (${k.key})`;
 const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join(", ") : String(v));
 
 // One key's control, showing value.
 export function control(k, value) {
 	if (k.type === "boolean") return { k: "switch", on: value === true };
 	if (k.type === "enum") {
-		const options = [...(k.default === null ? [{ value: "", label: "Not set" }] : []), ...k.enum.map((v) => ({ value: v, label: v }))];
-		return { k: "choice", value: value ?? "", options, mono: true };
+		const options = [...(k.default === null ? [{ value: "", label: "Not set" }] : []), ...k.enum.map((v) => ({ value: v, label: k.optionLabels?.[v] ?? v }))];
+		return { k: "choice", value: value ?? "", options };
 	}
 	if (k.type === "integer") return { k: "number", value: value ?? k.default ?? k.min ?? 0, min: k.min, max: k.max, step: STEPS[k.key] ?? 1 };
 	return { k: "text", value: text(value), mono: true, placeholder: k.type === "string[]" ? "None (comma-separated)" : "Not set" };
@@ -55,7 +57,7 @@ export function settingsView(user, projects) {
 		sections.push({ id: "applying@global", title: "Applying", page: "global", rows: [{ id: "restart-all@global", label: "Restart all", hint: `Restarts ${running.map((p) => p.name).join(", ")}.`, control: { k: "action", act: "restart-all", label: "Restart all" } }] });
 	}
 	sections.push(...rows("global", user.keys, (k) => ({
-		id: `${k.key}@global`, label: k.key, hint: k.doc,
+		id: `${k.key}@global`, label: k.label, hint: hint(k),
 		changed: k.userValue !== undefined, defaultLabel: `Default: ${shown(k.default)}`,
 		control: control(k, k.userValue === undefined ? k.default : k.userValue),
 	})));
@@ -71,7 +73,7 @@ export function settingsView(user, projects) {
 			sections.push({ id: `applying@${p.dir}`, title: "Applying", page: p.dir, rows: [{ id: `restart@${p.dir}`, label: "Restart loop", hint: RESTART, control: { k: "action", act: "restart", label: "Restart" } }] });
 		}
 		sections.push(...rows(p.dir, keys, (k) => ({
-			id: `${k.key}@${p.dir}`, label: k.key, hint: k.doc,
+			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k),
 			changed: k.projectValue !== undefined,
 			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
 			// A key the merged config holds as null (route.roles.* unset) falls back to its default, as the loop reads it.

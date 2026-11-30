@@ -50,6 +50,7 @@ describe("roundhouse config", () => {
 		expect(keys.publish).toMatchObject({ type: "enum", enum: ["local", "pr"], default: "local", source: "default" });
 		expect(keys.check).toMatchObject({ projectValue: "exit 0", source: "project" });
 		expect(typeof keys.check.doc).toBe("string");
+		expect(keys["limits.rounds"].label).toBe("Review rounds");
 		// --user: the user file's keys alone
 		const user = await config(fx, ["--user"]);
 		expect(user.check).toBeUndefined();
@@ -129,7 +130,9 @@ describe("roundhouse config", () => {
 		expect(at("push")).toMatchObject({ changed: true, defaultLabel: "Default: true", control: { k: "switch", on: false } });
 		expect(at("limits.rounds")).toMatchObject({ changed: false, defaultLabel: "Global: 5", control: { k: "number", value: 5 } });
 		expect(at("limits.infra")).toMatchObject({ changed: true, control: { value: 4 } });
-		expect(at("publish").control).toEqual({ k: "choice", value: "local", options: [{ value: "local", label: "local" }, { value: "pr", label: "pr" }], mono: true });
+		expect(at("publish").control).toEqual({ k: "choice", value: "local", options: [{ value: "local", label: "Local fast-forward" }, { value: "pr", label: "Pull request" }] });
+		expect(at("publish")).toMatchObject({ label: "Publish method", hint: expect.stringContaining("(publish)") });
+		expect(at("limits.rounds")).toMatchObject({ label: "Review rounds", hint: "Evaluations in a row that may send an issue back. (limits.rounds)" });
 		expect(at("route.subagents").control.options[0]).toEqual({ value: "", label: "Not set" });
 		// unset anywhere, route.roles.* merge to null: the row shows the default the loop reads, auto
 		expect([at("route.roles.generator").control.value, at("route.roles.evaluator").control.value]).toEqual(["auto", "auto"]);
@@ -149,6 +152,21 @@ describe("roundhouse config", () => {
 		expect(first("global").rows).toEqual([expect.objectContaining({ id: "restart-all@global", control: { k: "action", act: "restart-all", label: "Restart all" } })]);
 		expect(first("/r/a").rows).toEqual([expect.objectContaining({ id: "restart@/r/a", control: { k: "action", act: "restart", label: "Restart" } })]);
 		expect(first("/r/b").title).toBe("Models");
+	});
+
+	test("every schema key has a label: sentence case, a few words, never its keypath; an enum's optionLabels name only its values; each settings row shows it", () => {
+		for (const s of SCHEMA) {
+			expect({ key: s.key, label: typeof s.label }).toEqual({ key: s.key, label: "string" });
+			expect({ key: s.key, sentenceCase: /^[A-Z][a-z-]*( [a-z-]+)*$/.test(s.label), few: s.label.split(" ").length <= 5, keypath: s.label === s.key }).toEqual({ key: s.key, sentenceCase: true, few: true, keypath: false });
+			if (s.optionLabels) expect(Object.keys(s.optionLabels).every((v) => s.enum.includes(v))).toBe(true);
+		}
+		expect(new Set(SCHEMA.map((s) => s.label)).size).toBe(SCHEMA.length);
+		const keys = SCHEMA.map((s) => ({ ...s, value: s.default }));
+		const v = settingsView({ keys: keys.filter((s) => s.user) }, [{ dir: "/r/a", name: "a", report: { running: false, keys } }]);
+		for (const s of v.sections) for (const row of s.rows) expect({ id: row.id, label: row.label }).not.toEqual({ id: row.id, label: row.id.split("@")[0] });
+		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a"));
+		expect(rows.map((r) => r.label).sort()).toEqual(SCHEMA.map((s) => s.label).sort());
+		expect(rows.find((r) => r.id === "route.roles.generator@/r/a").control.options.map((o) => [o.value, o.label])).toEqual([["auto", "Auto (the judge picks)"], ["light", "Light"], ["standard", "Standard"], ["heavy", "Heavy"]]);
 	});
 
 	test("set --text reads a settings field's text by the key's schema; a blank check is refused with the loop's message", async () => {

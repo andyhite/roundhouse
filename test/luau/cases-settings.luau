@@ -275,3 +275,51 @@ case("settings: typing searches every page; the matching rows come with their pa
 	b.key("escape")
 	eq(prefs(b), nil, "then closes the page")
 end)
+
+local function found(b: any): { string }
+	local out = {}
+	for _, s in (prefs(b) :: any).p.sections do
+		for _, r in s.rows do
+			table.insert(out, r.id)
+		end
+	end
+	return out
+end
+
+local function typed(b: any, q: string)
+	for i = 1, #q do
+		local ch = string.sub(q, i, i)
+		b.key(ch, ch)
+	end
+end
+
+case("settings: rows are named, not keypathed; searching the keypath or the label narrows to the row, and a change on it runs the raw key", function(w)
+	local b = scene(w)
+	open(b, w)
+	page(b, ALPHA)
+	local r = rows(b)
+	same({ r[`limits.rounds@{ALPHA}`].label, r[`push@{ALPHA}`].label, r[`publish@{ALPHA}`].label }, { "Review rounds", "Push main after publishing", "Publish method" }, "labels")
+	has(r[`limits.rounds@{ALPHA}`].hint, "(limits.rounds)", "the keypath stays in the hint")
+	for id, row in r do
+		local key = string.match(id, "^([^@]+)@")
+		if key and not string.find(id, "^restart") then
+			yes(row.label ~= key, `{id} is labelled with its keypath`)
+		end
+	end
+	same(
+		{ r[`publish@{ALPHA}`].control.options[1].label, r[`publish@{ALPHA}`].control.options[2].label, r[`publish@{ALPHA}`].control.options[2].value },
+		{ "Local fast-forward", "Pull request", "pr" },
+		"option labels, raw values"
+	)
+	typed(b, "limits.rounds")
+	same(found(b), { "limits.rounds@global", `limits.rounds@{ALPHA}`, `limits.rounds@{BETA}` }, "the keypath narrows to the row on each page that has it")
+	b.key("escape")
+	typed(b, "review rounds")
+	same(found(b), { "limits.rounds@global", `limits.rounds@{ALPHA}`, `limits.rounds@{BETA}` }, "so does its label")
+	b.key("escape")
+	b.event({ ev = "change", id = SETTINGS, item = "limits.rounds@" .. ALPHA, value = 6 })
+	b.event({ ev = "change", id = SETTINGS, item = "publish@" .. ALPHA, value = "pr" })
+	w.flush()
+	local sets = configCalls(w, "set")
+	same({ args(sets[1]), args(sets[2]) }, { "config set --project --text limits.rounds 6", "config set --project --text publish pr" }, "the same commands, raw key and value")
+end)
