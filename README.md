@@ -87,25 +87,79 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | Key | User config | Default | Meaning |
 |---|---|---|---|
 | `check` | | required | Command run with `sh -c` at the checkout root; exit 0 means pass. Verify uses the version committed at HEAD; the loop and merge use the version committed on the `main` commit being checked, never your working copy. |
-| `precheck` | | none | Optional command, run like `check`, meant to be the check's fast part (types, lint, the tests that need no slow fixture). With it set, a generator's `verify` tool runs the precheck (`roundhouse verify --pre`) instead of the check, and the generator hands off on a precheck pass; the full check still runs at merge. Prechecks have a line of their own, one at a time per repo, never behind a full check. A precheck pass is never recorded, so it never lets `roundhouse verify` or `roundhouse merge` skip the full check. Verify reads the version committed at HEAD. A blank or non-string value is a config error. |
+| `precheck` | | none | Optional command, run like `check`, meant to be the check's fast part (types, lint, the tests that need no slow fixture). [Details](#precheck). |
 | `worktrees` | | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
-| `shared` | | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. Globs are matched at each launch, so a match created after the loop started is linked into the next worktree. Relative, without a `..` segment (refused at startup). A missing path is left for whoever creates it; until then its links dangle. The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link. |
-| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders, through `<path>.partial` renamed once whole; a `.partial` an interrupted copy left is removed and copied again on the next launch. Relative, without a `..` segment. The source is the loop's main-check folder once it exists and isn't running; the main checkout is used only when `busy` is set and nothing matching it runs, so the first worktrees, before a main check has run, build from scratch unless `busy` is set. |
+| `shared` | | `[]` (`init`: `[".evidence"]`, and creates that folder) | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. [Details](#shared). |
+| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders, through `<path>.partial` renamed once whole; a `.partial` an interrupted copy left is removed and copied again on the next launch. [Details](#caches). |
 | `busy` | | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
 | `lock` | | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
 | `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
-| `publish` | | `"local"` | How `roundhouse merge` publishes. `"local"`: it runs the full check under the publish lock and fast-forwards `main`, then pushes. `"pr"`: it pushes the branch, opens a pull request into `main` (or reuses the branch's open one), titled and described from the kata issue whose `work.branch` it is, and turns on auto-merge with a merge commit pinned to the verified sha; CI is the check, so it takes no publish lock and runs no local check, and local `main` is untouched. The issue then waits labelled `merging`, in no slot, while the loop follows the pull request to merged, failed, conflicted or waiting for approval (Pull requests in [docs/loop.md](docs/loop.md)). With `"pr"` the loop also keeps local `main` fast-forwarded to the remote's `main` each round and before it makes a worktree, and its main check reads the CI status of the remote `main` head with `gh` instead of running the check (Main follows the remote in [docs/loop.md](docs/loop.md)). The generator's `precheck` is the same either way. Needs `gh` signed in and `push` true; `doctor` and `init` report the GitHub setup it needs. Anything else stops the loop at startup. Read from `main`'s committed copy by merge. |
+| `publish` | | `"local"` | How `roundhouse merge` publishes: `"local"` (the default) runs the full check and fast-forwards `main`, then pushes; `"pr"` opens a pull request with auto-merge and leaves `main` to CI. [Details](#publish). |
 | `publishMethod` | | `"merge"` | How a `"pr"` pull request merges. Only `"merge"`: GitHub's rebase and squash both give `main` new commit SHAs, so `main` would never contain the verified sha (which "already published" and the loop rely on). `"rebase"`, `"squash"` and any other value stop the loop at startup and `roundhouse merge` refuses them. |
-| `holdWhenLocked` | | `false` | `true` holds new sessions while the Mac's screen is locked, for repos whose sessions drive an app on screen (a locked screen blinds them, and each wasted session counts toward `limits.noProgress`). The loop reads the lock state before each admission; while it's locked nothing launches (`roundhouse status` says `Held: screen locked`, the idle slots' reason is `screen locked`), and the next admission after you unlock launches again, at most a minute later. Running sessions are left alone. Held issues aren't launched, so they count toward no limit. |
+| `holdWhenLocked` | | `false` | `true` holds new sessions while the Mac's screen is locked, for repos whose sessions drive an app on screen (a locked screen blinds them, and each wasted session counts toward `limits.noProgress`). [Details](#holdwhenlocked). |
 | `model` | ✓ | `null` | omp model selector. A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` sets them per role. See [Models](#models). |
 | `budget` | ✓ | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. A running session that takes its issue past `issue` is told once to hand off. See [Budget](#budget). |
 | `limits` | ✓ | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | `noProgress`: how many sessions in a row may leave an issue unchanged. `rounds`: how many evaluations in a row may send it back. An issue that reaches either limit gets `needs-human`. `infra`: how many crashed sessions or Tern failures in a row drain the loop. |
 | `notify` | ✓ | `null` | Command run with `sh -c` for every loop notification: alerts, issues needing you, the loop stopping, nothing ready. The loop sends no system notification of its own; the Roundhouse block toasts alerts and issues needing you. The message is passed as `$1`, so quote it: `"curl -d \"$1\" ntfy.sh/my-loop"`. |
 | `route` | ✓ | `null` | Pick each session's model from its issue with a hosted SystemOne judge: `{ "judge": "typesafe/jev-1.14.0", "tiers": { "light": "…", "standard": "…", "heavy": "…" }, "roles": "auto" }`. `null` routes nothing. See [Notes on `route` and `checks`](#notes-on-route-and-checks) and [Models](#models). |
 | `intake` | | `{ "defaultPriority": 2 }` | `defaultPriority` (an integer from 0 to 4, 0 highest): the priority intake gives an issue that has none when `route.judge` isn't set. Other keys, or a value outside 0–4, stop the loop at startup naming them. |
-| `ask` | | `{ "timeoutSeconds": 600 }` | How long a session's question to you (omp's `ask`) waits for your answer, in whole seconds, before the session puts it on the issue with `needs-human` and finishes. `0` skips the ask: straight to `needs-human`. Either way the question has one shape (the decision, 2 to 4 options with their consequences, the one recommended and why, a few lines of context), stored as `work.question` beside its comment, so the block offers one button per option. The loop passes it to each session's omp as `ask.timeout` (a `--config` overlay, `.git/roundhouse/omp-ask.yml`) and as `ROUNDHOUSE_ASK_TIMEOUT`. Other keys, or a value that isn't a whole number 0 or more, stop the loop at startup naming them. See [Questions](docs/loop.md). |
+| `ask` | | `{ "timeoutSeconds": 600 }` | How long a session's question to you (omp's `ask`) waits for your answer, in whole seconds, before the session puts it on the issue with `needs-human` and finishes. [Details](#ask). |
 | `authors` | ✓ | `[]` | Kata actors, besides you (`kata whoami`) and roundhouse's own `generator`, `evaluator` and `roundhouse`, whose new issues intake admits: `["review-loop"]`. Anyone else's issue is held with `needs-human` at intake and never claimed. Anything but a list of non-blank strings stops the loop at startup. See [Trust](#trust). |
-| `checks` | | `{ "concurrent": 1, "scope": "repo", "timeout": 1200 }` | How many checks `roundhouse verify` runs at once (`concurrent`, a positive integer) and over what (`scope`): `"repo"` shares the slots among this repo's checks, `"machine"` among every repo on this machine whose `checks` says `machine`. `timeout` (seconds, default 1200) bounds one run of the check. Read from `main`'s committed copy. See [Notes on `route` and `checks`](#notes-on-route-and-checks) and [A fixed number of checks at a time](docs/loop.md). |
+| `checks` | | `{ "concurrent": 1, "scope": "repo", "timeout": 1200 }` | How many checks `roundhouse verify` runs at once (`concurrent`, a positive integer) and over what (`scope`): `"repo"` shares the slots among this repo's checks, `"machine"` among every repo on this machine whose `checks` says `machine`. `timeout` (seconds, default 1200) bounds one run of the check. See [Notes on `route` and `checks`](#notes-on-route-and-checks). |
+
+### `precheck`
+
+With it set, a generator's `verify` tool runs the precheck (`roundhouse verify --pre`) instead of the check, and the generator hands off on a precheck pass; the full check still runs at merge.
+
+Prechecks have a line of their own, one at a time per repo, never behind a full check. A precheck pass is never recorded, so it never lets `roundhouse verify` or `roundhouse merge` skip the full check.
+
+Verify reads the version committed at HEAD. A blank or non-string value is a config error.
+
+### `shared`
+
+Globs are matched at each launch, so a match created after the loop started is linked into the next worktree. Relative, without a `..` segment (refused at startup).
+
+A missing path is left for whoever creates it; until then its links dangle.
+
+The exception is `.evidence`, which the loop creates as a folder when missing, since a worktree can't `mkdir -p` through a dangling link.
+
+### `caches`
+
+Relative, without a `..` segment.
+
+The source is the loop's main-check folder once it exists and isn't running; the main checkout is used only when `busy` is set and nothing matching it runs, so the first worktrees, before a main check has run, build from scratch unless `busy` is set.
+
+### `publish`
+
+How `roundhouse merge` publishes. `"local"`: it runs the full check under the publish lock and fast-forwards `main`, then pushes.
+
+`"pr"`: it pushes the branch, opens a pull request into `main` (or reuses the branch's open one), titled and described from the kata issue whose `work.branch` it is, and turns on auto-merge with a merge commit pinned to the verified sha; CI is the check, so it takes no publish lock and runs no local check, and local `main` is untouched.
+
+The issue then waits labelled `merging`, in no slot, while the loop follows the pull request to merged, failed, conflicted or waiting for approval (Pull requests in [docs/loop.md](docs/loop.md)).
+
+With `"pr"` the loop also keeps local `main` fast-forwarded to the remote's `main` each round and before it makes a worktree, and its main check reads the CI status of the remote `main` head with `gh` instead of running the check (Main follows the remote in [docs/loop.md](docs/loop.md)).
+
+The generator's `precheck` is the same either way.
+
+Needs `gh` signed in and `push` true; `doctor` and `init` report the GitHub setup it needs. Anything else stops the loop at startup. Read from `main`'s committed copy by merge.
+
+### `holdWhenLocked`
+
+The loop reads the lock state before each admission; while it's locked nothing launches (`roundhouse status` says `Held: screen locked`, the idle slots' reason is `screen locked`), and the next admission after you unlock launches again, at most a minute later.
+
+Running sessions are left alone.
+
+Held issues aren't launched, so they count toward no limit.
+
+### `ask`
+
+`0` skips the ask: straight to `needs-human`.
+
+Either way the question has one shape (the decision, 2 to 4 options with their consequences, the one recommended and why, a few lines of context), stored as `work.question` beside its comment, so the block offers one button per option.
+
+The loop passes it to each session's omp as `ask.timeout` (a `--config` overlay, `.git/roundhouse/omp-ask.yml`) and as `ROUNDHOUSE_ASK_TIMEOUT`.
+
+Other keys, or a value that isn't a whole number 0 or more, stop the loop at startup naming them. See [Questions](docs/loop.md).
 
 ### Notes on `route` and `checks`
 
@@ -168,30 +222,173 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 
 | Command | Does |
 |---|---|
-| `roundhouse status [--json \| --watch [--interval SECONDS]]` | Read-only report: active and pending sessions, main's check, publications whose push failed or never finished (with the retry command), recent outcomes with their push outcome and costs, the [budget](#budget) of the running run and of each issue listed, plus what a running loop shows now. `--watch` redraws every `--interval` seconds (2 by default, at least 0.5) until Ctrl-C; it can't be combined with `--json`, and `--interval` needs `--watch`. |
-| `roundhouse history [--sent-back] [--limit N] [--json]` | Finished sessions, newest first, with their handoffs, push outcomes (`publish`), models and costs. `--sent-back` lists only evaluator sessions whose outcome is `sent back` (at most `--limit`, 10 by default), each with its issue, title, date, model and the evaluator's handoff message; its first line is the rate over every evaluator session in the log: `<n> of <m> evaluations sent back (<p>%)`, or `no evaluations`. With `--json`: `sentBack`, `evaluations`, `rate` (`null` with no evaluations) and `sessions`. |
-| `roundhouse checks [--json]` | Read-only: how long this project's checks take, from the record `roundhouse verify` keeps (`.git/roundhouse/times.jsonl`, see [Check times](docs/loop.md)). Per kind (the full check pooled, then precheck, session check, main check, merge check): the runs, their average and median run time, the average wait in line and the pass rate over the last 7 days, the last 20 runs and the 20 runs before them, how the last 20's median compares with the 20 before's, and `slower` when it is at least 1.25 times it (each window with at least 5 runs). Reused passes, interrupted checks and waits that gave up are counted but have no run time. A kind with no run shows `no runs`, never 0. |
-| `roundhouse costs [--since <N>d \| <YYYY-MM-DD>] [--by day\|role\|tier\|model\|issue] [--json \| --csv]` | Read-only: what finished sessions cost, from `.git/roundhouse/log.jsonl` alone. One row per group (`--by`: `day` by default, in local dates; `role`; `tier`, with a tier-less session as `unrouted`; `model`, the resolved model, else `@<role>`; `issue`, which adds the title and whether it landed and sorts by cost, highest first) with its sessions, cost in USD, average per session and how many sessions' cost is unknown, then a `total` row. A session whose cost omp never reported adds to the unknown column and nothing to the cost (never `$0`); the average is over the sessions whose cost is known. `--since` is the last N days (`7d` by default) or a date, local midnight on. `--json` prints `{since, by, rows, total}` and `--csv` a header and the same columns (both stay machine-readable when no session falls in the window); an unknown `--by`, a bad `--since` or `--json` with `--csv` prints the usage and exits 2. With no log or no session in the window the text form says so and exits 0. |
+| `roundhouse status [--json \| --watch [--interval SECONDS]]` | Read-only report: active and pending sessions, main's check, publications whose push failed or never finished (with the retry command), recent outcomes with their push outcome and costs, the [budget](#budget) of the running run and of each issue listed, plus what a running loop shows now. [Details](#roundhouse-status). |
+| `roundhouse history [--sent-back] [--limit N] [--json]` | Finished sessions, newest first, with their handoffs, push outcomes (`publish`), models and costs. [Details](#roundhouse-history). |
+| `roundhouse checks [--json]` | Read-only: how long this project's checks take, from the record `roundhouse verify` keeps (`.git/roundhouse/times.jsonl`, see [Check times](docs/loop.md)). [Details](#roundhouse-checks). |
+| `roundhouse costs [--since <N>d \| <YYYY-MM-DD>] [--by day\|role\|tier\|model\|issue] [--json \| --csv]` | Read-only: what finished sessions cost, from `.git/roundhouse/log.jsonl` alone. [Details](#roundhouse-costs). |
 | `roundhouse doctor [--json]` | Read-only report on whether this repo is ready for the loop and what needs you, failures first, each with one manual next step. Exits 1 when something needs fixing. See [What `doctor` checks](#what-doctor-checks). |
-| `roundhouse cleanup [--dry-run] [--remote] [--json]` | Remove what closed issues left behind that `doctor` lists as safe (the same findings): worktrees whose folder is gone or whose HEAD is in `main` with nothing uncommitted, then local branches that are in `main`. Remote branches that are in `main` are deleted only with `--remote`; without it they are listed as skipped, with that hint. It never touches a stash, a folder git doesn't know, or anything `doctor` marks not safe or unknown: those are listed as left alone, with `doctor`'s reason (a branch checked out in a worktree that is left alone stays too). One line per action with its outcome; a failed action doesn't stop the rest, and the exit is 1 when any failed, else 0. `--dry-run` prints what would be done and changes nothing; `--json` prints one object (`ok`, `dryRun`, `actions`, `skipped`, `leftAlone`). Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`), exit 1, changing nothing. |
-| `roundhouse waiting` | JSON list of the issues waiting on you, each with its latest question (`question`; a loop escalation after it as `reason`) and, when the session left it in the fixed shape, `ask` (`decision`, `options` of `{answer, consequence}`, `recommended`, `why`, `context`; else `null`), and of the issues with a proposed change to `AGENTS.md`, `.roundhouse.json` or `.omp` to approve, each with a `proposal` (`files`, `diff`, `branch`, `by`, `at`). |
+| `roundhouse cleanup [--dry-run] [--remote] [--json]` | Remove what closed issues left behind that `doctor` lists as safe (the same findings): worktrees whose folder is gone or whose HEAD is in `main` with nothing uncommitted, then local branches that are in `main`. [Details](#roundhouse-cleanup). |
+| `roundhouse waiting` | JSON list of the issues waiting on you, each with its latest question, and of the issues with a proposed change to approve. [Details](#roundhouse-waiting). |
 | `roundhouse reply <id> [--budget <usd>] [-m <text>]` | Reply to a `needs-human` issue (reads stdin without `-m`; on a terminal, without `-m` it prints its usage) and put it back in the queue. `--budget <usd>` also sets that issue's own cost limit (see [Budget](#budget)) and needs no `-m`. Run it inside the project's repo: outside it, nothing is posted. |
-| `roundhouse unblock <id>… \| --all` | Open an interactive omp tab, in the Tern session shown and the project's checkout, running `/roundhouse-unblock` on those `needs-human` issues (`--all`: every one waiting on your reply, oldest first): its agent walks you through them one at a time, explains what's blocked, the options and what each costs, answers your questions, and once you decide posts your answer with `roundhouse reply`. The tab's agent has only read tools; the tab is not a loop session (no claim, no slot). Prints `{"block","issues"}`. The block's Unblock with agent runs it. |
-| `roundhouse approve <id> [--now]` | Apply the change a session proposed to `AGENTS.md`, `.roundhouse.json` or `.omp` (its handoff's `proposal`, kept in `.git/roundhouse/proposals/`) to main as one commit naming the issue, once the issue's branch is in main (or, the branch deleted, the issue is closed); `--now` applies it before. It first reads the paths the patch itself touches (both sides of a rename) and refuses (exit 1, `--now` too) naming any outside `AGENTS.md`, `.roundhouse.json` and `.omp`, changing nothing and keeping the proposal; the commit message and summary list those paths. A patch that no longer applies changes nothing and names the file and hunk. Main's checkout is fast-forwarded; nothing is pushed (the next `roundhouse merge` pushes main). Each decision is appended to `.git/roundhouse/approvals.jsonl`. Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`). |
+| `roundhouse unblock <id>… \| --all` | Open an omp tab running `/roundhouse-unblock` on those `needs-human` issues (`--all`: every one waiting on your reply, oldest first); its agent walks you through them and posts your answers. [Details](#roundhouse-unblock). |
+| `roundhouse approve <id> [--now]` | Apply the change a session proposed to `AGENTS.md`, `.roundhouse.json` or `.omp` (its handoff's `proposal`, kept in `.git/roundhouse/proposals/`) to main as one commit naming the issue, once the issue's branch is in main (or, the branch deleted, the issue is closed); `--now` applies it before. [Details](#roundhouse-approve). |
 | `roundhouse approve <id> --reject -m <why>` | Drop the proposal and comment the reason on the issue. |
 | `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
 | `roundhouse --slots N` | Change the running loop's slot count without a restart. More slots launch work at once; fewer stop nothing: running sessions finish and nothing new starts, hand-offs included, until it is under N. A new `run` uses its own `--slots`. |
 | `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. Either one stops a main check in progress. |
 | `roundhouse --version` | Print this copy's version (`plugin.toml`'s, as `doctor` reports it). An unknown command is named on stderr with the usage, exit 2. |
-| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now with N slots (default: the running loop's own count, else 8), and why each other open issue is skipped. Counts pending replies as cleared and a paused running loop as launching nothing; with no loop running, counts leftover run records as the next loop's startup recovery will leave them. An issue for review whose branch `main` already has, published by `roundhouse merge`, is skipped: the loop settles it without an evaluator. So is one whose branch head `roundhouse merge` submitted as a pull request: the loop puts it in `merging`. A `merging` issue is skipped with its pull request's number, link and when it was submitted. Changes nothing. |
-| `roundhouse init [--check <cmd>] [--project <name>] [--worktrees <path>]` | Set up the current repo (what the block's Set up runs). A refusal (not a git repo, kata not on PATH, an unreadable `.kata.toml`, a blank or invalid check) exits 1 and ends with what this run left on disk: `Nothing changed.` or `Left on disk: …`. For a `publish: "pr"` project it also lists the GitHub setup problems `doctor` reports as next steps. |
+| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now with N slots (default: the running loop's own count, else 8), and why each other open issue is skipped. [Details](#roundhouse---dry-run). |
+| `roundhouse init [--check <cmd>] [--project <name>] [--worktrees <path>]` | Set up the current repo (what the block's Set up runs). [Details](#roundhouse-init). |
 | `roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]` | Run a loop headless, for CI or another supervisor. Sessions open in Tern session `<name>`; events go to `.git/roundhouse/feed.jsonl`. The model flags beat `.roundhouse.json`'s `model` (see [Models](#models)): `--model` sets both roles, `--generator-model` and `--evaluator-model` one each, `--judge-model` the judge. The command-line parser accepts them with any other form too, where they do nothing: only `run` uses them. |
-| `roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] \| --queue]` | The role and issue the next session would take, optionally claiming it. Issues intake hasn't marked yet are skipped. `--exclude` skips an issue (repeatable: the ones other sessions already work); `--released` picks as if that issue's claim were already given back (repeatable: what `--dry-run` does for a dead loop's claims); `--only` asks about that one issue. `--queue` prints every pick in that order instead, as JSON (`ready`: role, id, title, priority; `notReady`: the open issues not picked yet, with why), claiming nothing: what the loop writes into its status for the Queue tab. `--role` and `--run` shape a claim, so they need `--claim`; with `--queue` they, or `--claim`, are a usage error (exit 2). |
-| `roundhouse merge <branch> --verified <sha>` | The evaluator's publish step. Prints `PUSHED: <sha>`, `UNPUSHED: <sha>` with the error and the retry (`roundhouse push`), or that `push` is `false`. The push never prompts for credentials (`GIT_TERMINAL_PROMPT=0`) and is stopped after `ROUNDHOUSE_PUSH_TIMEOUT` seconds (120 by default) while the publish lock is held: it is then recorded `failed` (`UNPUSHED`, main stays published) and the lock is released. A `<sha>` main already contains prints `Already published` and exits 0 without a check; `status` shows it on main, already published, with no push warning. A merge waiting for the publish lock names its holder; a finished merge empties the lock file, so it is never named. Merges waiting for the lock land as a train: the next holder stacks them after its own branch (rebasing any that `main` or the stack moved past), runs one full check on the stack and fast-forwards `main` to it, so N waiting branches cost one check; if it fails, each is checked alone and lands or is refused on its own. A rebased branch is moved to the commit that landed (`Published <branch> at <sha> (rebased from <old sha>; …)`); one that doesn't rebase cleanly is refused. A branch that changes `.roundhouse.json` is refused (it sets the gate, `notify` and `lock` the loop runs): a human merges that. With `publish: "pr"` in `main`'s config it keeps those refusals but takes no lock and runs no check: it reads the branch's head on the remote (a head this repository lacks, such as a reviewer's fix-up, is refused: exit 1, nothing opened, the remote keeps it), pushes the branch under a lease on that head (bounded like the main push; a commit pushed in between fails the push), opens or reuses the branch's pull request into `main`, turns on auto-merge with a merge commit (`gh pr merge --auto --merge --match-head-commit <sha>`), records `push: "submitted"` with `pr: { number, url, head }` in `.git/roundhouse/published/<sha>.json`, comments it on the kata issue and prints `SUBMITTED: <sha> as pull request #N (<url>) …`, exit 0: submitted, not published, and local `main` is untouched. It never approves a pull request. A failed push or `gh` step exits 1. The loop then follows the pull request (`merging`) and rewrites the record's `push` to `merged` or `returned` once it ends. |
-| `roundhouse push` | Pushes `main` again when `roundhouse merge`'s push failed or never finished: it looks for publication records (`published/<sha>.json`) whose push is `failed` or `pending` (never `submitted`), and with none prints `Nothing to push` and exits 0. Otherwise it pushes `main` to its upstream remote (`origin` without one) once, the way merge's push runs: no credential prompt (`GIT_TERMINAL_PROMPT=0`), stopped after `ROUNDHOUSE_PUSH_TIMEOUT` seconds (120 by default). On success it rewrites every such record for that remote whose commit the pushed `main` contains as `pushed` and prints `PUSHED: <sha>` (the tip); on failure it prints `UNPUSHED: <sha>` with the reason, leaves the records and exits 1. With `"push": false` it says pushing is disabled and exits 0, changing nothing. Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`). This is the retry that `status`, `merge` and the records name. |
-| `roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]` | Reuse a clean commit's recorded check pass, or run the committed check once, holding a verification slot (see `checks`) for just that run. It takes no other command. `--fresh` forces a run; `--main` runs the check committed on `main` (as `roundhouse merge` does); `--pre` runs HEAD's committed `precheck` instead, in the precheck's own line, never reused or recorded (with no `precheck` it is a plain verify). Exits with the check's status, 2 when given a command or a bad argument, 75 when waiting timed out, 1 when git or the committed check can't be read, or 124 when the check outlived `checks.timeout` (1200 s unless `checks.timeout` in `.roundhouse.json` says otherwise); when it ran nothing, its last line ends `nothing ran`. `--for` names it to the others (default: the session's issue). |
+| `roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] \| --queue]` | The role and issue the next session would take, optionally claiming it. [Details](#roundhouse-next). |
+| `roundhouse merge <branch> --verified <sha>` | The evaluator's publish step. Prints `PUSHED: <sha>`, `UNPUSHED: <sha>` with the error and the retry (`roundhouse push`), or that `push` is `false`. [Details](#roundhouse-merge). |
+| `roundhouse push` | Pushes `main` again when `roundhouse merge`'s push failed or never finished: it looks for publication records (`published/<sha>.json`) whose push is `failed` or `pending` (never `submitted`), and with none prints `Nothing to push` and exits 0. [Details](#roundhouse-push). |
+| `roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]` | Reuse a clean commit's recorded check pass, or run the committed check once, holding a verification slot (see `checks`) for just that run. [Details](#roundhouse-verify). |
 
-`tower`, `supervise` and `project` print JSON for the plugin and aren't meant to be run by hand. `tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...` is read-only but for its snapshot; `--outage WHY` is why the plugin's whole refresh failed, shown as the block's error. `--seen` is the previous answer's `seen`: the answer's `toast` is what's new since (one toast, at its most severe notice's level); without it the first answer only learns. A dir flag without its DIR, or an unknown argument, prints the usage and exits 2; `--agents`, `--asked` or `--seen` JSON that isn't an object is ignored. `--watch` keeps running: it prints an answer at once, then another whenever a listed project's `.git/roundhouse/` changes or a line of new inputs (`{ "at": N, "args": [the flags above] }`) arrives on stdin, until stdin ends, each answer's `seen` carried to the next. The plugin runs one, so the block follows a loop within a second of its state changing, with no process started per refresh.
+### `roundhouse status`
+
+`--watch` redraws every `--interval` seconds (2 by default, at least 0.5) until Ctrl-C; it can't be combined with `--json`, and `--interval` needs `--watch`.
+
+### `roundhouse history`
+
+`--sent-back` lists only evaluator sessions whose outcome is `sent back` (at most `--limit`, 10 by default), each with its issue, title, date, model and the evaluator's handoff message; its first line is the rate over every evaluator session in the log: `<n> of <m> evaluations sent back (<p>%)`, or `no evaluations`.
+
+With `--json`: `sentBack`, `evaluations`, `rate` (`null` with no evaluations) and `sessions`.
+
+### `roundhouse checks`
+
+Per kind (the full check pooled, then precheck, session check, main check, merge check): the runs, their average and median run time, the average wait in line and the pass rate over the last 7 days, the last 20 runs and the 20 runs before them, how the last 20's median compares with the 20 before's, and `slower` when it is at least 1.25 times it (each window with at least 5 runs).
+
+Reused passes, interrupted checks and waits that gave up are counted but have no run time.
+
+A kind with no run shows `no runs`, never 0.
+
+### `roundhouse costs`
+
+One row per group (`--by`: `day` by default, in local dates; `role`; `tier`, with a tier-less session as `unrouted`; `model`, the resolved model, else `@<role>`; `issue`, which adds the title and whether it landed and sorts by cost, highest first) with its sessions, cost in USD, average per session and how many sessions' cost is unknown, then a `total` row.
+
+A session whose cost omp never reported adds to the unknown column and nothing to the cost (never `$0`); the average is over the sessions whose cost is known.
+
+`--since` is the last N days (`7d` by default) or a date, local midnight on.
+
+`--json` prints `{since, by, rows, total}` and `--csv` a header and the same columns (both stay machine-readable when no session falls in the window); an unknown `--by`, a bad `--since` or `--json` with `--csv` prints the usage and exits 2.
+
+With no log or no session in the window the text form says so and exits 0.
+
+### `roundhouse cleanup`
+
+Remote branches that are in `main` are deleted only with `--remote`; without it they are listed as skipped, with that hint.
+
+It never touches a stash, a folder git doesn't know, or anything `doctor` marks not safe or unknown: those are listed as left alone, with `doctor`'s reason (a branch checked out in a worktree that is left alone stays too).
+
+One line per action with its outcome; a failed action doesn't stop the rest, and the exit is 1 when any failed, else 0.
+
+`--dry-run` prints what would be done and changes nothing; `--json` prints one object (`ok`, `dryRun`, `actions`, `skipped`, `leftAlone`).
+
+Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`), exit 1, changing nothing.
+
+### `roundhouse waiting`
+
+JSON list of the issues waiting on you, each with its latest question (`question`; a loop escalation after it as `reason`) and, when the session left it in the fixed shape, `ask` (`decision`, `options` of `{answer, consequence}`, `recommended`, `why`, `context`; else `null`), and of the issues with a proposed change to `AGENTS.md`, `.roundhouse.json` or `.omp` to approve, each with a `proposal` (`files`, `diff`, `branch`, `by`, `at`).
+
+### `roundhouse unblock`
+
+Open an interactive omp tab, in the Tern session shown and the project's checkout, running `/roundhouse-unblock` on those `needs-human` issues (`--all`: every one waiting on your reply, oldest first): its agent walks you through them one at a time, explains what's blocked, the options and what each costs, answers your questions, and once you decide posts your answer with `roundhouse reply`. The tab's agent has only read tools; the tab is not a loop session (no claim, no slot). Prints `{"block","issues"}`. The block's Unblock with agent runs it.
+
+### `roundhouse approve`
+
+It first reads the paths the patch itself touches (both sides of a rename) and refuses (exit 1, `--now` too) naming any outside `AGENTS.md`, `.roundhouse.json` and `.omp`, changing nothing and keeping the proposal; the commit message and summary list those paths.
+
+A patch that no longer applies changes nothing and names the file and hunk.
+
+Main's checkout is fast-forwarded; nothing is pushed (the next `roundhouse merge` pushes main).
+
+Each decision is appended to `.git/roundhouse/approvals.jsonl`.
+
+Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`).
+
+### `roundhouse --dry-run`
+
+Counts pending replies as cleared and a paused running loop as launching nothing; with no loop running, counts leftover run records as the next loop's startup recovery will leave them.
+
+An issue for review whose branch `main` already has, published by `roundhouse merge`, is skipped: the loop settles it without an evaluator.
+
+So is one whose branch head `roundhouse merge` submitted as a pull request: the loop puts it in `merging`.
+
+A `merging` issue is skipped with its pull request's number, link and when it was submitted.
+
+Changes nothing.
+
+### `roundhouse init`
+
+A refusal (not a git repo, kata not on PATH, an unreadable `.kata.toml`, a blank or invalid check) exits 1 and ends with what this run left on disk: `Nothing changed.` or `Left on disk: …`.
+
+For a `publish: "pr"` project it also lists the GitHub setup problems `doctor` reports as next steps.
+
+### `roundhouse next`
+
+Issues intake hasn't marked yet are skipped.
+
+`--exclude` skips an issue (repeatable: the ones other sessions already work); `--released` picks as if that issue's claim were already given back (repeatable: what `--dry-run` does for a dead loop's claims); `--only` asks about that one issue.
+
+`--queue` prints every pick in that order instead, as JSON (`ready`: role, id, title, priority; `notReady`: the open issues not picked yet, with why), claiming nothing: what the loop writes into its status for the Queue tab.
+
+`--role` and `--run` shape a claim, so they need `--claim`; with `--queue` they, or `--claim`, are a usage error (exit 2).
+
+### `roundhouse merge`
+
+The push never prompts for credentials (`GIT_TERMINAL_PROMPT=0`) and is stopped after `ROUNDHOUSE_PUSH_TIMEOUT` seconds (120 by default) while the publish lock is held: it is then recorded `failed` (`UNPUSHED`, main stays published) and the lock is released.
+
+A `<sha>` main already contains prints `Already published` and exits 0 without a check; `status` shows it on main, already published, with no push warning.
+
+A merge waiting for the publish lock names its holder; a finished merge empties the lock file, so it is never named.
+
+Merges waiting for the lock land as a train: the next holder stacks them after its own branch (rebasing any that `main` or the stack moved past), runs one full check on the stack and fast-forwards `main` to it, so N waiting branches cost one check; if it fails, each is checked alone and lands or is refused on its own.
+
+A rebased branch is moved to the commit that landed (`Published <branch> at <sha> (rebased from <old sha>; …)`); one that doesn't rebase cleanly is refused.
+
+A branch that changes `.roundhouse.json` is refused (it sets the gate, `notify` and `lock` the loop runs): a human merges that.
+
+With `publish: "pr"` in `main`'s config it keeps those refusals but takes no lock and runs no check: it reads the branch's head on the remote (a head this repository lacks, such as a reviewer's fix-up, is refused: exit 1, nothing opened, the remote keeps it), pushes the branch under a lease on that head (bounded like the main push; a commit pushed in between fails the push), opens or reuses the branch's pull request into `main`, turns on auto-merge with a merge commit (`gh pr merge --auto --merge --match-head-commit <sha>`), records `push: "submitted"` with `pr: { number, url, head }` in `.git/roundhouse/published/<sha>.json`, comments it on the kata issue and prints `SUBMITTED: <sha> as pull request #N (<url>) …`, exit 0: submitted, not published, and local `main` is untouched.
+
+It never approves a pull request.
+
+A failed push or `gh` step exits 1.
+
+The loop then follows the pull request (`merging`) and rewrites the record's `push` to `merged` or `returned` once it ends.
+
+### `roundhouse push`
+
+Otherwise it pushes `main` to its upstream remote (`origin` without one) once, the way merge's push runs: no credential prompt (`GIT_TERMINAL_PROMPT=0`), stopped after `ROUNDHOUSE_PUSH_TIMEOUT` seconds (120 by default). On success it rewrites every such record for that remote whose commit the pushed `main` contains as `pushed` and prints `PUSHED: <sha>` (the tip); on failure it prints `UNPUSHED: <sha>` with the reason, leaves the records and exits 1.
+
+With `"push": false` it says pushing is disabled and exits 0, changing nothing.
+
+Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`).
+
+This is the retry that `status`, `merge` and the records name.
+
+### `roundhouse verify`
+
+It takes no other command.
+
+`--fresh` forces a run; `--main` runs the check committed on `main` (as `roundhouse merge` does); `--pre` runs HEAD's committed `precheck` instead, in the precheck's own line, never reused or recorded (with no `precheck` it is a plain verify).
+
+Exits with the check's status, 2 when given a command or a bad argument, 75 when waiting timed out, 1 when git or the committed check can't be read, or 124 when the check outlived `checks.timeout` (1200 s unless `checks.timeout` in `.roundhouse.json` says otherwise); when it ran nothing, its last line ends `nothing ran`.
+
+`--for` names it to the others (default: the session's issue).
+
+### `tower`, `supervise` and `project`
+
+These print JSON for the plugin and aren't meant to be run by hand.
+
+`tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...` is read-only but for its snapshot:
+
+- `--outage WHY` is why the plugin's whole refresh failed, shown as the block's error.
+- `--seen` is the previous answer's `seen`: the answer's `toast` is what's new since (one toast, at its most severe notice's level); without it the first answer only learns.
+- A dir flag without its DIR, or an unknown argument, prints the usage and exits 2; `--agents`, `--asked` or `--seen` JSON that isn't an object is ignored.
+- `--watch` keeps running: it prints an answer at once, then another whenever a listed project's `.git/roundhouse/` changes or a line of new inputs (`{ "at": N, "args": [the flags above] }`) arrives on stdin, until stdin ends, each answer's `seen` carried to the next.
+
+The plugin runs one `--watch`, so the block follows a loop within a second of its state changing, with no process started per refresh.
 
 ## omp commands
 
@@ -242,7 +439,11 @@ the prompt and kata links (or the project's prompt override), main's push remote
 - **Prompts.** Every `prompts/*.md` is linked as a user-level omp prompt, `~/.omp/agent/prompts/<name>.md`: `/roundhouse-next`, which every session starts with, and the [omp commands](#omp-commands) you run yourself. Rerun `roundhouse init` in any project after an update that adds one (`doctor` names a missing link). A link that points nowhere, or at a file whose content differs from this tool's (an old checkout), is relinked (`relinked <link> → <file> (was <old target>)`) and `doctor` fails it until then; a link to a byte-identical copy is kept, and a plain file is never overwritten. A project that needs different roles can keep its own `.omp/commands/roundhouse-next.md`, which takes precedence; the same holds for each of the others.
 - **kata contract.** `omp/kata.js` is linked as the project's `.omp/extensions/kata.js` and into every worktree. Don't also install it user-level, or the contract is added twice. It reads the contract once per omp process; when that read fails, each prompt's notice says why, and it isn't read again until omp restarts.
 - **Background processes.** A process a session starts in the background with its bash tool (`npm run dev &`, a file watcher) ends when the session does: every session's omp gets `bash.reapBackground` on, and ends such `&` jobs and their children at the session's normal end, without holding up its exit. A `nohup`'d process is left running, and the generator's `verify` tool isn't affected (it isn't a bash job).
-- **Evaluator guard.** The generator and evaluator of an issue share a worktree, so a worktree's kata link is relinked to the tool's file if it isn't already (a copy main tracks stays), and no evaluator is launched for a branch that changes `.omp`, `AGENTS.md` or `.roundhouse.json`, or leaves untracked or ignored files under `.omp`. The issue gets `needs-human`, its comment naming the files. The generator's `handoff` is refused for the same files (one list, `GUARDED` in `src/core.js`), so it can restore them while it still can; the session prompt says so up front. A change the work needs in one of them is proposed instead: the `handoff` tool's `proposal` (a patch to those files alone) is saved outside the branch, `roundhouse waiting` lists it and `roundhouse approve` applies it to main. A session's bash refuses a typed `roundhouse approve`. In the block, a pending proposal is a Needs you row (kind `proposal`) whose card shows the files and the diff, with Approve (`roundhouse approve <id>`) and Reject (`--reject -m`, the reason typed in the card's field); a failed approve shows its message in the card and leaves the row.
+- **Evaluator guard.** The generator and evaluator of an issue share a worktree, so a worktree's kata link is relinked to the tool's file if it isn't already (a copy main tracks stays).
+  - No evaluator is launched for a branch that changes `.omp`, `AGENTS.md` or `.roundhouse.json`, or leaves untracked or ignored files under `.omp`. The issue gets `needs-human`, its comment naming the files.
+  - The generator's `handoff` is refused for the same files (one list, `GUARDED` in `src/core.js`), so it can restore them while it still can; the session prompt says so up front.
+  - A change the work needs in one of them is proposed instead: the `handoff` tool's `proposal` (a patch to those files alone) is saved outside the branch, `roundhouse waiting` lists it and `roundhouse approve` applies it to main. A session's bash refuses a typed `roundhouse approve`.
+  - In the block, a pending proposal is a Needs you row (kind `proposal`) whose card shows the files and the diff, with Approve (`roundhouse approve <id>`) and Reject (`--reject -m`, the reason typed in the card's field); a failed approve shows its message in the card and leaves the row.
 - **Board lanes.** `init` adds tern-kata board lanes for `needs-human`, `generating`, `evaluating`, `needs-review` and `needs-work` to `~/Library/Application Support/tern-kata/lanes.toml`, leaving existing mappings alone. It edits the file under a lock (`lanes.toml.lock` beside it), so inits run at once keep each other's entries. A closed issue leaves its lane: once its session is finalized, `needs-review` and `needs-work` come off.
 
 The loop's state lives in `.git/roundhouse/`. After a crash, `roundhouse status` and `roundhouse doctor` say what needs you; nothing here needs deleting for a loop to start again except where noted.
