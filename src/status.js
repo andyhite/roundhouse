@@ -5,7 +5,7 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 
@@ -119,7 +119,7 @@ async function status(exec, json, env, alive) {
 	};
 	const ownerFile = join(dir, "loop.lock/owner.json"), owner = stateJson(ownerFile);
 	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner);
-	const sessions = records.sort((a, b) => a.start - b.start).map((r) => ({ ...r, omp: runUsage(r, ompSessionsDir(env)), reported: readReported(r.stateFile) }));
+	const sessions = records.sort((a, b) => a.start - b.start).map((r) => { const steps = r.ompFile ? ompSteps(r.ompFile, ompSessionsDir(env)) : null; return { ...r, omp: runUsage(r, ompSessionsDir(env)), reported: readReported(r.stateFile), ...(steps && { steps }) }; });
 	const ref = await exec(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
 	if (ref.code && ref.code !== 1) throw new Error(ref.err || "Cannot read main.");
 	const checks = stateJson(join(dir, "checks.json"), {}) ?? {};

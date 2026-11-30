@@ -766,7 +766,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const { detail: d1, ...t1 } = v.targets["run r1"];
 	expect(t1).toEqual({ dir: a.dir, id: "a1", pane: 42, evidence: join(a.dir, ".evidence/a1"), evidenceShown: join(a.dir, ".evidence/a1"), hasEvidence: false, asked: null, alert: null, reason: null, clear: null, question: null });
 	const { agent: { stats, ...agent }, history: _running, ...card } = d1;
-	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", facts: [
+	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", stage: "generator working", facts: [
 		["State", [{ t: "running", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
 		["Cost", [{ t: "unknown", s: "muted" }]], ["Worktree", [{ t: join(a.dir, ".worktrees/a1"), s: "path" }]],
 		["Issue spend", [{ t: "$0.00 completed, unknown (1 cost unknown) active" }]],
@@ -777,7 +777,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const { detail: df1, ...tf1 } = v.targets["done f1"];
 	expect(tf1).toEqual({ dir: a.dir, id: "a2", pane: null, evidence: join(a.dir, ".evidence/a2"), evidenceShown: join(a.dir, ".evidence/a2"), hasEvidence: true, asked: null, alert: null, reason: null, clear: null, question: null });
 	const { history: _finished, ...df1Card } = df1;
-	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, facts: [
+	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, stage: "on main", facts: [
 		["Outcome", [{ t: "closed", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
 		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }]], ["Cost", [{ t: "$1.25", s: "mono" }]], ["Worktree", [{ t: "not recorded", s: "muted" }]],
 		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }]],
@@ -1769,4 +1769,53 @@ test("--agents or --asked JSON that isn't an object is ignored: the block draws 
 		expect([bad, await tower("--agents", bad, a.dir)]).toEqual([bad, plain]);
 		expect([bad, await tower("--agents", waiting, "--asked", bad, a.dir)]).toEqual([bad, asking]);
 	}
+});
+
+// A session's tool steps come from its omp transcript (status's `steps`) and its stage from its run state and the verify
+// queue; what the reads can't place is unknown, and a session without a readable transcript has no step fields at all.
+test("sessions report their current tool, recent steps and lifecycle stage; no readable transcript means none of those fields", async () => {
+	const r = root(), now = NOW, a = await repo(r, "alpha");
+	const at = (s) => new Date(now - s * 1000).toISOString();
+	const call = (id, name, args, s, intent) => JSON.stringify({ type: "message", timestamp: at(s), message: { role: "assistant", content: [{ type: "toolCall", id, name, arguments: args, ...(intent && { intent }) }] } });
+	const result = (id, name, s, extra = {}) => JSON.stringify({ type: "message", timestamp: at(s), message: { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "out" }], ...extra } });
+	const transcript = (name, lines) => { const f = join(r, `${name}.jsonl`); writeFileSync(f, `${lines.join("\n")}\n`); return f; };
+	const run = (id, role, state, file, extra = {}) => {
+		a.put(`runs/${id}.json`, { runId: id, id: `i-${id}`, role, title: id, state, session: `i-${id}-${id}`, start: now - 60_000, ...(file ? { ompFile: join(a.dir, `.git/roundhouse/runs/${id}.omp.json`) } : {}), ...extra });
+		if (file) a.put(`runs/${id}.omp.json`, { id: `s-${id}`, file });
+	};
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
+	run("r1", "generator", "running", transcript("t1", [
+		call("c1", "bash", { command: "bun test test/x.test.js\nsecond line" }, 50),
+		result("c1", "bash", 49, { isError: true, details: { exitCode: 101 } }),
+		call("c2", "verify", {}, 40, "Running the precheck"),
+		result("c2", "verify", 30, { isError: true, content: [{ type: "text", text: "the precheck failed\n 2 fail\n 10 pass" }] }),
+		call("c3", "read", { path: "src/core.js:1-50" }, 20),
+		result("c3", "read", 19),
+		call("c4", "edit", { input: "PUT ..." }, 10, "Patching core"),
+	]));
+	run("r2", "evaluator", "running", join(r, "missing.jsonl")); // a sidecar whose transcript isn't there yet
+	run("r3", "generator", "launching", null);
+	run("r4", "generator", "running", transcript("t4", [])); // a transcript with no call yet: it made none
+	run("r5", "evaluator", "running", null);
+	run("r6", "generator", "recovery", null, { reason: "tab vanished" });
+	a.put("verify/holder.0.json", { pid: process.pid, for: "i-r1", session: "i-r1-r1", issue: "i-r1", since: now - 20_000, cwd: a.dir }); // r1's precheck
+	const live = spawnLive(1);
+	try {
+		a.put(`verify/wait-${now - 1}-${live[0].pid}.json`, { pid: live[0].pid, session: "i-r5-r5", issue: "i-r5", for: "merge i-r5", since: now - 5_000, cwd: a.dir }); // the evaluator's merge check
+		const v = await tower(a.dir), d = (id) => v.targets[`run ${id}`].detail;
+		expect(["r1", "r2", "r3", "r4", "r5", "r6"].map((id) => [id, d(id).stage])).toEqual([["r1", "precheck"], ["r2", "evaluator reviewing"], ["r3", "claimed"], ["r4", "generator working"], ["r5", "merging"], ["r6", "unknown"]]);
+		expect(d("r1").tools).toEqual({
+			count: 4, current: { name: "edit", target: "Patching core", ran: 10_000 },
+			recent: [
+				{ name: "read", target: "src/core.js:1-50", ok: true, note: null, ms: 1000 },
+				{ name: "verify", target: "Running the precheck", ok: false, note: "2 failed", ms: 10_000 },
+				{ name: "bash", target: "bun test test/x.test.js", ok: false, note: "exit 101", ms: 1000 },
+			],
+		});
+		expect(v.sections[0].rows.find((x) => x.id === "run r1").tool).toEqual({ name: "edit", target: "Patching core", ran: 10_000 });
+		expect(d("r4").tools).toEqual({ count: 0, current: null, recent: [] });
+		for (const id of ["r2", "r3", "r5", "r6"]) expect([id, "tools" in d(id)]).toEqual([id, false]);
+		expect(v.sections[0].rows.filter((x) => "tool" in x).map((x) => x.id)).toEqual(["run r1"]);
+	} finally { endLive(live); }
 });

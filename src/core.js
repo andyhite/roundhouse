@@ -1760,6 +1760,52 @@ export function runUsage(rec, sessions) {
 	return s?.id ? { session: s.id, cost: Math.round(cost * 100) / 100 } : null;
 }
 
+// A run's tool steps, read from its omp transcript (the main agent's: a subagent's calls are in its own file under
+// <file minus .jsonl>/): { count, current, recent }. count: every tool call made; current: the call with no result yet
+// ({ name, target, at (epoch ms) }, the newest), else null; recent: the last STEPS finished calls, newest first, each
+// { name, target, ok, note (why it failed: "exit 101", "2 failed", else the result's first line; null when ok), ms }.
+// null when there is no transcript to read (no sidecar yet, a file outside omp's session directory, missing or
+// unreadable): none, never an empty list that reads as "did nothing". A transcript with no call yet is count 0.
+// ponytail: reads the whole file each poll (only lines that mention a tool are parsed); an offset cache if transcripts get big.
+export const STEPS = 5;
+const stepTarget = (a, intent) => {
+	const t = [a?.command, a?.path, a?.pattern, a?.query, intent].find((v) => typeof v === "string" && v.trim());
+	return t ? t.split("\n")[0].trim().slice(0, 120) : "";
+};
+const stepNote = (m) => {
+	const code = m.details?.exitCode;
+	if (Number.isInteger(code) && code) return `exit ${code}`;
+	const text = (Array.isArray(m.content) ? m.content : []).map((c) => c?.text ?? "").join("\n");
+	const n = /(\d+)\s+fail(?:ed|ures?)?\b/i.exec(text);
+	return n ? `${n[1]} failed` : text.split("\n").find((l) => l.trim())?.trim().slice(0, 60) ?? "failed";
+};
+export function ompSteps(statsFile, sessions = ompSessionsDir()) {
+	const s = readJsonSafe(statsFile, null);
+	if (!s?.id) return null;
+	const file = resolve(String(s.file));
+	if (!file.endsWith(".jsonl") || !file.startsWith(sessions + sep)) return null;
+	let text;
+	try { text = readFileSync(file, "utf8"); } catch { return null; }
+	const open = new Map(), done = [];
+	let count = 0;
+	for (const line of text.split("\n")) {
+		if (!line.includes('"toolCall') && !line.includes('"toolResult"')) continue;
+		let e;
+		try { e = JSON.parse(line); } catch { continue; }
+		const m = e.type === "message" ? e.message : null, at = Date.parse(e.timestamp);
+		if (m?.role === "assistant") {
+			for (const c of Array.isArray(m.content) ? m.content : []) if (c?.type === "toolCall") { count++; open.set(c.id, { name: String(c.name), target: stepTarget(c.arguments, c.intent), at }); }
+		} else if (m?.role === "toolResult" && open.has(m.toolCallId)) {
+			const c = open.get(m.toolCallId);
+			open.delete(m.toolCallId);
+			const ok = !m.isError && !m.details?.exitCode;
+			done.push({ name: c.name, target: c.target, ok, note: ok ? null : stepNote(m), ms: Math.max(0, at - c.at) || 0 });
+		}
+	}
+	const last = [...open.values()].pop();
+	return { count, current: last && Number.isFinite(last.at) ? last : null, recent: done.slice(-STEPS).reverse() };
+}
+
 // ── time ────────────────────────────────────────────────────────────────────────────────────
 // Whole minutes first, then split into hours, so nothing renders as 60m or 1h60m; no duration (NaN, negative) is "".
 export const mins = (ms) => {
@@ -2305,13 +2351,21 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			asked: pane !== null && agents[r.tab] === "waiting_input" ? asked[r.tab] ?? "" : null, alert: ALERT_WHY[r.alert] ?? null, reason: r.reason ?? null, clear: r.clear ?? null, question: null, detail };
 	};
 	const unknown = [{ t: "unknown", s: "muted" }];
-	const detailOf = (repo, r, facts, agent = null) => {
-		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id];
+	// A session's tool steps for its detail (status's `steps`, from ompSteps): the running call's age counts on from now.
+	// null when the read has none (no transcript yet, or an unreadable one): the fields are then left out, not emptied.
+	const toolsOf = (r, now) => {
+		const s = r.steps;
+		if (!s || !Number.isFinite(s.count) || !Array.isArray(s.recent)) return null;
+		const c = s.current;
+		return { count: s.count, current: c && Number.isFinite(c.at) ? { name: c.name, target: c.target, ran: Math.max(0, now - c.at) } : null, recent: s.recent };
+	};
+	const detailOf = (repo, r, facts, agent = null, stage = "unknown") => {
+		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id], tools = toolsOf(r, now);
 		return { head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
 			facts[0], ["Project", [{ t: repo.name }]], ...facts.slice(1),
 			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.end ? endedWorktree(r.wt) : r.wt ? [{ t: homePath(r.wt), s: "path" }] : unknown],
 			...(b ? [["Issue spend", [{ t: b.spentText }]], ...(b.limit == null ? [] : [["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }]]])] : []),
-		], agent, history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
+		], agent, stage, ...(tools && { tools }), history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: freshRead, last = null, error: readError, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed = [], update = false } = repo;
@@ -2514,7 +2568,15 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const agentOf = (r, live) => ({ name: r.id, task: r.title ?? r.id, status: live && !stale && !partialRepo ? "running" : "parked", badges: [{ text: r.role, tone: r.role === "evaluator" ? "accent" : "info" }],
 			stats: { ...(typeof r.omp?.cost === "number" ? { cost: r.omp.cost } : {}), ...(r.start ? { age: Math.max(0, now - r.start) } : {}) } });
 		const stateFact = (st) => ["State", [{ t: st.text, s: st.dot }]];
-		for (const r of s.active) target(`run ${r.runId}`, repo, r, r.tab ? Number(r.tab) : null, detailOf(repo, r, [stateFact(state(r)), started(r)], agentOf(r, true)));
+		// The lifecycle stage the reads can place; anything else is "unknown", never a guess. A session waiting for or
+		// running a check is its generator's precheck (verify --pre) or its evaluator's merge (roundhouse merge's check).
+		const stage = (r) => {
+			if (["claiming", "claimed", "launching"].includes(r.state)) return "claimed";
+			if (r.state !== "running" || !["generator", "evaluator"].includes(r.role)) return "unknown";
+			if (sessionWait(r) || sessionHold(r)) return r.role === "generator" ? "precheck" : "merging";
+			return r.role === "generator" ? "generator working" : "evaluator reviewing";
+		};
+		for (const r of s.active) target(`run ${r.runId}`, repo, r, r.tab ? Number(r.tab) : null, detailOf(repo, r, [stateFact(state(r)), started(r)], agentOf(r, true), stage(r)));
 		for (const r of s.pending) target(`run ${r.runId}`, repo, r, null, detailOf(repo, r, [stateFact({ dot: stale || partialRepo ? "muted" : "error", text: r.state }), started(r)], agentOf(r, false)));
 		for (const r of s.recent ?? []) {
 			finished.push({ repo, r });
@@ -2538,7 +2600,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const idleReason = s.idle?.reason ?? (holds.length === 1 ? `held back: ${holds[0]}` : holds.length ? `${holds.length} held back` : null);
 		const idleTip = `${s.idle?.slots === 1 ? "A free slot" : `${s.idle?.slots} free slots`}${heldBack && holds.length > 1 ? `, held back:\n${holds.join("\n")}` : idleReason ? `: ${idleReason}` : ""}`;
 		const rows = [
-			...active.map((r) => ({ id: `run ${r.runId}`, cells: [
+			...active.map((r) => ({ id: `run ${r.runId}`, ...(toolsOf(r, now)?.current && { tool: toolsOf(r, now).current }), cells: [
 				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}`, s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
 			] })),
 			// a loop's free slots fold into one row, so ↑/↓ steps over them once
@@ -2582,7 +2644,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const when = ended < 86_400_000 ? ago(now, Date.parse(r.end)) : String(r.end ?? "").slice(0, 10);
 		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
-			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])]));
+			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])], null, landedOf(r) ? "on main" : "unknown"));
 		return { id, dir: repo.dir, find: findText(r.id, r.title, outcome), cells: fitRow([
 			when, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
