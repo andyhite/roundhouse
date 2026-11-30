@@ -54,6 +54,7 @@ A bar pinned to the block's bottom holds hints for the keys that act on what's s
 | ↑ / ↓, click | Select a row in the view (placeholders are skipped). A selected row that leaves the view (its session ends, its project is removed) is dropped |
 | ↵, double-click, Show tab | Show a running session's Tern tab |
 | ↵ on a project's row with its Start panel open | Start loop (the panel's primary button) |
+| A click outside an open strip, Start panel, edited Slots field or Add project / Set up overlay | Closes it, as Esc (or Cancel, Revert) does, and runs nothing: Stop's and Stop all's confirm strip and Start's panel close; an edited Slots field goes back to the count the loop runs; on the backdrop of the Add project or Set up overlay, what Esc does there. A click that lands on another control also acts on it, as one click; one on the strip's own buttons runs that button. Reply drafts and the selected row stay as they are |
 | `e`, Evidence | Open the issue's `.evidence/<id>/` |
 | `i`, Open issue | Open the issue in kata's web UI (`kata ui <id>` in its project) |
 | `p` / Pause, Resume | Pause the loop: no new sessions, running ones finish. `p`, `s` and ⇧S act on the selected row's own project's loop (a project with no running loop: nothing); with nothing selected, on the project's loop in Project mode and on the only running one in the Overview |

@@ -899,6 +899,38 @@ function M.world(sources: { [string]: (any, any) -> () })
 			M.yes(not button.p.disabled, `button {key} is disabled`)
 			b.click(button.p.actions.click)
 		end
+		-- A press on the button keyed `key` in `region` as drawn now, or on nothing in particular (no arguments: a press on the
+		-- backdrop of an open overlay, or on any text outside every node that listens):
+		-- Tern runs the `outside` action of each node that doesn't contain it, but while an overlay is open, of its nodes only
+		-- (a modal blocks main and the dock). The click on the button itself is the case's own (press).
+		function b.outside(region: string?, key: string?)
+			local view = b.view()
+			local target = if region and key then find(view[region], "button", key) else nil
+			if region and key then
+				M.yes(target, `no button keyed {key} in {region}`)
+			end
+			local acts = {}
+			local function walk(n: any): boolean
+				if type(n) ~= "table" then
+					return false
+				end
+				local within = n == target
+				for _, c in (if type(n.c) == "table" then n.c else {}) do
+					within = walk(c) or within
+				end
+				local out = if type(n.p) == "table" and type(n.p.actions) == "table" then n.p.actions.outside else nil
+				if out and not within then
+					table.insert(acts, out)
+				end
+				return within
+			end
+			for _, region in (if view.layer then { "layer" } else { "main", "dock" }) do
+				walk(view[region])
+			end
+			for _, a in acts do
+				b.click(a)
+			end
+		end
 		function b.key(name: string, text: string?, mods: { [string]: boolean }?): boolean?
 			local m = mods or {}
 			return def.key(b.state, { name = name, text = text, ctrl = m.ctrl or false, alt = m.alt or false, shift = m.shift or false, meta = m.meta or false }, cx)

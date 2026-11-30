@@ -1351,6 +1351,101 @@ case("Stop all opens its strip with each choice's effect, Let them finish runs -
 	w.flush()
 end)
 
+-- ---- A press outside a strip, the Start panel or an edited Slots field closes it as Esc does, in the same click as what it lands on
+
+case("a press outside Stop's strip closes it and runs nothing; a press on its own choice still runs that choice; a press on another control also acts on it", function(w)
+	local S = scene(w, "loops-running", { projects = { { path = DIR, run = true } } })
+	local b = S.b
+	S.select()
+	b.press("main", "stop")
+	local before = #w.calls
+	b.outside()
+	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after a press outside")
+	eq(#w.calls, before, "commands run by a press outside")
+	eq(S.entry(DIR).run, true, "kept running after a press outside")
+
+	-- its own choice: inside the strip, so the strip stays until the choice runs it
+	b.press("main", "stop")
+	b.outside("dock", "stop")
+	has(b.text("dock"), "Stop alpha's loop?", "the strip after a press on its own choice")
+	b.press("dock", "stop")
+	S.finish(S.ran("--stop", { "--stop" }), { status = 0 })
+	lacks(b.text("dock"), "Stop alpha's loop?", "the dock once the choice runs")
+end)
+
+case("a press on another control, with Stop's strip open, closes the strip and runs that control as one click", function(w)
+	local S = scene(w, "loops-running")
+	local b = S.b
+	S.select()
+	b.press("main", "stop")
+	b.outside("main", "pause")
+	lacks(b.text("dock"), "Stop alpha's loop?", "the dock after the press")
+	eq(#w.callsWith("--stop"), 0, "stops run")
+	b.press("main", "pause")
+	S.finish(S.ran("--pause", { "--pause" }), { status = 0 })
+end)
+
+case("a press outside Stop all's strip closes it and runs nothing; a press on its own choice still runs that choice", function(w)
+	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
+	local b = S.b
+	b.press("main", "all-stop")
+	b.outside()
+	lacks(b.text("dock"), "Stop 4 loops?", "the dock after a press outside")
+	eq(#w.callsWith("--stop"), 0, "stops run")
+
+	b.press("main", "all-stop")
+	b.outside("dock", "stop-now")
+	has(b.text("dock"), "Stop 4 loops?", "the strip after a press on its own choice")
+	b.press("dock", "stop-now")
+	eq(#ranIn(w, RHO, "--stop"), 1, "the choice runs in rho")
+	for _, dir in { RHO, SIGMA, TAU, PHI } do
+		answerIn(w, dir, "--stop")
+	end
+end)
+
+case("a press outside an edited Slots field puts it back to the count the loop runs and runs nothing; Apply, inside, keeps it; an unedited field listens for nothing", function(w)
+	local S = scene(w, "loops-running", { before = livePlans })
+	local b = S.b
+	S.select()
+	w.flush()
+	local live = "live-slots " .. DIR
+	local before = #w.calls
+	b.outside()
+	eq(#w.calls, before, "commands run by a press outside an unedited field")
+	step(b, "inc", live)
+	step(b, "inc", live)
+	eq(count(b, live), 4, "the edited field")
+	b.outside()
+	eq(count(b, live), 2, "the field after a press outside")
+	eq(#w.callsWith("--slots"), 0, "slots commands run")
+
+	step(b, "inc", live)
+	b.outside("main", "live-apply")
+	eq(count(b, live), 3, "the field after a press on Apply")
+	b.press("main", "live-apply")
+	S.finish(S.ran("--slots", { "--slots", "3" }), { status = 0 })
+end)
+
+case("a press outside Start's panel closes it as Cancel does and runs nothing; a press on Start loop, inside, still starts", function(w)
+	local S = scene(w, "loops-stopped")
+	local b = S.b
+	xiPlans(S)
+	S.select()
+	b.press("main", "start")
+	w.flush()
+	has(b.text("main"), "With 8 slots", "the open panel")
+	local before = #w.calls
+	b.outside()
+	lacks(b.text("main"), "With 8 slots", "the card after a press outside")
+	eq(#w.calls, before, "commands run by a press outside")
+	eq(#w.children, 1, "processes: no loop starts")
+
+	b.press("main", "start")
+	w.flush()
+	b.outside("main", "start-loop")
+	has(b.text("main"), "With 8 slots", "the panel after a press on Start loop")
+end)
+
 case("Stop all names a project whose stop failed and stops the others", function(w)
 	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
 	S.b.press("main", "all-stop")
