@@ -141,6 +141,55 @@ case("the window writes agents and asked on window_start, before any timer", fun
 	same(w.kv.get("asked"), { ["7"] = "Proceed?" }, "kv asked at window_start")
 end)
 
+case("a waiting pane's transcript is read when it starts waiting, not on every sync; leaving and re-entering reads it again", function(w)
+	local function ask(q: string): any
+		return { { tools = { { name = "ask", status = "running", target = q } } } }
+	end
+	w.agents = { { pane = 7, state = "working" } }
+	w.load("window")
+	w.fire("window_start")
+	eq(#w.transcriptCalls, 0, "nothing read while it works")
+	w.agents[1].state = "waiting_input"
+	w.transcripts[7] = ask("Which one?")
+	w.fire("agent_state", { pane = 7, state = "waiting_input" })
+	same(w.kv.get("asked"), { ["7"] = "Which one?" }, "the open ask's question")
+	for _ = 1, 3 do
+		w.fire("agent_state", { pane = 8, state = "working" })
+	end
+	eq(#w.transcriptCalls, 1, "one read over three further syncs")
+	same(w.kv.get("asked"), { ["7"] = "Which one?" }, "the question kept")
+	-- a changed last_message is read again
+	w.agents[1].last_message = "Proceed?"
+	w.fire("agent_state", { pane = 7, state = "waiting_input" })
+	eq(#w.transcriptCalls, 2, "a read for the new last_message")
+	same(w.kv.get("asked"), { ["7"] = "Proceed?\n\nWhich one?" }, "message and question")
+	-- leaving drops it; entering again reads the new question
+	w.agents[1].state = "working"
+	w.fire("agent_state", { pane = 7, state = "working" })
+	same(w.kv.get("asked"), {}, "dropped once it stops waiting")
+	w.agents[1].state, w.agents[1].last_message = "waiting_input", nil
+	w.transcripts[7] = ask("Another?")
+	w.fire("agent_state", { pane = 7, state = "waiting_input" })
+	eq(#w.transcriptCalls, 3, "a read as it re-enters")
+	same(w.kv.get("asked"), { ["7"] = "Another?" }, "the new question")
+end)
+
+case("a second pane entering waiting_input reads only its own transcript", function(w)
+	w.agents = { { pane = 7, state = "waiting_input" }, { pane = 9, state = "working" } }
+	w.transcripts[7] = { { tools = { { name = "ask", status = "running", target = "One?" } } } }
+	w.transcripts[9] = { { tools = { { name = "ask", status = "running", target = "Two?" } } } }
+	w.load("window")
+	w.fire("window_start")
+	same(w.transcriptCalls, { 7 }, "pane 7 read as the window starts")
+	w.agents[2].state = "waiting_input"
+	w.fire("agent_state", { pane = 9, state = "waiting_input" })
+	same(w.transcriptCalls, { 7, 9 }, "only pane 9 read")
+	same(w.kv.get("asked"), { ["7"] = "One?", ["9"] = "Two?" }, "both questions")
+	w.agents[1].state = "exited"
+	w.fire("agent_finished", { pane = 7 })
+	same(w.kv.get("asked"), { ["9"] = "Two?" }, "an exited pane's text dropped")
+end)
+
 -- ---- the window half: the tab title
 
 case("a loop session's tab title says when its agent needs you; a renamed tab and another keep theirs", function(w)

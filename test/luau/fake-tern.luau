@@ -14,7 +14,7 @@
 --   call; timers and events get w.cx, whose agents list is w.agents.
 --   The window's cx lists the open blocks in cx.session:panes() and records cx:pick in w.picks; w.kvReadOnly and
 --   w.spawnFails make tern.kv.set and tern.process.spawn raise.
---   Window cx also has the agents' ask / interrupt (w.asks, w.interrupts), the session's focused / tab_of / sessions
+--   Window cx also has the agents' ask / interrupt (w.asks, w.interrupts) and transcript (w.transcripts by pane, w.transcriptCalls), the session's focused / tab_of / sessions
 --   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx:new_block (w.newBlocks), cx:prompt
 --   (w.prompts, like w.picks) and session:surface of an open block (w.blocks[pane]); b.key takes modifiers as a third argument.
 -- Every table the plugin reaches (tern and its members, a cx) is strict: a member the fake lacks raises naming it,
@@ -395,6 +395,8 @@ function M.world(sources: { [string]: (any, any) -> () })
 		refreshes = 0,
 		panes = {} :: { number }, -- what tern.pane.list reports (each open block's)
 		agents = {}, -- what the window's cx.agents:list reports
+		transcripts = {} :: { [number]: any }, -- what cx.agents:transcript reports by pane (none: no messages)
+		transcriptCalls = {} :: { number }, -- the pane of every cx.agents:transcript
 		events = {}, -- every cx.session:event the window sent
 		picks = {}, -- every cx:pick the window asked, { opts, cb }
 		spawnFails = nil, -- fn(argv) -> why: a tern.process.spawn that raises (a program that can't start)
@@ -604,8 +606,9 @@ function M.world(sources: { [string]: (any, any) -> () })
 				end
 				return out
 			end,
-			transcript = function(_self: any, _pane: number, _opts: any)
-				return {}
+			transcript = function(_self: any, pane: number, _opts: any)
+				table.insert(w.transcriptCalls, pane)
+				return w.transcripts[pane] or {}
 			end,
 			ask = function(_self: any, pane: number, text: string)
 				table.insert(w.asks, { pane = pane, text = text })

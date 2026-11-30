@@ -29,6 +29,8 @@ local TICK_MS = 2000
 -- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's periods are
 local SYNC_MS = 10000 * (tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1)
 local wrote: string? = nil -- the agents and asked texts this window last wrote
+-- A waiting pane's transcript read, kept while it waits: { [pane]: { message = its last_message then, tool = the open ask's question } }
+local reads: { [string]: { message: any, tool: string? } } = {}
 local drawn: string? = nil -- the loops the status line and tab titles were last redrawn for
 
 local function get(key: string): any
@@ -37,33 +39,45 @@ local function get(key: string): any
 end
 
 -- What a waiting agent asked: its last message, and the question of an ask tool it waits in (omp's ask
--- tool leaves last_message empty; the transcript names the open question).
+-- tool leaves last_message empty; the transcript names the open question). The transcript is read when the pane
+-- starts waiting and again only when its last_message changes; sync drops the read of a pane that stops waiting.
 local function askedOf(cx: WindowCx, a: AgentBlock): string
+	local pane = tostring(a.pane)
+	local read = reads[pane]
+	if not read or read.message ~= a.last_message then
+		read = { message = a.last_message, tool = nil }
+		local ok, t = pcall(cx.agents.transcript, cx.agents, a.pane, { last = 1 })
+		for _, m in if ok then t else {} do
+			for _, tool in m.tools or {} do
+				if tool.name == "ask" and tool.status == "running" and type(tool.target) == "string" then
+					read.tool = tool.target
+				end
+			end
+		end
+		reads[pane] = read
+	end
 	local parts = {}
 	if type(a.last_message) == "string" and string.find(a.last_message, "%S") then
 		table.insert(parts, a.last_message)
 	end
-	local ok, t = pcall(cx.agents.transcript, cx.agents, a.pane, { last = 1 })
-	for _, m in if ok then t else {} do
-		for _, tool in m.tools or {} do
-			if tool.name == "ask" and tool.status == "running" and type(tool.target) == "string" then
-				table.insert(parts, tool.target)
-			end
-		end
+	if read.tool then
+		table.insert(parts, read.tool)
 	end
 	return table.concat(parts, "\n\n")
 end
 
 local function sync(cx: WindowCx)
-	local agents, now = {}, {}
+	local agents, now, kept = {}, {}, {}
 	for _, a in cx.agents:list() do
 		if a.state ~= "exited" then
 			agents[tostring(a.pane)] = a.state
 			if a.state == "waiting_input" then
 				now[tostring(a.pane)] = askedOf(cx, a)
+				kept[tostring(a.pane)] = reads[tostring(a.pane)]
 			end
 		end
 	end
+	reads = kept
 	local text = tern.json.encode({ agents, now })
 	if text ~= wrote then
 		wrote = text
