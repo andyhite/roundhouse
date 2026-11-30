@@ -190,32 +190,6 @@ case("a second pane entering waiting_input reads only its own transcript", funct
 	same(w.kv.get("asked"), { ["9"] = "Two?" }, "an exited pane's text dropped")
 end)
 
--- ---- the window half: the tab title
-
-case("a loop session's tab title says when its agent needs you; a renamed tab and another keep theirs", function(w)
-	local data = decode(FIXTURES["host-tabs"])
-	w.kv.set("tower", { sessions = data.sessions, status = data.status, carly = data.carly })
-	-- 11: Name the thing, working; 12: Renamed, waiting (its tab renamed "my tab" by the user); 13: no session's, waiting
-	w.agents = { { pane = 11, state = "working" }, { pane = 12, state = "waiting_input" }, { pane = 13, state = "waiting_input" } }
-	w.load("window")
-	w.flush()
-	local ours, renamed, other = "Name the thing · generator", "my tab", "omp /tmp/state-13"
-	eq(w.tabTitle({ name = ours }), nil, "ours while its agent works")
-	eq(w.tabTitle({ name = renamed }), nil, "the renamed tab while its agent waits")
-	eq(w.tabTitle({ name = other }), nil, "another tab while its agent waits")
-	eq(w.tabTitle({ name = "Renamed · generator" }), "Renamed · generator · needs you", "a tab as the loop names it, waiting")
-	w.agents[1].state = "waiting_input"
-	local before = w.refreshes
-	w.fire("agent_state", { pane = 11, state = "waiting_input" })
-	yes(w.refreshes > before, "the chrome redrawn")
-	eq(w.tabTitle({ name = ours }), ours .. " · needs you", "ours once its agent waits")
-	eq(w.tabTitle({ name = renamed }), nil, "the renamed tab keeps its title")
-	eq(w.tabTitle({ name = other }), nil, "the other tab keeps its title")
-	w.agents[1].state = "working"
-	w.fire("agent_state", { pane = 11, state = "working" })
-	eq(w.tabTitle({ name = ours }), nil, "ours once its agent works again")
-end)
-
 -- ---- the host's watcher: its answers with nothing open, and what opening a block asks
 
 case("with no block open the watcher's answers keep kv tower current and start no other tower; opening a block asks at once", function(w)

@@ -313,8 +313,8 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect(texts(v.sections[1])).toEqual(["idle evaluator b1 Left over no recorded activity 0m ?"]);
 	expect(v.sections[1].rows[0].cells[0]).toEqual({ dot: "muted", text: "idle" }); // idle: nothing to act on
 	expect(v.sections[0].rows[1].cells[0]).toEqual({ dot: "warning", text: "wants approval" });
-	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3", tab: "Tr3 · generator" });
-	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over", tab: "Left over · evaluator" });
+	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3" });
+	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over" });
 	// what a waiting agent asked goes to its row's target ("" when it said nothing); others have none
 	expect([v.targets["run r3"].asked, v.targets["run r4"].asked, v.targets["run r2"].asked, v.targets["run r1"].asked]).toEqual(["Pick one", "", null, null]);
 	const segments = [
@@ -1656,13 +1656,13 @@ test("a recent that is a string is no records, not one per character; slots that
 	clean(v);
 });
 
-test("a future time is empty in every ago, and a run with a tab but no title names its tab by its issue", () => {
+test("a future time is empty in every ago, and a run with a tab but no title names its session by its issue", () => {
 	const now = NOW;
 	const feed = [{ time: new Date(now + 1000).toISOString(), level: "info", text: "later" }, { time: new Date(now + 3_600_000).toISOString(), level: "info", text: "much later" }];
 	const v = towerView([{ dir: "/a", name: "a", listed: true, feed, waiting: [{ id: "q1", question: { author: "g", body: "Q", at: new Date(now + 1000).toISOString() } }],
 		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 1000, tab: "5" }] }) }], now);
 	expect(v.feed.pages["/a"][0].map((r) => cell(r.cells[0]))).toEqual(["", ""]);
-	expect(v.sessions["5"].tab).toBe("a1 · generator");
+	expect(v.sessions["5"].title).toBe("a1");
 	expect(JSON.stringify(v)).not.toMatch(/0m ago|-0|undefined/);
 });
 

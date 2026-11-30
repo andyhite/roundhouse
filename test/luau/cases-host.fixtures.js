@@ -30,7 +30,5 @@ export function fixtures() {
 		]),
 		// the kept snapshot of alpha's run drawn stale: what `tower --outage <why>` answers
 		"host-stale": view([repo({ status: null, last: { at: NOW - 30_000, status: status({ active: [session("g1", "Fix the widget", "7")] }) }, error: "roundhouse tower's answer was unusable" })], {}, {}, "roundhouse tower's answer was unusable"),
-		// a session whose tab the loop names "Name the thing · generator" and another named "Renamed · generator"
-		"host-tabs": view([repo({ status: status({ active: [session("k1", "Name the thing", "11"), session("k2", "Renamed", "12")] }) })]),
 	};
 }

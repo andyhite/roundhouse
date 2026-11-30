@@ -2068,8 +2068,7 @@ function problem(prefix, msg, dir, path = null) {
 }
 
 // The name the loop gives a session's tab. Tern's rename takes NAME as a bare positional and has no `--`, so a
-// title that starts with `-` would parse as a flag; its leading dashes become U+2010 (the same glyph). Every name
-// goes through here, so the window's tab_title formatter still recognizes the tab by this exact name.
+// title that starts with `-` would parse as a flag; its leading dashes become U+2010 (the same glyph).
 export const tabName = (title, role, id, failed = false) => `${title || id} · ${failed ? "✗ " : ""}${role}`.replace(/^-+/, (d) => "\u2010".repeat(d.length));
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
@@ -2209,8 +2208,7 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
 // - toast and seen: toastOf's, given the seen of the answer before (seen: null, the first answer, learns only).
 // - select: selection's: what the block's selection, paging and primary-button rules give each row.
-// - sessions: { [pane]: { project, issue, role, title, tab } } names each session for the window's waiting-agent picks, and
-//   tab is the name the loop gave its tab (tabName), which the window's tab_title formatter recognizes it by.
+// - sessions: { [pane]: { project, issue, role, title } } names each session for the window's waiting-agent picks.
 // - status: [{ dirs, segments }] per repo with a running loop: the status-line segments for a pane at or
 //   under any of dirs: loop, main, who needs you, then `updated just now` (muted; `partly read`, warning, for a
 //   partial status), or while stale the muted loop and `stale · updated <age> ago` (warning).
@@ -2510,7 +2508,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 				?? { dot: r.state === "running" ? "success" : "info", text: r.state };
 			return stale || partialRepo ? { dot: "muted", text: `${st.text} (${stale ? "stale" : "partial"})` } : st;
 		};
-		for (const r of active) if (r.tab) sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id, tab: tabName(r.title, r.role, r.id) };
+		for (const r of active) if (r.tab) sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id };
 		// a session's card: its facts, and its agent with cost and age, the age counting on while it runs
 		const started = (r) => ["Started", r.start ? [{ t: ago(now, r.start, { secs: true }), s: "mono" }] : unknown];
 		const agentOf = (r, live) => ({ name: r.id, task: r.title ?? r.id, status: live && !stale && !partialRepo ? "running" : "parked", badges: [{ text: r.role, tone: r.role === "evaluator" ? "accent" : "info" }],

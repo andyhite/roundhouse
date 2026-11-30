@@ -10,7 +10,7 @@
 --   its end; child.writes holds what the plugin wrote to its stdin.
 -- - Blocks: w.open(pane) runs the `loops` block's init, b.view() its view, b.event / b.click / b.press / b.key its
 --   events and keys as Tern would deliver them; cx:toast, cx:status and cx:frame are recorded.
--- - Window: the formatters (tern.chrome.status, tab_title), commands, carly and routes are kept for the case to
+-- - Window: the formatters (tern.chrome.status), commands, carly and routes are kept for the case to
 --   call; timers and events get w.cx, whose agents list is w.agents.
 --   The window's cx lists the open blocks in cx.session:panes() and records cx:pick in w.picks; w.kvReadOnly and
 --   w.spawnFails make tern.kv.set and tern.process.spawn raise.
@@ -800,9 +800,6 @@ function M.world(sources: { [string]: (any, any) -> () })
 		chrome = strict({
 			status = function(fn: any)
 				w.status = fn
-			end,
-			tab_title = function(fn: any)
-				w.tabTitle = fn
 			end,
 			refresh = function()
 				w.refreshes += 1

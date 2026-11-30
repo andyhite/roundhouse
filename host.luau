@@ -22,7 +22,7 @@
 --   one-line filter (a row's `find` text holds what's typed, ignoring case; the pager counts the matches; Esc clears it
 --   and closes the field; a tab change clears it too). A bar pinned under
 --   the view (the view's dock) holds the hints for the keys that act on the selection (towerView's keys);
--- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title, tab: its tab titles), `waiting` (the loop
+-- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title), `waiting` (the loop
 --   sessions whose agent waits, by pane, and `next`, the lookup Next waiting agent picks by: towerView's own),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.

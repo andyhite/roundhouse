@@ -97,7 +97,7 @@ case("the watcher gets its inputs again every 10 s, the backstop", function(w)
 	yes(decode(watcher.writes[2]).at > line.at, "each line has a later at")
 end)
 
--- ---- the window half: the status-line segment and the tab title
+-- ---- the window half: the status-line segment
 
 -- The window half loaded with kv `tower` as the host leaves it for `fixture`, and an agent in pane 7.
 local function windowScene(w: any, fixture: string, state: string)
@@ -120,17 +120,4 @@ case("the status line shows a running loop's segments in its repo and below it, 
 	eq(w.status({ pane = 3, cwd = "/r/alphabet" }), nil, "segments in a sibling folder")
 	eq(w.status({ pane = 3, cwd = "/home/u" }), nil, "segments elsewhere")
 	eq(w.status({ pane = 3 }), nil, "segments with no cwd")
-end)
-
-case("a loop session's tab reads needs you while its agent waits for input, as the agents list says", function(w)
-	windowScene(w, "running", "waiting_input")
-	local name = "Fix the widget · generator"
-	eq(w.tabTitle({ name = name }), name .. " · needs you", "the waiting session's tab")
-	eq(w.tabTitle({ name = "zsh" }), nil, "another tab")
-	-- the agent goes back to work: its agent_state event syncs kv `agents`, and the title goes back
-	w.agents[1].state = "working"
-	local before = w.refreshes
-	w.fire("agent_state", { pane = 7, state = "working" })
-	yes(w.refreshes > before, "the chrome redrawn")
-	eq(w.tabTitle({ name = name }), nil, "the tab once its agent works")
 end)
