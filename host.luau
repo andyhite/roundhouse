@@ -2733,12 +2733,12 @@ local function feedView(state: any): any
 	elseif #rows > feed.size then
 		table.insert(list, tern.ui.node("pager", { key = "more", variant = "more", page = loaded, total = #rows, size = feed.size, label = "entries" }))
 	end
-	return tern.ui.node("col", { key = "feed" }, {
+	return tern.ui.node("col", { key = "feed", gap = "sm" }, {
 		tern.ui.node("row", { key = "head", gap = "sm", align = "center", justify = "end" }, {
 			tern.ui.node("input", { key = "filter", text = if f then f.text else "", cursor = if f then f.carets.text or u16(f.text) else 0, placeholder = "Filter events", icon = "search", min = { w = "24ch" } }),
 			tern.ui.node("tabs", { key = "level", variant = "segmented", active = state.level or "all", items = LEVELS }),
 		}),
-		tern.ui.node("scroll", { key = "entries" }, list),
+		tern.ui.node("scroll", { key = "entries", gap = "sm" }, list),
 	})
 end
 
@@ -3183,7 +3183,7 @@ tern.block.define("loops", {
 		end
 		-- the frame: the rail beside the page, resizable; a block too narrow for both shows the page alone (a split of one
 		-- pane, so the page's ids stay the same) under the dropdown
-		local page = tern.ui.node("col", { key = "page", grow = 1 }, nodes)
+		local page = tern.ui.node("col", { key = "page", grow = 1, gap = "md" }, nodes)
 		local wide = (state.cols or RAIL_COLS) >= RAIL_COLS
 		local frame = if wide
 			then tern.ui.node("split", { key = "frame", grow = 1, sizes = { 0.2, 0.8 }, min = { "22ch", "60ch" } }, { railNode(state), page })

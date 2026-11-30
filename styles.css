@@ -91,6 +91,11 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-split:not([data-id='main.frame'], [data-id='main.frame.page.needs.split']) > .sf-split-box > .sf-split-handle > :is(.sf-split-grip, .sf-split-tip) {
 	display: none;
 }
+/* agent rows (a project's Sessions, an Overview card's) span their column, so the stats sit at the row's end and the
+   selected row's tint runs the list's width; Tern draws an agent with actions as wide as its content */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-agent {
+	align-self: stretch;
+}
 /* a project's Sessions (host.luau's sessionsView): agent rows a click selects, the selected one drawn as a list's */
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-agent:is([data-role='roundhouse.row'], [data-role='roundhouse.picked']) > .sf-agent-row {
 	cursor: pointer;
