@@ -9,11 +9,13 @@
 // between its load and its save (and writes lock-held first), so a test can keep the lock held. The lock is a
 // directory holding its holder's pid, taken from that holder only once it is dead (a killed `kata`), never by age:
 // a holder starved on a loaded machine outlives any wall-clock window. kataCall(argv, env) → { code, out, err }.
+// A hold that stays (a failed test left its file) ends the call after patient(30 s) with an error naming the file.
 // withKata(dir, fn) is the same lock and save for a test's own synchronous edit (setKata): fn(state) mutates it.
 // Both fakes (this and test/fake-kata.js) parse their argv with kataArgs, which refuses what the real kata refuses:
 // a flag its subcommand doesn't take exits 2, an unknown issue exits 4 (kata's not_found JSON on stderr with --json),
 // and output is JSON only with --json (kataOut: text otherwise, which a caller's JSON.parse rejects as kata's would).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { patient } from "./patience.js";
 
 // kata's own flags (`kata <subcommand> --help`): true takes a value, false is a switch. GLOBAL go with every subcommand.
 const GLOBAL = { "--json": false, "--as": true, "--agent": false, "--format": true, "--project": true, "--workspace": true, "--teammate": true, "--daemon": true, "--quiet": false, "-q": false };
@@ -125,6 +127,17 @@ export function withKata(dir, fn) {
 	}
 	try { const s = JSON.parse(readFileSync(file, "utf8")); fn(s); kataSave(file, s); } finally { unlock(lock); }
 }
+// A hold file is a test's way to stop a call; one a failed test left behind must not hang the call until the test's
+// timeout with nothing saying why. Waits while `file` exists, up to patient(30 s) (env.FAKE_HOLD_MS for a test of
+// this); the error to return once it stays, else null.
+const held = async (file, env) => {
+	const end = Date.now() + (env.FAKE_HOLD_MS ? Number(env.FAKE_HOLD_MS) : patient(30_000));
+	while (existsSync(file)) {
+		if (Date.now() > end) return { code: 1, out: "", err: `kata: held on ${file}, which was never removed\n` };
+		await Bun.sleep(50);
+	}
+	return null;
+};
 export async function kataCall(argv, env) {
 	const dir = env.FAKE_DIR, file = `${dir}/kata.json`;
 	appendFileSync(`${dir}/kata.log`, `${argv.join(" ")}\n`);
@@ -135,18 +148,20 @@ export async function kataCall(argv, env) {
 	const save = (s) => kataSave(file, s);
 	let out = "", err = "";
 	const print = (v) => { out += kataOut(v, json); };
-	if (cmd === "show") while (existsSync(`${dir}/hold-show-${id}`)) await Bun.sleep(50);
+	if (cmd === "show") { const e = await held(`${dir}/hold-show-${id}`, env); if (e) return e; }
 	if (cmd === "show" && existsSync(`${dir}/fail-show-${id}`)) return { code: 4, out, err: readFileSync(`${dir}/fail-show-${id}`, "utf8") || "show failed\n" };
 	if (cmd === "list" && existsSync(`${dir}/fail-list`)) return { code: 1, out, err: "list failed\n" };
 	if (cmd === "comment") {
 		if (existsSync(`${dir}/hold-comment-${id}`)) appendFileSync(`${dir}/comment-started`, `${id}\n`);
-		while (existsSync(`${dir}/hold-comment-${id}`)) await Bun.sleep(50);
+		const e = await held(`${dir}/hold-comment-${id}`, env);
+		if (e) return e;
 	}
 	const verb = cmd.split(" ")[0];
 	if ((verb === "comment" || verb === "meta") && existsSync(`${dir}/fail-${verb}-${id}`)) return { code: 1, out, err: `${verb} failed\n` };
 	if (cmd === "claim" && existsSync(`${dir}/hold-claim`)) {
 		appendFileSync(`${dir}/claim-started`, `${id}\n`);
-		while (existsSync(`${dir}/hold-claim`)) await Bun.sleep(50);
+		const e = await held(`${dir}/hold-claim`, env);
+		if (e) return e;
 	}
 	const lock = `${file}.lock`;
 	for (;;) {
@@ -157,7 +172,8 @@ export async function kataCall(argv, env) {
 		const s = load(), i = s.issues[id], all = Object.values(s.issues);
 		if (existsSync(`${dir}/hold-lock`)) {
 			appendFileSync(`${dir}/lock-held`, `${argv.join(" ")}\n`);
-			while (existsSync(`${dir}/hold-lock`)) await Bun.sleep(50);
+			const e = await held(`${dir}/hold-lock`, env);
+			if (e) return e;
 		}
 		if (ON_ISSUE.has(cmd) && !i) return notFound(json);
 		const author = role ?? env.KATA_AUTHOR ?? "human";

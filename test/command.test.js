@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { onExit, runCommand } from "../src/command.js";
 import { until } from "./loop-fixture.js";
 // The kill's own 2 s, not the harness's patience: the test's 5 s timeout bounds it.
@@ -87,15 +90,19 @@ test("a command killed at its deadline returns even when no exit status or close
 
 // The loop's main check runs with timeout 0 and a signal: a drain or a detach aborts it.
 test("an abort stops an unbounded command and its child, and resolves with the kill", async () => {
-	const ac = new AbortController();
-	const run = runCommand(["sh", "-c", "trap '' TERM; sleep 30 & echo $!; wait"], { timeout: 0, signal: ac.signal });
-	await Bun.sleep(200);
-	ac.abort();
-	const r = await run;
-	expect(r).toMatchObject({ code: 137, signal: "SIGKILL", timedOut: false });
-	const child = Number(r.out);
-	await gone(child);
-}, 5000);
+	const dir = mkdtempSync(join(tmpdir(), "roundhouse-abort-")), pidFile = join(dir, "pid");
+	try {
+		const ac = new AbortController();
+		// The child writes its sleeper's pid once it runs: the abort waits on that, not on a guess of how long a start takes.
+		const run = runCommand(["sh", "-c", `trap '' TERM; sleep 30 & echo $! > "$0.tmp"; mv "$0.tmp" "$0"; echo $!; wait`, pidFile], { timeout: 0, signal: ac.signal });
+		await until("the child to run", () => { try { return Number(readFileSync(pidFile, "utf8")) > 0; } catch { return false; } }, 5000, { every: 20, scale: (t) => t }); // the test's 15 s bounds it
+		ac.abort();
+		const r = await run;
+		expect(r).toMatchObject({ code: 137, signal: "SIGKILL", timedOut: false });
+		const child = Number(r.out);
+		await gone(child);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+}, 15_000);
 
 test("a signal aborted before the start runs the command no further than its kill", async () => {
 	const ac = new AbortController();

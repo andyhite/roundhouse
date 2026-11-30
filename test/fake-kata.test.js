@@ -66,3 +66,20 @@ test("fake-loop-kata.js: claim --if-unowned refuses an owned issue, even one's o
 		expect(JSON.parse(readFileSync(join(dir, "kata.json"), "utf8")).issues.a1.owner).toBe("generator");
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// A hold file a failed test left behind must end the call with an error naming it, not hang it until the test's timeout.
+test("fake-loop-kata.js: a hold file that is never removed ends the call with an error naming it", async () => {
+	const dir = mkdtempSync("/tmp/roundhouse-fake-kata-");
+	try {
+		writeFileSync(join(dir, "kata.json"), JSON.stringify({ issues }));
+		const env = { FAKE_DIR: dir, FAKE_HOLD_MS: "200" };
+		for (const [argv, hold] of [[["show", "a1"], "hold-show-a1"], [["comment", "a1", "-m", "x"], "hold-comment-a1"], [["claim", "a1"], "hold-claim"], [["label", "add", "a1", "l"], "hold-lock"]]) {
+			writeFileSync(join(dir, hold), "");
+			const r = await kataCall(argv, env);
+			expect([argv[0], r.code]).toEqual([argv[0], 1]);
+			expect(r.err).toContain(join(dir, hold));
+			rmSync(join(dir, hold));
+		}
+		expect((await kataCall(["show", "a1"], env)).code).toBe(0);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
