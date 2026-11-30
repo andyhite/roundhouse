@@ -1,0 +1,147 @@
+# Configuration
+
+Part of the [Roundhouse README](../README.md).
+
+- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`caches`](#caches), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`ask`](#ask), [`route` and `checks`](#notes-on-route-and-checks)
+- [User config](#user-config): settings every project inherits
+- [Models](#models): which model each role runs on, and routing by issue
+- [Budget](#budget): cost limits per issue and per run
+
+## `.roundhouse.json`
+
+Every key except `check` is optional. A key not in this table stops the loop at startup, naming the key and the file, so a typo such as `budjet` can't silently leave a limit unset. The loop reads this file, over the [user config](#user-config), when it starts, so restart the loop to apply changes. The User config column marks the keys the user config also takes.
+
+| Key | User config | Default | Meaning |
+|---|---|---|---|
+| `check` | | required | Command run with `sh -c` at the checkout root; exit 0 means pass. Verify uses the version committed at HEAD; the loop and merge use the version committed on the `main` commit being checked, never your working copy. |
+| `precheck` | | none | Optional command, run like `check`, meant to be the check's fast part (types, lint, the tests that need no slow fixture). [Details](#precheck). |
+| `worktrees` | | `.worktrees` | Where session worktrees go, relative to the repo root. A folder inside the repo is kept out of `git status`. |
+| `shared` | | `[]` | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. [Details](#shared). |
+| `caches` | | `[]` | Paths cloned with APFS `cp -c` into each new worktree, such as build folders, through `<path>.partial` renamed once whole; a `.partial` an interrupted copy left is removed and copied again on the next launch. [Details](#caches). |
+| `busy` | | `null` | `pgrep -f` pattern that means the main checkout is building, so `caches` aren't copied mid-build. |
+| `lock` | | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. |
+| `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
+| `publish` | | `"local"` | How `roundhouse merge` publishes: `"local"` (the default) runs the full check and fast-forwards `main`, then pushes; `"pr"` opens a pull request with auto-merge and leaves `main` to CI. [Details](#publish). |
+| `publishMethod` | | `"merge"` | How a `"pr"` pull request merges. Only `"merge"`: GitHub's rebase and squash both give `main` new commit SHAs, so `main` would never contain the verified sha (which "already published" and the loop rely on). `"rebase"`, `"squash"` and any other value stop the loop at startup and `roundhouse merge` refuses them. |
+| `holdWhenLocked` | | `false` | `true` holds new sessions while the Mac's screen is locked, for repos whose sessions drive an app on screen (a locked screen blinds them, and each wasted session counts toward `limits.noProgress`). [Details](#holdwhenlocked). |
+| `model` | ✓ | `null` | omp model selector. A string applies to generator and evaluator sessions; an object `{ "default", "generator", "evaluator", "judge" }` sets them per role. See [Models](#models). |
+| `budget` | ✓ | `null` | Cost limits in USD: `{ "issue": 20, "run": 100 }`. A running session that takes its issue past `issue` is told once to hand off. See [Budget](#budget). |
+| `limits` | ✓ | `{ "noProgress": 3, "rounds": 3, "infra": 3 }` | `noProgress`: how many sessions in a row may leave an issue unchanged. `rounds`: how many evaluations in a row may send it back. An issue that reaches either limit gets `needs-human`. `infra`: how many crashed sessions or Tern failures in a row drain the loop. |
+| `notify` | ✓ | `null` | Command run with `sh -c` for every loop notification: alerts, issues needing you, the loop stopping, nothing ready. The loop sends no system notification of its own; the Roundhouse block toasts alerts and issues needing you. The message is passed as `$1`, so quote it: `"curl -d \"$1\" ntfy.sh/my-loop"`. |
+| `route` | ✓ | `null` | Pick each session's model from its issue with a hosted SystemOne judge: `{ "judge": "typesafe/jev-1.14.0", "tiers": { "light": "…", "standard": "…", "heavy": "…" }, "roles": "auto" }`. `null` routes nothing. See [Notes on `route` and `checks`](#notes-on-route-and-checks) and [Models](#models). |
+| `intake` | | `{ "defaultPriority": 2 }` | `defaultPriority` (an integer from 0 to 4, 0 highest): the priority intake gives an issue that has none when `route.judge` isn't set. Other keys, or a value outside 0–4, stop the loop at startup naming them. |
+| `ask` | | `{ "timeoutSeconds": 600 }` | How long a session's question to you (omp's `ask`) waits for your answer, in whole seconds, before the session puts it on the issue with `needs-human` and finishes. [Details](#ask). |
+| `authors` | ✓ | `[]` | Kata actors, besides you (`kata whoami`) and roundhouse's own `generator`, `evaluator` and `roundhouse`, whose new issues intake admits: `["review-loop"]`. Anyone else's issue is held with `needs-human` at intake and never claimed. Anything but a list of non-blank strings stops the loop at startup. See [Trust](../README.md#trust). |
+| `checks` | | `{ "concurrent": 1, "scope": "repo", "timeout": 1200 }` | How many checks `roundhouse verify` runs at once (`concurrent`, a positive integer) and over what (`scope`): `"repo"` shares the slots among this repo's checks, `"machine"` among every repo on this machine whose `checks` says `machine`. `timeout` (seconds, default 1200) bounds one run of the check. See [Notes on `route` and `checks`](#notes-on-route-and-checks). |
+
+### `precheck`
+
+With it set, a generator's `verify` tool runs the precheck (`roundhouse verify --pre`) instead of the check, and the generator hands off on a precheck pass; the full check still runs at merge.
+
+Prechecks have a line of their own, one at a time per repo, never behind a full check. A precheck pass is never recorded, so it never lets `roundhouse verify` or `roundhouse merge` skip the full check.
+
+Verify reads the version committed at HEAD. A blank or non-string value is a config error.
+
+### `shared`
+
+Globs are matched at each launch, so a match created after the loop started is linked into the next worktree. Relative, without a `..` segment (refused at startup).
+
+A missing path is left for whoever creates it; until then its links dangle.
+
+Sessions keep their evidence in their worktree's own `.evidence/` (kept out of git), never in the main checkout: it goes with the worktree once the issue lands, so it doesn't pile up. Don't list `.evidence` here.
+
+### `caches`
+
+Relative, without a `..` segment.
+
+The source is the loop's main-check folder once it exists and isn't running; the main checkout is used only when `busy` is set and nothing matching it runs, so the first worktrees, before a main check has run, build from scratch unless `busy` is set.
+
+### `publish`
+
+How `roundhouse merge` publishes. `"local"`: it runs the full check under the publish lock and fast-forwards `main`, then pushes.
+
+`"pr"`: it pushes the branch, opens a pull request into `main` (or reuses the branch's open one), titled and described from the kata issue whose `work.branch` it is, and turns on auto-merge with a merge commit pinned to the verified sha; CI is the check, so it takes no publish lock and runs no local check, and local `main` is untouched.
+
+The issue then waits labelled `merging`, in no slot, while the loop follows the pull request to merged, failed, conflicted or waiting for approval (Pull requests in [docs/loop.md](loop.md)).
+
+With `"pr"` the loop also keeps local `main` fast-forwarded to the remote's `main` each round and before it makes a worktree, and its main check reads the CI status of the remote `main` head with `gh` instead of running the check (Main follows the remote in [docs/loop.md](loop.md)).
+
+The generator's `precheck` is the same either way.
+
+Needs `gh` signed in and `push` true; `doctor` and `init` report the GitHub setup it needs. Anything else stops the loop at startup. Read from `main`'s committed copy by merge.
+
+### `holdWhenLocked`
+
+The loop reads the lock state before each admission; while it's locked nothing launches (`roundhouse status` says `Held: screen locked`, the idle slots' reason is `screen locked`), and the next admission after you unlock launches again, at most a minute later.
+
+Running sessions are left alone.
+
+Held issues aren't launched, so they count toward no limit.
+
+### `ask`
+
+`0` skips the ask: straight to `needs-human`.
+
+Either way the question has one shape (the decision, 2 to 4 options with their consequences, the one recommended and why, a few lines of context), stored as `work.question` beside its comment, so the block offers one button per option.
+
+The loop passes it to each session's omp as `ask.timeout` (the run's `--config` overlay, `.git/roundhouse/runs/<run>.config.yml`) and as `ROUNDHOUSE_ASK_TIMEOUT`.
+
+Other keys, or a value that isn't a whole number 0 or more, stop the loop at startup naming them. See [Questions](loop.md).
+
+### Notes on `route` and `checks`
+
+`judge` is any omp selector for a judge model, sent through omp's gateway (`omp auth-gateway stdio`, omp 18.18.8 or newer): `typesafe/jev-1.14.0`, `openrouter/typesafe/jev-1.14`, `@judge`, or a comma list to fall back through; `tiers` needs all three, each an omp selector (`:effort` allowed). `roles` (default `"auto"`) is a string for both roles or `{ "generator": …, "evaluator": … }` (a missing role is `"auto"`), each `"auto"` (the judge picks) or `"light"`, `"standard"` or `"heavy"`, which pins the role to that tier's selector: no judgment and no raise for send-backs.
+
+`subagents` (optional) is a tier name: every subagent a routed session spawns (`task`, eval `agent()`) runs on that tier's selector, whatever tier the session itself runs on; left out, subagents resolve their models from omp's roles as before. A value that is no tier stops the loop at startup naming the key and file. When `judge` is set it also answers the clash and question checks, in place of `pi/smol`. With both roles pinned, `judge` may be left out: no judge is asked for tiers, and those checks stay on `pi/smol`. A set `judge` also answers [intake](loop.md)'s questions, so the loop starts the gateway and checks the judge at startup even with both roles pinned.
+
+`timeout` (a positive number of seconds; default 1200, 20 minutes, with no way to switch it off) bounds one run of the check: one still running after it gets TERM, then KILL 10 s later, to its whole process group, `roundhouse verify` exits 124, its slot goes to the next waiter and the failed run is recorded, so no pass stands for that commit and `roundhouse merge` stops. A project whose check takes longer than 1200 s raises `checks.timeout` (a value set here replaces the default, shorter or longer). It doesn't bound the wait for a slot (`--timeout`). Read from `main`'s committed copy. See [A fixed number of checks at a time](loop.md).
+
+### User config
+
+Settings that belong to you rather than the repo go in `$XDG_CONFIG_HOME/roundhouse/config.json`, or `~/.config/roundhouse/config.json` when `XDG_CONFIG_HOME` isn't set. Every project inherits it; without the file nothing changes.
+
+- It takes `model`, `route`, `budget`, `limits`, `notify`, `push` and `authors`. Any other key, such as `check`, `worktrees`, `shared`, `caches`, `busy`, `lock`, `publish`, `publishMethod`, `intake`, `ask` or `checks`, which describe one repo, stops the loop at startup, naming the key and the file.
+- A project's `.roundhouse.json` wins key by key. `limits`, `budget` and `model` (when both are objects) merge one level, the project's entries winning. `route` merges `tiers` and `roles` (when both are objects) entry by entry; the project's `judge` and `subagents` replace the user's.
+- A project's `null` turns a user setting off, back to the default above: `"route": null` routes nothing in that project.
+- The loop validates the merged result; each error names the file the bad value came from (`<project file> merged over <user file>` for a merged object).
+- `roundhouse status --json` shows the effective config as `config.effective` and where each top-level key came from as `config.sources`: `user`, `project` (a key both files set, merged or not) or `default`. `roundhouse init` writes only project keys.
+
+## Models
+
+The loop resolves each role's model in order; the first match wins.
+
+| Role | Order |
+|---|---|
+| generator, evaluator | `--generator-model` / `--evaluator-model` > `--model` > pinned tier (`route.roles`) > routed tier > `model.generator` / `model.evaluator` > `model.default` or a `model` string > omp's `default` role |
+| judge (clash and question checks) | `route.judge` when it is set; otherwise `--judge-model` > `model.judge` > `pi/smol` |
+
+A session records what it ran at launch: `model` (the selector it was passed, `null` for omp's own default), `modelRole` (the omp role it ran as: `default` when no selector was passed, `smol` for `pi/smol`; `null` for a concrete selector) and `resolved` (the `provider/model:effort` that `omp config get modelRoles --json` gave for that role in the session's worktree, so a project `.omp` layer counts; `null` when omp couldn't say). It is read once at launch, so the record keeps what ran even if the roles change later. The block, `status` and `history` show `resolved`, or `@<role>` when it is `null`; `model` in `status --json` and `log.jsonl` stays the selector requested.
+
+The block's Start uses `.roundhouse.json`; the flags apply only to `roundhouse run`. At startup the loop sends one test prompt to each selected model and refuses to start if one fails. The error appears in the block.
+
+With `route` set, each launch of a role no flag pins and `route.roles` leaves `auto` asks the judge one question about the issue (its role, title, body, labels, priority, how many evaluations sent it back, and for an evaluator `git diff --stat main...<branch>`): is it `light` (mechanical, the fix given, one file), `standard` (an ordinary feature or bug fix) or `heavy` (cause or design open, spans subsystems)? Each evaluation that sent the issue back raises the answer one tier, up to `heavy`, and so does each session of that role in a row that left the issue unchanged (the count `limits.noProgress` limits, cleared when it clears today), so a `light` issue whose generator got nowhere runs its next session on `standard` and the one after on `heavy`; the session runs that tier's selector.
+
+Judgments go through one `omp auth-gateway stdio` child the loop keeps for its life, so omp resolves `route.judge` (any selector it serves a judge model for: `typesafe/…`, `openrouter/…`, `@judge`, a comma list) and holds the credentials; roundhouse never reads a key. That needs omp 18.18.8 or newer (omp before 19.2.0 also starts LSP for roundhouse's `omp -p` calls: slower, harmless): at startup the loop refuses to start, naming that version, when omp's gateway lists no judge models. It also sends the judge one tiny judgment and reads the gateway's model list first (a read, not a model call): a tier or role selector it doesn't list refuses the start, naming the selector, the role or tier that uses it and the file it came from, before any request is sent for it (a thinking suffix like `:low` is ignored; a role like `pi/smol`, an `@` alias, a comma list or a name with no provider can't be decided from the list and goes on to the request). It then probes every listed selector (and the roles' models) with a tiny request through the same gateway, and refuses to start if either fails; without `route`, each selector's probe is an `omp -p` of its own. One loop on the machine runs these startup checks at a time (a lock in `$XDG_STATE_HOME/roundhouse`, else `~/.local/state/roundhouse`), so loops started together (Start all, Restart all) check in turn rather than all at once, and the checks' time limits start when it's that loop's turn.
+
+A judgment that fails later (an error status, no answer within 30 s, an answer out of shape, a gateway that exited, which the loop starts again after a backoff of 1 s doubling to 60 s) launches that session on the role's model from the order above without the tier, and the feed warns once until a judgment succeeds again. `status`, `history` and `log.jsonl` show a routed session's tier and the judge's probability (`tier heavy 0.99`); a pinned one shows its tier alone (`tier heavy`). `--dry-run` makes no model calls: with `route.judge` it reads the gateway's model list (`GET /v1/models`, no model call) and shows each tier's selector as found, not found or not checked; with a `route` but no `route.judge` it lists the tiers as not checked.
+
+`route.subagents` names the tier every subagent runs on. The loop passes that tier's selector to each session's omp as `ROUNDHOUSE_SUBAGENT_MODEL` (only when `subagents` is set; no key, no variable), probes it at startup with the other selectors, and `omp/one-shot.js` returns it from omp's `before_subagent_spawn` hook with a note (`roundhouse route.subagents`) that omp's task UI shows as the routing reason. It applies to a session of either role, even one a flag pins to a model.
+
+The clash check (would two generators edit the same files?) and the question check (is an agent's `needs-human` question one it may decide itself?) ask yes/no questions. With `route.judge` set they go to that judge as one SystemOne request of `noul` questions, whose answers are each question's probability of yes, and `--judge-model` and `model.judge` are not used; without it the judge model above answers them through `omp -p`. Either way a call that fails (an HTTP error or `omp` failure, a timeout, an answer missing a question or outside 0 to 1) leaves the decision to plain rules, and the feed warns once until a call succeeds again.
+
+To cap provider requests across every session of every loop, set `providers.maxInFlightRequests` in your omp config (not `.roundhouse.json`). It is a record of positive per-provider limits, for example `providers: { maxInFlightRequests: { anthropic: 4 } }`; a provider you leave out is unlimited. omp shares the cap across every local `omp` process on the machine, so sessions, subagents and the loop's judge calls all count against it, and a request over the cap queues and starts as capacity frees. That is separate from the loop's own hold: when a running session reports it is retrying because its provider is failing or rate-limiting it, the loop still holds launches on that selector until the session recovers. The cap makes rate-limit retries rarer; it doesn't replace the hold. It needs omp 19.2.0 or newer (`omp config get providers.maxInFlightRequests` shows what is set).
+
+## Budget
+
+`budget` limits are admission and drain controls, not a spending cap. Costs are omp's own figures for each session (subagents included), in USD; nothing calls a provider's billing.
+
+- **Issue.** Before launching a session on an issue, the loop adds up the cost of that issue's finished sessions (every generator and evaluator attempt). At `budget.issue` or over, the issue isn't launched again and gets `needs-human`; its comment names `roundhouse reply <id> --budget <usd>`. A session already running is checked once a minute: when its cost so far plus its issue's finished sessions reach `budget.issue`, the loop tells it once, as a message its agent receives mid-turn, to commit, record its handoff and finish, and says so in the feed. It isn't killed: what it spends finishing counts too.
+- **One issue's own limit.** `roundhouse reply <id> --budget <usd>` records a limit for that issue alone in `budgets.json` and replies as usual (text `Budget for this issue raised to $<usd>.` without `-m`). The issue is then measured against it, at admission and in the once-a-minute check, in place of `budget.issue`; `budget.run` is unaffected. `<usd>` must be more than its finished sessions already cost, else the reply is refused (exit 2) with that figure and nothing is posted. A running loop applies it on its next admission pass, with no restart; the entry goes when the issue closes. `roundhouse status` and `--dry-run` show it.
+- **Run.** A run starts when the loop starts and ends when it exits; a new Start is a new one. Each time a session finishes, the loop adds up the sessions that finished in this run. At `budget.run` or over, the loop drains: it starts nothing new, and the running sessions finish and can spend past the limit. Nothing is ever killed for its cost.
+
+`roundhouse status` (and `--json`'s `budget`) and the block show both totals:
+
+- **completed**: finished sessions' cost, which is what the limits count.
+- **active**: running and blocked sessions' cost so far. A session moves from active to completed once, when it finishes. A running session reports its own running cost (its omp extension keeps it in the session's state file, subagents included), so status and the block never re-read its transcripts; a session without one (an older loop's) is measured from its transcripts. A finished session is always measured from its transcripts when it is logged.
+- **left**: the limit minus both, `at most` when some cost is unknown. A cost omp hasn't reported reads `unknown`, never `$0.00`; a limit you haven't set reads `no … limit configured` in `roundhouse status`, and the block leaves it out (no Issue limit row, only the spend on Run budget).
+

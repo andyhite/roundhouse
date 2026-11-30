@@ -51,10 +51,12 @@ describe("args", () => {
 	});
 });
 
-describe("help text and README", () => {
-	const readme = readFileSync(join(import.meta.dir, "../README.md"), "utf8");
+describe("help text and the command-line docs", () => {
+	const doc = (name) => readFileSync(join(import.meta.dir, "../docs", name), "utf8");
+	const cli = doc("cli.md");
+	const files = doc("files.md");
 	const line = (form) => usage.split("\n").find((l) => l.includes(`roundhouse ${form} `));
-	const row = (cmd) => readme.split("\n").find((l) => l.startsWith(`| \`roundhouse ${cmd}`));
+	const row = (cmd) => cli.split("\n").find((l) => l.startsWith(`| \`roundhouse ${cmd}`));
 	test("usage lists each form's flags, the model flags' scope, and indents every continuation line alike", () => {
 		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(line("next")).toContain(flag);
 		expect(line("status")).toContain("--watch [--interval SECONDS]");
@@ -64,18 +66,18 @@ describe("help text and README", () => {
 		const indents = usage.split("\n").slice(1).map((l) => l.match(/^ */)[0].length);
 		expect(new Set(indents).size).toBe(1);
 	});
-	test("the README's run, next and status rows name the same flags", () => {
+	test("docs/cli.md's run, next and status rows name the same flags", () => {
 		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(row("next")).toContain(flag);
 		expect(row("status")).toContain("--watch [--interval SECONDS]");
 		for (const flag of ["--model <selector>", "--generator-model <selector>", "--evaluator-model <selector>", "--judge-model <selector>"]) expect(row("run")).toContain(flag);
-		expect(readme).toContain("--outage WHY");
+		expect(cli).toContain("--outage WHY");
 	});
-	test("the README names every environment variable, state file and the absolute-only XDG rule", () => {
+	test("the docs name every environment variable, state file and the absolute-only XDG rule", () => {
 		for (const name of ["ROUNDHOUSE_MANAGED", "ROUNDHOUSE_OMP", "ROUNDHOUSE_STATE", "ROUNDHOUSE_INBOX", "ROUNDHOUSE_NOW", "KATA_AUTHOR", "TERN_PLUGIN_DATA", "XDG_CONFIG_HOME"])
-			expect(readme).toMatch(new RegExp(`^\\| \`${name}\``, "m"));
-		expect(readme).toMatch(/`XDG_CONFIG_HOME`.*must be an absolute path/);
+			expect(cli).toMatch(new RegExp(`^\\| \`${name}\``, "m"));
+		expect(cli).toMatch(/`XDG_CONFIG_HOME`.*must be an absolute path/);
 		for (const file of ["loop.lock/", "runs/", "replied/", "stopped.json", "start-error.json", "checks.json", "counters.json", "proposals/<id>.json", "approvals.jsonl"])
-			expect(readme).toMatch(new RegExp(`^\\| \`${file.replace(".", "\\.")}\``, "m"));
+			expect(files).toMatch(new RegExp(`^\\| \`${file.replace(".", "\\.")}\``, "m"));
 	});
 });
 
