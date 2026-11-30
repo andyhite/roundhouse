@@ -2838,6 +2838,16 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		{ id: "needs", label: "Needs you", icon: "inbox", value: shownCount(neededRows.length), ...(neededRows.length ? { tone: "warning" } : {}) },
 		...sections.map((s) => ({ id: s.dir, label: labelOf(s), detail: s.rail.detail, icon: "repeat", tone: s.rail.tone, value: shownCount(own(neededRows, s.dir).length) })),
 	];
+	// The block's status bar (host.luau's dock), in order; side "right" at its right edge. priority: as the block narrows,
+	// the lowest drops first (the host's ? seg, the keys, ranks above them all, spend next); min: truncates down to it instead.
+	const needN = neededRows.length;
+	const bar = [
+		{ key: "loops", icon: "repeat", text: `${count(loops, "loop")} running · ${busy}/${slots} busy`, priority: 2 },
+		{ key: "needs", icon: "inbox", text: `${needN} need${needN === 1 ? "s" : ""} you`, ...(needN ? { tone: "warning" } : {}), act: "needs", priority: 3 },
+		...(failing.length ? [{ key: "failing", icon: "x-circle", text: `main failing: ${failing.join(", ")}`, tone: "error", priority: 4, min: "16ch" }] : []),
+		{ key: "spent", side: "right", text: spent.usd === null ? "spend unknown" : `${spent.text} today`, title: all.spent.sub, priority: 5 },
+		{ key: "updated", side: "right", icon: "clock", text: head.updated, ...(head.stale ? { tone: "warning" } : {}), priority: 1 },
+	];
 	const shown = toastOf([...alerted, ...notices], sections, seen);
 	// The loop sessions whose agent waits for input, by pane (a waiting agent no loop session runs isn't one), and the window's
 	// Next waiting agent as a lookup: after[at + 1] is the pick for focused pane at below the last waiting pane, `first` for any other
@@ -2845,7 +2855,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const waiting = Object.entries(sessions).filter(([pane]) => agents[pane] === "waiting_input")
 		.map(([pane, s]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, asked: asked[pane] ?? "" })).sort((a, b) => a.pane - b.pane);
 	const next = waiting.length ? { first: waiting[0].pane, after: Array.from({ length: waiting[waiting.length - 1].pane }, (_, at) => nextWaiting(waiting, at).pane) } : null;
-	return { title, head, stats, all, views, scopes, scoped, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
+	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
 		select: selection({ sections, rows, needs: needList, dock, scoped, recent, feed, targets }), sessions, waiting, next, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 

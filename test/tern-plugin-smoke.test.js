@@ -60,6 +60,31 @@ const clipped = () => {
 	}
 	return out;
 };
+// The status bar's shown segs (host.luau's statusBar, towerView's bar; Tern's tree leaves out a seg it dropped for room),
+// each named by its text, with its drop priority; and what is wrong with the bar: a shown seg not wholly inside the dock,
+// or whose text runs past it, or the ? (the keys) not shown; given the full bar (every seg shown), also a seg dropped
+// while one of lower priority still shows.
+const PRIORITY = [["?", 9], ["today", 5], ["spend unknown", 5], ["main failing", 4], ["need", 3], ["running", 2], ["updated", 1], ["stale", 1], ["partial", 1], ["unavailable", 1]];
+const segs = () => within(regions().dock, "sf-seg").map((s) => {
+	const text = within(s, "sf-seg-t")[0]?.text?.trim() ?? "";
+	return { s, text, priority: PRIORITY.find(([t]) => text.includes(t))?.[1] };
+});
+const barFaults = (full = null) => {
+	const { dock } = regions(), shown = segs(), out = [];
+	if (!shown.length) return ["no status bar in the dock"];
+	for (const { s, text, priority } of shown) {
+		if (priority === undefined) out.push(`a seg "${text}" with no known priority`);
+		if (!inside(s.rect, dock.rect)) out.push(`seg "${text}" at ${s.rect} outside the dock ${dock.rect}`);
+		const t = within(s, "sf-seg-t")[0];
+		if (t && !inside(t.rect, s.rect)) out.push(`seg "${text}"'s text at ${t.rect} outside it at ${s.rect}`);
+	}
+	if (!shown.some((x) => x.text === "?")) out.push("the ? seg isn't shown");
+	for (const d of (full ?? []).filter((f) => !shown.some((x) => x.text === f.text))) {
+		const lower = shown.find((x) => x.priority < d.priority);
+		if (lower) out.push(`"${d.text}" dropped while "${lower.text}" shows`);
+	}
+	return out;
+};
 // The labels of the buttons in the head row, or in the dock.
 const buttons = (where) => within(regions()[where], "sf-btn-label").map((n) => n.text);
 // Every text under node n, joined.
@@ -72,7 +97,7 @@ const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 // (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and rail show clipped; then Stop's
 // confirm strip in the dock, the same. Every clipped control, at every width and view, is named once at the end, so a
 // control clipped only in a narrow block fails it as one clipped at both.
-test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-strip control clipped", async () => {
+test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-strip control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
 	const a = await project("alpha");
 	owner(a, 2);
 	board(a, {});
@@ -114,7 +139,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			expect(within(regions().main, "bc-crumb")).toEqual([]);
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
-			seen.push(...clipped().map((c) => `${name}: ${c}`));
+			seen.push(...clipped().map((c) => `${name}: ${c}`), ...barFaults().map((c) => `${name} bar: ${c}`));
 			// Recent and Feed's filter field (`/`), shot open: its whole box inside the block, Esc closing it
 			if (view === "Recent" || view === "Feed") {
 				ctl("type", '"/"');
@@ -136,5 +161,15 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		ctl("key", "Escape");
 		await until("the strip gone", () => !buttons("dock").includes("Let them finish"), 5_000);
 	}
+	// a block narrower still: the bar drops its lowest-priority segs first, keeping the ? and spend (full: the
+	// Overview's bar at the narrow width, where every seg shows)
+	await showView("Projects");
+	const full = segs();
+	ctl("resize", "520", "800");
+	await until("the bar fitted at 520 px", () => segs().length < full.length, 10_000);
+	ctl("wait", "300");
+	shot("tight-bar");
+	seen.push(...barFaults(full).map((c) => `tight bar: ${c}`));
+	expect(segs().some((x) => x.text.endsWith("today") || x.text === "spend unknown")).toBe(true);
 	expect(seen).toEqual([]);
 }, 120_000);

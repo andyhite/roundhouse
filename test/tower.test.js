@@ -701,6 +701,23 @@ test("all.spent sums today's running and finished sessions across listed project
 	expect(spent(proj("f", true, [run("f1", 2)], [done("f1", 1, 2)])).sessions).toBe(1);
 });
 
+test("bar: loops and busy/slots, needs you (warning, opens Needs you), main failing only while some main fails, spend, updated (warning while stale), lowest priority dropping first", () => {
+	const now = new Date(2026, 5, 15, 14, 0).getTime();
+	const run = (runId, cost) => ({ runId, id: runId, role: "generator", title: runId, state: "running", start: now - 60_000, omp: cost === null ? null : { cost }, alert: null });
+	const proj = (name, main, active) => ({ dir: `/x/${name}`, name, listed: true, status: { running: true, slots: 2, main: { status: main }, pending: [], active, recent: [] }, last: null, error: null, waiting: [] });
+	const bar = (repos, outage = null) => towerView(repos, now, {}, {}, outage).bar.map(({ key, text, tone, side, act, priority, min }) => ({ key, text, tone, side, act, priority, min }));
+	expect(bar([proj("alpha", "ok", [run("a1", 1.5)]), proj("beta", "ok", [])])).toEqual([
+		{ key: "loops", text: "2 loops running · 1/4 busy", priority: 2 },
+		{ key: "needs", text: "0 need you", act: "needs", priority: 3 },
+		{ key: "spent", text: "$1.50 today", side: "right", priority: 5 },
+		{ key: "updated", text: "updated just now", side: "right", priority: 1 },
+	]);
+	const failing = bar([proj("alpha", "fail", [run("a1", null)]), proj("beta", "fail", [])]);
+	expect(failing.find((s) => s.key === "failing")).toEqual({ key: "failing", text: "main failing: alpha, beta", tone: "error", priority: 4, min: "16ch" });
+	expect(failing.find((s) => s.key === "spent").text).toBe("spend unknown");
+	expect(bar([proj("alpha", "ok", [])], "boom").find((s) => s.key === "updated")).toMatchObject({ tone: "warning", text: "unavailable · no data read yet" });
+});
+
 test("the rail lists Overview, Needs you and each project with busy/slots, state, needs-you count and tone; a project's page has its state badge and stats; its rows carry agent props", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");

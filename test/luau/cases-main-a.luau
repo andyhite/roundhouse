@@ -210,20 +210,16 @@ local function buttonLabels(b: any): { string }
 	return out
 end
 
--- The key hints of the bar under the view, as one line.
+-- The key hints of the bar under the view (its ? seg's hovercard), as one line.
 local function bar(b: any): string
-	local v = b.view()
-	if not v.dock then
+	local keys = b.view().dock and fake.find(b.view().dock, "seg", "keys")
+	if not keys then
 		return ""
 	end
 	local parts = {}
-	walk(v.dock, function(n)
-		if n.k == "text" then
-			for _, s in n.p.spans do
-				table.insert(parts, trim(s.t))
-			end
-		end
-	end)
+	for _, s in keys.p.hovercard.p.spans do
+		table.insert(parts, trim(s.t))
+	end
 	return table.concat(parts, " ")
 end
 
@@ -261,7 +257,8 @@ case("the block draws a skeleton until the first poll answers, never No projects
 	has(b.text("main"), "Add project lists this machine's kata checkouts. Start then runs a project's loop here, with no terminal pane.", "the empty state's text")
 	has(headText(b), "0 projects · 0 loops running", "the head row's meta")
 	lacks(b.text("main"), "Busy", "no stats tiles with no project")
-	eq(b.view().dock, nil, "no key hints: nothing to select or act on")
+	eq(bar(b), "", "no key hints: nothing to select or act on")
+	has(b.text("dock"), "0 loops running · 0/0 busy", "the status bar still shows")
 	same(buttonLabels(b), { "Add project", "Add project" }, "the head's Add project, then the empty state's")
 	yes(fake.find(b.view().main, "button", "add-project"), "the rail's own Add project")
 	-- the empty state's Add project asks `roundhouse project candidates` (no listed project to pass) and opens the picker
@@ -306,6 +303,41 @@ case("the Overview lists the four projects in the rail with their counts; the ti
 	yes(keyed(b, "col", "projects"), "the list alone takes the view")
 	eq(keyed(b, "split", "projects"), nil, "no split with nothing selected")
 	lacks(b.text("main"), "No project selected", "no empty inspector")
+end)
+
+-- The status bar's segs, in tree order, as "key=text|tone|side|priority".
+local function segs(b: any): { string }
+	local out = {}
+	for _, s in fake.find(b.view().dock, "status", "bar").c do
+		table.insert(out, `{s.p.key}={s.p.text}|{s.p.tone or ""}|{s.p.side or ""}|{s.p.priority}`)
+	end
+	return out
+end
+
+case("the dock is a status bar: loops and busy/slots, the needs-you count, main failing with its project, spent today and the updated time; ? holds the key hints and ranks above every seg, spend next; the needs-you count opens Needs you; a project's page shows the same bar", function(w)
+	local b = scene(w, OVERVIEW, "overview")
+	local want = {
+		"loops=2 loops running · 2/5 busy|||2",
+		"needs=2 need you|warning||3",
+		"failing=main failing: alpha|error||4",
+		"spent=$2.25+ today||right|5",
+		"updated=partial · gamma, delta not fully read|warning|right|1",
+		"keys=?||right|9",
+	}
+	same(segs(b), want, "the bar")
+	eq(fake.find(b.view().dock, "seg", "needs").p.actions.click, "needs", "the needs-you count is clickable")
+	eq(fake.find(b.view().dock, "seg", "spent").p.title, "2 sessions · 1 cost unknown", "spend's tooltip: what it covers")
+	-- no key hints drawn in the bar itself: they are the ? seg's hovercard, for the selection
+	eq(#fake.find(b.view().dock, "status", "bar").c, #want, "nothing but segs in the bar")
+	has(bar(b), "↑↓ select", "the keys with nothing selected")
+	-- the needs-you count opens the Needs you page
+	b.event({ ev = "action", id = "dock.bar.needs", act = "needs" })
+	eq(b.state.view, "needs", "Needs you shows")
+	eq(fake.find(b.view().main, "list", "places").p.selected, "main.frame.rail.places.needs", "the rail's Needs you is the entry shown")
+	-- a project's page: the same bar
+	openProject(b, "/r/alpha")
+	eq(b.state.scope, "/r/alpha", "alpha's page")
+	same(segs(b), want, "the bar on a project's page")
 end)
 
 case("the Projects table has a row per project: its state, sessions, queue, main, needs you and check, the slower check in warning; selecting one shows its card with its slots, main, budget, Pause and Stop, and a project that can't be read its errors, each path as the project's own", function(w)

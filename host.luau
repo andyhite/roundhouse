@@ -24,8 +24,8 @@
 --   a click switch tabs; ←/→ page Recent and Feed, dropping a selected row the new page doesn't show; `/` there opens a
 --   one-line filter (a row's `find` text holds what's typed, ignoring case; the pager counts the matches; Esc clears it
 --   and closes the field; a tab change clears it too). Esc, where nothing else takes it, gives the rail (or dropdown)
---   the keys: ↑/↓ show the entry before or after, ↵, → or Esc give them back to the page. A bar pinned under
---   the view (the view's dock) holds the hints for the keys that act on the selection (towerView's keys);
+--   the keys: ↑/↓ show the entry before or after, ↵, → or Esc give them back to the page. A status bar pinned under
+--   the view (the view's dock, towerView's bar) shows the loops' live status, and its ? the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title), `waiting` (the loop
 --   sessions whose agent waits, by pane, and `next`, the lookup Next waiting agent picks by: towerView's own),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
@@ -83,7 +83,7 @@
 --
 -- A running loop's card head has its controls (towerView's `controls`, among its `buttons`): Pause or Resume, Restart
 -- (a listed project's loop) and Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
--- first in a confirm strip in the dock, above the key legend, so it stays in sight while the table scrolls: Let
+-- first in a confirm strip in the dock, above the status bar, so it stays in sight while the table scrolls: Let
 -- them finish (`--stop`) and Stop now (`--stop --now`), as Stop's choices offer, and Cancel. Stop opens it with
 -- its first choice on ↵, `s` with Let them finish, `⇧S` with Stop now; Esc or Cancel closes it, and so does its loop
 -- stopping by itself or its project's removal, or a press outside it (`actions.outside`, as on the Start panel, an edited
@@ -2280,6 +2280,28 @@ local function hint(state: any): any
 	return if #spans > 0 then tern.ui.text(spans) else nil
 end
 
+-- The bar under the page, on every page: towerView's bar segments, then at its right a ? whose hovercard lists the key
+-- hints (hint). The segs drop by priority as the block narrows; ? ranks above them all. A poll whose projection also
+-- failed keeps the old data, and its old freshness isn't drawn (as in the head).
+local function statusBar(state: any): any
+	local data = state.data
+	if not (data and data.bar) then
+		return nil
+	end
+	local segs = {}
+	for _, s in data.bar do
+		if s.key ~= "updated" or not state.error or data.head.stale then
+			table.insert(segs, tern.ui.node("seg", { key = s.key, icon = s.icon, text = s.text, tone = s.tone, side = s.side, priority = s.priority, title = s.title,
+				min = if s.min then { w = s.min } else nil, actions = if s.act then { click = s.act } else nil }))
+		end
+	end
+	local keys = hint(state)
+	if keys then
+		table.insert(segs, tern.ui.node("seg", { key = "keys", text = "?", side = "right", priority = 9, hovercard = keys }))
+	end
+	return tern.ui.node("status", { key = "bar" }, segs)
+end
+
 -- Why the selected blocked run is blocked and, in order, what clears it (clearSteps' lead, steps and after).
 local function clearNotes(t: any): { any }
 	local nodes = {
@@ -2891,15 +2913,14 @@ tern.block.define("loops", {
 		end
 		-- while an overlay holds the focus, forget it so the field takes it back when the overlay closes
 		state.focused = if state.dialog then nil else want
-		-- a region's root isn't drawn, only its children: the row inside it lays the bar out
-		-- the confirm strip, while one is open, sits above the key legend
-		local strip, keys = confirmStrip(state), hint(state)
+		-- the confirm strip, while one is open, sits above the status bar
+		local strip, bar = confirmStrip(state), statusBar(state)
 		local docked = {}
 		if strip then
 			table.insert(docked, strip)
 		end
-		if keys then
-			table.insert(docked, tern.ui.row({ keys }))
+		if bar then
+			table.insert(docked, bar)
 		end
 		return { main = main, dock = if #docked > 0 then tern.ui.col(docked) else nil, layer = if state.dialog then tern.ui.col({ dialogOverlay(state.dialog) }) else nil }
 	end,
@@ -2938,6 +2959,10 @@ tern.block.define("loops", {
 		elseif ev.ev == "change" and ev.id == JUMP and type(ev.value) == "string" then
 			-- the narrow block's dropdown: the entry chosen's page
 			go(state, ev.value)
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "needs" then
+			-- the bar's needs-you count: the Needs you page
+			go(state, "needs")
 			cx:render()
 		elseif ev.ev == "action" and (ev.act == "row" or ev.act == "open-row") and type(ev.value) == "string" then
 			-- an agent row of a project's Sessions: a click selects it, a double-click also shows its tab
