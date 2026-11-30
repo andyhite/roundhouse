@@ -216,6 +216,15 @@ concurrent("doctor lists a route's judge, tiers and roles, each sourced to the f
 	expect(human).toContain(`judge: typesafe/jev (route.judge in ${userFile})`);
 });
 
+concurrent("doctor reads a user config that sets worktrees, clone, checks, ask, intake and holdWhenLocked: the config is valid, its worktrees the user's", async () => {
+	const { w } = healthy();
+	const userFile = join(w.home, ".config/roundhouse/config.json");
+	mkdirSync(dirname(userFile), { recursive: true });
+	writeFileSync(userFile, JSON.stringify({ worktrees: "../all-loops", clone: false, checks: { concurrent: 2 }, ask: { timeoutSeconds: 60 }, intake: { defaultPriority: 1 }, holdWhenLocked: true }));
+	const { report } = await doctor(w);
+	expect(report.findings.find((f) => f.area === "config")).toMatchObject({ status: "ok", data: { worktrees: "../all-loops" } });
+});
+
 concurrent("doctor isolates each broken prerequisite with its own next step, read-only", async () => {
 	const { w, r, sha, state } = healthy();
 	rmSync(join(w.bin, "tern"));

@@ -45,7 +45,7 @@ describe("roundhouse config", () => {
 		expect(keys["budget.issue"]).toMatchObject({ projectValue: 10, value: 10, source: "project" });
 		expect(keys["budget.run"]).toMatchObject({ userValue: 50, value: 50, source: "user" });
 		expect(keys["model.default"]).toMatchObject({ userValue: "user/model", value: "user/model", source: "user" });
-		expect(keys["checks.concurrent"]).toMatchObject({ user: false, projectValue: 2, value: 2, source: "project" });
+		expect(keys["checks.concurrent"]).toMatchObject({ user: true, projectValue: 2, value: 2, source: "project" });
 		expect(keys["checks.timeout"]).toMatchObject({ value: 1200, source: "default" });
 		expect(keys.publish).toMatchObject({ type: "enum", enum: ["local", "pr"], default: "local", source: "default" });
 		expect(keys.check).toMatchObject({ projectValue: "exit 0", source: "project" });
@@ -80,7 +80,7 @@ describe("roundhouse config", () => {
 			[["--project", "limits.rounds", "-1"], "limits must be an object with only noProgress, rounds and infra, each a positive integer"],
 			[["--user", "limits.rounds", "-1"], `${userFile(fx)}: limits must be an object with only noProgress, rounds and infra, each a positive integer`],
 			[["--project", "budjet", "{\"issue\": 5}"], "budjet is not a setting"],
-			[["--user", "check", "\"make\""], `${userFile(fx)}: check is project-only`],
+			...["check", "precheck", "shared", "lock", "publish", "publishMethod"].map((k) => [["--user", k, k === "shared" ? "[]" : "\"x\""], `${userFile(fx)}: ${k} is project-only`]),
 			[["--project", "publishMethod", "\"squash\""], 'publishMethod must be "merge", got "squash"'],
 		];
 		for (const [args, message] of cases) {
@@ -91,6 +91,29 @@ describe("roundhouse config", () => {
 		}
 		expect((await cli(fx, ["config", "set", "--project", "limits.rounds", "five"])).code).toBe(2); // not JSON
 		expect({ user: read(userFile(fx)), project: read(join(fx.repo, ".roundhouse.json")), main: await fakeGit(fx, "rev-parse", "main") }).toEqual(before);
+	});
+
+	test("ask, intake, checks, holdWhenLocked, worktrees and clone: set, reported and unset in the user config; a project inheriting one shows it as Global", async () => {
+		const fx = await fixture({ checks: { scope: "repo" } });
+		for (const [key, value] of [["ask.timeoutSeconds", "120"], ["intake.defaultPriority", "1"], ["checks.concurrent", "3"], ["holdWhenLocked", "true"], ["worktrees", "\"../wt\""], ["clone", "false"]])
+			expect([key, (await cli(fx, ["config", "set", "--user", key, value])).code]).toEqual([key, 0]);
+		expect(JSON.parse(read(userFile(fx)))).toEqual({ ask: { timeoutSeconds: 120 }, intake: { defaultPriority: 1 }, checks: { concurrent: 3 }, holdWhenLocked: true, worktrees: "../wt", clone: false });
+		const user = await config(fx, ["--user"]);
+		for (const [key, value] of [["ask.timeoutSeconds", 120], ["intake.defaultPriority", 1], ["checks.concurrent", 3], ["checks.scope", "repo"], ["holdWhenLocked", true], ["worktrees", "../wt"], ["clone", false]])
+			expect([key, user[key]?.user, user[key]?.value]).toEqual([key, true, value]);
+		const keys = await config(fx);
+		expect(keys["checks.concurrent"]).toMatchObject({ userValue: 3, value: 3, source: "user" }); // the project's checks.scope keeps it
+		expect(keys["checks.scope"]).toMatchObject({ projectValue: "repo", source: "project" });
+		expect(keys.worktrees).toMatchObject({ userValue: "../wt", value: "../wt", source: "user" });
+		const v = JSON.parse((await cli(fx, ["config", "view", fx.repo])).out);
+		const rows = Object.fromEntries(v.sections.flatMap((s) => s.rows.map((row) => [row.id, row])));
+		expect(rows["holdWhenLocked@global"]).toMatchObject({ changed: true, control: { k: "switch", on: true } });
+		expect(rows["checks.concurrent@global"]).toMatchObject({ changed: true, control: { k: "number", value: 3 } });
+		expect(rows[`checks.concurrent@${fx.repo}`]).toMatchObject({ changed: false, defaultLabel: "Global: 3", control: { value: 3 } });
+		expect(rows[`clone@${fx.repo}`]).toMatchObject({ changed: false, defaultLabel: "Global: false", control: { k: "switch", on: false } });
+		expect(rows[`ask.timeoutSeconds@${fx.repo}`]).toMatchObject({ defaultLabel: "Global: 120", control: { value: 120 } });
+		expect((await cli(fx, ["config", "unset", "--user", "checks.concurrent"])).code).toBe(0);
+		expect(JSON.parse(read(userFile(fx))).checks).toBeUndefined();
 	});
 
 	test("under ROUNDHOUSE_MANAGED=1 every write refuses before reading anything; a read still works", async () => {
@@ -122,7 +145,7 @@ describe("roundhouse config", () => {
 		expect(v.pages.map((p) => [p.id, p.group, p.changed, p.disabled])).toEqual([["global", undefined, 1, undefined], [fx.repo, "Projects", 4, undefined], [none, "Projects", undefined, expect.stringContaining("not in a git repository")]]);
 		const rows = Object.fromEntries(v.sections.flatMap((s) => s.rows.map((row) => [row.id, { ...row, page: s.page, section: s.title }])));
 		// Global: only the user config's keys
-		expect(Object.keys(rows).filter((id) => id.endsWith("@global") && ["check", "checks.", "intake.", "ask."].some((k) => id.startsWith(k)))).toEqual([]);
+		expect(["check", "precheck", "shared", "lock", "publish", "publishMethod"].filter((k) => rows[`${k}@global`])).toEqual([]);
 		expect(rows["limits.rounds@global"]).toMatchObject({ page: "global", section: "Budget and limits", changed: true, defaultLabel: "Default: 3", control: { k: "number", value: 5, min: 1 } });
 		// a project: every key, its effective value, changed where its file sets it, the inherited value as defaultLabel
 		const at = (k) => rows[`${k}@${fx.repo}`];

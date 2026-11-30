@@ -81,7 +81,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { onExit, runCommand } from "./command.js";
-import { appendFeed, atomicWrite, CHECKS, checksProblem, inLine, LOCK_TOOL_NEXT, lockTool, MAIN_CHECK, NO_LOCK_TOOL, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { appendFeed, atomicWrite, committedChecks, inLine, LOCK_TOOL_NEXT, lockTool, MAIN_CHECK, NO_LOCK_TOOL, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -238,12 +238,12 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	const kind = pre ? "precheck" : fromMain || /^merge /.test(label) ? "merge" : label === MAIN_CHECK ? "main" : "check";
 	const time = (at, wait, run, outcome) => { try { appendFeed(timesFile(common), { kind, at: new Date(at).toISOString(), wait, run, outcome }, TIMES_CAP); } catch {} };
 	if (reuse(before, readKey())) { time(clock.now(), null, null, "reused"); quit(0); }
-	// The slots: main's committed checks (HEAD's when main has no .roundhouse.json), read once, before the wait.
+	// The slots: main's committed checks (HEAD's when main has no .roundhouse.json) over the user config's, read once, before the wait.
 	const policy = (await committed("refs/heads/main", "main")).config ?? (await committed(before.sha, "HEAD")).config;
-	const bad = checksProblem(policy?.checks);
-	if (bad) die(`roundhouse verify: .roundhouse.json: ${bad}; nothing ran.`);
+	const merged = committedChecks(policy?.checks, env);
+	if (merged.problem) die(`roundhouse verify: ${merged.problem}; nothing ran.`);
 	// A precheck's line is the repo's own, one at a time: it never waits behind a full check.
-	const checks = { ...CHECKS, ...policy?.checks, ...(pre && { concurrent: 1, scope: "repo" }) }, repo = repoName(common);
+	const checks = { ...merged.checks, ...(pre && { concurrent: 1, scope: "repo" }) }, repo = repoName(common);
 	const slotDir = pre ? precheckDir(common) : verifyDir(common, checks, env), what = pre ? "the precheck" : "verification";
 	mkdirSync(dir, { recursive: true, mode: 0o700 }); // 0700: its key, holders and tickets are this user's alone
 	mkdirSync(slotDir, { recursive: true, mode: 0o700 });

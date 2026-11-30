@@ -413,9 +413,10 @@ describe("intake", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	for (const [config, value] of [[{}, 2], [{ intake: { defaultPriority: 4 } }, 4]]) {
-		test(`no judge: an issue without a priority gets intake.defaultPriority (${value}) and priority.source default; a set priority stays`, async () => {
+	for (const [config, value, user] of [[{}, 2], [{ intake: { defaultPriority: 4 } }, 4], [{}, 3, { intake: { defaultPriority: 3 } }], [{ intake: { defaultPriority: 1 } }, 1, { intake: { defaultPriority: 3 } }]]) {
+		test(`no judge: an issue without a priority gets intake.defaultPriority (${value}${user ? `, user config ${user.intake.defaultPriority}` : ""}) and priority.source default; a set priority stays`, async () => {
 			const fx = await fixture(config);
+			if (user) { mkdirSync(join(fx.env.HOME, ".config/roundhouse"), { recursive: true }); writeFileSync(join(fx.env.HOME, ".config/roundhouse/config.json"), JSON.stringify(user)); }
 			seed(fx, [fresh("n1"), fresh("n2", { priority: 3 })]);
 			const before = issues(fx);
 			const loop = startLoop(fx, ["--slots", "2"]);

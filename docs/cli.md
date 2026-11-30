@@ -105,7 +105,7 @@ Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`).
 
 Keys are dotted to reach a leaf (`limits.rounds`, `route.tiers.light`) or name a whole key (`route`). The value is JSON: quote strings (`'"local"'`). With `--text` it is what a settings field holds instead, read by the key's type: a list comma-separated (`.env, .envrc`), a number as typed, a blank value `null` where the key takes one, anything else as typed.
 
-Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`, `limits.rounds -1`, `publishMethod "squash"`) prints the loop's own message, naming the key and file, changes nothing and exits 1.
+Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`: `check`, `precheck`, `shared`, `lock`, `publish` or `publishMethod`; `limits.rounds -1`, `publishMethod "squash"`) prints the loop's own message, naming the key and file, changes nothing and exits 1. `--user` takes every other key ([which](configuration.md#user-config)), `ask`, `intake`, `checks`, `holdWhenLocked`, `worktrees` and `clone` among them.
 
 `--user` writes the user config through a temp file and a rename, creating its folder. `--project` changes `.roundhouse.json` as one commit on `main` (`roundhouse config: set <key>`), built on `main`'s tree, so no other checkout changes: `main`'s checkout is fast-forwarded, and one with local changes to `.roundhouse.json` is refused. Nothing is pushed (the next `roundhouse merge` pushes main).
 

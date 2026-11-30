@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
-import { ago, appendFeed, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, verifyHeld, verifyState } from "../src/core.js";
+import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, verifyHeld, verifyState } from "../src/core.js";
 import { checkTimes, dur, selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git } from "./git.js";
@@ -1055,7 +1055,7 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], clone: false, lock: "l", push: false, holdWhenLocked: true, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
 		expect(() => loadConfig(at({ check: "x", holdWhenLocked: "yes" }))).toThrow(/holdWhenLocked must be true or false/);
 		expect(() => loadConfig(at({ check: "x", clone: "yes" }))).toThrow(/clone must be true or false/);
-		expect(() => loadConfig(at({ check: "x" }), withUser({ clone: false }))).toThrow(/clone is project-only/);
+		expect(() => loadConfig(at({ check: "x" }), withUser({ shared: ["a"] }))).toThrow(/shared is project-only/);
 	});
 	test("caches and busy are gone: either stops the load, naming the key, the file and clone", () => {
 		const root = at({ check: "x", caches: ["node_modules"], busy: "xcodebuild" });
@@ -1199,9 +1199,32 @@ describe("loadConfig", () => {
 			const off = loadConfig(at({ check: "x", route: null, limits: null, budget: null, model: null, notify: null, push: null }), env);
 			expect(off).toMatchObject({ route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: null, model: null, notify: null, push: true });
 		});
+		test("ask, intake, checks, holdWhenLocked, worktrees and clone: a user value applies, a project value wins, a project null is the built-in default, and a project leaf keeps the user's other leaves", () => {
+			const user = { ask: { timeoutSeconds: 60 }, intake: { defaultPriority: 4 }, checks: { concurrent: 3, timeout: 90 }, holdWhenLocked: true, worktrees: "../wt", clone: false };
+			const env = withUser(user);
+			expect(loadConfig(at({ check: "x" }), env)).toMatchObject({ ...user, checks: { concurrent: 3, scope: "repo", timeout: 90 } });
+			const own = { ask: { timeoutSeconds: 0 }, intake: { defaultPriority: 1 }, checks: { concurrent: 2, timeout: 30 }, holdWhenLocked: false, worktrees: "w", clone: true };
+			expect(loadConfig(at({ check: "x", ...own }), env)).toMatchObject({ ...own, checks: { concurrent: 2, scope: "repo", timeout: 30 } });
+			expect(loadConfig(at({ check: "x", ask: null, intake: null, checks: null, holdWhenLocked: null, worktrees: null, clone: null }), env))
+				.toMatchObject({ ask: { timeoutSeconds: 600 }, intake: { defaultPriority: 2 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 }, holdWhenLocked: false, worktrees: ".worktrees", clone: true });
+			expect(loadConfig(at({ check: "x", checks: { scope: "machine" } }), env).checks).toEqual({ concurrent: 3, scope: "machine", timeout: 90 });
+			const both = withUser({ ask: { timeoutSeconds: 60 }, intake: { defaultPriority: 4 } });
+			expect(loadConfig(at({ check: "x", ask: {}, intake: {} }), both)).toMatchObject({ ask: { timeoutSeconds: 60 }, intake: { defaultPriority: 4 } });
+			const bad = withUser({ checks: { concurrent: 0 }, clone: "yes" }), file = join(bad.HOME, ".config/roundhouse/config.json");
+			expect(() => loadConfig(at({ check: "x" }), bad)).toThrow(`${file}: clone must be true or false; checks.concurrent 0 must be a positive integer`);
+		});
+		test("committedChecks overlays the user config's checks on a raw project copy, as loadConfig does", () => {
+			const env = withUser({ checks: { concurrent: 3, timeout: 90 } });
+			expect(committedChecks(undefined, env)).toEqual({ checks: { concurrent: 3, scope: "repo", timeout: 90 } });
+			expect(committedChecks({ timeout: 30 }, env)).toEqual({ checks: { concurrent: 3, scope: "repo", timeout: 30 } });
+			expect(committedChecks(null, env)).toEqual({ checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
+			expect(committedChecks({ scope: "x" }, env).problem).toBe('.roundhouse.json: checks.scope "x" must be repo or machine');
+			expect(committedChecks(undefined, withUser({ checks: { concurrent: 0 } })).problem).toMatch(/config\.json: checks\.concurrent 0 must be a positive integer$/);
+			expect(committedChecks(undefined, { HOME: tmp() })).toEqual({ checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
+		});
 		test("project-only and unknown keys in it are refused, naming the key and the file", () => {
-			const env = withUser({ check: "make", lock: "scripts/lock", colour: "red" });
-			expect(() => loadConfig(at({ check: "x" }), env)).toThrow(`${join(env.HOME, ".config/roundhouse/config.json")}: check is project-only; lock is project-only; colour is not a setting`);
+			const env = withUser({ check: "make", precheck: "p", shared: [], lock: "scripts/lock", publish: "pr", publishMethod: "merge", colour: "red" });
+			expect(() => loadConfig(at({ check: "x" }), env)).toThrow(`${join(env.HOME, ".config/roundhouse/config.json")}: check is project-only; precheck is project-only; shared is project-only; lock is project-only; publish is project-only; publishMethod is project-only; colour is not a setting`);
 			const bad = withUser([]);
 			expect(() => loadConfig(at({ check: "x" }), bad)).toThrow("config.json must be a JSON object");
 		});

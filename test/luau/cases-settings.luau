@@ -198,7 +198,8 @@ case("settings: the nav lists Global then each project under Projects with its c
 	same(nav, { "global|Global||1|", `{ALPHA}|ralpha|Projects|4|`, `{BETA}|rbeta|Projects|1|`, `{CAROL}|rcarol|Projects||Set up first` }, "the nav")
 	local r = rows(b)
 	eq(r[`check@global`], nil, "no check on Global: it's project-only")
-	eq(r[`checks.concurrent@global`], nil, "nor checks.*")
+	eq(r[`shared@global`], nil, "nor shared")
+	same({ r[`checks.concurrent@global`].changed, r[`checks.concurrent@global`].defaultLabel }, { false, "Default: 1" }, "checks.* is on Global, unset there")
 	same({ r["limits.rounds@global"].changed, r["limits.rounds@global"].control.value, r["limits.rounds@global"].defaultLabel }, { true, 5, "Default: 3" }, "limits.rounds: the user's 5, changed from 3")
 	for id in r do
 		yes(string.match(id, "@global$") ~= nil, `{id} is Global's`)

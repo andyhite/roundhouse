@@ -51,6 +51,25 @@ describe("user config", () => {
 		expect(fx.jsonl().at(-1)).toMatchObject({ id: "g1", role: "generator", model: "xdg/model" });
 	}, 60_000);
 
+	test("ask.timeoutSeconds, holdWhenLocked, worktrees and clone set only in it reach a project that sets none: held while locked, then a plain checkout in its worktrees folder asking for its timeout", async () => {
+		const fx = await fixture();
+		userConfig(fx, { ask: { timeoutSeconds: 1800 }, holdWhenLocked: true, worktrees: "../wt", clone: false });
+		writeFileSync(fx.f("screen-locked"), "");
+		const loop = startLoop(fx);
+		await until(fx, "the hold on the board", (s) => s.held === "screen locked");
+		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		rmSync(fx.f("screen-locked"));
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		expect(readFileSync(fx.f("omp-g1.env"), "utf8")).toStartWith(`${join(fx.dir, "wt/g1")} `);
+		expect(fx.lines("tern.log").find((l) => l.startsWith("tern new "))).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
+		expect(fx.lines("omp-worktree.log")).toEqual([]); // clone false: git worktree add, no omp worktree call
+		const { config } = await status(fx);
+		expect(config.sources).toMatchObject({ ask: "user", holdWhenLocked: "user", worktrees: "user", clone: "user", intake: "default" });
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a project-only key in it stops the loop at startup, naming the key and the file", async () => {
 		const fx = await fixture();
 		const file = userConfig(fx, { check: "make test" });

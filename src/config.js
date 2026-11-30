@@ -84,7 +84,7 @@ export function leaf(obj, path) {
 }
 // Where a leaf's effective value comes from, under readConfig's overlay: the project file replaces a key, except at
 // these objects, which merge entry by entry when both files hold objects.
-const MERGES = new Set(["limits", "budget", "model", "route", "route.tiers", "route.roles"]);
+const MERGES = new Set(["limits", "budget", "model", "intake", "ask", "checks", "route", "route.tiers", "route.roles"]);
 export function sourceOf(path, user, project) {
 	const raw = (o, pre) => pre.reduce((v, k) => (isObject(v) ? v[k] : undefined), o);
 	for (let i = 1; i <= path.length; i++) {

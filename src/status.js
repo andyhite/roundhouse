@@ -5,7 +5,7 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, readBudgets, CHECKS, committedChecks, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 
@@ -139,7 +139,7 @@ async function status(exec, json, env, alive) {
 	const live = (v) => (running ? v ?? null : null);
 	// a bad checks reads as the default here: the loop refuses to start on it and roundhouse verify runs nothing on it
 	let checkConfig = CHECKS;
-	try { const c = readJson(join(dirname(common.out), ".roundhouse.json"), {})?.checks; if (!checksProblem(c)) checkConfig = { ...CHECKS, ...c }; } catch {}
+	try { checkConfig = committedChecks(readJson(join(dirname(common.out), ".roundhouse.json"), {})?.checks, env).checks ?? CHECKS; } catch {}
 	const own = readBudgets(dir); // limits set with roundhouse reply --budget
 	const state = {
 		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),

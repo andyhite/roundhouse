@@ -374,12 +374,16 @@ export const dur = (ms) => {
 // authors: kata actors, besides you (kata whoami) and roundhouse's own (generator, evaluator, roundhouse), whose new
 // issues intake admits; anyone else's is held with needs-human, since an issue's text becomes an unattended session's task.
 // The user config (userConfigFile) holds the person's settings, USER_KEYS only, for every project; the project file
-// wins per top-level key, except limits, budget and model (both objects) merge one level and route merges tiers and
-// roles key by key. A project null switches a user setting back to the built-in default. Validation runs on the
-// merged result, each message naming the file(s) its key came from.
-// checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify reads main's committed copy.
+// wins per top-level key, except limits, budget, model, intake, ask and checks (all objects) merge one level and route
+// merges tiers and roles key by key. A project null switches a user setting back to the built-in default. Validation
+// runs on the merged result, each message naming the file(s) its key came from. The rest (PROJECT_KEYS not in
+// USER_KEYS: check, precheck, shared, lock, publish, publishMethod) describe one repo and are refused in the user config.
+// checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify
+// reads main's committed copy, overlaid on the user config's (committedChecks).
 export const CONFIG = ".roundhouse.json";
-export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors"];
+export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "holdWhenLocked", "worktrees", "clone"];
+// Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
+const OBJECT_KEYS = ["limits", "intake", "ask", "checks"];
 export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, budget: null, notify: null, route: null, authors: Object.freeze([]) });
 export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks"];
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
@@ -399,7 +403,7 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 function overlay(key, u, p) {
 	if (!isObject(u) || !isObject(p)) return p;
 	if (key === "route") return { ...u, ...p, ...(isObject(u.tiers) && isObject(p.tiers) && { tiers: { ...u.tiers, ...p.tiers } }), ...(isObject(u.roles) && isObject(p.roles) && { roles: { ...u.roles, ...p.roles } }) };
-	return ["limits", "budget", "model"].includes(key) ? { ...u, ...p } : p;
+	return ["limits", "budget", "model", "intake", "ask", "checks"].includes(key) ? { ...u, ...p } : p;
 }
 export const loadConfig = (root, env) => readConfig(root, env).config;
 // The effective config and where each top-level key came from: user, project or default (a key both files set is project).
@@ -411,6 +415,19 @@ export function readConfig(root, env = process.env) {
 	let user;
 	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
 	return mergeConfig(raw, user, { projectFile, userFile });
+}
+// The checks for a reader of a .roundhouse.json read raw (roundhouse verify reads main's committed copy, status the main
+// checkout's): its checks overlaid on the user config's as mergeConfig does, a project null being the built-in default.
+// { checks } or { problem }, the problem naming the file it came from (file: the project copy's name in it).
+export function committedChecks(projectChecks, env = process.env, file = CONFIG) {
+	const userFile = userConfigFile(env);
+	let user;
+	try { user = readJson(userFile, {}); } catch (e) { return { problem: `${userFile} isn't valid JSON: ${e.message}` }; }
+	const u = isObject(user) ? user.checks : undefined, userBad = checksProblem(u), projectBad = projectChecks === null ? null : checksProblem(projectChecks);
+	if (projectBad) return { problem: `${file}: ${projectBad}` };
+	if (projectChecks === null) return { checks: { ...CHECKS } };
+	if (userBad) return { problem: `${userFile}: ${userBad}` };
+	return { checks: { ...CHECKS, ...u, ...projectChecks } };
 }
 // readConfig on contents already read (roundhouse config validates a candidate file this way before writing it). raw
 // null: no project file, so only the user file's keys are validated (roundhouse config --user outside a project).
@@ -424,12 +441,12 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 	if (unknown.length) throw new Error(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`);
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
-	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => k in DEFAULTS || ["check", "precheck", "intake", "ask", "checks"].includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
+	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => PROJECT_KEYS.includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
 	const c = { ...DEFAULTS, ...user }, from = {};
 	for (const k of PROJECT_KEYS) from[k] = "default";
 	for (const k of Object.keys(user)) from[k] = "user";
 	for (const [k, v] of Object.entries(raw)) {
-		c[k] = k in user ? (v === null ? DEFAULTS[k] ?? (k === "limits" ? {} : null) : overlay(k, user[k], v)) : v;
+		c[k] = k in user ? (v === null ? DEFAULTS[k] ?? (OBJECT_KEYS.includes(k) ? {} : null) : overlay(k, user[k], v)) : v;
 		from[k] = k in user && v !== null && isObject(user[k]) && isObject(v) && c[k] !== v ? "both" : "project";
 	}
 	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));

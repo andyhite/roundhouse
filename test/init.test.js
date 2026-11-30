@@ -133,6 +133,18 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8").split("\n").filter((l) => l === "/.omp/extensions/kata.js")).toHaveLength(1);
 });
 
+test("a --worktrees that only repeats the user config's worktrees isn't written, and a rerun with it is no conflict", async () => {
+	const f = (await fixture({ commit: true }));
+	mkdirSync(join(f.w.home, ".config/roundhouse"), { recursive: true });
+	writeFileSync(join(f.w.home, ".config/roundhouse/config.json"), JSON.stringify({ worktrees: "../all-loops", clone: false, checks: { concurrent: 2 } }));
+	expect((await f.init("--check", "make test", "--worktrees", "../all-loops")).code).toBe(0);
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test" });
+	expect((await f.init("--worktrees", "../all-loops")).code).toBe(0);
+	const other = (await f.init("--worktrees", "../mine"));
+	expect(other.code).toBe(1);
+	expect(other.out).toContain('--worktrees (.roundhouse.json has "../all-loops")');
+});
+
 test('a publish "pr" project: init lists each GitHub setup problem as a step and notes required approvals', async () => {
 	const f = (await fixture({ commit: true }));
 	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "make test", publish: "pr" }));

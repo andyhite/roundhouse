@@ -328,6 +328,29 @@ test("checks.concurrent 2 runs two checks at once and queues the third until one
 	expect(r.feed().map((e) => e.text)).toContain(`c: waiting for verification: 1st in line, 2 of 2 slots held: a (pid ${a.pid}), b (pid ${b.pid})`);
 });
 
+test("the user config's checks apply where main's .roundhouse.json leaves them out; a project leaf keeps the others and a project value wins", async () => {
+	const w = verifyWorld(), userFile = join(w.env.HOME, ".config/roundhouse/config.json");
+	mkdirSync(join(w.env.HOME, ".config/roundhouse"), { recursive: true });
+	writeFileSync(userFile, JSON.stringify({ checks: { concurrent: 2 } }));
+	for (const checks of [undefined, { scope: "repo" }]) {
+		const r = w.repo({ check: "the check", ...(checks && { checks }) });
+		const a = await holding(w, r, "a"), b = await holding(w, r, "b"); // two slots, from the user config alone
+		expect((await w.status(r)).verify).toMatchObject({ scope: "repo", concurrent: 2 });
+		a.exit(); b.exit();
+		for (const v of [a, b]) expect(await w.ended(v)).toBe(0);
+	}
+	const own = w.repo({ check: "the check", checks: { concurrent: 1 } });
+	const a = await holding(w, own, "a"), b = w.verify(own, "b");
+	await w.until("b to wait behind a", () => said(own, "b"));
+	expect(own.order).toEqual(["enter-a"]);
+	a.exit();
+	await drain(w, own, [b]);
+	writeFileSync(userFile, JSON.stringify({ checks: { concurrent: 0 } }));
+	const bad = await w.invoke(w.repo(), ["--for", "x"]);
+	expect(bad.code).not.toBe(0);
+	expect(bad.err).toContain(`roundhouse verify: ${userFile}: checks.concurrent 0 must be a positive integer; nothing ran.`);
+});
+
 test("machine scope shares the slots across repos, and a wait names the other repo's holder; repo scope runs them together", async () => {
 	const w = verifyWorld(), machine = { check: "the check", checks: { scope: "machine", concurrent: 1 } };
 	const r1 = w.repo(machine), r2 = w.repo(machine);

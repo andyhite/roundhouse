@@ -16,7 +16,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, KATA_EXT, LOCK_TOOL_NEXT, NO_LOCK_TOOL, atomicWrite, excludeFromGit, loadConfig, lockTool, prFindings, readJson, sameContent, toolFindings } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, LOCK_TOOL_NEXT, NO_LOCK_TOOL, atomicWrite, excludeFromGit, loadConfig, lockTool, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { fileLock } from "./verify.js";
 
@@ -55,12 +55,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		todo.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));
 		// A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
 		const kept = readJson(join(here, CONFIG), null);
+		// The worktrees a project file that leaves them out gets: the user config's, else the built-in default.
+		const globalWorktrees = readJsonSafe(userConfigFile(env), {})?.worktrees ?? DEFAULTS.worktrees;
 		let keptProject;
 		if (opts.project && existsSync(join(here, ".kata.toml")))
 			try { keptProject = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
 		const ignored = [
 			kept && opts.check && opts.check !== kept.check && `--check (${CONFIG} has ${JSON.stringify(kept.check)})`,
-			kept && opts.worktrees && opts.worktrees !== (kept.worktrees ?? ".worktrees") && `--worktrees (${CONFIG} has ${JSON.stringify(kept.worktrees ?? ".worktrees")})`,
+			kept && opts.worktrees && opts.worktrees !== (kept.worktrees ?? globalWorktrees) && `--worktrees (${CONFIG} has ${JSON.stringify(kept.worktrees ?? globalWorktrees)})`,
 			keptProject !== undefined && opts.project !== keptProject && `--project (.kata.toml has ${JSON.stringify(keptProject)})`,
 		].filter(Boolean);
 		if (ignored.length) fail(`roundhouse init never overwrites existing files, so these flags would be ignored: ${ignored.join(", ")}. Edit the files instead, or drop the flags.`);
@@ -81,7 +83,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 		if (hasConfig) done.push(`kept ${CONFIG}`);
 		else {
-			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && { worktrees: opts.worktrees }) }, null, "\t") + "\n");
+			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && opts.worktrees !== globalWorktrees && { worktrees: opts.worktrees }) }, null, "\t") + "\n");
 			wrote.push(CONFIG);
 			done.push(`wrote ${CONFIG} (check: ${check})`);
 		}
