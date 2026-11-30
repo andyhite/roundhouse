@@ -1413,16 +1413,29 @@ local function planNodes(st: any): { any }
 	return nodes
 end
 
+-- A slots row (the Start panel's, a running loop's Slots panel): its "Slots" label beside the stepper, then the panel's
+-- buttons, all one line and the buttons the input's height, so nothing sits off its baseline (a `field` put its label
+-- above the input, which pushed the input below the buttons). props: the row's own (an outside action).
+local function slotsRow(key: string, at: number, buttons: { any }, props: any?): any
+	local row = {
+		tern.ui.text(tern.ui.span("Slots", "muted")),
+		tern.ui.node("input", { key = key, text = tostring(at), stepper = true, unit = "slots", aria = "Slots" }),
+	}
+	for _, b in buttons do
+		table.insert(row, b)
+	end
+	local p = props or {}
+	p.gap, p.align = "sm", "center"
+	return tern.ui.node("row", p, row)
+end
+
 -- The Start panel: the slot count, what the loop would launch with it and why the rest is skipped.
 -- The count's stepper sends inc/dec from the input keyed "slots <dir>" (see event).
 local function startPanel(st: any, dir: string, primary: boolean): { any }
 	local nodes = {
-		tern.ui.row({
-			tern.ui.node("field", { label = "Slots" }, {
-				tern.ui.node("input", { key = "slots " .. dir, text = tostring(st.slots), stepper = true, unit = "slots", aria = "Slots" }),
-			}),
-			tern.ui.button("Start loop", { key = "start-loop", size = "sm", variant = if primary then "primary" else "default", actions = { click = "start-loop=" .. dir } }),
-			tern.ui.button("Cancel", { key = "start-cancel", size = "sm", variant = "quiet", actions = { click = "start-cancel=" .. dir } }),
+		slotsRow("slots " .. dir, st.slots, {
+			tern.ui.button("Start loop", { key = "start-loop", variant = if primary then "primary" else "default", actions = { click = "start-loop=" .. dir } }),
+			tern.ui.button("Cancel", { key = "start-cancel", variant = "quiet", actions = { click = "start-cancel=" .. dir } }),
 		}),
 	}
 	for _, n in planNodes(st) do
@@ -1439,20 +1452,17 @@ local function livePanel(state: any, s: any): { any }
 	local dir, running = s.dir, s.live.slots
 	local at = state.liveSlots[dir] or running
 	local row = {
-		tern.ui.node("field", { label = "Slots" }, {
-			tern.ui.node("input", { key = "live-slots " .. dir, text = tostring(at), stepper = true, unit = "slots", aria = "Slots" }),
-		}),
 		tern.ui.button("Apply", {
-			key = "live-apply", size = "sm", busy = state.running[dir] == "slots",
+			key = "live-apply", busy = state.running[dir] == "slots",
 			disabled = if at == running then `The loop already runs {running} slots` elseif state.running[dir] then "A change is running" else nil,
 			actions = { click = "live-apply=" .. dir },
 		}),
 	}
 	if at ~= running then
-		table.insert(row, tern.ui.button("Revert", { key = "live-revert", size = "sm", variant = "quiet", actions = { click = "live-revert=" .. dir } }))
+		table.insert(row, tern.ui.button("Revert", { key = "live-revert", variant = "quiet", actions = { click = "live-revert=" .. dir } }))
 	end
-	table.insert(row, tern.ui.button("Close", { key = "live-close", size = "sm", variant = "quiet", keys = { "Esc" }, actions = { click = "live-close=" .. dir } }))
-	local nodes = { tern.ui.node("row", { actions = { outside = if at ~= running then "live-revert=" .. dir else nil } }, row) }
+	table.insert(row, tern.ui.button("Close", { key = "live-close", variant = "quiet", keys = { "Esc" }, actions = { click = "live-close=" .. dir } }))
+	local nodes = { slotsRow("live-slots " .. dir, at, row, { actions = { outside = if at ~= running then "live-revert=" .. dir else nil } }) }
 	for _, n in planNodes(lives[dir] or {}) do
 		table.insert(nodes, n)
 	end
@@ -2864,11 +2874,14 @@ local function projectCard(state: any, s: any, rows: { [string]: any }): any
 	if s.live and state.slotsOpen[s.dir] then
 		table.insert(body, tern.ui.col(livePanel(state, s)))
 	end
-	for _, n in projectNotes(state, s, other) do
+	-- what its buttons left to show (Start's panel, a failed control, Set up's notes) unfolds a folded card: else Start
+	-- on a stopped project's card opened its panel out of sight
+	local notes = projectNotes(state, s, other)
+	for _, n in notes do
 		table.insert(body, n)
 	end
 	return tern.ui.node("card", { key = s.row.id, head = { tern.ui.span(s.name, "strong") }, meta = { tern.ui.span(s.path, "path") }, ["end"] = `{CARDS}.{s.row.id}.end`,
-		status = c.status, tone = c.tone, collapsible = true, collapsed = c.collapsed, selected = picked,
+		status = c.status, tone = c.tone, collapsible = true, collapsed = c.collapsed and #notes == 0, selected = picked,
 		actions = { menu = cardMenu(c) } }, body)
 end
 local function projectsView(state: any): any
