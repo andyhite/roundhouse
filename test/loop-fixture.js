@@ -54,7 +54,8 @@ process.exit(r.code);
 // inspect shows and `wait <block> --until exit` prints as {"block","status"} and exits with; a wait on a closed or
 // unknown block, or one relaunched while it waited, prints no JSON and exits 1, as tern's does. close ends the
 // program. `relaunch <block>` is the fixture's own (tern has none): a Tern restart as it meets a running block, which
-// runs its command again in the same block and ends the events stream. events writes, from the same files, a
+// runs its omp again in the same block as tern 0.9.40 does (.evidence/1g2z): omp's own arguments, without the `env …`
+// before them or the prompt after, then `--restore` and a session file; it ends the events stream. events writes, from the same files, a
 // pane_closed line for each closed-<block> and a window's client_connected or client_left as no-window goes or
 // comes, until restart-tern exists (it removes it and exits, as a Tern restart ends the stream).
 const fakeTern = `#!/bin/sh
@@ -139,8 +140,9 @@ close)
 relaunch)
 	b=$2; echo $(( $(cat "$FAKE_DIR/gen-$b" 2>/dev/null || echo 0) + 1 )) > "$FAKE_DIR/gen-$b"
 	kill "$(cat "$FAKE_DIR/pid-$b")" 2>/dev/null; rm -f "$FAKE_DIR/exited-$b"
-	set --; while IFS= read -r a; do set -- "$@" "$a"; done < "$FAKE_DIR/cmd-$b"
-	start "$b" "$(cat "$FAKE_DIR/tabs/$b")" "$@"
+	# from omp on, each word but the last (the prompt): prev holds a word until the next one comes
+	set --; seen= prev=; while IFS= read -r a; do [ -n "$prev" ] && set -- "$@" "$prev"; prev=; { [ -n "$seen" ] || [ "$a" = omp ]; } && { seen=1; prev=$a; }; done < "$FAKE_DIR/cmd-$b"
+	start "$b" "$(cat "$FAKE_DIR/tabs/$b")" "$@" --restore "$FAKE_DIR/session-$b.jsonl"
 	: > "$FAKE_DIR/restart-tern" ;;
 esac
 exit 0
@@ -172,7 +174,9 @@ if [ "$1" = -p ]; then
 	echo "fake judge is down" >&2
 	exit 1
 fi
-for a; do last=$a; done
+# As Tern restarted it (--restore, no env): the env omp/one-shot.js reads back as it loads (restoredEnv), here through
+# test/fake-omp-env.js, since this omp loads no extension; its issue is then the env's, the last argument being its session.
+case " $* " in *" --restore "*) eval "$(${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-omp-env.js"))} "$@")"; last=$ROUNDHOUSE_ISSUE ;; *) for a; do last=$a; done ;; esac
 id=\${last##* }
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
 echo "$(pwd) $ROUNDHOUSE_MANAGED $ROUNDHOUSE_SESSION $(command -v roundhouse)" > "$FAKE_DIR/omp-$id.env"

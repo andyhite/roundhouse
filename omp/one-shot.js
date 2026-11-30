@@ -34,7 +34,20 @@
 // Tern restart) delivers only what came after; finalize removes it with the inbox.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, proposalsDir, readInbox, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
+import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
+
+// A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own
+// arguments and `--restore <session>`, but without the `env …` the loop put before them (.evidence/1g2z): the env of
+// an omp that runs without ROUNDHOUSE_MANAGED, read back from the file the loop saved beside its run's --config overlay
+// (core runEnvFile), or null when the env is there or the overlay is no run's.
+export function restoredEnv(argv, env) {
+	if (env.ROUNDHOUSE_MANAGED === "1") return null;
+	for (let i = argv.indexOf("--config"); i >= 0; i = argv.indexOf("--config", i + 1)) {
+		const file = runEnvFile(argv[i + 1] ?? "");
+		if (file) try { return JSON.parse(readFileSync(file, "utf8")); } catch {}
+	}
+	return null;
+}
 
 function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
@@ -175,6 +188,7 @@ export function compactionContext(id, role, show) {
 }
 
 export default function oneShot(pi) {
+	Object.assign(process.env, restoredEnv(process.argv, process.env)); // before anything here reads it
 	if (process.env.ROUNDHOUSE_MANAGED === "1") guard(pi);
 	// Managed main session only: a subagent compacts its own context, and a manual session has no issue in its env.
 	pi.on("session.compacting", async (_event, ctx) => {

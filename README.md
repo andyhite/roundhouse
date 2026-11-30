@@ -159,7 +159,7 @@ Held issues aren't launched, so they count toward no limit.
 
 Either way the question has one shape (the decision, 2 to 4 options with their consequences, the one recommended and why, a few lines of context), stored as `work.question` beside its comment, so the block offers one button per option.
 
-The loop passes it to each session's omp as `ask.timeout` (a `--config` overlay, `.git/roundhouse/omp-ask.yml`) and as `ROUNDHOUSE_ASK_TIMEOUT`.
+The loop passes it to each session's omp as `ask.timeout` (the run's `--config` overlay, `.git/roundhouse/runs/<run>.config.yml`) and as `ROUNDHOUSE_ASK_TIMEOUT`.
 
 Other keys, or a value that isn't a whole number 0 or more, stop the loop at startup naming them. See [Questions](docs/loop.md).
 
@@ -457,7 +457,7 @@ The loop's state lives in `.git/roundhouse/`. After a crash, `roundhouse status`
 | Path | What it is | After a crash |
 |---|---|---|
 | `loop.lock/` | The singleton lock: `owner.json` (pid, slots, session, run, code hash) and, while the loop runs, `board.json` (what the block's queue shows). | A dead owner's lock is replaced by the next loop on its own. Delete the directory (and a `loop.lock.takeover/` beside it) by hand only when a start is refused as unreadable or stuck and `roundhouse status` shows no loop running. |
-| `runs/` | One record per session, `<run>.json`, with its `.omp.json`, `.state.json` and `.inbox.jsonl` (see [Environment](#environment)). | **Keep.** Startup recovery reads them to finalize or block what was running; clear a blocked run with the steps `status` shows, not by deleting. |
+| `runs/` | One record per session, `<run>.json`, with its `.omp.json`, `.state.json`, `.inbox.jsonl` (see [Environment](#environment)), `.config.yml` (the `--config` overlay its omp gets: `ask.timeout`, compaction, `bash.reapBackground`) and `.env` (the env its tab sets, read back when Tern restarts its omp without it). Finalizing a run removes them. | **Keep.** Startup recovery reads them to finalize or block what was running; clear a blocked run with the steps `status` shows, not by deleting. |
 | `replied/` | One empty file per issue you replied to, that the loop applies to clear that issue's retry counters, then removes. | Safe to delete; a reply not yet applied then leaves the counters as they were. |
 | `counters.json` | Retry counters: infrastructure failures, no-progress sessions and failed rounds per issue, and the issues escalated to `needs-human`. | Safe to delete; every limit starts over, so an issue at its limit gets its sessions again. |
 | `checks.json` | Main-check results by SHA, and the broken-main repair state. | Safe to delete; main is checked again. |
@@ -465,7 +465,6 @@ The loop's state lives in `.git/roundhouse/`. After a crash, `roundhouse status`
 | `stopped.json` | Written when the loop drains or detaches, so a supervisor can tell a stop you asked for from a crash. | Safe to delete. |
 | `start-error.json` | Why the last start failed; the next loop that runs removes it. | Safe to delete once you've read it. |
 | `paused`, `slots` | `--pause` and `--slots N`, each naming the run it applies to; a later run ignores them. | Safe to delete. |
-| `omp-ask.yml` | The `--config` overlay each session's omp gets (`ask.timeout`, compaction, `bash.reapBackground`: background processes a session started with its bash tool, `cmd &`, are ended when it ends; `nohup`'d ones are not). | Safe to delete; every launch rewrites it. |
 | `feed.jsonl` | The event feed the block shows. Past 1 MiB an append cuts it to its newest 256 KiB. | Safe to delete; the block's feed starts empty. |
 | `log.jsonl` | One line per finished session, with its handoff, model, cost and omp session id. | **Keep** while you use a `budget`: spend is counted from it. |
 | `budgets.json` | Each issue's own cost limit from `roundhouse reply <id> --budget`, `{ "<id>": usd }`; the loop drops an issue's entry when it closes. | Safe to delete; those issues fall back to `budget.issue`. |

@@ -3701,7 +3701,7 @@ describe("asking you", () => {
 		return { loop, tab: s.active[0].tab, since: Date.parse(s.active[0].reported.since) };
 	};
 	const launched = (fx) => fx.lines("tern.log").find((l) => l.startsWith("tern new "));
-	const overlay = (fx) => { const argv = fx.lines("omp-g1.argv"); return JSON.parse(readFileSync(argv[argv.indexOf("--config") + 1], "utf8")); };
+	const overlay = (fx) => JSON.parse(readFileSync(fx.f("omp-g1.overlay"), "utf8")); // the --config overlay g1's omp got
 	// the block's Needs you rows as [kind, issue cell's text (its title, then its id)], with Tern reporting agents (by pane) as given
 	const text = (c) => [c].flat().map((s) => s.t ?? s).join("").trim();
 	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).needs.map((row) => [text(row.cells[0].text), text(row.cells[1])]);

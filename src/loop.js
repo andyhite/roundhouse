@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, pruneBudgets, prState, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readCi, readJson, readLanding, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, pruneBudgets, prState, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readCi, readJson, readLanding, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { nextRun } from "./next.js";
 import { lockf } from "./verify.js";
 
@@ -695,6 +695,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// first launch makes the session (as tern-kata's worker does). A new session that loses a race to another maker
 	// becomes a new tab after all, unless tern made ours before it failed (made(): the blocks it left for this launch),
 	// so omp never runs twice; a tab that tern refuses in a session the view still lists (gone since) makes the session again.
+	// After a Tern restart, Tern runs the tab's omp again in the same block, without its env; the loop adopts that omp (see
+	// launch's command for why, and how the session gets its env back).
 	async function openTab(cwd, command, made) {
 		const make = async (what) => String(JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--keep-open", "--json", "--", ...command])).block);
 		const exists = async () => JSON.parse(await must(["tern", "inspect", "--json"])).sessions.some(inSession); // only once tern refused
@@ -915,20 +917,32 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
 		// omp/one-shot.js's session.compacting adds (the issue, criteria, handoff rule); remote and snapcompact archives
 		// would drop it. bash.reapBackground: omp ends the `&` jobs the session's bash tool started when the session ends
-		// (omp's default, set here so a user's own config can't turn it off for a managed session). JSON is YAML, which --config overlays are.
-		const askConfig = join(statusDir, "omp-ask.yml"), askTimeout = config.ask.timeoutSeconds;
-		atomicWrite(askConfig, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, bash: { reapBackground: true } }));
+		// (omp's default, set here so a user's own config can't turn it off for a managed session). JSON is YAML, which
+		// --config overlays are. The overlay is the run's own, so its path names the run.
+		const askTimeout = config.ask.timeoutSeconds;
+		rec.configFile = join(records.dir, `${rec.runId}.config.yml`);
+		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, bash: { reapBackground: true } }));
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
 		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/one-shot.js reports the session's state there
 		rec.inboxFile = join(records.dir, `${rec.runId}.inbox.jsonl`); // and delivers what the loop tells it from here (tell)
 		atomicWrite(rec.inboxFile, "");
-		// The tab's program: omp with the session's env, set through env (Tern relaunches the same command after a restart,
-		// env and all). PATH is the tool's bin, so the session's `roundhouse next`/`merge` are this loop's, installed or
-		// not, then the loop's own PATH, which already finds omp, kata and bun (its model probe ran omp from it).
-		const command = ["env", `PATH=${join(tool, "bin")}:${env.PATH ?? ""}`, `KATA_AUTHOR=${role}`, "ROUNDHOUSE_MANAGED=1", `ROUNDHOUSE_SESSION=${rec.session}`,
-			`ROUNDHOUSE_ISSUE=${id}`, `ROUNDHOUSE_OMP=${rec.ompFile}`, `ROUNDHOUSE_STATE=${rec.stateFile}`, `ROUNDHOUSE_INBOX=${rec.inboxFile}`, `ROUNDHOUSE_ASK_TIMEOUT=${askTimeout}`,
-			...(subagentTier ? [`ROUNDHOUSE_SUBAGENT_MODEL=${config.route.tiers[subagentTier]}`] : []),
-			"omp", ...(rec.model ? ["--model", rec.model] : []), "--config", askConfig, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), `/roundhouse-next ${role} ${id}`];
+		// The tab's program: omp with the session's env, set through env. PATH is the tool's bin, so the session's
+		// `roundhouse next`/`merge` are this loop's, installed or not, then the loop's own PATH, which already finds omp,
+		// kata and bun (its model probe ran omp from it).
+		// After a Tern restart (its daemon quit, crashed or the machine rebooted) Tern runs the tab's omp again itself, in
+		// the same block: omp's own arguments and `--restore <its session>`, without the `env` before them or the prompt
+		// after (tern 0.9.40, .evidence/1g2z). The loop adopts that omp rather than keeping Tern from running it: the session
+		// goes on where it stopped, its work and context kept, and exitCode's wait asks the same block again, so the run
+		// still has one omp and starts no other. What Tern drops comes back from the overlay's path: the env is saved beside
+		// it (runEnvFile), and omp/one-shot.js reads it back into an omp that runs without it (restoredEnv).
+		const vars = {
+			PATH: `${join(tool, "bin")}:${env.PATH ?? ""}`, KATA_AUTHOR: role, ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_SESSION: rec.session, ROUNDHOUSE_ISSUE: id,
+			ROUNDHOUSE_OMP: rec.ompFile, ROUNDHOUSE_STATE: rec.stateFile, ROUNDHOUSE_INBOX: rec.inboxFile, ROUNDHOUSE_ASK_TIMEOUT: String(askTimeout),
+			...(subagentTier ? { ROUNDHOUSE_SUBAGENT_MODEL: config.route.tiers[subagentTier] } : {}),
+		};
+		atomicWrite(runEnvFile(rec.configFile), JSON.stringify(vars));
+		const command = ["env", ...Object.entries(vars).map(([k, v]) => `${k}=${v}`),
+			"omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), `/roundhouse-next ${role} ${id}`];
 		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
 		// recovery blocks, never one it frees.
 		rec.launch.started = true;

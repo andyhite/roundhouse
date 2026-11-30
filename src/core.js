@@ -1059,6 +1059,10 @@ export function makeRecords(dir) {
 		load: () => loadRecords(dir),
 	};
 }
+// A run's saved env, beside its --config overlay (<run>.config.yml → <run>.env, JSON; neither ends in .json, so neither is
+// read as a record): the env its tab's command sets, which omp/one-shot.js reads back into an omp Tern restarted without
+// it (restoredEnv). Null for an overlay that isn't a run's.
+export const runEnvFile = (config) => (config.endsWith(".config.yml") ? `${config.slice(0, -".config.yml".length)}.env` : null);
 
 // ── counters ────────────────────────────────────────────────────────────────────────────────
 // infra: sessions that crashed or whose tab/tern broke (consecutive). rounds: evaluations that sent
@@ -1711,7 +1715,7 @@ export async function finalize(ctx, rec) {
 	});
 	rec.state = "done";
 	ctx.records.remove(rec.runId);
-	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile, rec.inboxFile, rec.inboxFile && `${rec.inboxFile}.offset`]) if (f) rmSync(f, { force: true });
+	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile, rec.inboxFile, rec.inboxFile && `${rec.inboxFile}.offset`, rec.configFile, rec.configFile && runEnvFile(rec.configFile)]) if (f) rmSync(f, { force: true });
 	return rec;
 }
 

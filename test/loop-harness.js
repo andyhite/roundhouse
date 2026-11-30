@@ -121,6 +121,7 @@ async function agent(fx, block, cwd, command) {
 	writeFileSync(join(dir, `omp-${id}.started`), `in-process ${last}\n`); // no pid: nothing for cleanup() to kill
 	writeFileSync(join(dir, `omp-${id}.env`), `${cwd} ${env.ROUNDHOUSE_MANAGED} ${env.ROUNDHOUSE_SESSION} ${join(env.PATH.split(":")[0], "roundhouse")}\n`);
 	writeFileSync(join(dir, `omp-${id}.argv`), argv.map((a) => `${a}\n`).join(""));
+	if (argv.includes("--config")) writeFileSync(join(dir, `omp-${id}.overlay`), readFileSync(argv[argv.indexOf("--config") + 1])); // the run's, which finalize removes
 	let t = join(dir, "no-transcript.jsonl");
 	if (existsSync(join(dir, `cost-${id}`))) {
 		t = join(dir, `t-${id}-${randomUUID()}.jsonl`);

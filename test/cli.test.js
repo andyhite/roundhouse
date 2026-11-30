@@ -460,11 +460,14 @@ test("tower --project, --keep or --wanted with no value is a usage error: exit 2
 
 
 // ── a session across restarts of Tern ───────────────────────────────────────────────────────
-// A Tern restart runs a live tab's command again, env and all, in the same block (the fake tern's relaunch): the session
-// goes on there, managed, and the run's status is what that omp exits with. (A restarted loop adopting a session's tab
-// is in-process: test/loop.test.js.)
+// A Tern restart runs a live tab's omp again in the same block (the fake tern's relaunch), as tern 0.9.40 does: omp's own
+// arguments and --restore, without the env or the prompt (.evidence/1g2z). The loop adopts it: the session goes on there,
+// managed again (the env omp/one-shot.js reads back), the loop starts no other omp, and the run's status is what that omp
+// exits with. (A restarted loop adopting a session's tab is in-process: test/loop.test.js.)
 describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH
+	// The relaunched omp's own arguments, as Tern runs them: the first omp's from `omp` on, its prompt dropped, then --restore.
+	const relaunched = (fx, argv) => expect(fx.lines("omp-g1.argv")).toEqual([...argv.slice(0, -1), "--restore", fx.f("session-101.jsonl")]);
 	const relaunch = async (fx) => expect((await runCommand(["tern", "relaunch", "101"], { env: fx.env })).code).toBe(0);
 	// The loop's nth `tern wait` on g1's tab, logged once that wait has found the tab's program (the fake tern's
 	// generation): a kill or relaunch before the first would leave that loop no wait on the old omp at all.
@@ -472,12 +475,12 @@ describe("a session across restarts", () => {
 	// The first loop launches g1 and is killed (SIGKILL: nothing of it is cleaned up) while it waits on g1's omp.
 	async function killedMidSession(fx) {
 		const first = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		const env = envOf(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv"))); // written last
+		const env = envOf(fx), argv = fx.lines("omp-g1.argv");
 		await waited(fx, 1, "the first loop to wait on the tab");
 		fx.kill9(first);
 		await exited(fx, first, "the first loop to die", 10_000);
-		return env;
+		return { env, argv };
 	}
 	const pickedUp = (fx, loop) => waitFor(fx, "the next loop to pick g1 up", () => loop.out.includes("picked up from the last run"));
 	// g1's run, finalized once with that status: launched once, its claim released, no record left.
@@ -494,10 +497,11 @@ describe("a session across restarts", () => {
 	test("a tab Tern relaunched while no loop ran: the session goes on in it, managed, and the next loop finalizes it with that run's status", async () => {
 		const fx = await fixture({ limits: { infra: 1 } }); // the failed session drains the loop
 		const first = await killedMidSession(fx);
-		rmSync(fx.f("omp-g1.env"));
+		for (const n of ["omp-g1.env", "omp-g1.argv"]) rmSync(fx.f(n));
 		await relaunch(fx);
-		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.env")));
-		expect(envOf(fx)).toEqual(first); // the same worktree, managed, the same session, this tool's roundhouse first on PATH
+		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.argv")));
+		expect(envOf(fx)).toEqual(first.env); // the same worktree, managed, the same session, this tool's roundhouse first on PATH
+		relaunched(fx, first.argv);
 		const loop = startLoop(fx);
 		await pickedUp(fx, loop);
 		writeFileSync(fx.f("exit-g1"), "5");
@@ -509,13 +513,14 @@ describe("a session across restarts", () => {
 	test("a tab Tern relaunches under a running loop: the wait that ended with the old omp is asked again, and the run ends with the new omp's status", async () => {
 		const fx = await fixture({ limits: { infra: 1 } });
 		const loop = startLoop(fx);
-		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
-		const first = envOf(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv"))); // written last
+		const first = { env: envOf(fx), argv: fx.lines("omp-g1.argv") };
 		await waited(fx, 1, "the loop to wait on the old omp");
-		rmSync(fx.f("omp-g1.env"));
+		for (const n of ["omp-g1.env", "omp-g1.argv"]) rmSync(fx.f(n));
 		await relaunch(fx); // its old omp is killed: no status from it reaches the run
-		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.env")));
-		expect(envOf(fx)).toEqual(first);
+		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.argv")));
+		expect(envOf(fx)).toEqual(first.env);
+		relaunched(fx, first.argv);
 		await waited(fx, 2, "the loop to wait on the relaunched tab");
 		expect(fx.jsonl()).toEqual([]);
 		writeFileSync(fx.f("exit-g1"), "5");
