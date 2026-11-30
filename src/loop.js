@@ -1343,11 +1343,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// opens nothing. Returns the record's starting fields ({ model, tier, tierP }), or false while it's held.
 	async function plan(role, id) {
 		let p = { model: models[role] }; // unrouted or the judgment failed; null: omp's own default
-		if (pinned.includes(role)) p = { tier: routeFor[role], model: config.route.tiers[routeFor[role]] }; // no judgment, no send-back raise
+		if (pinned.includes(role)) p = { tier: routeFor[role], model: config.route.tiers[routeFor[role]] }; // no judgment, no raise
 		else if (router && routed.includes(role)) {
 			const shown = await showIssue(id);
 			if (draining || checkPause()) return false; // a judgment for a launch that won't happen is spend for nothing
-			const routing = await router(await routeState(role, shown, shown.issue.metadata?.["work.branch"]), counters.state.rounds[id] ?? 0);
+			// Each evaluation that sent the issue back, and each session of this role in a row that left it unchanged, raises the judged tier one step.
+			const raise = (counters.state.rounds[id] ?? 0) + (counters.state.noProgress[`${role} ${id}`] ?? 0);
+			const routing = await router(await routeState(role, shown, shown.issue.metadata?.["work.branch"]), raise);
 			if (routing) p = { model: routing.model, tier: routing.tier, tierP: routing.tierP };
 		}
 		const by = retryingOn(p.model);

@@ -540,6 +540,52 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
+	// Seed the counters, start the loop, and return the first launch's model (or null when g1 is held for you).
+	const firstLaunch = async (fx, noProgress, escalated = {}) => {
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress, rounds: {}, counted: [], escalated }));
+		const loop = startLoop(fx);
+		await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
+		const model = modelOf(fx, "g1");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		return model;
+	};
+
+	test("each no-progress session in a row raises the judged tier one step, up to heavy; a reply's clear starts from the judged tier again", async () => {
+		for (const [noProgress, escalated, want] of [[1, {}, "p/std"], [2, {}, "p/heavy"], [3, { g1: true }, "p/light"]]) { // 3 + escalated: needs-human was taken off, so the count clears
+			const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+			judgeServer(fx, () => ({ choice: "light", p: 1 }));
+			try {
+				expect(await firstLaunch(fx, { "generator g1": noProgress }, escalated)).toBe(want);
+				expect(fx.jsonl()[0]).toMatchObject({ model: want, tier: { "p/light": "light", "p/std": "standard", "p/heavy": "heavy" }[want] });
+			} finally { fx.stopServer(); }
+		}
+	}, 120_000);
+
+	test("a pinned role stays on its tier after no-progress sessions", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles: { generator: "light" } } });
+		judgeServer(fx, () => ({ choice: "heavy", p: 1 }));
+		try {
+			expect(await firstLaunch(fx, { "generator g1": 2 })).toBe("p/light");
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("the third no-progress session is not launched: the issue gets needs-human", async () => {
+		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		judgeServer(fx, () => ({ choice: "light", p: 1 }));
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator g1": 3 }, rounds: {}, counted: [], escalated: {} }));
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+			expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
+			loop.stop();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
 	test("the generator relaunched after a send-back runs a raised tier", async () => {
 		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
 		writeFileSync(fx.f("evaluate-g1"), "back");
