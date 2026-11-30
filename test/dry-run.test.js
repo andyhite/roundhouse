@@ -1,0 +1,195 @@
+// roundhouse --dry-run (src/dry-run.js) in-process: its exit codes (0 a report, 1 a failure with its message or { error } for
+// --json, 2 a bad invocation), what it lists and why it skips each other issue, and that it only reads. Run on the loop harness
+// (test/loop-harness.js): kata, git and the saved state are the fixture's. Previews beside a running loop (its slots, Pause,
+// recovery of its records while it runs) are test/loop.test.js's.
+import { afterAll, expect } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/dry-run.js";
+import { cli, fixture, gitIn } from "./loop-harness.js";
+import { claimRecord, cleanup, concurrent as test, owned, runsDir, setKata } from "./loop-fixture.js";
+
+afterAll(() => cleanup());
+
+const issue = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" }, ...more });
+const seed = (fx, list) => writeFileSync(fx.f("kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
+// Every file under .git/roundhouse with its bytes (null when the folder doesn't exist).
+const stateOf = (fx) => {
+	const d = join(fx.repo, ".git/roundhouse");
+	return existsSync(d) ? readdirSync(d, { recursive: true }).sort().map((f) => [f, existsSync(join(d, f)) && !statSync(join(d, f)).isDirectory() ? readFileSync(join(d, f), "utf8") : "dir"]) : null;
+};
+const dryRun = (fx, args) => cli(fx, ["--dry-run", ...args], 30_000);
+const readOnly = (fx) => {
+	expect(fx.lines("kata.log").every((l) => /^(ready|list)\b/.test(l))).toBe(true); // no claim, label, meta or comment
+	expect(fx.lines("tern.log")).toEqual([]);
+	expect(existsSync(fx.f("judge.models")) || existsSync(fx.f("probe.log"))).toBe(false);
+};
+
+test("lists what would launch and why each other open issue is skipped, creating no state", async () => {
+	const fx = await fixture();
+	seed(fx, [
+		issue("g1", { priority: 1, blocks: [{ short_id: "b1" }] }),
+		issue("r1", { labels: ["needs-review"] }),
+		issue("g2", { priority: 3 }),
+		issue("o1", { owner: "generator", labels: ["generating"] }),
+		issue("w1", { labels: ["evaluating"] }),
+		issue("h1", { labels: ["needs-human"] }),
+		issue("a1", { labels: ["acceptance"] }),
+		issue("b1"),
+		issue("i0", { priority: 0, metadata: {} }), // first in order, but intake hasn't marked it
+	]);
+	const r = await dryRun(fx, ["--slots", "2"]);
+	expect(r).toMatchObject({ code: 0, err: "" });
+	expect(r.out).toContain("Dry run: 2 slots, 0 in use; main not failing. Nothing was claimed or changed.");
+	expect(r.out).toContain("Would launch:\n  generator g1  Issue g1\n  evaluator r1  Issue r1\n");
+	for (const line of [
+		"g2  no free slot (2 slots, 0 in use)",
+		"o1  owned by generator (generating)",
+		"w1  labelled evaluating with no owner",
+		"h1  needs-human: waiting on you",
+		"a1  acceptance criterion: its parent's evaluator checks it",
+		"b1  not ready: blocked by g1",
+		"i0  waiting for intake",
+	]) expect(r.out).toContain(`  ${line}\n`);
+	readOnly(fx);
+	expect(stateOf(fx)).toBeNull(); // .git/roundhouse isn't created
+}, 60_000);
+
+test("counts saved sessions' slots and shows the main-check gate and retry limits, changing nothing", async () => {
+	const fx = await fixture();
+	seed(fx, [issue("g1", { priority: 1 }), issue("n1", { priority: 1 }), issue("fix1"), issue("o1", { owner: "generator", labels: ["generating"] })]);
+	const dir = join(fx.repo, ".git/roundhouse");
+	mkdirSync(join(dir, "runs"), { recursive: true });
+	writeFileSync(join(dir, "runs/x.json"), JSON.stringify({ runId: "x", id: "o1", role: "generator", state: "running" }));
+	writeFileSync(join(dir, "counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator n1": 3 }, rounds: {}, counted: [], escalated: {} }));
+	const before = stateOf(fx);
+
+	let r = await dryRun(fx, ["--slots", "3"]);
+	expect(r).toMatchObject({ code: 0, err: "" });
+	expect(r.out).toContain("Dry run: 3 slots, 1 in use (generator o1)");
+	expect(r.out).toContain("Would launch:\n  generator g1  Issue g1\n  generator fix1  Issue fix1\n");
+	expect(r.out).toContain("  n1  3 generator sessions in a row left n1 where it was\n");
+	expect(stateOf(fx)).toEqual(before);
+
+	writeFileSync(join(dir, "checks.json"), JSON.stringify({ results: {}, broken: { sha: "a".repeat(40), at: 1 }, repair: { sha: "a".repeat(40), issue: "fix1" } }));
+	const broken = stateOf(fx);
+	r = await dryRun(fx, ["--slots", "3"]);
+	expect(r.out).toContain("main fails the check at aaaaaaaa");
+	expect(r.out).toContain("Would launch:\n  generator fix1  Issue fix1\n");
+	expect(r.out).toContain("  g1  main fails the check: only its repair issue fix1 is admitted\n");
+
+	readOnly(fx);
+	expect(stateOf(fx)).toEqual(broken);
+}, 60_000);
+
+test("--json gives the same as one object, and an error as { error }", async () => {
+	const fx = await fixture();
+	seed(fx, [issue("g1", { priority: 1 }), issue("r1", { labels: ["needs-review"] }), issue("g2", { priority: 3 }), issue("h1", { labels: ["needs-human"] })]);
+	let r = await dryRun(fx, ["--slots", "2", "--json"]);
+	expect(r).toMatchObject({ code: 0, err: "" });
+	expect(JSON.parse(r.out)).toEqual({
+		slots: 2, inUse: [], main: { broken: null }, paused: false,
+		launch: [{ role: "generator", id: "g1", title: "Issue g1" }, { role: "evaluator", id: "r1", title: "Issue r1" }],
+		skipped: [{ id: "g2", title: "Issue g2", why: "no free slot (2 slots, 0 in use)" }, { id: "h1", title: "Issue h1", why: "needs-human: waiting on you" }],
+		notChecked: "whether a generator would wait for a running one (clash detection needs the judge model)",
+	});
+	r = await dryRun(fx, ["--slots", "3", "--json"]);
+	expect(JSON.parse(r.out).launch.map((l) => l.id)).toEqual(["g1", "r1", "g2"]);
+	readOnly(fx);
+	writeFileSync(join(fx.repo, ".roundhouse.json"), "{ not json");
+	r = await dryRun(fx, ["--json"]);
+	expect(r.code).toBe(1);
+	expect(JSON.parse(r.out).error).toContain(".roundhouse.json isn't valid JSON");
+}, 60_000);
+
+// g0xz: what the loop's settlePublished would close (or ask you about) instead of launching an evaluator.
+test("an issue for review whose branch main has, published, is skipped as the loop would settle it, not launched", async () => {
+	const fx = await fixture();
+	const sha = await gitIn(fx, "rev-parse", "main");
+	await gitIn(fx, "branch", "roundhouse/r1", sha); // all of it in main, as after a publish
+	mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
+	writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/r1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
+	seed(fx, [issue("r1", { labels: ["needs-review"], metadata: { "intake.done": "done", "work.branch": "roundhouse/r1" } }), issue("r2", { labels: ["needs-review"] })]);
+	const before = stateOf(fx);
+	const r = await dryRun(fx, ["--slots", "2", "--json"]);
+	expect(r).toMatchObject({ code: 0, err: "" });
+	const out = JSON.parse(r.out);
+	expect(out.launch).toEqual([{ role: "evaluator", id: "r2", title: "Issue r2" }]);
+	expect(out.skipped).toEqual([{ id: "r1", title: "Issue r1", why: `roundhouse/r1 is in main, published at ${sha.slice(0, 8)} (2026-01-02T00:00:00Z): the loop settles it without another evaluator` }]);
+	readOnly(fx);
+	expect(stateOf(fx)).toEqual(before);
+}, 60_000);
+
+test("with no loop running, leftover records count as startup recovery leaves them: claimed frees its slot and issue, claiming holds neither slot nor launch", async () => {
+	const fx = await fixture();
+	seed(fx, [issue("x1", { priority: 1, ...owned("t1"), metadata: { "work.run": "t1", "intake.done": "exempt" } }), issue("c1", { priority: 1 }), issue("y1", { priority: 2 })]);
+	mkdirSync(runsDir(fx), { recursive: true });
+	writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { id: "x1", state: "claimed" })));
+	writeFileSync(join(runsDir(fx), "t2.json"), JSON.stringify(claimRecord(fx, { runId: "t2", token: "t2", id: "c1", state: "claiming" })));
+	const before = stateOf(fx);
+	let out = JSON.parse((await dryRun(fx, ["--slots", "1", "--json"])).out);
+	expect(out).toMatchObject({ inUse: [], launch: [{ role: "generator", id: "x1", title: "Issue x1" }] });
+	expect(out.skipped.map((s) => s.id)).toEqual(["c1", "y1"]);
+	expect(stateOf(fx)).toEqual(before);
+
+	// Launching that never typed is freed the same way; a claim no longer the record's isn't launched.
+	writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { id: "x1", state: "launching", launch: {} })));
+	setKata(fx, (s) => { s.issues.x1.metadata["work.run"] = "other"; });
+	out = JSON.parse((await dryRun(fx, ["--slots", "1", "--json"])).out);
+	expect(out).toMatchObject({ inUse: [], launch: [{ role: "generator", id: "y1", title: "Issue y1" }] });
+	expect(out.skipped).toContainEqual({ id: "x1", title: "Issue x1", why: "owned by generator (generating)" });
+	readOnly(fx);
+}, 60_000);
+
+test("a bad invocation exits 2 with the reason and the usage, running no command", async () => {
+	const never = async (cmd) => { throw new Error(`ran ${cmd.join(" ")}`); };
+	const exit = async (argv) => {
+		const err = [], out = [];
+		const code = await main({ argv, cwd: "/", env: {}, run: never, stdout: (t) => out.push(t), stderr: (t) => err.push(t) });
+		return { code, err: err.join("\n"), out };
+	};
+	for (const [argv, why] of [
+		[["--dry-run", "--slots", "0"], "--slots takes a whole number, 1 or more, not \"0\"."],
+		[["--dry-run", "--slots"], "--slots takes a whole number, 1 or more."],
+		[["--dry-run", "--bogus"], "unknown option \"--bogus\"."],
+		[["--dry-run", "--now"], "--now goes with --stop."],
+		[["--json"], "--json goes with --dry-run."],
+	]) {
+		const r = await exit(argv);
+		expect([argv, r.code, r.err.startsWith(`${why}\nusage: roundhouse `), r.out]).toEqual([argv, 2, true, []]);
+	}
+	// --stop is a control, not something to preview: the usage alone
+	const stop = await exit(["--dry-run", "--stop"]);
+	expect(stop.code).toBe(2);
+	expect(stop.err).toStartWith("usage: roundhouse ");
+	expect(stop.out).toEqual([]);
+});
+
+test("outside a git repository it exits 1 saying so, as { error } for --json", async () => {
+	const run = async () => ({ code: 128, out: "", err: "fatal: not a git repository", signal: null, timedOut: false });
+	const say = async (argv) => {
+		const err = [], out = [];
+		const code = await main({ argv, cwd: "/", env: {}, run, stdout: (t) => out.push(t), stderr: (t) => err.push(t) });
+		return { code, err, out };
+	};
+	expect(await say(["--dry-run"])).toEqual({ code: 1, err: ["Run roundhouse inside the project's git repository."], out: [] });
+	expect(await say(["--dry-run", "--json"])).toEqual({ code: 1, err: [], out: [JSON.stringify({ error: "Run roundhouse inside the project's git repository." })] });
+});
+
+test("run records the loop would refuse to start on make it exit 1, naming them (a path under HOME with ~ for --json), and nothing is changed", async () => {
+	const fx = await fixture();
+	mkdirSync(runsDir(fx), { recursive: true });
+	writeFileSync(join(runsDir(fx), "bad.json"), "{");
+	const before = stateOf(fx);
+	const r = await dryRun(fx, []);
+	expect(r.code).toBe(1);
+	expect(r.out).toBe("");
+	expect(r.err).toContain(`Unreadable run records (the loop would refuse to start):\n  ${join(runsDir(fx), "bad.json")}`);
+
+	const out = [];
+	const code = await main({ argv: ["--dry-run", "--json"], cwd: fx.repo, env: { ...fx.env, HOME: fx.repo }, run: fx.loopRun, stdout: (t) => out.push(t), stderr: () => {} });
+	expect(code).toBe(1);
+	expect(JSON.parse(out[0]).error).toContain("\n  ~/.git/roundhouse/runs/bad.json");
+	expect(stateOf(fx)).toEqual(before);
+	readOnly(fx);
+});

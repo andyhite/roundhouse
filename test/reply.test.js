@@ -1,0 +1,215 @@
+// roundhouse waiting and roundhouse reply (src/reply.js) in-process on test/repo-world.js: the exit codes (0, 1 a failure,
+// 2 a bad invocation or refusal), what each refusal says and what a success prints and writes. kata is the world's fake: its
+// state is fake-kata.json in the repo, its log fake-kata.log beside it. What a running loop does with a reply (it wakes, launches
+// the issue again) is test/loop.test.js's.
+import { expect } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/reply.js";
+import { concurrent as test } from "./loop-fixture.js";
+import { answer, repoWorld } from "./repo-world.js";
+
+const asked = (id, comments, more = {}) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {}, comments, ...more });
+const c = (author, body, at) => ({ author, body, created_at: `2026-01-0${at}T00:00:00Z` });
+
+function fixture(...issues) {
+	const w = repoWorld({ prefix: "reply-" });
+	const r = w.repo(join(w.base, "repo"));
+	const kata = join(r.dir, "fake-kata.json"), state = join(r.common, "roundhouse");
+	writeFileSync(kata, JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
+	const logFile = join(r.dir, "fake-kata.log");
+	return {
+		w, dir: r.dir, state,
+		issues: () => JSON.parse(readFileSync(kata, "utf8")).issues,
+		log: () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean) : []),
+		// a terminal's stdin unless a test gives one: reading it would only sit there
+		cli: (args, deps = {}) => w.main(main, args, { cwd: r.dir, stdin: { isTTY: true, text: () => { throw new Error("read a terminal"); } }, ...deps }),
+	};
+}
+
+test("waiting lists every issue waiting on you, oldest first, with its question: the newest comment that isn't yours", async () => {
+	const f = fixture(
+		asked("h2", [c("roundhouse", "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply.", 4)], { created_at: "2026-01-03T00:00:00Z" }),
+		asked("h1", [c("generator", "old question", 2), c("evaluator", "which one?", 3), c("human", "a note of mine", 4)], { metadata: { "work.attention_msg": "pick a name" } }),
+	);
+	const r = await f.cli(["waiting"]);
+	expect(r.code).toBe(0);
+	expect(JSON.parse(r.out)).toEqual([
+		{ id: "h1", title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" }, reason: null, ask: null },
+		{ id: "h2", title: "Issue h2", why: null, question: { author: "roundhouse", at: "2026-01-04T00:00:00Z", body: "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." }, reason: null, ask: null },
+	]);
+});
+
+test("waiting with nothing waiting prints an empty list", async () => {
+	const f = fixture({ ...asked("g1", []), labels: [] });
+	const r = await f.cli(["waiting"]);
+	expect([r.code, JSON.parse(r.out)]).toEqual([0, []]);
+});
+
+// wqh7: a loop escalation after a session's question never hides it; a question you answered is no longer the one asked.
+test("after a loop escalation, waiting's question is still the session's, its structured form with it, and roundhouse's comment is its reason", async () => {
+	const q = { decision: "Keep the old flag?", options: [{ answer: "Keep it", consequence: "old scripts still work" }, { answer: "Drop it", consequence: "one way to say it" }], recommended: "Drop it", why: "nothing in the repo uses it", context: null };
+	const escalation = "roundhouse: 3 generator sessions in a row left h1 where it was, so it isn't launched again; read their comments, then reply with what to do next and it runs again.";
+	const f = fixture(
+		asked("h1", [c("generator", "Decision: Keep the old flag? …", 3), c("roundhouse", escalation, 4)], { metadata: { "work.question": JSON.stringify({ ...q, by: "generator", at: "2026-01-03T00:00:00Z" }) } }),
+		// h2's session question was answered; the escalation after your reply is what's asked now, and the stored question is stale
+		asked("h2", [c("generator", "Decision: Keep the old flag? …", 2), c("human", "Keep it", 3), c("roundhouse", escalation, 4)], { created_at: "2026-01-03T00:00:00Z", metadata: { "work.question": JSON.stringify({ ...q, by: "generator", at: "2026-01-02T00:00:00Z" }) } }),
+	);
+	const out = JSON.parse((await f.cli(["waiting"])).out);
+	expect(out[0]).toMatchObject({ id: "h1", question: { author: "generator", body: "Decision: Keep the old flag? …" }, reason: { at: "2026-01-04T00:00:00Z", body: escalation }, ask: q });
+	expect(out[1]).toMatchObject({ id: "h2", question: { author: "roundhouse", body: escalation }, reason: null, ask: null });
+});
+
+// g0xz: one kata show per waiting issue, never more than 8 at a time. A fake run counts the shows in flight; each
+// yields to the event loop (no real time) before it answers, so the next ones start while it is out.
+test("waiting looks up at most 8 issues at once, however many wait", async () => {
+	const ids = Array.from({ length: 50 }, (_, i) => `w${i}`);
+	let inFlight = 0, peak = 0, shows = 0;
+	const run = async (cmd) => {
+		if (cmd[0] === "git") return { code: 1, out: "", err: "not a git repository" }; // no proposals to read
+		if (cmd[1] === "whoami") return { code: 0, out: JSON.stringify({ actor: "human" }) };
+		if (cmd[1] === "list") return { code: 0, out: JSON.stringify({ issues: ids.map((id, i) => asked(id, [], { created_at: `2026-01-02T00:00:${String(i).padStart(2, "0")}Z` })) }) };
+		const id = cmd[2];
+		inFlight++; shows++;
+		peak = Math.max(peak, inFlight);
+		for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+		inFlight--;
+		return { code: 0, out: JSON.stringify({ issue: asked(id, []), comments: [c("generator", `about ${id}`, 2)] }) };
+	};
+	const out = [];
+	expect(await main({ argv: ["waiting"], cwd: "/", env: {}, run, stdout: (t) => out.push(t), stderr: (t) => out.push(t) })).toBe(0);
+	expect([shows, peak]).toEqual([50, 8]);
+	expect(JSON.parse(out[0]).map((e) => e.question.body)).toEqual(ids.map((id) => `about ${id}`));
+});
+
+test("a bad invocation exits 2 with the usage, before kata is asked anything", async () => {
+	const f = fixture(asked("h1", [c("generator", "which one?", 2)]));
+	const reply = "usage: roundhouse reply <id> [--budget <usd>] [-m <text>]";
+	for (const [args, usage] of [
+		[["waiting", "h1"], "usage: roundhouse waiting"], // takes no argument
+		[["reply"], reply], // no id
+		[["reply", "-m", "hi"], reply], // an option where the id goes
+		[["reply", "h1", "-m"], reply], // -m with no text
+		[["reply", "h1", "--budget"], reply],
+		[["reply", "h1", "-m", "a", "-m", "b"], reply], // twice
+		[["reply", "h1", "--budget", "3", "--budget", "4"], reply],
+		[["reply", "h1", "--bogus", "x"], reply],
+		[["reply", "h1", "-m", "a", "b"], reply], // an argument no option owns
+		[["reply", "h1"], reply], // no text and a terminal for stdin
+	]) {
+		const r = await f.cli(args);
+		expect([args, r.code, r.err.trim(), r.out]).toEqual([args, 2, usage, ""]);
+	}
+	expect(f.log()).toEqual([]);
+});
+
+test("--budget needs a number of USD above 0, and above what the issue's finished sessions already cost; nothing is posted otherwise", async () => {
+	const f = fixture(asked("h1", [c("generator", "which one?", 2)]));
+	for (const bad of ["0", "-1", "abc", "1e3", "2."]) {
+		const r = await f.cli(["reply", "h1", "--budget", bad]);
+		expect([bad, r.code, r.err.trim()]).toEqual([bad, 2, `--budget needs a number of USD above 0, not ${JSON.stringify(bad)}: nothing posted.`]);
+	}
+	mkdirSync(f.state, { recursive: true });
+	writeFileSync(join(f.state, "log.jsonl"), `${JSON.stringify({ id: "h1", omp: { cost: 2.5 } })}\n`);
+	const low = await f.cli(["reply", "h1", "--budget", "2"]);
+	expect([low.code, low.err.trim()]).toEqual([2, "--budget $2 is not more than the $2.50 h1's finished sessions already cost: nothing posted."]);
+	expect(f.log().filter((l) => /^(comment|label)/.test(l))).toEqual([]);
+	expect(existsSync(join(f.state, "budgets.json"))).toBe(false);
+
+	const r = await f.cli(["reply", "h1", "--budget", "3"]);
+	expect(r.code).toBe(0);
+	expect(r.out).toContain("Posted your reply on h1; removed needs-human. Its own budget is now $3. It's back in the queue: the next loop picks it up.");
+	expect(f.issues().h1.comments.at(-1)).toMatchObject({ author: "human", body: "Budget for this issue raised to $3." });
+	expect(JSON.parse(readFileSync(join(f.state, "budgets.json"), "utf8"))).toEqual({ h1: 3 });
+});
+
+test("a reply is the text from -m, else stdin; it is posted as yours, needs-human comes off and the loop is asked to clear the issue's counters", async () => {
+	const f = fixture(asked("h1", [c("generator", "which one?", 2)]), asked("h2", [c("generator", "red or blue?", 2)]));
+	let r = await f.cli(["reply", "h1", "-m", "the first"]);
+	expect([r.code, r.err]).toEqual([0, ""]);
+	expect(r.out).toBe("Posted your reply on h1; removed needs-human. It's back in the queue: the next loop picks it up.\n");
+	expect(f.issues().h1).toMatchObject({ labels: [], comments: [expect.anything(), { author: "human", body: "the first" }] });
+	expect(existsSync(join(f.state, "replied/h1"))).toBe(true);
+
+	r = await f.cli(["reply", "h2"], { stdin: { isTTY: false, text: async () => "from stdin\n\n" } });
+	expect(r.code).toBe(0);
+	expect(f.issues().h2.comments.at(-1).body).toBe("from stdin"); // trimmed at its end
+});
+
+test("a reply is posted when the newest comment is yours but says something else", async () => {
+	const f = fixture(asked("h1", [c("human", "which one?", 2)]));
+	const r = await f.cli(["reply", "h1", "-m", "the second"]);
+	expect(r.code).toBe(0);
+	expect(r.out).toContain("Posted your reply on h1;");
+	expect(f.issues().h1.comments.map((x) => x.body)).toEqual(["which one?", "the second"]);
+	expect(f.issues().h1.labels).toEqual([]);
+});
+
+test("a reply finishes promptly on a newest comment of 100,000 spaces, comparing both ends trimmed by trimEnd", async () => {
+	const spaces = " ".repeat(100_000);
+	// a run of spaces before a last non-space is what /\s+$/ backtracks over from every start: quadratic
+	const f = fixture(asked("h1", [c("human", `${spaces}x`, 2)]), asked("h2", [c("human", `${spaces}same${spaces}`, 2)]));
+	let start = performance.now();
+	const r = await f.cli(["reply", "h1", "-m", `${spaces}y${spaces}`]);
+	expect(performance.now() - start).toBeLessThan(1000);
+	expect(r.code).toBe(0);
+	expect(r.out).toContain("Posted your reply on h1;");
+	expect(f.issues().h1.comments.map((x) => x.body)).toEqual([`${spaces}x`, `${spaces}y`]); // trimmed at its end only
+	// the newest comment, trimmed at its end, is this reply trimmed at its end: a retry, posted no second time
+	start = performance.now();
+	const again = await f.cli(["reply", "h2", "-m", `${spaces}same\n`]);
+	expect(performance.now() - start).toBeLessThan(1000);
+	expect(again.code).toBe(0);
+	expect(f.issues().h2.comments).toHaveLength(1);
+	expect(f.issues().h2.labels).toEqual([]);
+});
+
+test("a retried reply whose needs-human removal failed posts nothing again, says so, and has already asked for the clear", async () => {
+	const f = fixture(asked("h1", [c("generator", "which one?", 2)]));
+	writeFileSync(join(f.dir, "fail-label-rm"), "");
+	let r = await f.cli(["reply", "h1", "-m", "an answer"]);
+	expect(r.code).toBe(1);
+	expect(r.err).toContain("Posted your reply on h1, but removing needs-human failed: kata label rm: kata: label rm failed");
+	expect(r.err).toContain("Run the same command again to retry the removal; the reply isn't posted twice.");
+	expect(existsSync(join(f.state, "replied/h1"))).toBe(true); // before the label came off, so the loop never re-checks the old counters
+	rmSync(join(f.dir, "fail-label-rm"));
+	r = await f.cli(["reply", "h1", "-m", "an answer"]);
+	expect(r.code).toBe(0);
+	expect(r.out).toContain("Your reply on h1 was already the newest comment, so nothing was posted again; removed needs-human. It's back in the queue: the next loop picks it up.");
+	expect(f.log().filter((l) => /^comment h1 -m/.test(l))).toHaveLength(1);
+	expect(f.log().filter((l) => /^label rm h1 needs-human/.test(l))).toHaveLength(2);
+	expect(f.issues().h1.labels).toEqual([]);
+	expect(f.issues().h1.comments.map((x) => x.body)).toEqual(["which one?", "an answer"]);
+});
+
+test("reply refuses an issue that isn't waiting on you (1) and an empty reply (2), posting nothing", async () => {
+	const f = fixture({ ...asked("g1", []), labels: [] }, asked("h1", [c("generator", "which one?", 2)]));
+	let r = await f.cli(["reply", "g1", "-m", "hi"]);
+	expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on you (no needs-human label): nothing posted."]);
+	r = await f.cli(["reply", "h1", "-m", "  "]);
+	expect([r.code, r.err.trim()]).toEqual([2, "Empty reply: nothing posted."]);
+	r = await f.cli(["reply", "h1"], { stdin: { isTTY: false, text: async () => "\n" } });
+	expect([r.code, r.err.trim()]).toEqual([2, "Empty reply: nothing posted."]);
+	expect(f.log().filter((l) => /^(comment|label)/.test(l))).toEqual([]);
+});
+
+test("a kata that can't be reached, an unknown issue, and a repo that isn't one each exit 1 with kata's or git's own message, posting nothing", async () => {
+	const f = fixture(asked("h1", [c("generator", "which one?", 2)]));
+	let r = await f.cli(["reply", "nope", "-m", "hi"]);
+	expect(r.code).toBe(1);
+	expect(r.err).toContain("kata show");
+
+	// outside the project's repository: checked before anything is posted
+	f.w.override((cmd) => (cmd[0] === "git" && cmd.includes("--git-common-dir") ? answer(128, "", "fatal: not a git repository") : undefined));
+	r = await f.cli(["reply", "h1", "-m", "hi"]);
+	expect(r.code).toBe(1);
+	expect(r.err).toContain("fatal: not a git repository");
+	expect(r.err).toContain("Nothing posted: run roundhouse reply inside the project's repository.");
+	expect(f.log().filter((l) => /^(comment|label)/.test(l))).toEqual([]);
+
+	writeFileSync(join(f.dir, "fail-kata"), "");
+	for (const args of [["waiting"], ["reply", "h1", "-m", "hi"]]) {
+		r = await f.cli(args);
+		expect([args, r.code, r.err.includes("can't reach the kata daemon")]).toEqual([args, 1, true]);
+	}
+});
