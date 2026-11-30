@@ -9,7 +9,7 @@ Bun scripts. No build step, no dependencies to install.
 - `src/init.js`, `src/doctor.js`, `src/approve.js`, `src/project.js` and `src/supervise.js`: `roundhouse init` (binds kata, writes `.roundhouse.json`), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot, the generator's `verify` tool).
 - `host.luau`, `window.luau`, `styles.css`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
-  toasts for the loops' notices, tab title when a session's agent waits for input). Keep its Luau thin; logic with branches belongs in
+  toasts for the loops' notices). Keep its Luau thin; logic with branches belongs in
   `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower.js`,
   `towerView` in `src/core.js`) returns.
 
