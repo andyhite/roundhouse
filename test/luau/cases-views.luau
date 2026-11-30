@@ -14,8 +14,8 @@ local PLUGIN = "/plugin"
 
 -- What a process.run call ran: `bun BIN <want>` in cwd, with its deadline when given.
 local function ran(call: any, want: { string }, cwd: string, what: string, timeout: number?)
-	same({ table.unpack(call.argv, 1, 3) }, { "/usr/bin/env", "bun", BIN }, `{what}'s program`)
-	same({ table.unpack(call.argv, 4) }, want, `{what}'s arguments`)
+	same({ table.unpack(call.argv, 1, 2) }, { "bun", BIN }, `{what}'s program`)
+	same({ table.unpack(call.argv, 3) }, want, `{what}'s arguments`)
 	eq(call.cwd, cwd, `{what}'s directory`)
 	if timeout then
 		eq(call.timeout, timeout, `{what}'s deadline`)
@@ -646,8 +646,8 @@ case("views: a torn kv.json draws the last answer stale, refuses Add and Remove 
 	-- the next answer can't be kept: the block keeps what it drew, with the error
 	w.say(watcher, FIXTURES.views_alarm_again)
 	local outage = w.callsWith("--outage")[1]
-	same({ outage.argv[4], outage.argv[5] }, { "tower", "--outage" }, "the outage read")
-	has(outage.argv[6], "EOF while parsing", "the outage read's reason")
+	same({ outage.argv[3], outage.argv[4] }, { "tower", "--outage" }, "the outage read")
+	has(outage.argv[5], "EOF while parsing", "the outage read's reason")
 	w.flush()
 	local main = b.text("main")
 	has(main, "Can't read the loops", "the error card")

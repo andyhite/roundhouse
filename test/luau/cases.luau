@@ -20,7 +20,7 @@ local function hostScene(w: any, fixture: string): (any, any)
 	w.flush() -- the watcher starts on the next tick
 	eq(#w.children, 1, "watchers started")
 	local watcher = w.children[1]
-	same({ watcher.argv[4], watcher.argv[5] }, { "tower", "--watch" }, "the watcher's command")
+	same({ watcher.argv[3], watcher.argv[4] }, { "tower", "--watch" }, "the watcher's command")
 	yes(table.find(watcher.argv, DIR), "the watcher is given the listed project")
 	w.say(watcher, FIXTURES[fixture])
 	return b, watcher
@@ -57,8 +57,8 @@ local function stopRan(w: any, b: any, watcher: any, want: { string })
 	local runs = w.callsWith("--stop")
 	eq(#runs, 1, "stop runs")
 	local argv = runs[1].argv
-	same({ table.unpack(argv, 4) }, want, "the stop's arguments")
-	eq(argv[3], "/plugin/bin/roundhouse", "the stop's program")
+	same({ table.unpack(argv, 3) }, want, "the stop's arguments")
+	eq(argv[2], "/plugin/bin/roundhouse", "the stop's program")
 	eq(runs[1].cwd, DIR, "the stop's directory")
 	local before = #watcher.writes
 	w.reply(runs[1], { status = 0 })

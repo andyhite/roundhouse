@@ -60,7 +60,7 @@ local function reload(w: any, b: any): (any, any, any)
 end
 
 local function args(call: any): { string }
-	return { table.unpack(call.argv, 4) }
+	return { table.unpack(call.argv, 3) }
 end
 
 -- Every node of `kind` under root, in tree order.

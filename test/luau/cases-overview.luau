@@ -21,9 +21,9 @@ local function scene(w: any): any
 		local a = call.argv
 		if table.find(a, "--dry-run") then
 			return { status = 1, stdout = '{"error":"no preview here"}' }
-		elseif a[4] == "supervise" then
+		elseif a[3] == "supervise" then
 			local out = {}
-			for _, p in fake.jsonDecode(a[6]) do
+			for _, p in fake.jsonDecode(a[5]) do
 				local name = string.match(p.dir, "[^/]+$")
 				table.insert(out, if p.own or p.since then { dir = p.dir, act = "running" } else { dir = p.dir, act = "start", delay = 0, args = { "run", "--session", name, "--slots", tostring(p.slots) } })
 			end
@@ -237,7 +237,7 @@ case("overview: Start all in the split's menu starts each stopped project (obeta
 	w.flush()
 	eq(#w.children, 2, "processes: the watcher and one loop")
 	eq(w.children[2].cwd, BETA, "the loop's directory")
-	same({ table.unpack(w.children[2].argv, 4) }, { "run", "--session", "obeta", "--slots", "8" }, "its command")
+	same({ table.unpack(w.children[2].argv, 3) }, { "run", "--session", "obeta", "--slots", "8" }, "its command")
 end)
 
 case("overview: Stop all in the split's menu opens Stop all's modal in the layer; Cancel runs nothing and Let them finish runs --stop in every running loop", function(w)
@@ -256,7 +256,7 @@ case("overview: Stop all in the split's menu opens Stop all's modal in the layer
 	local dirs = {}
 	for _, c in w.callsWith("--stop") do
 		table.insert(dirs, c.cwd)
-		same({ table.unpack(c.argv, 4) }, { "--stop" }, "the command")
+		same({ table.unpack(c.argv, 3) }, { "--stop" }, "the command")
 	end
 	table.sort(dirs)
 	same(dirs, { ALPHA, DELTA, GAMMA }, "the running loops")
@@ -326,7 +326,7 @@ case("overview: a card's menu Pause runs roundhouse --pause in that project", fu
 	local runs = w.callsWith("--pause")
 	eq(#runs, 1, "runs of --pause")
 	eq(runs[1].cwd, DELTA, "its directory")
-	same({ table.unpack(runs[1].argv, 3) }, { BIN, "--pause" }, "its command")
+	same({ table.unpack(runs[1].argv, 2) }, { BIN, "--pause" }, "its command")
 	w.reply(runs[1], { status = 0 })
 	w.flush()
 	eq(#w.callsWith("--pause"), 1, "no other loop paused")

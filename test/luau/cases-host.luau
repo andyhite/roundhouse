@@ -8,7 +8,7 @@ local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes,
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
 local DIR = "/r/alpha"
-local TOWER = { "/usr/bin/env", "bun", "/plugin/bin/roundhouse", "tower" }
+local TOWER = { "bun", "/plugin/bin/roundhouse", "tower" }
 
 -- The host half loaded with `projects` listed (kv), the watcher started and `respond` (then dry runs, which answer
 -- that they can't) answering the processes it runs. Returns the watcher: the one spawned child.
@@ -203,7 +203,7 @@ case("with no block open the watcher's answers keep kv tower current and start n
 	eq(#w.callsWith("--dry-run"), 0, "previews with no block open")
 	eq(#w.callsWith("tower"), 0, "processes that are no watcher")
 	eq(#w.children, 1, "watchers")
-	same({ watcher.argv[4], watcher.argv[5] }, { "tower", "--watch" }, "the watcher's command")
+	same({ watcher.argv[3], watcher.argv[4] }, { "tower", "--watch" }, "the watcher's command")
 	-- opening the block: the watcher is asked at once and the answer drawn is the fresh one
 	local before = #watcher.writes
 	local b = w.open(5)
@@ -359,8 +359,8 @@ case("a tower answer of null or JSON without sections is a failed answer: the st
 		w.flush()
 		eq(#outages, i, `outages asked after ${bad}`)
 		local call = outages[i]
-		same({ table.unpack(call.argv, 1, 5) }, { "/usr/bin/env", "bun", "/plugin/bin/roundhouse", "tower", "--outage" }, "the outage's command")
-		has(call.argv[6], "roundhouse tower's answer was unusable", "why it asked")
+		same({ table.unpack(call.argv, 1, 4) }, { "bun", "/plugin/bin/roundhouse", "tower", "--outage" }, "the outage's command")
+		has(call.argv[5], "roundhouse tower's answer was unusable", "why it asked")
 		eq(call.cwd, "/plugin", "the outage's directory")
 		eq(call.timeout, 10000, "the outage's timeout")
 		has(segments(w), "stale · updated", "kv tower stale")
@@ -376,7 +376,7 @@ case("a tower answer of null or JSON without sections is a failed answer: the st
 	w.exit(watcher, -1)
 	w.flush()
 	eq(#outages, 3, "outages asked after the exit")
-	has(outages[3].argv[6], "roundhouse tower --watch exited -1", "why it asked after the exit")
+	has(outages[3].argv[5], "roundhouse tower --watch exited -1", "why it asked after the exit")
 	w.advance(999)
 	eq(#w.children, 1, "watchers before the restart")
 	w.advance(1)
@@ -433,7 +433,7 @@ case("two open blocks run one dry run per loop and key; agents actions that chan
 	w.flush()
 	local runs = w.callsWith("--dry-run")
 	eq(#runs, 1, "dry runs for two blocks")
-	same({ table.unpack(runs[1].argv, 4) }, { "--dry-run", "--json" }, "the dry run's arguments")
+	same({ table.unpack(runs[1].argv, 3) }, { "--dry-run", "--json" }, "the dry run's arguments")
 	eq(runs[1].cwd, DIR, "the dry run's directory")
 	eq(runs[1].timeout, 30000, "the dry run's timeout")
 	w.say(watcher, FIXTURES["host-quiet"])
@@ -494,7 +494,7 @@ case("a roundhouse process that times out is reported as timed out: a control, a
 	b.choose("main", "pause", "project /r/nu")
 	local pause = w.callsWith("--pause")
 	eq(#pause, 1, "pauses")
-	same({ table.unpack(pause[1].argv, 4) }, { "--pause" }, "the pause's arguments")
+	same({ table.unpack(pause[1].argv, 3) }, { "--pause" }, "the pause's arguments")
 	eq(pause[1].cwd, "/r/nu", "the pause's directory")
 	eq(pause[1].timeout, 15000, "the pause's timeout")
 	card(b, "xi")

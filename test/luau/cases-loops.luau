@@ -59,7 +59,7 @@ local function scene(w: any, fixture: string?, opts: any?): any
 	end
 	w.respond(function(call)
 		local a = call.argv
-		if a[4] == "--dry-run" then
+		if a[3] == "--dry-run" then
 			if S.hold then
 				return nil
 			elseif S.dry then
@@ -71,15 +71,15 @@ local function scene(w: any, fixture: string?, opts: any?): any
 				p = plan(n, { paused = true, inUse = p.inUse })
 			end
 			return { stdout = encode(p) }
-		elseif a[4] == "supervise" then
-			local ask = decode(a[6])
+		elseif a[3] == "supervise" then
+			local ask = decode(a[5])
 			table.insert(S.asks, ask)
 			local out = {}
 			for _, p in ask do
 				table.insert(out, if S.sup then S.sup(p) else { dir = p.dir, act = "running" })
 			end
 			return { stdout = encode({ now = EPOCH_MS + w.now, projects = out }) }
-		elseif a[4] == "tower" and a[5] == "--forget" then
+		elseif a[3] == "tower" and a[4] == "--forget" then
 			return { status = 0 }
 		end
 		return nil
@@ -109,8 +109,8 @@ local function scene(w: any, fixture: string?, opts: any?): any
 		local runs = w.callsWith(word)
 		eq(#runs, 1, `runs of {word}`)
 		local call = runs[1]
-		eq(call.argv[3], BIN, `{word}'s program`)
-		same({ table.unpack(call.argv, 4) }, want, `{word}'s arguments`)
+		eq(call.argv[2], BIN, `{word}'s program`)
+		same({ table.unpack(call.argv, 3) }, want, `{word}'s arguments`)
 		eq(call.cwd, dir or DIR, `{word}'s directory`)
 		eq(call.env.PATH, S.path, `{word}'s PATH`)
 		eq(call.timeout, 15000, `{word}'s timeout`)
@@ -315,7 +315,7 @@ case("s on a selected session row opens Stop's modal with Stop now on ↵, which
 	eq(b.key("enter"), true, "↵ on Stop now")
 	local runs = w.callsWith("--stop")
 	eq(#runs, 1, "runs of --stop")
-	same({ table.unpack(runs[1].argv, 4) }, { "--stop", "--now" }, "s's arguments")
+	same({ table.unpack(runs[1].argv, 3) }, { "--stop", "--now" }, "s's arguments")
 	w.reply(runs[1], { status = 0 })
 	w.flush()
 end)
@@ -395,8 +395,8 @@ case("Start's panel runs the dry run at the project's last slots (8 by default) 
 	eq(count(b, "slots " .. DIR), 8, "the panel's slots")
 	local calls = dryRuns(w)
 	eq(#calls, 1, "dry runs when the panel opens")
-	eq(calls[1].argv[3], BIN, "the dry run's program")
-	same({ table.unpack(calls[1].argv, 4) }, { "--dry-run", "--json", "--slots", "8" }, "the dry run's arguments")
+	eq(calls[1].argv[2], BIN, "the dry run's program")
+	same({ table.unpack(calls[1].argv, 3) }, { "--dry-run", "--json", "--slots", "8" }, "the dry run's arguments")
 	eq(calls[1].cwd, DIR, "the dry run's directory")
 	eq(calls[1].env.PATH, PATH, "the dry run's PATH")
 	eq(calls[1].timeout, 30000, "the dry run's timeout")
@@ -439,7 +439,7 @@ case("Start's panel follows the slot count: a click shows its count at once with
 	w.advance(1)
 	local calls = dryRuns(w)
 	eq(#calls, 2, "dry runs after 150 ms")
-	same({ table.unpack(calls[2].argv, 4) }, { "--dry-run", "--json", "--slots", "2" }, "the dry run's arguments")
+	same({ table.unpack(calls[2].argv, 3) }, { "--dry-run", "--json", "--slots", "2" }, "the dry run's arguments")
 	local t = b.text("main")
 	has(t, "With 2 slots it would launch now:", "the preview at 2 slots")
 	lacks(t, "Updating…", "the preview once answered")
@@ -453,7 +453,7 @@ case("Start's panel follows the slot count: a click shows its count at once with
 	end
 	w.advance(1000)
 	eq(#dryRuns(w), 4, "dry runs for the three quick clicks beside the earlier ones")
-	same({ table.unpack(dryRuns(w)[4].argv, 4) }, { "--dry-run", "--json", "--slots", "6" }, "the last click's dry run")
+	same({ table.unpack(dryRuns(w)[4].argv, 3) }, { "--dry-run", "--json", "--slots", "6" }, "the last click's dry run")
 	has(b.text("main"), "With 6 slots it would launch now:", "the preview at 6 slots")
 	-- down to 1 and no lower
 	for _ = 1, 5 do
@@ -480,7 +480,7 @@ case("an answer to an earlier slot count's dry run is dropped once a later click
 	step(b, "inc", key)
 	w.advance(150)
 	local late = dryRuns(w)[2]
-	same({ table.unpack(late.argv, 4) }, { "--dry-run", "--json", "--slots", "9" }, "the first dry run")
+	same({ table.unpack(late.argv, 3) }, { "--dry-run", "--json", "--slots", "9" }, "the first dry run")
 	step(b, "inc", key) -- 10, while 9's runs
 	w.reply(late, { stdout = encode(plan(9)) })
 	w.flush()
@@ -579,11 +579,11 @@ case("Start loop runs the loop as bun in the project under the plugin's PATH (bu
 	eq(ask.backoff, 0, "supervise's backoff")
 	eq(ask.exit, nil, "supervise: how its last process ended")
 	local calls = w.callsWith("supervise")
-	same({ table.unpack(calls[1].argv, 1, 5) }, { "/usr/bin/env", "bun", BIN, "supervise", "--projects" }, "supervise's command")
+	same({ table.unpack(calls[1].argv, 1, 4) }, { "bun", BIN, "supervise", "--projects" }, "supervise's command")
 	eq(calls[1].cwd, "/plugin", "supervise runs in the plugin's folder")
 	eq(calls[1].timeout, 15000, "supervise's limit")
 	yes(loop, "the loop's process")
-	same(loop.argv, { "/usr/bin/env", "bun", BIN, "run", "--session", "alpha-work", "--slots", "2" }, "the loop's command")
+	same(loop.argv, { "bun", BIN, "run", "--session", "alpha-work", "--slots", "2" }, "the loop's command")
 	eq(loop.cwd, DIR, "the loop's directory")
 	eq(loop.env.PATH, S.path, "the loop's PATH")
 	local entry = S.entry(DIR)
@@ -596,9 +596,9 @@ case("Start loop runs the loop as bun in the project under the plugin's PATH (bu
 	eq(#w.children, 2, "processes")
 	eq(#w.panes, 1, "panes")
 	for _, c in w.calls do
-		eq(c.argv[2], "bun", "every run is a bun script, never a tern command")
+		eq(c.argv[1], "bun", "every run is a bun script, never a tern command")
 	end
-	eq(S.watcher.argv[2], "bun", "the watcher")
+	eq(S.watcher.argv[1], "bun", "the watcher")
 	eq(S.watcher.env.PATH, S.path, "the watcher's PATH")
 end)
 
@@ -758,7 +758,7 @@ case("Stop now stops a project for good: it isn't started again and no round ask
 	w.flush()
 	eq(count(S.b, "slots " .. DIR), 2, "Start's slots")
 	has(S.b.text("main"), "With 2 slots it would launch nothing now.", "Start's preview")
-	same({ table.unpack(dryRuns(w)[#dryRuns(w)].argv, 4) }, { "--dry-run", "--json", "--slots", "2" }, "Start's dry run")
+	same({ table.unpack(dryRuns(w)[#dryRuns(w)].argv, 3) }, { "--dry-run", "--json", "--slots", "2" }, "Start's dry run")
 end)
 
 case("Remove drops the project: its kv entry, the card, and what the watcher is told; its loop, killed later, isn't started again", function(w)
@@ -773,7 +773,7 @@ case("Remove drops the project: its kv entry, the card, and what the watcher is 
 	lacks(S.b.text("layer"), "Stop alpha's loop?", "the modal goes with the project")
 	local forget = w.callsWith("--forget")
 	eq(#forget, 1, "tower --forget runs")
-	same({ table.unpack(forget[1].argv, 4) }, { "tower", "--forget", DIR }, "tower --forget's arguments")
+	same({ table.unpack(forget[1].argv, 3) }, { "tower", "--forget", DIR }, "tower --forget's arguments")
 	eq(forget[1].cwd, "/plugin", "tower --forget runs in the plugin's folder")
 	eq(forget[1].timeout, 10000, "tower --forget's limit")
 	yes(#S.watcher.writes > 0, "the watcher asked again")
@@ -878,7 +878,7 @@ case("a loop that exits at startup: supervise says failed, the project isn't kep
 	b.press("main", "start-loop")
 	w.flush()
 	local loop = w.children[2]
-	same(loop.argv, { "/usr/bin/env", "bun", BIN, "run", "--session", "alpha-work", "--slots", "3" }, "the loop's command")
+	same(loop.argv, { "bun", BIN, "run", "--session", "alpha-work", "--slots", "3" }, "the loop's command")
 	w.advance(300)
 	w.exit(loop, 1, ERR .. "\n")
 	w.flush()
@@ -1043,7 +1043,7 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 	w.flush()
 	-- the first preview: at the loop's own slots, which the dry run reads from its lock (no --slots)
 	local first = dryRuns(w)[1]
-	same({ table.unpack(first.argv, 4) }, { "--dry-run", "--json" }, "the preview's arguments")
+	same({ table.unpack(first.argv, 3) }, { "--dry-run", "--json" }, "the preview's arguments")
 	eq(first.cwd, DIR, "the preview's directory")
 	eq(first.timeout, 30000, "the preview's limit")
 	eq(#dryRuns(w), 1, "previews")
@@ -1158,7 +1158,7 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 	eq(b.state.drafts[key], "Half a rep", "the draft after the views")
 	-- nothing in kata: the block ran only dry runs and the loop's controls
 	for _, c in w.calls do
-		yes(table.find({ "--dry-run", "--slots", "--pause", "--resume" }, c.argv[4]), "an unexpected command: " .. table.concat(c.argv, " "))
+		yes(table.find({ "--dry-run", "--slots", "--pause", "--resume" }, c.argv[3]), "an unexpected command: " .. table.concat(c.argv, " "))
 	end
 end)
 
@@ -1263,7 +1263,7 @@ case("Start all keeps every stopped project running at its kept slots (8 for one
 	eq(#w.children, 5, "processes: the watcher and four loops")
 	local argvs = {}
 	for i = 2, 5 do
-		table.insert(argvs, table.concat({ table.unpack(w.children[i].argv, 4) }, " "))
+		table.insert(argvs, table.concat({ table.unpack(w.children[i].argv, 3) }, " "))
 		eq(w.children[i].cwd, ({ RHO, SIGMA, TAU, PHI })[i - 1], `loop {i - 1}'s directory`)
 	end
 	same(argvs, { "run --session rho --slots 2", "run --session sigma --slots 3", "run --session tau --slots 1", "run --session phi --slots 8" }, "the loops' commands")
@@ -1296,7 +1296,7 @@ case("Restart on one project detaches its loop with --stop --now, keeps it runni
 	table.insert(S.gone, RHO)
 	w.advance(10000)
 	eq(#w.children, 2, "processes once the detached loop is gone")
-	same({ table.unpack(w.children[2].argv, 4) }, { "run", "--session", "rho", "--slots", "2" }, "the next loop's command")
+	same({ table.unpack(w.children[2].argv, 3) }, { "run", "--session", "rho", "--slots", "2" }, "the next loop's command")
 	eq(w.children[2].cwd, RHO, "the next loop's directory")
 	eq(S.entry(RHO).restart, nil, "rho's restart once it started")
 	eq(S.entry(RHO).run, true, "rho kept running")
@@ -1335,7 +1335,7 @@ case("Restart all restarts every running loop and names a project that failed, w
 	local b = S.b
 	b.press("main", "all-restart")
 	same({ #ranIn(w, RHO, "--stop"), #ranIn(w, SIGMA, "--stop"), #ranIn(w, PHI, "--stop"), #ranIn(w, TAU, "--stop") }, { 1, 1, 1, 0 }, "runs of --stop --now")
-	same({ table.unpack(ranIn(w, RHO, "--stop")[1].argv, 4) }, { "--stop", "--now" }, "rho's command")
+	same({ table.unpack(ranIn(w, RHO, "--stop")[1].argv, 3) }, { "--stop", "--now" }, "rho's command")
 	answerIn(w, PHI, "--stop", { status = 1, stderr = "Couldn't signal loop 1: EPERM\n" })
 	answerIn(w, RHO, "--stop")
 	answerIn(w, SIGMA, "--stop")
@@ -1415,7 +1415,7 @@ case("Stop all opens its modal with each choice's effect, Let them finish runs -
 	b.press("layer", "stop-now")
 	lacks(b.text("layer"), "Stop 4 loops?", "the layer once a choice runs")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
-		same({ table.unpack(ranIn(w, dir, "--stop")[1].argv, 4) }, { "--stop", "--now" }, `{dir}'s command`)
+		same({ table.unpack(ranIn(w, dir, "--stop")[1].argv, 3) }, { "--stop", "--now" }, `{dir}'s command`)
 		eq(#ranIn(w, dir, "--stop"), 1, `runs in {dir}`)
 	end
 	for _, dir in { RHO, SIGMA, TAU } do
@@ -1434,7 +1434,7 @@ case("Stop all opens its modal with each choice's effect, Let them finish runs -
 	b.press("layer", "stop")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		eq(#ranIn(w, dir, "--stop"), 2, `runs in {dir}`)
-		same({ table.unpack(ranIn(w, dir, "--stop")[2].argv, 4) }, { "--stop" }, `{dir}'s command`)
+		same({ table.unpack(ranIn(w, dir, "--stop")[2].argv, 3) }, { "--stop" }, `{dir}'s command`)
 		w.reply(ranIn(w, dir, "--stop")[2], { status = 0 })
 	end
 	w.flush()
@@ -1559,8 +1559,8 @@ case("the palette's Start all, Restart all and Stop all run the head's action in
 	eq(#w.children, 1, "processes before an answer")
 	S.answer("loops-fleet-two")
 	eq(#w.children, 3, "processes once the answer is in: tau and phi start")
-	same({ table.unpack(w.children[2].argv, 4) }, { "run", "--session", "tau", "--slots", "1" }, "tau's loop")
-	same({ table.unpack(w.children[3].argv, 4) }, { "run", "--session", "phi", "--slots", "8" }, "phi's loop")
+	same({ table.unpack(w.children[2].argv, 3) }, { "run", "--session", "tau", "--slots", "1" }, "tau's loop")
+	same({ table.unpack(w.children[3].argv, 3) }, { "run", "--session", "phi", "--slots", "8" }, "phi's loop")
 	eq(#ranIn(w, RHO, "--stop") + #ranIn(w, SIGMA, "--stop"), 0, "rho and sigma are left alone")
 	yes(opened, "the block")
 	-- Restart all, a block open: its pane gets the event and the focus; every running loop restarts
