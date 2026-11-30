@@ -86,7 +86,7 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const [f,
 	const fire = (name) => handlers[name][0]({}, { cwd: repo });
 	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
 	const bash = (command, cwd = repo) => handlers.tool_call[0]({ toolName: "bash", input: { command } }, { cwd });
-	return { run, calls, labelsNow, head, tip, repo, fire, failShow, store, bash };
+	return { run, calls, labelsNow, head, tip, repo, fire, failShow, store, bash, git: (...args) => git(repo, ...args) };
 }
 
 describe("the handoff tool", () => {
@@ -260,21 +260,21 @@ describe("the bash guard's check", () => {
 	});
 
 	// 4wkj: main's copy unreadable falls back to the last one read, then to HEAD's, then to no check
-	const unreadable = (fx) => fx.git("branch", "-m", "main", "gone");
+	const unreadable = async (fx) => { await fx.git("branch", "-m", "main", "gone"); };
 	test("after one successful read, with git then failing, the check is still refused", async () => {
-		const fx = fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse.json": "{}\n" } }); // HEAD's copy names no check: only the earlier read can refuse
+		const fx = await fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse.json": "{}\n" } }); // HEAD's copy names no check: only the earlier read can refuse
 		expect((await fx.bash(check))?.block).toBe(true);
-		unreadable(fx);
+		await unreadable(fx);
 		expect((await fx.bash(check)).reason).toContain(`the full check (\`${check}\`)`);
 	});
 
 	test("with main's copy unreadable from the first call, the copy at HEAD is used", async () => {
-		const fx = fixture({ role: "generator", config: "{torn", change: { ".roundhouse.json": `${JSON.stringify({ check })}\n` } });
+		const fx = await fixture({ role: "generator", config: "{torn", change: { ".roundhouse.json": `${JSON.stringify({ check })}\n` } });
 		expect((await fx.bash(check))?.block).toBe(true);
 	});
 
 	test("with both unreadable, the typed check runs and a generator's roundhouse merge is still refused", async () => {
-		const fx = fixture({ role: "generator", config: "{torn", change: { ".roundhouse.json": "{torn" } });
+		const fx = await fixture({ role: "generator", config: "{torn", change: { ".roundhouse.json": "{torn" } });
 		expect(await fx.bash(check)).toBeUndefined();
 		expect((await fx.bash("roundhouse merge feat --verified abc"))?.block).toBe(true);
 	});
