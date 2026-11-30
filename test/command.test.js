@@ -94,12 +94,12 @@ test("an abort stops an unbounded command and its child, and resolves with the k
 	try {
 		const ac = new AbortController();
 		// The child writes its sleeper's pid once it runs: the abort waits on that, not on a guess of how long a start takes.
-		const run = runCommand(["sh", "-c", `trap '' TERM; sleep 30 & echo $! > "$0.tmp"; mv "$0.tmp" "$0"; echo $!; wait`, pidFile], { timeout: 0, signal: ac.signal });
+		const run = runCommand(["sh", "-c", `trap '' TERM; sleep 30 & echo $! > "$0.tmp"; mv "$0.tmp" "$0"; wait`, pidFile], { timeout: 0, signal: ac.signal });
 		await until("the child to run", () => { try { return Number(readFileSync(pidFile, "utf8")) > 0; } catch { return false; } }, 5000, { every: 20, scale: (t) => t }); // the test's 15 s bounds it
 		ac.abort();
 		const r = await run;
 		expect(r).toMatchObject({ code: 137, signal: "SIGKILL", timedOut: false });
-		const child = Number(r.out);
+		const child = Number(readFileSync(pidFile, "utf8")); // not its stdout: the abort can land before an echo is read, and pid 0 is our own group
 		await gone(child);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 }, 15_000);
