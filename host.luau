@@ -2078,14 +2078,13 @@ local function enter(state: any, dir: string): boolean
 	return true
 end
 
--- Back to the Overview (the rail's Overview or Needs you, window.luau's Open overview), with the project's row selected.
+-- Back to the Overview (the rail's Overview or Needs you, window.luau's Open overview), nothing selected: a card's ring
+-- is the keyboard's cursor, so only ↑/↓ put it there.
 local function leave(state: any): boolean
 	if state.scope == "all" then
 		return false
 	end
-	local row = "project " .. state.scope
-	state.scope, state.view, state.confirm, state.filter = "all", "projects", nil, nil
-	state.sel = if state.data and state.data.ids[row] then row else nil
+	state.scope, state.view, state.confirm, state.filter, state.sel = "all", "projects", nil, nil, nil
 	return true
 end
 

@@ -467,11 +467,11 @@ case("views: a project's mode shows only its rows, its tab counts equal the Over
 	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.overview" })
 	eq(b.state.scope, "all", "the rail's Overview entry")
 	eq(find(b.view().main, "tabs", "nav"), nil, "no tabs strip in the Overview")
-	yes(menuItems(b, "/r/pma").pause, "the Overview, pma still selected: its Pause")
-	eq(b.state.sel, "project /r/pma", "the selected row")
+	yes(menuItems(b, "/r/pma").pause, "the Overview: pma's card offers its Pause")
+	eq(b.state.sel, nil, "no card selected")
 end)
 
-case("views: selecting the rail's Overview entry goes back to the Overview with the project's row selected; the project's own entry does nothing new", function(w)
+case("views: selecting the rail's Overview entry goes back to the Overview with nothing selected; the project's own entry does nothing new", function(w)
 	local b = scene(w, MODES, "views_modes")
 	pick(b, "project /r/pma")
 	b.key("enter")
@@ -480,7 +480,7 @@ case("views: selecting the rail's Overview entry goes back to the Overview with 
 	eq(b.state.scope, "/r/pma", "still the project's mode after its own entry")
 	b.event({ ev = "select", id = places, item = places .. ".overview" })
 	eq(b.state.scope, "all", "the Overview's scope")
-	eq(b.state.sel, "project /r/pma", "the project's row selected, as Esc leaves it")
+	eq(b.state.sel, nil, "no card selected: only ↑/↓ select one")
 end)
 
 case("views: the status line of a pane in pmb's checkout is pmb's loop and counts every project's needs, whichever mode the block is in", function(w)
