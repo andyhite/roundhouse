@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, gatewayProbe, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, prState, precheckDir, probeModels, publishedWork, readCi, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, gatewayProbe, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loadConfig, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, pruneBudgets, prState, precheckDir, probeModels, publishedWork, readBudgets, readCi, readJson, readLanding, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
 import { nextRun } from "./next.js";
 import { lockf } from "./verify.js";
 
@@ -1318,9 +1318,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	async function allowed(role, id) {
 		if (role === "evaluator" && (await settlePublished(id))) return false;
 		if (role === "evaluator" && !(await guardEvaluator(id))) return false;
-		const over = budgetReason(config.budget, logFile, id);
+		const over = budgetReason(config.budget, logFile, id, readBudgets(statusDir)[id]);
 		if (over) {
-			await escalate(id, `roundhouse: ${over}, so it isn't launched again; to let it go on, raise budget.issue in ${CONFIG}, restart the loop and reply.`);
+			await escalate(id, `roundhouse: ${over}, so it isn't launched again; to let it go on, reply with \`roundhouse reply ${id} --budget <usd>\` (more than it has spent), which raises the limit for this issue alone with no restart.`);
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${over}: needs you`);
 			return false;
 		}
@@ -1421,6 +1421,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		intaking = true;
 		try {
 			const listed = await kata("list", "--status", "open", "--limit", "0");
+			pruneBudgets(statusDir, (listed.issues ?? listed).map((i) => i.short_id)); // a closed issue's own budget ends with it
 			const now = time.now(), seen = JSON.stringify([listed, (listed.issues ?? listed).filter((i) => i.scheduled_on && Date.parse(i.scheduled_on) <= now).map((i) => i.short_id)]);
 			let judgeDown = false;
 			for (const i of (listed.issues ?? listed).filter((i) => i.metadata?.["intake.done"] == null)) {
@@ -1794,11 +1795,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		} finally { watching = false; }
 	}
 	function overBudget(rec) {
-		const limit = config.budget?.issue;
+		const own = readBudgets(statusDir)[rec.id], limit = own ?? config.budget?.issue;
 		if (limit == null || rec.budgetTold) return;
 		const spent = loggedSpend(logFile, { id: rec.id }) + (runUsage(rec, ctx.sessions)?.cost ?? 0);
 		if (spent < limit) return;
-		const why = `${rec.id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.issue)`;
+		const why = `${rec.id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (${own == null ? "budget.issue" : "its own limit, set with roundhouse reply --budget"})`;
 		const told = tell(rec.inboxFile, `roundhouse: ${why}. Stop here: commit your work, record work.handoff with what remains, and finish.`, time.now());
 		rec.budgetTold = true;
 		records.save(rec);

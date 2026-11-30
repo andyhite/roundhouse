@@ -536,7 +536,7 @@ describe("reply", () => {
 		const p = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "reply", "g1"], { cwd: fx.repo, env: fx.env, terminal: { cols: 200, rows: 24, data(_, d) { out += dec.decode(d, { stream: true }); } } });
 		fx.procs.push(p);
 		expect(await within(p.exited, 10_000, "roundhouse reply g1 on a terminal")).toBe(2);
-		await waitFor(fx, "its output", () => out.includes("usage: roundhouse reply <id> [-m <text>]")); // the pty's output can trail the exit
+		await waitFor(fx, "its output", () => out.includes("usage: roundhouse reply <id> [--budget <usd>] [-m <text>]")); // the pty's output can trail the exit
 		expect(fx.count("kata.log", /^(comment|label)/)).toBe(0);
 		expect(fx.issue().labels).toEqual(["needs-human"]);
 	}, 30_000);

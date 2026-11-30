@@ -5,7 +5,7 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ownerAlive, pidAlive, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 
@@ -124,6 +124,7 @@ async function status(exec, json, env, alive) {
 	// a bad checks reads as the default here: the loop refuses to start on it and roundhouse verify runs nothing on it
 	let checkConfig = CHECKS;
 	try { const c = readJson(join(dirname(common.out), ".roundhouse.json"), {})?.checks; if (!checksProblem(c)) checkConfig = { ...CHECKS, ...c }; } catch {}
+	const own = readBudgets(dir); // limits set with roundhouse reply --budget
 	const state = {
 		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),
 		// the hash of the code the running loop started with (toolHash): roundhouse tower compares it with its own install's
@@ -148,7 +149,7 @@ async function status(exec, json, env, alive) {
 		// publications on main whose push failed or never finished, oldest first, until a push carries them
 		unpushed: unpushedOf(pubs),
 		// completed (logged) vs active (saved records) spend, limits and headroom; run while a loop runs. Limits as the config says now.
-		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(dirname(common.out), env), { run: running ? owner?.run ?? null : null, records: sessions, ids: [...sessions, ...recent.records].map((r) => r.id) }),
+		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(dirname(common.out), env), { run: running ? owner?.run ?? null : null, records: sessions, ids: [...sessions, ...recent.records].map((r) => r.id).concat(Object.keys(own)), own }),
 		// the effective config (the user config under .roundhouse.json) and each top-level key's source, or why it can't be read
 		config: (() => { try { const { config, sources } = readConfig(dirname(common.out), env); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })(),
 		// roundhouse verify's recorded check times, per kind (core.js checkTimes): the block's Check column reads `full`

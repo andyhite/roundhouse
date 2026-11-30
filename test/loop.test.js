@@ -2658,6 +2658,69 @@ describe("budget", () => {
 		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review", "needs-human"] });
 	}, 60_000);
 
+	test("reply --budget raises one issue's limit under a running loop with no restart; it is held again at the new limit, a refused amount posts nothing, and another issue stays held at budget.issue", async () => {
+		const fx = await fixture({ budget: { issue: 5 } });
+		setKata(fx, (s) => {
+			delete s.issues.g1;
+			for (const [id, at] of [["g2", "2026-01-02"], ["g3", "2026-01-03"]]) s.issues[id] = { short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-review"], owner: null, priority: 1, created_at: `${at}T00:00:00Z`, metadata: {}, comments: [] };
+		});
+		logged(fx, ["g2", "g3"].map((id) => ({ runId: `old-${id}`, id, role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: `s-${id}`, cost: 6 } })));
+		writeFileSync(fx.f("cost-g2"), "6");
+		const loop = startLoop(fx, ["--slots", "2"]);
+		const issues = () => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+		await waitFor(fx, "both held", () => ["g2", "g3"].every((id) => issues()[id].labels.includes("needs-human")));
+		const budgets = join(fx.repo, ".git/roundhouse/budgets.json");
+
+		const refused = await cli(fx, ["reply", "g2", "--budget", "4"]);
+		expect([refused.code, refused.err]).toEqual([2, expect.stringContaining("$6.00")]);
+		expect(issues().g2.comments.filter((c) => c.author === "human")).toEqual([]);
+		expect(issues().g2.labels).toContain("needs-human");
+		expect(existsSync(budgets)).toBe(false);
+
+		const r = await cli(fx, ["reply", "g2", "--budget", "12"]);
+		expect(r.code).toBe(0);
+		expect(issues().g2.comments.at(-1)).toMatchObject({ author: "human", body: "Budget for this issue raised to $12." });
+		await waitFor(fx, "g2's evaluator, with no restart", () => existsSync(fx.f("omp-g2.started")), 15_000);
+		expect(JSON.parse(readFileSync(budgets, "utf8"))).toEqual({ g2: 12 });
+		const s = await status(fx);
+		expect([s.budget.issues.g2.limit, s.budget.issues.g3.limit]).toEqual([12, 5]);
+		expect(s.budget.issues.g2.limitText).toContain("$12.00 issue limit");
+		fx.release("g2"); // its evaluator costs $6 more: $12 of $12
+		await waitFor(fx, "g2 held again", () => issues().g2.labels.includes("needs-human"), 20_000);
+		expect(issues().g2.comments.at(-1).body).toContain("roundhouse reply g2 --budget <usd>");
+		expect(issues().g2.comments.at(-1).body).toContain("g2's sessions spent $12.00 of its $12.00 budget");
+		expect(existsSync(fx.f("omp-g3.started"))).toBe(false);
+		expect(issues().g3.labels).toContain("needs-human");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 90_000);
+
+	test("--dry-run measures an issue against its own limit in budgets.json, and the others against budget.issue", async () => {
+		const fx = await fixture({ budget: { issue: 5 } });
+		setKata(fx, (s) => {
+			delete s.issues.g1;
+			for (const id of ["g2", "g3"]) s.issues[id] = { short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-review"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done" }, comments: [] };
+		});
+		logged(fx, ["g2", "g3"].map((id) => ({ runId: `old-${id}`, id, role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: `s-${id}`, cost: 6 } })));
+		writeFileSync(join(fx.repo, ".git/roundhouse/budgets.json"), JSON.stringify({ g2: 6 }));
+		const dry = await cli(fx, ["--dry-run"], 30_000);
+		expect(dry.out).toContain("g3  g3's sessions spent $6.00 of its $5.00 budget (budget.issue)");
+		expect(dry.out).toContain("g2  g2's sessions spent $6.00 of its $6.00 budget (its own limit, set with roundhouse reply --budget)");
+	}, 60_000);
+
+	test("an issue's own limit is dropped from budgets.json once the issue is no longer open, and kept while it is", async () => {
+		const fx = await fixture({ budget: { issue: 5 } });
+		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
+		const file = join(fx.repo, ".git/roundhouse/budgets.json");
+		writeFileSync(file, JSON.stringify({ g1: 9, gone: 3 }));
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "the entry of a closed issue to go", () => JSON.stringify(JSON.parse(readFileSync(file, "utf8"))) === JSON.stringify({ g1: 9 }));
+		loop.stop();
+		fx.release("g1");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("when the run's logged cost reaches budget.run the loop drains and raises one alert; earlier runs don't count", async () => {
 		const fx = await fixture({ budget: { run: 1 }, notify: NOTIFY_LOG });
 		logged(fx, [{ runId: "old", id: "g0", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 50 } }]);

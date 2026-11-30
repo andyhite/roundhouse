@@ -87,7 +87,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse project candidates|resolve|setup   the block's Add project picker, typed paths and Set up (JSON)
        roundhouse supervise --projects JSON   what the Tern plugin does about each project it keeps running (JSON)
        roundhouse waiting       JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff
-       roundhouse reply <id> [-m <text>]   post your reply (from stdin without -m) and take needs-human off
+       roundhouse reply <id> [--budget <usd>] [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse unblock <id>… | --all   open an omp tab (in the Tern session shown) whose agent walks you through those issues waiting on your reply (--all: each one, oldest first) and posts your answer with roundhouse reply
        roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
        roundhouse merge <branch> --verified <full-sha>   publish a verified branch to main
@@ -463,13 +463,30 @@ function askProblem(a) {
 export function loggedSpend(logFile, scope = {}) {
 	return tally(logRecords(logFile).filter((r) => inScope(r, scope))).usd ?? 0;
 }
-// Why an issue isn't launched again for its budget (budget.issue, against what its logged sessions spent), or null:
-// the loop's admission and --dry-run say it in the same words.
-export function budgetReason(budget, logFile, id) {
-	const cap = budget?.issue;
+// An issue's own limit, set by roundhouse reply --budget: <dir>/budgets.json, { "<id>": usd }. It stands in for budget.issue
+// for that issue alone. Torn or malformed content reads as none, so an issue falls back to budget.issue.
+// ponytail: the reply's write and the loop's prune are each read-then-write with no lock; a prune racing a reply's write in
+// the same few microseconds could drop the new entry (the reply is then repeated); lock it if that is ever seen.
+const budgetsFile = (dir) => join(dir, "budgets.json");
+export function readBudgets(dir) {
+	const b = readJsonSafe(budgetsFile(dir), {});
+	return Object.fromEntries(Object.entries(b && typeof b === "object" && !Array.isArray(b) ? b : {}).filter(([, v]) => Number.isFinite(v) && v > 0));
+}
+export function setBudget(dir, id, usd) {
+	atomicWrite(budgetsFile(dir), JSON.stringify({ ...readBudgets(dir), [id]: usd }, null, 2));
+}
+// Drops the entries of issues that aren't in open (the ids of the open issues): a closed issue's limit ends with it.
+export function pruneBudgets(dir, open) {
+	const all = readBudgets(dir), keep = Object.entries(all).filter(([id]) => open.includes(id));
+	if (keep.length !== Object.keys(all).length) atomicWrite(budgetsFile(dir), JSON.stringify(Object.fromEntries(keep), null, 2));
+}
+// Why an issue isn't launched again for its budget (its own limit, else budget.issue, against what its logged sessions
+// spent), or null: the loop's admission and --dry-run say it in the same words. own: the issue's entry in readBudgets.
+export function budgetReason(budget, logFile, id, own) {
+	const cap = own ?? budget?.issue;
 	if (cap == null) return null;
 	const spent = loggedSpend(logFile, { id });
-	return spent >= cap ? `${id}'s sessions spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} budget (budget.issue)` : null;
+	return spent >= cap ? `${id}'s sessions spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} budget (${own == null ? "budget.issue" : "its own limit, set with roundhouse reply --budget"})` : null;
 }
 function logRecords(logFile) {
 	let text;
@@ -490,33 +507,33 @@ function tally(rs) {
 // running loop's run start (owner.json run), else null for no run summary.
 // ids: the issues to summarize. Limits are a launch gate and a drain, not a cap: running sessions keep spending.
 // sessions: omp's session directory, for a record whose cost isn't read yet (ompUsage).
-export function budgetSummary(logFile, budget, { run = null, records = [], ids = [], sessions } = {}) {
+export function budgetSummary(logFile, budget, { run = null, records = [], ids = [], sessions, own = {} } = {}) {
 	const logged = logRecords(logFile), done = new Set(logged.map((r) => r.runId));
 	const live = records.filter((r) => !done.has(r.runId)).map((r) => ("omp" in r ? r : { ...r, omp: runUsage(r, sessions) }));
-	const summary = (kind, limit, completed, active) => {
+	const summary = (kind, limit, completed, active, isOwn = false) => {
 		const spent = Math.round(((completed.usd ?? 0) + (active.usd ?? 0)) * 100) / 100;
 		const state = limit == null ? "no limit" : (completed.usd ?? 0) > limit ? "over" : (completed.usd ?? 0) >= limit ? "reached" : spent >= limit ? "running past" : "ok";
 		const s = { limit, completed, active, incomplete: completed.unknown + active.unknown > 0, headroom: limit == null ? null : Math.round((limit - spent) * 100) / 100, state };
-		return { ...s, ...budgetText(kind, s) };
+		return { ...s, ...budgetText(kind, s, isOwn) };
 	};
 	return {
 		limits: { run: budget?.run ?? null, issue: budget?.issue ?? null },
 		run: run == null ? null : { start: run, ...summary("run", budget?.run ?? null, tally(logged.filter((r) => inScope(r, { since: run }))), tally(live)) },
-		issues: Object.fromEntries([...new Set(ids)].map((id) => [id, summary("issue", budget?.issue ?? null, tally(logged.filter((r) => r.id === id)), tally(live.filter((r) => r.id === id)))])),
+		issues: Object.fromEntries([...new Set(ids)].map((id) => [id, summary("issue", own[id] ?? budget?.issue ?? null, tally(logged.filter((r) => r.id === id)), tally(live.filter((r) => r.id === id)), own[id] != null)])),
 	};
 }
 const usd = (n) => `$${n.toFixed(2)}`;
 // "$1.20", "$1.20+ (1 cost unknown)", "unknown (2 costs unknown)": an unknown cost never reads as $0.
 const amount = (t) => `${t.usd === null ? "unknown" : `${usd(t.usd)}${t.unknown ? "+" : ""}`}${t.unknown ? ` (${t.unknown} cost${t.unknown === 1 ? "" : "s"} unknown)` : ""}`;
 // text: the whole summary; spentText and limitText: its two halves, for a narrow card's two rows.
-function budgetText(kind, s) {
+function budgetText(kind, s, isOwn) {
 	const spentText = `${amount(s.completed)} completed, ${amount(s.active)} active`;
-	const limitText = budgetLimit(kind, s);
+	const limitText = budgetLimit(kind, s, isOwn);
 	return { spentText, limitText, text: s.limit == null ? `${spentText}; ${limitText}` : `${spentText} of the ${limitText}` };
 }
-function budgetLimit(kind, s) {
+function budgetLimit(kind, s, isOwn) {
 	if (s.limit == null) return `no ${kind} limit configured`;
-	const of = `${usd(s.limit)} ${kind} limit`;
+	const of = `${usd(s.limit)} ${kind} limit${isOwn ? " for this issue alone (roundhouse reply --budget)" : ""}`;
 	// state "ok" means spent < limit, so headroom rounds to $0.00 only when less than a cent is left
 	const left = `${s.incomplete ? "at most " : ""}${s.headroom > 0 ? `${usd(s.headroom)} left` : "less than $0.01 left"}${s.incomplete ? " (incomplete: unknown costs not counted)" : ""}`;
 	const keeps = kind === "run" ? "running sessions continue and can spend more" : "a running session continues and can spend more";

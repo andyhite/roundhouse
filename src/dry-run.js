@@ -15,7 +15,7 @@
 // main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked },
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it).
 import { join, resolve } from "node:path";
-import { budgetReason, claimState, commandOut, commands, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, skipReason, submittedWork, usage, WORKING } from "./core.js";
+import { budgetReason, readBudgets, claimState, commandOut, commands, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, skipReason, submittedWork, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 
@@ -78,7 +78,7 @@ async function report({ args, cwd, env, run, stdout }) {
 		.filter(([, sub]) => sub).map(([id, sub]) => [id, `${prOf(sub)}, submitted ${sub.at}`]));
 	const limit = (role, id) => {
 		if (role === "evaluator" && settled.has(id)) return settled.get(id);
-		const spent = budgetReason(config.budget, join(dir, "log.jsonl"), id);
+		const spent = budgetReason(config.budget, join(dir, "log.jsonl"), id, readBudgets(dir)[id]);
 		if (spent) return spent;
 		return counters.state.escalated[id] ? null : counters.blockedReason(role, id); // escalated and back in ready: answered, the loop clears it
 	};

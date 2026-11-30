@@ -5,7 +5,8 @@
 //   and reason roundhouse's newer comment beside it, a loop escalation's (core questionOf); ask, the question's structured
 //   form when it has one (work.question, core storedQuestion): { decision, options: [{ answer, consequence }],
 //   recommended, why, context }, else null; proposal, only when one is pending: { files, diff, branch, by, at }.
-// roundhouse reply <id> [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required) as your comment, then takes
+// roundhouse reply <id> [--budget <usd>] [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required; with --budget
+//   the text defaults to "Budget for this issue raised to $<usd>.") as your comment, then takes
 //   needs-human off. When your comment with this same text is already the newest (an earlier reply went out but the label
 //   stayed) it posts nothing and only takes the label off; its output says which. Before the label
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
@@ -14,15 +15,15 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { bounded, commands, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, storedQuestion } from "./core.js";
+import { bounded, commands, loggedSpend, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, storedQuestion } from "./core.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
 
-// argv as after `roundhouse` (waiting | reply <id> [-m <text>]); returns the exit code. Commands run in cwd through
+// argv as after `roundhouse` (waiting | reply <id> [--budget <usd>] [-m <text>]); returns the exit code. Commands run in cwd through
 // run, so tests run it in-process (test/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's.
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error }) {
 	const [command, ...rest] = argv;
-	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [-m <text>]";
+	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [-m <text>]";
 	// Your own reads and writes, whatever this terminal's KATA_* says.
 	const env = { ...processEnv };
 	delete env.KATA_TEAMMATE;
@@ -33,11 +34,20 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	let code = 0;
 	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
 
-	let id = null, message = null;
+	let id = null, message = null, budget = null;
 	try {
-		if (command === "waiting" ? rest.length : rest.length !== 1 && !(rest.length === 3 && rest[1] === "-m")) fail(usage, 2);
-		if (command === "reply") [id, , message = null] = rest;
-		if (command === "reply" && message === null && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
+		if (command === "reply") {
+			[id] = rest;
+			const flags = rest.slice(1);
+			for (let i = 0; i < flags.length; i += 2) {
+				if (flags[i] === "-m" && message === null && i + 1 < flags.length) message = flags[i + 1];
+				else if (flags[i] === "--budget" && budget === null && i + 1 < flags.length) budget = flags[i + 1];
+				else fail(usage, 2);
+			}
+			if (!id || id.startsWith("-")) fail(usage, 2);
+			if (budget !== null && !(/^\d+(\.\d+)?$/.test(budget) && Number(budget) > 0)) fail(`--budget needs a number of USD above 0, not ${JSON.stringify(budget)}: nothing posted.`, 2);
+		} else if (rest.length) fail(usage, 2);
+		if (command === "reply" && message === null && budget === null && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
 		// waiting's kata calls run side by side: the block gives it 5 s (src/tower.js), and one after another
 		// they took longer under load, one process per waiting issue (roundhouse#7as2)
 		const [{ actor: human }, list, common] = await Promise.all([
@@ -73,12 +83,17 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const shown = normalizeShow(await kata("show", id));
 			const short = shown.issue.short_id ?? id;
 			if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
-			const text = (message ?? (await stdin.text())).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
+			const text = (message ?? (budget === null ? await stdin.text() : `Budget for this issue raised to $${budget}.`)).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
 			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
 			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
 			const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
 				.catch((e) => fail(`${e.message}\nNothing posted: run roundhouse reply inside the project's repository.`));
 			const dir = join(common, "roundhouse");
+			if (budget !== null) {
+				const spent = loggedSpend(join(dir, "log.jsonl"), { id: short });
+				if (!(Number(budget) > spent)) fail(`--budget $${budget} is not more than the $${spent.toFixed(2)} ${short}'s finished sessions already cost: nothing posted.`, 2);
+				setBudget(dir, short, Number(budget)); // before the label comes off, so the loop never sees the issue ready under the old limit
+			}
 			// the retry case (reply went out, label removal failed): same author and same text. Author alone isn't
 			// enough: a question filed by the same actor must not swallow the answer.
 			const last = shown.comments.at(-1);
@@ -95,7 +110,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const owner = lockOwner(join(dir, "loop.lock"));
 			let woke = false;
 			if (owner?.protocol === 2 && pidAlive(owner.pid)) try { process.kill(owner.pid, "SIGUSR2"); woke = true; } catch {} // gone since: the next loop applies it
-			stdout(`${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human. It's back in the queue${woke ? ": the running loop picks it up now" : ": the next loop picks it up"}.`);
+			stdout(`${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human.${budget === null ? "" : ` Its own budget is now $${budget}.`} It's back in the queue${woke ? ": the running loop picks it up now" : ": the next loop picks it up"}.`);
 		}
 		return 0;
 	} catch (e) {
