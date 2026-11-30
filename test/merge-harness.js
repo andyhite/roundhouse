@@ -87,6 +87,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 			return !x || !y ? answer(128, "", `fatal: Not a valid commit name ${x ? a[3] : a[2]}`) : answer(isAncestor(x, y) ? 0 : 1);
 		}
 		if (a[0] === "rev-parse" && a[1] === "--short") return answer(0, resolve(a[2], t).slice(0, 7));
+		if (a[0] === "cat-file" && a[1] === "-e") return commits.has(a[2].replace(/\^\{commit\}$/, "")) ? answer(0) : answer(1, "", `fatal: Not a valid object name ${a[2]}`);
 		if (a[0] === "rev-parse" && a[1] === "--verify") { const x = resolve(a.at(-1), t); return x ? answer(0, x) : answer(1); }
 		if (s === "worktree list --porcelain") return answer(0, w.worktrees.map((x) => `worktree ${x.path}\nHEAD ${head(x)}\n${x.ref ? `branch ${x.ref}` : "detached"}`).join("\n\n"));
 		if (s === "worktree prune") return answer(0);
@@ -192,7 +193,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 	// roundhouse merge <args>: its output (m.out, both streams in order; m.stdout, m.stderr), its checks and pushes, and
 	// m.code once it ended. env adds to the world's.
 	w.merge = (args, { env: extra = {} } = {}) => {
-		const m = { pid: ++pids, out: "", stdout: "", stderr: "", checks: [], pushes: [], code: undefined };
+		const m = { pid: ++pids, out: "", stdout: "", stderr: "", checks: [], pushes: [], reads: [], code: undefined };
 		const flock = async (file) => {
 			if (w.locks.has(file)) return { code: 75 };
 			w.locks.set(file, m);
@@ -211,15 +212,21 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 			return c;
 		};
 		const push = (cmd, opts) => {
-			const name = cmd.at(-2), r = w.remotes.get(name), ref = /^(\w+):refs\/heads\/(.+)$/.exec(cmd.at(-1));
+			const read = cmd.includes("ls-remote"), name = cmd.at(-2), r = w.remotes.get(name), ref = /^(\w+):refs\/heads\/(.+)$/.exec(cmd.at(-1));
+			const lease = cmd.find((x) => x.startsWith("--force-with-lease="))?.slice("--force-with-lease=".length).split(":");
 			let done;
 			const p = { cmd, env: opts.env, signals: [], ended: false, exited: new Promise((res) => { done = res; }) };
 			const end = (result) => { if (!p.ended) { p.ended = true; done(result); } };
 			p.kill = (sig) => { p.signals.push(sig); end({ code: 128 + constants.signals[sig], out: "" }); };
-			w.pushes.push(p);
-			m.pushes.push(p);
-			if (!r) end({ code: 128, out: name.includes("://") ? `fatal: unable to access '${name}/': Failed to connect to 127.0.0.1 port 1` : `fatal: '${name}' does not appear to be a git repository\nfatal: Could not read from remote repository.` });
+			(read ? m.reads : w.pushes).push(p);
+			if (!read) m.pushes.push(p);
+			if (read && r && !r.hang) {
+				const at = r.branches.get(cmd.at(-1).slice("refs/heads/".length));
+				end({ code: 0, out: at ? `${at}\t${cmd.at(-1)}` : "" });
+				r.onRead?.(); // a push that lands between the read and the push
+			} else if (!r) end({ code: 128, out: name.includes("://") ? `fatal: unable to access '${name}/': Failed to connect to 127.0.0.1 port 1` : `fatal: '${name}' does not appear to be a git repository\nfatal: Could not read from remote repository.` });
 			else if (r.reject) end({ code: 1, out: `remote: ${r.reject}\nTo ${base}/${name}.git\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to '${base}/${name}.git'` });
+			else if (ref && lease && (r.branches.get(ref[2]) ?? "") !== lease[1]) end({ code: 1, out: `To ${base}/${name}.git\n ! [rejected] ${ref[1].slice(0, 7)} -> ${ref[2]} (stale info)\nerror: failed to push some refs to '${base}/${name}.git'` });
 			else if (ref && !r.hang) { r.branches.set(ref[2], ref[1]); end({ code: 0, out: "" }); }
 			else if (!r.hang) { w.pushByHand(name); end({ code: 0, out: "" }); }
 			return p;

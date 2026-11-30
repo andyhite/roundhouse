@@ -758,7 +758,8 @@ test('publish "pr": the branch is pushed and a pull request from the kata issue 
 	const m = await w.publish(mergeOf(w));
 	expect(m.code).toBe(0);
 	expect([w.checks, w.locks.size, existsSync(lockOf(w)), w.refs.get("main"), origin.main]).toEqual([[], 0, false, main, null]);
-	expect(m.pushes.map((p) => [p.cmd, p.env.GIT_TERMINAL_PROMPT])).toEqual([[["git", "-C", w.wt.path, "push", "--quiet", "--force", "origin", `${w.sha}:refs/heads/feat`], "0"]]);
+	expect(m.pushes.map((p) => [p.cmd, p.env.GIT_TERMINAL_PROMPT])).toEqual([[["git", "-C", w.wt.path, "push", "--quiet", "--force-with-lease=refs/heads/feat:", "origin", `${w.sha}:refs/heads/feat`], "0"]]);
+	expect(m.reads.map((p) => p.cmd)).toEqual([["git", "-C", w.wt.path, "ls-remote", "origin", "refs/heads/feat"]]);
 	expect(origin.branches.get("feat")).toBe(w.sha);
 	const url = "https://github.com/o/r/pull/100";
 	expect(g.prs).toEqual([{ number: 100, url, head: "feat", base: "main", title: "ab12: Ship it", body: `## Problem\nIt isn't shipped.\n\n---\nkata issue ab12, verified at ${w.sha}; opened by roundhouse merge.`, state: "OPEN", auto: "merge" }]);
@@ -781,6 +782,38 @@ test('publish "pr": the branch is pushed and a pull request from the kata issue 
 	expect(g.calls.at(-1)).toEqual(["pr", "merge", "100", "--auto", "--merge", "--match-head-commit", sha2]);
 	expect(w.pub(sha2).pr).toEqual({ number: 100, url, head: sha2 });
 	expect([w.refs.get("main"), w.checks]).toEqual([main, []]);
+});
+
+test('publish "pr": a commit on the remote branch this repository lacks is refused, naming it; the remote keeps it and nothing is opened', async () => {
+	const { w, g } = prWorld(), origin = w.remotes.get("origin"), theirs = "a".repeat(40);
+	origin.branches.set("feat", theirs);
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, m.stdout]).toEqual([1, `Stopping: feat on origin holds ${theirs}, a commit this repository doesn't have (pushed by someone else?); no pull request opened, main untouched. Fetch it (git fetch origin feat), fold it into feat, then recheck.\n`]);
+	expect([origin.branches.get("feat"), m.pushes, g.calls, w.refs.get("main") === w.sha]).toEqual([theirs, [], [], false]);
+});
+
+test('publish "pr": a remote branch that is an earlier version of this work (before a rebase) is pushed over under a lease on that head, and its pull request reused', async () => {
+	const { w, g } = prWorld(), origin = w.remotes.get("origin");
+	expect((await w.publish(mergeOf(w))).code).toBe(0);
+	const before = w.sha;
+	w.commit("main"); // main moves; feat is rebased onto it
+	const after = w.commit("feat", { parents: [w.refs.get("main")] });
+	const m = await w.publish(mergeOf(w, after));
+	expect(m.code).toBe(0);
+	expect(m.pushes.map((p) => p.cmd.at(-3))).toEqual([`--force-with-lease=refs/heads/feat:${before}`]);
+	expect(origin.branches.get("feat")).toBe(after);
+	expect(m.stdout).toStartWith("Reusing pull request #100 for feat:");
+	expect(g.prs.length).toBe(1);
+});
+
+test('publish "pr": a commit pushed to the branch between the read and the push fails the push instead of being overwritten', async () => {
+	const { w, g } = prWorld(), origin = w.remotes.get("origin"), theirs = "b".repeat(40);
+	origin.onRead = () => origin.branches.set("feat", theirs);
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(1);
+	expect(m.stdout).toContain("Stopping: couldn't push feat to origin: ");
+	expect(m.stdout).toContain("(stale info)");
+	expect([origin.branches.get("feat"), g.calls]).toEqual([theirs, []]);
 });
 
 test('publish "pr" keeps merge\'s refusals: a branch changing .roundhouse.json, a stale branch, a dirty worktree and a managed generator open no pull request', async () => {
@@ -1032,4 +1065,50 @@ test("a push stopped at its timeout (a process) takes the remote hook it started
 		expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${f.sha}.json`]);
 		expect(await lockFree(f)).toBe(true);
 	} finally { m.cleanup(); await run(f.root, ["pkill", "-f", sleeper]); }
+}, 20_000);
+
+// publish "pr" on real git: the lease and the remote's head are git's own behaviour. In-process, git and the push real, gh and kata answered here.
+test("publish \"pr\" (real git): a first push works, a rebased branch pushes over its earlier version, and a commit someone else pushed is refused and kept", async () => {
+	const f = await fixture("exit 0", { publish: "pr" }), origin = join(f.base, "origin.git"), other = join(f.base, "other");
+	await git(f.root, "init", "-q", "--bare", origin);
+	await git(f.root, "remote", "add", "origin", origin);
+	const gh = [];
+	const publish = async (sha) => {
+		let out = "";
+		const m = startMerge({
+			argv: ["merge", "feat", "--verified", sha], cwd: f.root, env: isolatedEnv(), exit: () => {},
+			run: (cmd, o) => {
+				if (cmd[0] === "git") return runCommand(cmd, o);
+				if (cmd[0] === "kata") return answer(0, "[]");
+				gh.push(cmd.slice(1, 3).join(" "));
+				return answer(0, cmd[2] === "list" ? "[]" : cmd[2] === "create" ? "https://github.com/o/r/pull/7\n" : "");
+			},
+			stdout: (t) => { out += `${t}\n`; }, stderr: (t) => { out += `${t}\n`; },
+		});
+		return { code: await m.exited, out };
+	};
+	const remoteFeat = () => git(origin, "rev-parse", "refs/heads/feat");
+
+	expect((await publish(f.sha)).code).toBe(0); // the branch is not on the remote yet
+	expect(await remoteFeat()).toBe(f.sha);
+
+	writeFileSync(join(f.root, "m.txt"), "m"); // main moves, feat is rebased onto it: the remote holds the earlier version
+	await git(f.root, "add", "-A"); await git(f.root, "commit", "-qm", "main moves");
+	await git(f.wt, "rebase", "-q", "main");
+	const rebased = await git(f.wt, "rev-parse", "HEAD");
+	expect(rebased).not.toBe(f.sha);
+	expect((await publish(rebased)).code).toBe(0);
+	expect(await remoteFeat()).toBe(rebased);
+	expect(gh.filter((x) => x === "pr create").length).toBe(2); // the fake gh lists no pull request, so each run opens one
+
+	await git(f.root, "clone", "-q", "-b", "feat", origin, other); // a reviewer's fix-up on the remote branch
+	writeFileSync(join(other, "fix.txt"), "fix");
+	await git(other, "add", "-A"); await git(other, "commit", "-qm", "fix-up"); await git(other, "push", "-q", "origin", "feat");
+	const theirs = await git(other, "rev-parse", "HEAD");
+	await git(f.wt, "commit", "-q", "--allow-empty", "-m", "more work");
+	const refused = await publish(await git(f.wt, "rev-parse", "HEAD"));
+	expect(refused.code).toBe(1);
+	expect(refused.out).toContain(`feat on origin holds ${theirs}, a commit this repository doesn't have`);
+	expect(await remoteFeat()).toBe(theirs);
+	expect(gh.length).toBe(6); // nothing was asked of gh for the refused one
 }, 20_000);

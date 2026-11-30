@@ -43,7 +43,8 @@
 // and publish nothing of their own: exit 130. A waiter a holder has already claimed stays in that holder's train, so
 // its branch may still land after it ended.
 // publish "pr" in main's .roundhouse.json: after the same refusals (snapshot, stale, the managed-session rule, a branch
-// that changes .roundhouse.json) it takes no publish lock and runs no check: it force-pushes the branch (bounded like
+// that changes .roundhouse.json) it takes no publish lock and runs no check: it reads the branch's head on the remote (a
+// head this repository lacks is refused, exit 1), force-pushes the branch under a lease on that head (bounded like
 // the main push), finds the branch's open pull request into main or opens one (gh pr create, titled and described
 // from the kata issue whose work.branch is the branch), and turns on auto-merge with a merge commit pinned to the
 // verified sha (gh pr merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes.
@@ -324,17 +325,25 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		cancel(timer);
 		if (killer) cancel(killer);
 		if (timedOut) p.kill("SIGKILL"); // what the group still holds
-		if (pushed.code === 0 && !timedOut) return { ok: true };
+		if (pushed.code === 0 && !timedOut) return { ok: true, out: pushed.out };
 		const text = clean(pushed.out);
 		if (text) stderr(text);
 		let why = text.split("\n").filter((l) => l.trim() && !l.startsWith("To ") && !l.startsWith("hint:")).slice(-3).map((l) => `${l} `).join("").slice(0, 300).replace(/ *$/, "");
 		if (timedOut) why = `stopped after ${pushTo}s (ROUNDHOUSE_PUSH_TIMEOUT)${why ? `: ${why}` : ""}`;
-		return { ok: false, why: why || "git push failed" };
+		return { ok: false, why: why || `git ${cmd[3]} failed` };
 	};
 
 	// publish "pr": CI is the check and GitHub merges, so no lock and no local check; main stays as it is.
 	if ((await policyAt(base)).publish === "pr") {
-		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", "--force", remote, `${sha}:refs/heads/${branch}`], join(pubs, `${sha}.push.${pid}`));
+		// Never discard what someone else pushed to the branch: read its remote head first. A head this repository lacks
+		// is theirs (an earlier version of this work, from before a rebase, is always here): refuse. Otherwise the push
+		// holds a lease on exactly that head (empty: the branch must not exist yet), so a push in between fails it.
+		const ref = `refs/heads/${branch}`;
+		const read = await sendPush(["git", "-C", wt, "ls-remote", remote, ref], join(pubs, `${sha}.lsremote.${pid}`));
+		if (!read.ok) fail(`couldn't read ${branch} on ${rname}: ${read.why}; no pull request opened, main untouched.`);
+		const theirs = read.out.split("\n").map((l) => l.split("\t")).find(([, name]) => name === ref)?.[0] ?? "";
+		if (theirs && (await git(wt, "cat-file", "-e", `${theirs}^{commit}`)).code) fail(`${branch} on ${rname} holds ${theirs}, a commit this repository doesn't have (pushed by someone else?); no pull request opened, main untouched. Fetch it (git fetch ${rname} ${branch}), fold it into ${branch}, then recheck.`);
+		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", `--force-with-lease=${ref}:${theirs}`, remote, `${sha}:${ref}`], join(pubs, `${sha}.push.${pid}`));
 		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);
 		const gh = async (...args) => up(await run(["gh", ...args], { cwd: wt, env: { ...env, GH_PROMPT_DISABLED: "1" } }));
 		const said = (r) => r.err || r.out || `exit ${r.code}`;
