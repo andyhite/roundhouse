@@ -113,6 +113,70 @@ describe("roundhouse approve", () => {
 		expect(records()).toEqual([]);
 	});
 
+	// Swaps g1's saved patch for the one `make` leaves in the working tree (cleaned up after); files stays "AGENTS.md", as a lying proposal would.
+	async function repatch(p, make) {
+		await make(p);
+		await p.git("add", "-A");
+		const patch = `${await p.git("diff", "--cached", "-M")}\n`;
+		await p.git("reset", "-q", "--hard");
+		writeFileSync(p.file, JSON.stringify({ ...JSON.parse(readFileSync(p.file, "utf8")), files: ["AGENTS.md"], patch }));
+	}
+
+	test("a patch that also touches a path outside the guarded list is refused, with or without --now, naming it; main and the proposal are untouched", async () => {
+		const p = await proposed();
+		await repatch(p, ({ fx }) => {
+			writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS.replace("two\n", "2\n"));
+			mkdirSync(join(fx.repo, "src"), { recursive: true });
+			writeFileSync(join(fx.repo, "src/x.js"), "x\n");
+		});
+		const saved = readFileSync(p.file, "utf8");
+		for (const args of [["approve", "g1"], ["approve", "g1", "--now"]]) {
+			const r = await cli(p.fx, args);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain("g1's proposal changes src/x.js, not a guarded path");
+			expect(r.err).not.toContain("proposal changes AGENTS.md");
+			expect(await p.main()).toBe(p.before);
+			expect(readFileSync(p.file, "utf8")).toBe(saved);
+			expect(p.records()).toEqual([]);
+		}
+	});
+
+	test("a patch that renames AGENTS.md to notes.md is refused; so is one that renames an unguarded file into .omp, naming the old path", async () => {
+		const p = await proposed();
+		await repatch(p, ({ git }) => git("mv", "AGENTS.md", "notes.md"));
+		expect(JSON.parse(readFileSync(p.file, "utf8")).patch).toContain("rename to notes.md");
+		const r = await cli(p.fx, ["approve", "g1", "--now"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("g1's proposal changes notes.md, not a guarded path");
+		expect(await p.main()).toBe(p.before);
+		expect(existsSync(p.file)).toBe(true);
+
+		const q = await proposed();
+		writeFileSync(join(q.fx.repo, "a.txt"), "a\n");
+		await q.git("add", "a.txt");
+		await q.git("commit", "-q", "-m", "a");
+		await repatch(q, async ({ fx, git }) => { mkdirSync(join(fx.repo, ".omp")); await git("mv", "a.txt", ".omp/a.txt"); });
+		const s = await cli(q.fx, ["approve", "g1", "--now"]);
+		expect(s.code).toBe(1);
+		expect(s.err).toContain("g1's proposal changes a.txt, not a guarded path");
+	});
+
+	test("a patch touching only AGENTS.md, .roundhouse.json and .omp applies, and the commit and summary list those paths, not the proposal's files field", async () => {
+		const p = await proposed();
+		await repatch(p, ({ fx }) => {
+			writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS.replace("two\n", "2\n"));
+			writeFileSync(join(fx.repo, ".roundhouse.json"), "{}\n");
+			mkdirSync(join(fx.repo, ".omp"), { recursive: true });
+			writeFileSync(join(fx.repo, ".omp/x.md"), "x\n");
+		});
+		const r = await cli(p.fx, ["approve", "g1", "--now"]);
+		expect(r.code).toBe(0);
+		const after = await p.main();
+		expect(r.out).toContain("(.omp/x.md, .roundhouse.json, AGENTS.md)");
+		expect(await p.git("log", "-1", "--format=%s", after)).toBe("g1: apply the approved proposal to .omp/x.md, .roundhouse.json, AGENTS.md");
+		expect(p.records()).toMatchObject([{ decision: "approved", files: [".omp/x.md", ".roundhouse.json", "AGENTS.md"] }]);
+	});
+
 	test("--reject -m drops the proposal, comments the reason on the issue and records it; main is untouched", async () => {
 		const { fx, file, main, records, before } = await proposed();
 		expect((await cli(fx, ["approve", "g1", "--reject", "-m", " "])).code).toBe(2);

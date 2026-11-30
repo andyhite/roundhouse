@@ -6,6 +6,9 @@
 //   land with). The commit is built on main's tree in a temporary index, so no checkout changes but main's own: where
 //   main is checked out it is fast-forwarded there (git refuses if that would overwrite local changes), elsewhere the
 //   ref moves by compare-and-swap. A patch that doesn't apply to main changes nothing and names the file and hunk.
+//   Before anything else it reads the paths the patch itself touches (both sides of a rename) and refuses, changing
+//   nothing and keeping the proposal, unless every one is a guarded path (core GUARDED); those paths, not the
+//   proposal's files field, are what the commit message and the summary list.
 //   Not pushed: the next roundhouse merge pushes main.
 // roundhouse approve <id> --reject -m <why>: comments the reason on the issue, records the rejection and drops the proposal.
 // Both are the human's: under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses before reading anything (the bash
@@ -18,7 +21,7 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { normalizeShow, proposalsDir, readJson } from "./core.js";
+import { GUARDED, guardedPath, normalizeShow, proposalsDir, readJson } from "./core.js";
 
 const usage = "usage: roundhouse approve <id> [--now] | roundhouse approve <id> --reject -m <why>";
 const FAILED = Symbol("failed");
@@ -38,6 +41,14 @@ export function failedHunk(patch, file, line) {
 		}
 	}
 	return null;
+}
+
+// The paths a patch touches, from git's own reading of it: apply --numstat -z names each file's new path (a rename's
+// old one only in its "rename from" header, which a quoted name leaves quoted: not a guarded path, so refused).
+export function patchPaths(numstat, patch) {
+	const paths = new Set(numstat.split("\0").filter(Boolean).map((e) => e.split("\t").slice(2).join("\t")).filter(Boolean));
+	for (const l of patch.split("\n")) if (l.startsWith("rename from ")) paths.add(l.slice("rename from ".length));
+	return [...paths];
 }
 
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
@@ -77,19 +88,24 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		}
 
 		const git = (...args) => run(["git", ...args], { cwd, env });
+		// What the patch itself touches, read before anything else: only guarded paths may be applied, and the
+		// proposal's own files field (the commit message's and summary's) is not trusted to say.
+		tmp = mkdtempSync(join(tmpdir(), "roundhouse-approve-"));
+		const patchFile = join(tmp, "proposal.patch"), index = { cwd, env: { ...env, GIT_INDEX_FILE: join(tmp, "index") } };
+		writeFileSync(patchFile, p.patch);
+		const files = patchPaths(await must(["git", "apply", "--numstat", "-z", patchFile]), p.patch);
+		const outside = files.filter((f) => !guardedPath(f));
+		if (!files.length || outside.length) fail(`${id}'s proposal changes ${outside.length ? `${outside.join(", ")}, not a guarded path (${GUARDED.join(", ")})` : "no file"}: approve applies only changes to guarded files. Nothing changed and the proposal is kept: reject it (--reject -m <why>) and ask for a new one.`);
 		if (rest[0] !== "--now") {
 			const branch = p.branch;
 			const has = branch && !(await git("rev-parse", "--verify", "-q", `refs/heads/${branch}`)).code;
 			const landed = has
 				? !(await git("merge-base", "--is-ancestor", `refs/heads/${branch}`, "refs/heads/main")).code
 				: normalizeShow(await kata("show", id)).issue.status === "closed";
-			if (!landed) fail(`${id}'s branch ${branch ?? "(none recorded)"} isn't in main yet, so its proposal (${p.files.join(", ")}) waits: approve it once the branch has landed, or now with --now. Nothing changed.`);
+			if (!landed) fail(`${id}'s branch ${branch ?? "(none recorded)"} isn't in main yet, so its proposal (${files.join(", ")}) waits: approve it once the branch has landed, or now with --now. Nothing changed.`);
 		}
 
 		// The commit, built on main's tree without touching any checkout.
-		tmp = mkdtempSync(join(tmpdir(), "roundhouse-approve-"));
-		const patchFile = join(tmp, "proposal.patch"), index = { cwd, env: { ...env, GIT_INDEX_FILE: join(tmp, "index") } };
-		writeFileSync(patchFile, p.patch);
 		const base = await must(["git", "rev-parse", "--verify", "-q", "refs/heads/main"]);
 		await must(["git", "read-tree", base], index);
 		const applied = await run(["git", "apply", "--cached", patchFile], index);
@@ -99,7 +115,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			fail(`${id}'s proposal doesn't apply to main (${base.slice(0, 12)}): ${f ? `${f}${hunk ? `, hunk ${hunk}` : line ? `, the hunk at line ${line}` : ""}` : "see git's output"}. Main and the proposal are untouched: reject it (--reject -m <why>) and ask for a new one.\n${applied.err}`);
 		}
 		const tree = await must(["git", "write-tree"], index);
-		const message = `${id}: apply the approved proposal to ${p.files.join(", ")}\n\nProposed in ${id}'s handoff${p.branch ? ` on ${p.branch}` : ""}${p.commit ? ` (${p.commit})` : ""}; approved by ${by}${rest[0] === "--now" ? " before the branch was in main (--now)" : ""}.`;
+		const message = `${id}: apply the approved proposal to ${files.join(", ")}\n\nProposed in ${id}'s handoff${p.branch ? ` on ${p.branch}` : ""}${p.commit ? ` (${p.commit})` : ""}; approved by ${by}${rest[0] === "--now" ? " before the branch was in main (--now)" : ""}.`;
 		const commit = await must(["git", "commit-tree", tree, "-p", base, "-m", message]);
 
 		// Move main: fast-forward the checkout that has it, as roundhouse merge does, or the ref alone.
@@ -113,9 +129,9 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			? await run(["git", "-C", mainWt, "merge", "--ff-only", "-q", commit], { cwd, env })
 			: await run(["git", "update-ref", "-m", `roundhouse approve ${id}`, "refs/heads/main", commit, base], { cwd, env });
 		if (moved.code) fail(`couldn't move main to the approved commit (${moved.err || moved.out}). Main and the proposal are untouched; run it again.`);
-		record({ decision: "approved", commit, now: rest[0] === "--now" });
+		record({ decision: "approved", files, commit, now: rest[0] === "--now" });
 		rmSync(file, { force: true });
-		stdout(`Applied ${id}'s proposal to main as ${commit.slice(0, 12)} (${p.files.join(", ")}); recorded in ${join(common, "roundhouse", "approvals.jsonl")}. Not pushed: the next roundhouse merge pushes main.`);
+		stdout(`Applied ${id}'s proposal to main as ${commit.slice(0, 12)} (${files.join(", ")}); recorded in ${join(common, "roundhouse", "approvals.jsonl")}. Not pushed: the next roundhouse merge pushes main.`);
 		return 0;
 	} catch (e) {
 		if (e !== FAILED) { stderr(e.message); return 1; }
