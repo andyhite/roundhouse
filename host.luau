@@ -144,11 +144,13 @@ local PROJECTS = "projects"
 --   Linux: ~/.bun/bin, mise's install, ~/.local/bin; then PATH and /usr/local/bin.
 --   Windows: %USERPROFILE%\.bun\bin; then PATH. (The SDK names no omp folder for Windows.) Folders join with `;` and `\`.
 -- ponytail: fixed folders, read once; read a configured bun path if one turns up elsewhere.
-local OS = tern.runtime.os
-local WINDOWS = OS == "windows"
-local SEP, SLASH, BUN = if WINDOWS then ";" else ":", if WINDOWS then "\\" else "/", if WINDOWS then "bun.exe" else "bun"
-local function buildPath(): { string }
-	local home = (tern.getenv(if WINDOWS then "USERPROFILE" else "HOME")) or ""
+-- PATH, and NO_BUN: why bun can't start when none of those folders holds it (read once, as the folders are); nil when one
+-- does. One function, so the main chunk gains no locals (Luau allows it 200).
+local PATH, NO_BUN = (function(): (string, string?)
+	local platform = tern.runtime.os
+	local windows = platform == "windows"
+	local sep, slash = if windows then ";" else ":", if windows then "\\" else "/"
+	local home = (tern.getenv(if windows then "USERPROFILE" else "HOME")) or ""
 	local dirs, seen = {}, {}
 	local function add(dir: string)
 		local ok, there = pcall(tern.fs.exists, dir)
@@ -157,8 +159,8 @@ local function buildPath(): { string }
 			table.insert(dirs, dir)
 		end
 	end
-	add(`{home}{SLASH}.bun{SLASH}bin`)
-	if not WINDOWS then
+	add(`{home}{slash}.bun{slash}bin`)
+	if not windows then
 		-- mise keeps each bun version in installs/bun/<version>: its `latest` link, else the last version listed
 		local mise = home .. "/.local/share/mise/installs/bun"
 		local ok, versions = pcall(tern.fs.list, mise)
@@ -168,38 +170,27 @@ local function buildPath(): { string }
 		end
 		add(home .. "/.local/bin")
 	end
-	if OS == "macos" then
+	if platform == "macos" then
 		add(home .. "/Library/Application Support/Tern/omp/bin")
 	end
-	for dir in string.gmatch(tern.getenv("PATH") or (if WINDOWS then "" else "/usr/bin:/bin"), `[^{SEP}]+`) do
+	for dir in string.gmatch(tern.getenv("PATH") or (if windows then "" else "/usr/bin:/bin"), `[^{sep}]+`) do
 		add(dir)
 	end
-	if OS == "macos" then
+	if platform == "macos" then
 		add("/opt/homebrew/bin")
 	end
-	if not WINDOWS then
+	if not windows then
 		add("/usr/local/bin")
 	end
-	return dirs
-end
-local PATH_DIRS = buildPath()
-local PATH = table.concat(PATH_DIRS, SEP)
--- Why bun can't start, when none of those folders holds it (read once, as the folders are); nil when one does.
-local NO_BUN: string? = nil
-do
-	local found = false
-	for _, dir in PATH_DIRS do
-		local ok, there = pcall(tern.fs.exists, `{dir}{SLASH}{BUN}`)
-		found = found or (ok and there)
+	local bun = if windows then "bun.exe" else "bun"
+	for _, dir in dirs do
+		local ok, there = pcall(tern.fs.exists, `{dir}{slash}{bun}`)
+		if ok and there then
+			return table.concat(dirs, sep), nil
+		end
 	end
-	if not found then
-		NO_BUN = `bun not found in {if #PATH_DIRS > 0 then table.concat(PATH_DIRS, ", ") else "any folder on PATH"}`
-	end
-end
--- What a program that couldn't start says: that bun isn't there, when it isn't, else the OS's own words.
-local function startError(why: string): string
-	return NO_BUN or why
-end
+	return table.concat(dirs, sep), `bun not found in {if #dirs > 0 then table.concat(dirs, ", ") else "any folder on PATH"}`
+end)()
 -- The plugin package is the whole repo, linked or installed, so the tool is always beside this file.
 local BIN = tern.plugin.dir .. "/bin/roundhouse"
 -- The argv of `bun BIN <args>`; bun is found on PATH, so no /usr/bin/env (Windows has none).
@@ -238,7 +229,7 @@ end
 local function roundhouse(args: { string }, cwd: string, timeout: number, done: (any) -> ())
 	local ok, err = pcall(tern.process.run, roundhouseArgv(args), { cwd = cwd, env = { PATH = PATH }, timeout_ms = timeout }, done)
 	if not ok then
-		error(startError(errorLine(err)), 0)
+		error(NO_BUN or errorLine(err), 0)
 	end
 end
 
@@ -498,7 +489,7 @@ local function launch(p: any, args: { string }, since: number, delay: number, fa
 		setEntry(dir, { pid = child.pid })
 	else
 		procs[dir] = nil
-		exits[dir] = { status = 127, ms = 0, stderr = startError(tostring(child)), timedOut = false }
+		exits[dir] = { status = 127, ms = 0, stderr = NO_BUN or tostring(child), timedOut = false }
 	end
 	pollNow()
 end
@@ -906,7 +897,7 @@ function startWatcher()
 		watcher = child
 	else
 		-- raised at the call (the program couldn't start, an argument list too long): no exit comes
-		local why = startError(errorLine(child)) -- not its traceback
+		local why = NO_BUN or errorLine(child) -- not its traceback
 		failed(`roundhouse tower couldn't start: {why}`)
 		restartLater()
 	end

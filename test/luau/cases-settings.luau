@@ -75,7 +75,7 @@ end
 
 -- The argv after the tool's path.
 local function args(call: any): string
-	return table.concat(call.argv, " ", 4)
+	return table.concat(call.argv, " ", 3)
 end
 
 local function page(b: any, id: string)
