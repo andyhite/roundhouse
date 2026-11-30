@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
-import { ago, appendFeed, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, verifyHeld, verifyState } from "../src/core.js";
+import { ago, appendFeed, applyClears, checksProblem, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, verifyHeld, verifyState } from "../src/core.js";
 import { checkTimes, dur, selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git } from "./git.js";
@@ -1684,6 +1684,15 @@ describe("session alerts", () => {
 		const approval = sessionAlert({ state: "waiting_approval", since: at, activity: at, tool }, now);
 		expect(approval).toEqual({ kind: "approval", why: "is waiting for you to approve bash in its tab" });
 	});
+	test("a session held at its provider's usage limit is never stuck or provider-failing, however long it waits; without a reset time it is judged as any other", () => {
+		const now = Date.parse("2026-01-02T00:00:00Z"), since = "2026-01-01T00:00:00Z";
+		const held = { state: "usage_limit", since, activity: since, tool: null, usageLimit: { resetsAt: "2026-01-02T05:00:00Z" } };
+		expect(sessionAlert(held, now)).toBeNull();
+		expect(usageLimitOf(held)).toBe(Date.parse("2026-01-02T05:00:00Z"));
+		const noReset = { ...held, usageLimit: { error: "usage limit reached" } };
+		expect([usageLimitOf(noReset), usageLimitOf({ ...held, state: "idle" }), usageLimitOf(null)]).toEqual([null, null, null]);
+		expect(sessionAlert(noReset, now)).toMatchObject({ kind: "stuck" });
+	});
 });
 
 describe("the block's small texts", () => {
@@ -1727,6 +1736,29 @@ describe("the block's small texts", () => {
 		expect(reportedText({ state: "working", tool: { name: "read", since: at(61) } }, now)).toBe("running read · 61 min");
 		expect(reportedText({ state: "working", tool: { name: "read", since: new Date(now + 60_000).toISOString() } }, now)).toBe("running read · 0 min"); // a clock ahead is never negative
 		expect(reportedText({ state: "idle" }, now)).toBe("idle");
+	});
+	test("reportedText: a session held at its provider's usage limit says when it resumes", () => {
+		const resetsAt = Date.parse("2026-01-02T05:30:00Z");
+		expect(reportedText({ state: "usage_limit", since: at(3), usageLimit: { resetsAt: new Date(resetsAt).toISOString() } }, now)).toBe(`usage limit, resumes at ${localTime(resetsAt)}`);
+		expect(localTime(new Date(2026, 0, 2, 5, 3).getTime())).toBe("2026-01-02 05:03");
+	});
+	test("usageResetAt: the soonest an account of the provider is back, the latest of its exhausted limits; null unless every account is out with a reset to come", () => {
+		const now = 1_000_000, limit = (id, resetsAt, left) => ({ id, status: left > 0 ? "ok" : "exhausted", window: { resetsAt }, amount: { remainingFraction: left } });
+		const account = (provider, ...limits) => ({ provider, limits });
+		// both windows are out: back when the later one resets; another provider's report is none of its business
+		expect(usageResetAt([account("anthropic", limit("5h", now + 60_000, 0), limit("7d", now + 600_000, 0)), account("openai-codex", limit("x", now + 1, 0))], "anthropic", now)).toBe(now + 600_000);
+		// a window with room left doesn't count; an exhausted one is read from status as well as the fraction
+		expect(usageResetAt([account("anthropic", limit("5h", now + 60_000, 0), limit("7d", now + 600_000, 0.4))], "anthropic", now)).toBe(now + 60_000);
+		expect(usageResetAt([account("anthropic", { status: "exhausted", window: { resetsAt: now + 5 } })], "anthropic", now)).toBe(now + 5);
+		// two accounts: the first to come back
+		expect(usageResetAt([account("anthropic", limit("a", now + 900_000, 0)), account("anthropic", limit("b", now + 300_000, 0))], "anthropic", now)).toBe(now + 300_000);
+		// an account that can still serve, no report, nothing exhausted, a reset already past or unknown: not a usage limit omp can wait out
+		expect(usageResetAt([account("anthropic", limit("a", now + 900_000, 0)), account("anthropic", limit("b", now + 300_000, 0.2))], "anthropic", now)).toBeNull();
+		expect(usageResetAt([account("openai-codex", limit("x", now + 1, 0))], "anthropic", now)).toBeNull();
+		expect(usageResetAt([account("anthropic", limit("a", now + 1, 0.5))], "anthropic", now)).toBeNull();
+		expect(usageResetAt([account("anthropic", limit("a", now - 1, 0))], "anthropic", now)).toBeNull();
+		expect(usageResetAt([account("anthropic", limit("a", undefined, 0))], "anthropic", now)).toBeNull();
+		expect([usageResetAt(undefined, "anthropic", now), usageResetAt([], "anthropic", now)]).toEqual([null, null]);
 	});
 });
 

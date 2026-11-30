@@ -1884,6 +1884,38 @@ const toolLabel = (tool) => tool.command?.split("\n")[0].trim() || tool.name;
 const ranFor = (since, now) => `${Math.floor(Math.max(0, now - Date.parse(since)) / 60_000)} min`;
 // The model a retrying session's failing requests go to and why they fail: "stub/m1 (429 rate limited)".
 export const retryLabel = (retry) => `${retry?.model ?? "its model"}${retry?.error ? ` (${retry.error.split("\n")[0].slice(0, 120)})` : ""}`;
+// A session omp stopped on its provider's usage limit, which omp/one-shot.js holds open until the limit resets, reports
+// state "usage_limit" and usageLimit.resetsAt (ISO); this is that reset in epoch ms, null for any other report (a stop whose
+// reset the extension couldn't learn isn't held, so it never reports the state: it ends as today).
+export function usageLimitOf(r) {
+	if (r?.state !== "usage_limit") return null;
+	const t = Date.parse(r.usageLimit?.resetsAt);
+	return Number.isFinite(t) ? t : null;
+}
+// "2026-11-30 18:05", local: the reset can be days away (a weekly window), so the date is always there.
+export function localTime(ms) {
+	const d = new Date(ms), p = (n) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+export const usageLimitText = (ms) => `usage limit, resumes at ${localTime(ms)}`;
+// When the provider's usage limit lifts, from `omp usage --json`'s reports: how a session that stopped on an error learns
+// the limit is why. An account of the provider with no exhausted limit can still serve (omp would have rotated to it), so
+// the error wasn't the limit; otherwise the soonest an account comes back, the latest reset among its exhausted limits.
+// null: no report for the provider, an account with room left, or an exhausted limit with no reset still to come.
+// ponytail: every exhausted limit of the account counts, scope (a model tier's own window) ignored; a window that frees
+// the failing model earlier only makes the session wait longer than it had to.
+export function usageResetAt(reports, provider, now) {
+	const mine = (Array.isArray(reports) ? reports : []).filter((r) => r?.provider === provider);
+	if (!mine.length) return null;
+	let soonest = Infinity;
+	for (const r of mine) {
+		const out = (Array.isArray(r.limits) ? r.limits : []).filter((l) => l?.status === "exhausted" || l?.amount?.remainingFraction <= 0);
+		const times = out.map((l) => l.window?.resetsAt);
+		if (!out.length || !times.every((t) => Number.isFinite(t) && t > now)) return null;
+		soonest = Math.min(soonest, Math.max(...times));
+	}
+	return soonest;
+}
 // What the loop's watch alerts about a reported state: approval while a tool waits on a person; stuck after 15
 // min with no activity, unless the main agent's tool runs (it reports nothing until it ends; a subagent's events
 // are activity), which gets 45 min. A question (ask) waits on you and the block says so: no alert. A session omp
@@ -1892,6 +1924,7 @@ export const retryLabel = (retry) => `${retry?.model ?? "its model"}${retry?.err
 // nothing to alert. An alert names the tool, never a bash command's text: alerts go to feed.jsonl (kept) and the
 // notify hook (off the machine), and a command line can carry a token.
 export function sessionAlert(r, now) {
+	if (usageLimitOf(r) !== null) return null; // waiting for the provider's limit to reset, which the block says: nothing to do in its tab
 	if (r?.state === "waiting_approval") return { kind: "approval", why: `is waiting for you to approve ${r.tool?.name ?? "something"} in its tab` };
 	if (r?.state === "retrying") return now - Date.parse(r.since) >= 15 * 60_000 ? { kind: "provider", why: `has been retrying ${retryLabel(r.retry)} for ${ranFor(r.since, now)}: its model provider is failing, not the agent` } : null;
 	if (!r || r.state === "waiting_input" || !(now - Date.parse(r.activity) >= 15 * 60_000)) return null;
@@ -1903,6 +1936,7 @@ export function sessionAlert(r, now) {
 export function reportedText(r, now) {
 	if (r.state === "waiting_approval") return "waiting for approval";
 	if (r.state === "waiting_input") return "waiting for an answer";
+	if (usageLimitOf(r) !== null) return usageLimitText(usageLimitOf(r));
 	if (r.state === "retrying") return `retrying ${retryLabel(r.retry)} · ${ranFor(r.since, now)}`;
 	return r.tool ? `running ${toolLabel(r.tool)} · ${ranFor(r.tool.since, now)}` : r.state;
 }
@@ -2465,6 +2499,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const state = (r) => {
 			const st = r.alert ? ALERT_STATE[r.alert] ?? { dot: "error", text: r.alert }
 				: r.reported?.state === "retrying" ? { dot: "warning", text: "retrying" } // its provider fails; omp retries on its own
+				: usageLimitOf(r.reported) !== null ? { dot: "info", text: "usage limit" } // waits for the provider's limit to reset, then continues on its own
 				: sessionWait(r) ? { dot: tone(sessionWait(r)), text: "waiting for verification" }
 				: sessionHold(r) ? { dot: tone(sessionHold(r)), text: "checking" }
 				: { working: { dot: "success", text: "working" }, waiting_input: { dot: "warning", text: "needs you" }, idle: { dot: "muted", text: "idle" } }[agents[r.tab]]

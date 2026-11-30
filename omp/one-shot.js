@@ -1,17 +1,21 @@
 // Loaded by roundhouse (src/loop.js) through `omp -e`. Ends the session once the agent has finished
 // and stayed idle, so the shell records its exit and the loop can finalize it before admitting more work.
 // A session omp is retrying (between auto_retry_start and auto_retry_end) isn't finished: omp ends the agent
-// run on each failed attempt and starts another after its backoff, which can outlast the idle pause.
+// run on each failed attempt and starts another after its backoff, which can outlast the idle pause. Nor is one the
+// provider's usage limit stopped, when `omp usage --json` says when the limit resets (core.js usageResetAt): it stays open,
+// reporting state usage_limit with usageLimit { resetsAt, model, error }, until the loop's message (the inbox, below) starts
+// its next turn once the reset has passed. With no reset known it ends as any finished session does.
 // Writes {id, file} of this omp session to ROUNDHOUSE_OMP, so the loop logs its id and cost.
 // With ROUNDHOUSE_SUBAGENT_MODEL set (route.subagents: the loop resolved that tier's selector), every subagent this
 // session spawns runs on it, whatever omp's roles would pick; unset, subagents are left alone.
 // Writes the main session's state to ROUNDHOUSE_STATE (atomically, on every event below), which the loop's
-// watch reads instead of the screen: { state: working | idle | retrying | waiting_approval | waiting_input, since
+// watch reads instead of the screen: { state: working | idle | retrying | usage_limit | waiting_approval | waiting_input, since
 // (when state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
 // only, first 200 chars), since } | null (the longest-running tool of the main agent), cost (USD, running
 // total of every assistant message of the main agent and its subagents: what core.js's ompUsage sums from the
 // transcripts, kept here so status needn't re-read them), retry (while retrying: { attempt, maxAttempts, error (the
-// last failure), model (provider/id omp retries on) }, until the provider answers), fallback (once omp switched
+// last failure), model (provider/id omp retries on) }, until the provider answers), usageLimit (while it waits for a usage limit
+// to reset: { resetsAt (ISO), model, error }, until its next turn starts), fallback (once omp switched
 // models on a failure: { from, to }, kept for the rest of the session) }. Times are ISO strings.
 // In a managed session (ROUNDHOUSE_MANAGED=1) it holds the agent to the session prompt's rules (src/core.js decides):
 // a bash command the role must not run (bashRefusal) is blocked before it runs, in subagents too, and the main session
@@ -30,7 +34,7 @@
 // Tern restart) delivers only what came after; finalize removes it with the inbox.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, proposalsDir, readInbox, sessionIssue, snapshot, validBranch } from "../src/core.js";
+import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, proposalsDir, readInbox, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
 
 function guard(pi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
@@ -204,18 +208,38 @@ export default function oneShot(pi) {
 			for (const text of got.texts) pi.sendUserMessage(text, { attribution: "agent" });
 		}, 1_000);
 	});
-	let timer, retrying = false;
+	let timer, retrying = false, usageLimit = null, looking = false;
 	// The pause lets a mechanical "Continue" nudge start its run before the check. A check that finds the
 	// session busy pauses again, so a finished session always ends without a further agent_end; the
-	// clearTimeout keeps only one check pending.
+	// clearTimeout keeps only one check pending. A session stopped at its provider's usage limit (usageLimit, below)
+	// isn't finished either: it waits, however long, for the loop to tell it the limit has reset.
 	const pause = (ctx) => {
 		clearTimeout(timer);
 		timer = setTimeout(() => {
-			if (!retrying && ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
+			if (!retrying && !usageLimit && !looking && ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
 			else pause(ctx);
 		}, 10_000);
 	};
 	pi.on("agent_end", (_event, ctx) => pause(ctx));
+	// What `omp usage --json` says of the provider's limits is how an error stop is told to be a usage limit, and when it
+	// resets (core.js usageResetAt); no reset known, it's an ordinary stop and ends as it always did. Called for every
+	// error stop of the main agent, a failed attempt of omp's own retry included, one lookup at a time.
+	let rewrite = () => {};
+	pi.on("agent_end", async (event, ctx) => {
+		const last = event?.messages?.at(-1);
+		if (ctx.agent?.kind === "sub" || looking || last?.role !== "assistant" || last.stopReason !== "error") return;
+		looking = true;
+		try {
+			const provider = last.provider ?? ctx.models?.current?.()?.provider;
+			const r = await pi.exec("omp", ["usage", "--json"], { cwd: ctx.cwd, timeout: 30_000 });
+			const at = r.code === 0 ? usageResetAt(JSON.parse(r.stdout).reports, provider, Date.now()) : null;
+			if (at !== null) usageLimit = { resetsAt: new Date(at).toISOString(), model: last.model ? `${provider}/${last.model}` : provider, error: String(last.errorMessage ?? "").split("\n")[0].slice(0, 200) };
+		} catch {} // omp can't say: an ordinary stop
+		looking = false;
+		rewrite();
+		pause(ctx);
+	});
+	pi.on("agent_start", (_event, ctx) => { if (ctx.agent?.kind !== "sub") usageLimit = null; }); // the loop's nudge, or anyone's prompt: working again
 	pi.on("auto_retry_start", (_event, ctx) => { if (ctx.agent?.kind !== "sub") retrying = true; });
 	pi.on("auto_retry_end", (_event, ctx) => { if (ctx.agent?.kind !== "sub") { retrying = false; pause(ctx); } });
 
@@ -230,12 +254,13 @@ export default function oneShot(pi) {
 	};
 	// retrying until omp's auto_retry_end: the failing request is the main agent's whatever it was doing
 	const report = (paid = 0) => {
-		const s = approvals ? "waiting_approval" : [...tools.values()].some((t) => t.name === "ask") ? "waiting_input" : retry ? "retrying" : base;
+		const s = approvals ? "waiting_approval" : [...tools.values()].some((t) => t.name === "ask") ? "waiting_input" : retry ? "retrying" : usageLimit ? "usage_limit" : base;
 		if (s !== state) { state = s; since = now(); }
 		let cost = 0; // subagents add to it in the file between the main agent's events
 		try { cost = JSON.parse(readFileSync(file, "utf8")).cost ?? 0; } catch {}
-		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid, ...(retry && { retry }), ...(fallback && { fallback }) });
+		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid, ...(retry && { retry }), ...(usageLimit && { usageLimit }), ...(fallback && { fallback }) });
 	};
+	rewrite = () => report();
 	// A subagent runs its own copy of this extension, so its events only move the main session's activity and
 	// cost in the file (sync read and write: nothing else runs between them); the main agent's set its state.
 	const on = (name, fn = () => {}) => pi.on(name, (event, ctx) => {

@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, pruneBudgets, prState, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readCi, readJson, readLanding, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, excludeFromGit, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, guardedNamed, intakeKind, intakeOutcome, intakeQuestions, judgeIntake, judgeTier, KATA_EXT, landingPrompt, loggedSpend, MAIN_CHECK, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, outcomeOf, paneless, parseArgs, pidAlive, PR_FIELDS, pruneBudgets, prState, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readCi, readJson, readLanding, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runUsage, sessionAlert, snapshot, stepLines, submittedWork, tabName, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { nextRun } from "./next.js";
 import { lockf } from "./verify.js";
 
@@ -1364,29 +1364,35 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			const routing = await router(await routeState(role, shown, shown.issue.metadata?.["work.branch"]), raise);
 			if (routing) p = { model: routing.model, tier: routing.tier, tierP: routing.tierP };
 		}
-		const by = retryingOn(p.model);
+		const by = failingOn(p.model);
 		if (by) { hold({ id, model: p.model }, by); return false; }
 		return p;
 	}
-	// A running session omp reports retrying (omp/one-shot.js: its provider rate-limits it or is down) holds every
-	// launch that would run the same selector (null: omp's default), since it would only fail the same way: holds maps
-	// selector -> { by: the retrying session's issue, ids: issues held }, kept out of the picks while the hold lasts.
-	// The feed says so once when it starts and once when that selector has no retrying session left (releaseHolds,
-	// from each admission and the watch).
+	// A running session omp reports retrying (omp/one-shot.js: its provider rate-limits it or is down) or stopped at its
+	// provider's usage limit (waiting for the reset) holds every launch that would run the same selector (null: omp's
+	// default), since it would only fail the same way: holds maps selector -> { by: that session's issue, ids: issues held },
+	// kept out of the picks while the hold lasts. The feed says so once when it starts and once when that selector has no
+	// such session left (releaseHolds, from each admission and the watch); a usage limit's hold lasts until its session
+	// works again, which it does on its own once the limit resets (watch).
 	const holds = new Map();
 	const selector = (model) => model ?? "omp's default model";
-	const retryingOn = (model) => [...running.values()].find((t) => t.state === "running" && (t.model ?? null) === (model ?? null) && readReported(t.stateFile)?.state === "retrying") ?? null;
+	const failingOn = (model) => [...running.values()].find((t) => {
+		if (t.state !== "running" || (t.model ?? null) !== (model ?? null)) return false;
+		const r = readReported(t.stateFile);
+		return r?.state === "retrying" || usageLimitOf(r) !== null;
+	}) ?? null;
 	function hold(rec, by) {
 		const key = rec.model ?? null;
 		if (!holds.has(key)) {
 			holds.set(key, { by: by.id, ids: new Set() });
-			say(yellow(`${clock()}  ⏸ launches on ${selector(key)} wait: ${by.id} is retrying ${retryLabel(readReported(by.stateFile)?.retry)}, so its provider is failing. They resume once it works again.`));
+			const r = readReported(by.stateFile), limit = usageLimitOf(r);
+			say(yellow(`${clock()}  ⏸ launches on ${selector(key)} wait: ${by.id} ${limit !== null ? `hit its provider's usage limit, which resets at ${localTime(limit)}. They resume once it continues` : `is retrying ${retryLabel(r?.retry)}, so its provider is failing. They resume once it works again`}.`));
 		}
 		holds.get(key).ids.add(rec.id);
 	}
 	function releaseHolds() {
 		let released = false;
-		for (const [key, h] of holds) if (!retryingOn(key)) {
+		for (const [key, h] of holds) if (!failingOn(key)) {
 			holds.delete(key);
 			released = true;
 			say(green(`${clock()}  ▶ ${h.by} works again (or ended): launches on ${selector(key)} resume${h.ids.size ? ` (${[...h.ids].join(", ")})` : ""}`));
@@ -1783,7 +1789,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// provider. A session without a report (an older loop started it) gets none: no guess. A model omp fell back to is
 	// kept on the run (fallback, logged with it), and launches held for a provider that works again resume. And
 	// budget.issue: a running session whose spend, with what its issue's logged sessions spent, reaches it is told once
-	// (rec.budgetTold, saved) to hand off; never stopped.
+	// (rec.budgetTold, saved) to hand off; never stopped. A session held at its provider's usage limit alerts nothing: it's told
+	// to carry on once the limit has reset (resumeAfterLimit).
 	async function watch() {
 		if (watching) return;
 		watching = true;
@@ -1806,8 +1813,21 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`);
 				t.alerted = kind;
 				overBudget(t);
+				resumeAfterLimit(t, reported);
 			}
 		} finally { watching = false; }
+	}
+	// A session omp holds at its provider's usage limit (omp/one-shot.js) is told once, when the reset has passed, to carry on:
+	// its inbox starts the turn. rec.limitTold is the report's `since` it was told for, so a session that hits the limit again
+	// (a new report) is told again at its new reset, and one told but not yet started isn't told twice.
+	function resumeAfterLimit(rec, reported) {
+		const at = usageLimitOf(reported);
+		if (at === null || time.now() < at || rec.limitTold === reported.since) return;
+		const told = tell(rec.inboxFile, "roundhouse: your provider's usage limit has reset. Carry on with your work where you stopped.", time.now());
+		if (!told) return; // no inbox (an older loop started it): nothing to say, nothing to repeat
+		rec.limitTold = reported.since;
+		records.save(rec);
+		say(`${clock()}  ${green("▶")} ${bold(rec.id)}  its provider's usage limit reset: told its session to continue`);
 	}
 	function overBudget(rec) {
 		const own = readBudgets(statusDir)[rec.id], limit = own ?? config.budget?.issue;

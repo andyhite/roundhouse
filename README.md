@@ -64,7 +64,9 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
 
 The kata queue feeds intake, then a generator session builds the issue and an evaluator session checks it. A verified commit is merged by fast-forward after the check passes on `main`; anything stuck, over its limits, needing an answer or filed by an author intake doesn't trust (see [Trust](#trust)) gets `needs-human` and waits for your reply.
 
-The full flow, each part of it (intake, sessions, publishing, checks, questions, `needs-human`, stuck sessions, the session contract, updates), is in [docs/loop.md](docs/loop.md).
+The full flow, each part of it (intake, sessions, publishing, checks, questions, `needs-human`, stuck sessions, provider trouble, the session contract, updates), is in [docs/loop.md](docs/loop.md).
+
+A session whose provider's usage limit (a 5-hour window, a weekly cap) stops it isn't counted as a failure: while omp can say when the limit resets (`omp usage`), the session stays open, `roundhouse status` and the block show `usage limit, resumes at <time>`, no new session launches on that model until it works again, and once the reset has passed the loop tells it to carry on. No stuck or provider alert, no notification, and the wait doesn't count toward `limits.infra`. With no reset time known, the session ends as before.
 
 ## Trust
 

@@ -1,9 +1,14 @@
-// omp/one-shot.js's shutdown pause: a check that finds the session busy is repeated until it is idle.
+// omp/one-shot.js's shutdown pause: a check that finds the session busy is repeated until it is idle; a session stopped at
+// its provider's usage limit, with a reset time known, isn't finished until its next turn starts.
 import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import oneShot from "../omp/one-shot.js";
 
-// Run the extension against a fake pi with a manual clock (the pause is a plain setTimeout).
-function setup() {
+// Run the extension against a fake pi with a manual clock (the pause is a plain setTimeout). usage: what `omp usage
+// --json` answers (the extension's only exec) as its `reports`; given, the extension also reports its state to a file.
+function setup(usage) {
 	const handlers = {};
 	const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
 	let now = 0, next = 1;
@@ -12,8 +17,11 @@ function setup() {
 	globalThis.clearTimeout = (id) => timers.delete(id);
 	const managed = process.env.ROUNDHOUSE_MANAGED; // a managed session's guard needs omp's zod, which this fake lacks
 	delete process.env.ROUNDHOUSE_MANAGED;
-	oneShot({ on: (n, fn) => (handlers[n] ??= []).push(fn) });
+	const kept = process.env.ROUNDHOUSE_STATE, state = join(mkdtempSync(join(tmpdir(), "roundhouse-oneshot-")), "state.json");
+	if (usage) process.env.ROUNDHOUSE_STATE = state; else delete process.env.ROUNDHOUSE_STATE;
+	oneShot({ on: (n, fn) => (handlers[n] ??= []).push(fn), exec: async () => ({ code: 0, stdout: JSON.stringify({ reports: usage ?? [] }) }) });
 	if (managed !== undefined) process.env.ROUNDHOUSE_MANAGED = managed;
+	if (kept !== undefined) process.env.ROUNDHOUSE_STATE = kept; else delete process.env.ROUNDHOUSE_STATE;
 	const advance = (ms) => {
 		const end = now + ms;
 		for (;;) {
@@ -25,7 +33,9 @@ function setup() {
 		}
 		now = end;
 	};
-	return { handlers, advance, restore: () => Object.assign(globalThis, real) };
+	// every handler of an event, in registration order, as omp calls them
+	const emit = async (name, event, ctx) => { for (const h of handlers[name] ?? []) await h(event, ctx); };
+	return { handlers, advance, emit, reported: () => JSON.parse(readFileSync(state, "utf8")), restore: () => Object.assign(globalThis, real) };
 }
 
 test("a busy check is repeated and shuts down once idle, with no further agent_end", () => {
@@ -57,5 +67,56 @@ test("a running retry is not shut down; the check resumes when it ends", () => {
 		t.handlers.auto_retry_end[0]({}, ctx);
 		t.advance(10_000);
 		expect(shutdowns).toBe(1);
+	} finally { t.restore(); }
+});
+
+// An error stop of the main agent, as omp's agent_end carries it, and the usage report's one provider.
+const stop = { messages: [{ role: "user" }, { role: "assistant", stopReason: "error", provider: "anthropic", model: "claude-x", errorMessage: "You've hit your usage limit\nresets later" }] };
+const report = (provider, resetsAt, left) => [{ provider, limits: [{ id: "5h", status: left > 0 ? "ok" : "exhausted", window: { resetsAt }, amount: { remainingFraction: left } }] }];
+
+test("an error stop at the provider's usage limit, its reset known, is reported and held open until the next turn starts, then shut down as any finished session", async () => {
+	const resetsAt = Date.now() + 3_600_000;
+	const t = setup(report("anthropic", resetsAt, 0));
+	try {
+		let shutdowns = 0;
+		const ctx = { isIdle: () => true, hasPendingMessages: () => false, shutdown: () => shutdowns++ };
+		await t.emit("agent_start", {}, ctx);
+		await t.emit("agent_end", stop, ctx);
+		expect(t.reported()).toMatchObject({ state: "usage_limit", usageLimit: { resetsAt: new Date(resetsAt).toISOString(), model: "anthropic/claude-x", error: "You've hit your usage limit" } });
+		t.advance(5 * 3_600_000);
+		expect(shutdowns).toBe(0); // idle for hours, still open
+		await t.emit("agent_start", {}, ctx); // the loop's message started its turn
+		expect(t.reported().state).toBe("working");
+		expect(t.reported()).not.toHaveProperty("usageLimit");
+		await t.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] }, ctx);
+		t.advance(10_000);
+		expect(shutdowns).toBe(1);
+	} finally { t.restore(); }
+});
+
+test("an error stop whose usage-limit reset can't be known ends as any stop does: another provider's report, room left, or a reset already past", async () => {
+	for (const usage of [report("openai-codex", Date.now() + 3_600_000, 0), report("anthropic", Date.now() + 3_600_000, 0.3), report("anthropic", Date.now() - 1, 0), []]) {
+		const t = setup(usage);
+		try {
+			let shutdowns = 0;
+			const ctx = { isIdle: () => true, hasPendingMessages: () => false, shutdown: () => shutdowns++ };
+			await t.emit("agent_end", stop, ctx);
+			expect(t.reported().state).toBe("idle");
+			t.advance(10_000);
+			expect(shutdowns).toBe(1);
+		} finally { t.restore(); }
+	}
+});
+
+test("a stop that isn't an error never asks omp for usage, and a subagent's error stop never holds the main session", async () => {
+	const t = setup(report("anthropic", Date.now() + 3_600_000, 0));
+	try {
+		let shutdowns = 0;
+		const ctx = { isIdle: () => true, hasPendingMessages: () => false, shutdown: () => shutdowns++ };
+		await t.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop", provider: "anthropic" }] }, ctx);
+		await t.emit("agent_end", stop, { ...ctx, agent: { kind: "sub" } });
+		t.advance(10_000);
+		expect(shutdowns).toBe(1); // the pause was armed (a new agent_end replaces the pending check) and no usage limit held it
+		expect(t.reported().state).not.toBe("usage_limit");
 	} finally { t.restore(); }
 });

@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { fitCell, homePath, mins, toolHash, towerView } from "../src/core.js";
+import { fitCell, homePath, localTime, mins, toolHash, towerView } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
 import { concurrent } from "./loop-fixture.js";
 import { repoWorld } from "./repo-world.js";
@@ -632,6 +632,17 @@ test("a session omp is retrying shows retrying with its provider's error, then p
 	]);
 	expect(alpha.rows.map((r) => r.cells[0].dot)).toEqual(["error", "warning"]); // failing: an alert; retrying: omp handles it, no alert yet
 	expect(grouped(v, v.needs)).toEqual(["alpha: alert Second  a2 its model provider keeps failing: omp has retried it for a while 0m"]);
+});
+
+test("a session held at its provider's usage limit shows when it resumes, with no alert and nothing in Needs you", async () => {
+	const now = NOW, at = (min) => new Date(now - min * 60_000).toISOString(), resetsAt = now + 3 * 3_600_000;
+	const reported = { state: "usage_limit", since: at(3), activity: at(3), tool: null, usageLimit: { resetsAt: new Date(resetsAt).toISOString(), model: "anthropic/claude-x", error: "usage limit reached" } };
+	const s = { running: true, slots: 2, main: { status: "ok" }, pending: [], active: [{ runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 60_000, model: "anthropic/claude-x", reported, alert: null }] };
+	const v = towerView([{ dir: "/x/alpha", name: "alpha", listed: true, status: s, last: null, error: null, waiting: [] }], now);
+	const [alpha] = v.sections;
+	expect(texts(alpha)).toEqual([`usage limit generator claude-x a1 First usage limit, resumes at ${localTime(resetsAt)} 1m ?`]);
+	expect(alpha.rows[0].cells[0].dot).toBe("info");
+	expect(grouped(v, v.needs)).toEqual([]);
 });
 
 test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", async () => {

@@ -5,7 +5,7 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { budgetSummary, readBudgets, CHECKS, checksProblem, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { runCommand } from "./command.js";
 
 
@@ -59,8 +59,9 @@ const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` 
 // models. The routing tier stays in the run record, log.jsonl and --json, not in what a person reads here. A session omp
 // switched to a fallback model on a provider failure shows both (modelShown).
 const model = (r) => { const s = modelShown(r, { bare: false }); return s ? `  model ${s}` : ""; };
-// A running session omp is retrying: its provider is failing, not the agent.
-const retrying = (r) => (r.reported?.state === "retrying" ? `  retrying ${retryLabel(r.reported.retry)} since ${r.reported.since}` : "");
+// A running session omp is retrying: its provider is failing, not the agent. One held at its provider's usage limit says
+// when it resumes.
+const retrying = (r) => (r.reported?.state === "retrying" ? `  retrying ${retryLabel(r.reported.retry)} since ${r.reported.since}` : usageLimitOf(r.reported) !== null ? `  ${usageLimitText(usageLimitOf(r.reported))}` : "");
 const retryOf = () => PUSH_RETRY; // records from before roundhouse push name `git push`: the one command is the retry
 const pushText = (p) => !p ? "" : `  on main, ${{
 	pushed: `pushed to ${p.remote}`, disabled: "push disabled", already: "already published",

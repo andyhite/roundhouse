@@ -9,7 +9,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
-import { GUARDED, resolveModels, stepLines, tell, towerView, verifyState } from "../src/core.js";
+import { GUARDED, localTime, resolveModels, stepLines, tell, towerView, verifyState } from "../src/core.js";
 import { main as towerMain } from "../src/tower.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
@@ -3622,6 +3622,72 @@ describe("watch", () => {
 		expect(fx.jsonl().find((r) => r.id === "g2")).not.toHaveProperty("fallback");
 		expect((await cli(fx, ["history"])).out).toMatch(/generator g1 .*model gen\/A → gen\/A2/);
 	}, 60_000);
+
+	// what omp/one-shot.js reports once it holds a session at its provider's usage limit (usageLimit: no resetsAt when none is known)
+	const limited = (fx, file, usageLimit) => writeFileSync(file, JSON.stringify({ state: "usage_limit", since: ago(fx, 0), activity: ago(fx, 0), tool: null, usageLimit: { model: "anthropic/claude-x", error: "usage limit reached", ...usageLimit } }));
+	const counted = (fx) => { const f = join(fx.repo, ".git/roundhouse/counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")).infra : 0; };
+	const told = (inboxFile) => readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
+
+	test("a session stopped at its provider's usage limit stays open, holds its selector, shows when it resumes and alerts nothing; the clock passing the reset tells it to carry on; nothing counts toward limits.infra", async () => {
+		const fx = await fixture({ limits: { infra: 1 } }); // one counted failure would drain the loop
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		const { stateFile, inboxFile } = readRecord(fx, fx.records()[0]);
+		const resetsAt = fx.clock.now() + 20 * 60_000;
+		limited(fx, stateFile, { resetsAt: new Date(resetsAt).toISOString() });
+		addReview(fx); // both run omp's default (no selector)
+		const text = `launches on omp's default model wait: g1 hit its provider's usage limit, which resets at ${localTime(resetsAt)}. They resume once it continues.`;
+		const held = (fx) => feedTexts(fx).filter((t) => t.includes("launches on omp's default model wait"));
+		await waitFor(fx, "the hold in the feed", () => held(fx).length > 0);
+		expect(held(fx)).toEqual([expect.stringMatching(new RegExp(`⏸ ${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`))]);
+		await fx.rounds("admit", 3);
+		await watches(fx, 5);
+		expect(existsSync(fx.f("omp-g2.argv"))).toBe(false); // held: g2 never launched, never claimed
+		expect(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.g2.owner).toBeNull();
+		const s = await until(fx, "the usage limit in status", (s) => s.active[0]?.reported?.state === "usage_limit");
+		expect(s.active[0].alert).toBeNull();
+		expect((await cli(fx, ["status"])).out).toContain(`  usage limit, resumes at ${localTime(resetsAt)}`);
+		expect(alerts(fx)).toEqual([]);
+		expect(told(inboxFile)).toEqual([]); // the reset hasn't come
+		await waitFor(fx, "g1 told to carry on", () => told(inboxFile).length > 0);
+		expect(fx.clock.now()).toBeGreaterThanOrEqual(resetsAt);
+		expect(told(inboxFile)).toEqual(["roundhouse: your provider's usage limit has reset. Carry on with your work where you stopped."]);
+		expect(feedTexts(fx).filter((t) => t.includes("usage limit reset: told its session to continue"))).toHaveLength(1);
+		await watches(fx, 3);
+		expect(told(inboxFile)).toHaveLength(1); // once, though the session hasn't reported working yet
+		expect(existsSync(fx.f("omp-g2.argv"))).toBe(false); // the hold lasts until g1 works again
+		report(fx, stateFile, { state: "working" }); // its next turn started
+		await waitFor(fx, "g2 to launch", () => existsSync(fx.f("omp-g2.argv")));
+		expect(feedTexts(fx).filter((t) => t.includes("launches on omp's default model resume"))).toEqual([expect.stringMatching(/▶ g1 works again \(or ended\): launches on omp's default model resume \(g2\)$/)]);
+		expect(alerts(fx)).toEqual([]);
+		expect(counted(fx)).toBe(0);
+		expect(loop.out).not.toContain("infrastructure failures");
+		loop.stop();
+		fx.release("g1"); fx.release("g2");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 90_000);
+
+	test("a usage-limit stop with no reset time behaves as it does today: nothing is held or shown, and the session is judged like any other", async () => {
+		const fx = await fixture();
+		for (const id of ["g1", "g2"]) writeFileSync(fx.f(`linger-${id}`), "");
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		const { stateFile, inboxFile } = readRecord(fx, fx.records()[0]);
+		limited(fx, stateFile, {}); // no resetsAt
+		addReview(fx);
+		await waitFor(fx, "g2 to launch", () => existsSync(fx.f("omp-g2.argv"))); // not held
+		expect(feedTexts(fx).some((t) => t.includes("launches on"))).toBe(false);
+		await watches(fx, 2);
+		expect((await cli(fx, ["status"])).out).not.toContain("usage limit, resumes");
+		expect(told(inboxFile)).toEqual([]);
+		await watches(fx, 16); // 16 min without activity: stuck, as for any session
+		expect(alerts(fx)).toEqual([expect.stringMatching(/^g1 \(Issue one\) has shown no activity for 1[56] min: it looks stuck\.$/)]);
+		expect(told(inboxFile)).toEqual([]);
+		loop.stop();
+		fx.release("g1"); fx.release("g2");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 90_000);
 });
 
 // ── asking you: a session's question goes to omp's ask first, needs-human only when nobody answers in time ──
