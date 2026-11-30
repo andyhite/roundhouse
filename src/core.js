@@ -150,6 +150,11 @@ export function atomicWrite(path, text) {
 		throw e;
 	}
 }
+// True when both paths read as files with the same bytes (a link into another checkout's copy of a file counts as this tool's).
+export function sameContent(a, b) {
+	try { return readFileSync(a).equals(readFileSync(b)); } catch { return false; }
+}
+
 export function readJson(path, fallback = null) {
 	try { return JSON.parse(readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw e; }
 }

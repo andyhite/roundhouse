@@ -454,6 +454,30 @@ concurrent("doctor reports an unparseable config once and still shows a worktree
 	expect(find("main check", /passes/)[0].data.sha).toBe(sha);
 });
 
+concurrent("doctor fails a prompt link whose target's content differs from the tool's, naming link and target; a byte-identical copy is ok", async () => {
+	const { w } = healthy();
+	const prompts = join(w.home, ".omp/agent/prompts");
+	const old = join(w.base, "old-checkout/prompts");
+	mkdirSync(old, { recursive: true });
+	const next = join(prompts, "roundhouse-next.md");
+	writeFileSync(join(old, "roundhouse-next.md"), "an old prompt");
+	rmSync(next);
+	symlinkSync(join(old, "roundhouse-next.md"), next);
+	const stale = await doctor(w);
+	expect(stale.code).toBe(1);
+	const bad = stale.find("links", /roundhouse-next\.md/)[0];
+	expect(bad).toMatchObject({ status: "fail", data: { thisTool: false } });
+	expect(bad.text).toContain(next);
+	expect(bad.text).toContain(join(old, "roundhouse-next.md"));
+	expect(bad.next).toContain("Run roundhouse init");
+
+	rmSync(next);
+	writeFileSync(join(old, "roundhouse-next.md"), readFileSync(join(TOOL_DIR, "prompts/roundhouse-next.md")));
+	symlinkSync(join(old, "roundhouse-next.md"), next);
+	const copy = await doctor(w);
+	expect(copy.find("links", /roundhouse-next\.md/)[0].status).toBe("ok");
+});
+
 concurrent("doctor --help documents it; a bad flag exits 2", async () => {
 	const w = repoWorld({ prefix: "roundhouse-doctor-" });
 	const help = await w.main(main, ["doctor", "--help"]);

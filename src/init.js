@@ -6,16 +6,16 @@
 // repo runs the current version. Outside the repo it also adds the loop's board
 // lanes for the project to tern-kata's lanes.toml (macOS: ~/Library/Application Support/tern-kata/) when neither kata
 // nor that file has them, under flock(2) on lanes.toml.lock beside it, so concurrent inits keep each other's entries.
-// Never overwrites a file; a link that points nowhere (the tool moved) is relinked. For a publish "pr" project it also
+// Never overwrites a file; a link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked. For a publish "pr" project it also
 // reports gh's setup (prFindings), each problem as a step. Run it on a branch, then commit
 // what it wrote.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's, so tests run it in-process. flock(file)
 // takes the lanes.toml lock as verify's lockf does (asked once, without waiting; { code: 75 } while another holds it).
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, prFindings, readJson, toolFindings } from "./core.js";
+import { CONFIG, KATA_EXT, atomicWrite, excludeFromGit, loadConfig, prFindings, readJson, sameContent, toolFindings } from "./core.js";
 import { runCommand } from "./command.js";
 import { lockf } from "./verify.js";
 
@@ -135,13 +135,18 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const link = (src, dest) => {
 			let st = null;
 			try { st = lstatSync(dest); } catch {}
-			if (st && !(st.isSymbolicLink() && !existsSync(dest))) return done.push(`kept ${dest}`);
+			let old = null;
+			if (st) {
+				if (!st.isSymbolicLink()) return done.push(`kept ${dest}`);
+				old = readlinkSync(dest);
+				if (sameContent(dest, src)) return done.push(`kept ${dest}`);
+			}
 			if (st) rmSync(dest, { force: true });
 			mkdirSync(dirname(dest), { recursive: true });
 			// The prompts are links under HOME, shared by every repo's init: a concurrent init can make one between the
 			// lstat and here. Its link is to this same tool, so it is kept.
 			try { symlinkSync(src, dest); } catch (e) { if (e.code === "EEXIST") return done.push(`kept ${dest}`); throw e; }
-			done.push(`${st ? "relinked" : "linked"} ${dest} → ${src}`);
+			done.push(old === null ? `linked ${dest} → ${src}` : `relinked ${dest} → ${src} (was ${old})`);
 		};
 		link(join(tool, "omp/kata.js"), join(here, KATA_EXT));
 		excludeFromGit(common, [KATA_EXT]);

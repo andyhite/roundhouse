@@ -15,7 +15,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ownerAlive, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
@@ -151,7 +151,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			else add("kata", "ok", `bound to kata project ${name}`, null, { project: name, uid: info.uid });
 		});
 
-		// A link init makes: ok when it resolves, fail when missing, dangling or a plain file.
+		// A link init makes: ok when it resolves to this tool's file (or a copy with the same content), fail when missing, dangling, a plain file or another content.
 		const link = (area, dest, want, fix, aside) => {
 			let st = null;
 			try { st = lstatSync(dest); } catch {}
@@ -159,11 +159,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (!st.isSymbolicLink()) return add(area, "fail", `${dest} is a file, not roundhouse's link: it doesn't follow tool updates.`, `${aside}, then ${fix[0].toLowerCase()}${fix.slice(1)}`, { path: dest, target: null });
 			const target = readlinkSync(dest);
 			if (!existsSync(dest)) return add(area, "fail", `${dest} points to ${target}, which doesn't exist.`, fix, { path: dest, target });
-			const ours = realpathSync(dest) === realpathSync(want);
-			add(area, "ok", `${dest} → ${target}${ours ? "" : ` (not this tool's ${want})`}`, null, { path: dest, target, thisTool: ours });
+			const resolved = realpathSync(dest), same = resolved === realpathSync(want);
+			if (!same && !sameContent(dest, want)) return add(area, "fail", `${dest} → ${target} resolves to ${resolved}, which differs from this tool's ${want}: it serves other content than the tool's.`, fix, { path: dest, target, resolved, thisTool: false });
+			add(area, "ok", `${dest} → ${target}${same ? "" : ` (a copy of this tool's ${want})`}`, null, { path: dest, target, thisTool: true });
 		};
 		await check("links", () => {
-			const relink = `Run roundhouse init in ${root}: it relinks a link that points nowhere and never overwrites a file.`;
+			const relink = `Run roundhouse init in ${root}: it relinks a link that points nowhere or to other content and never overwrites a file.`;
 			link("links", join(root, KATA_EXT), join(tool, "omp/kata.js"), relink, "git rm it (or move it aside)");
 			for (const name of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
 				const own = join(root, ".omp/commands", name);

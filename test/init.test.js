@@ -179,6 +179,30 @@ test("a link left pointing nowhere is relinked; a project's own kata.js is kept 
 	expect(r.out).toContain("Replace .omp/extensions/kata.js");
 });
 
+test("a link to other content is relinked saying what it was; a link to a byte-identical copy and a plain file are kept", async () => {
+	const f = (await fixture());
+	const src = join(import.meta.dir, "../prompts/roundhouse-next.md");
+	const old = join(f.repo, "..", "old-checkout.md");
+	mkdirSync(join(f.userNext, ".."), { recursive: true });
+	writeFileSync(old, "an old prompt");
+	symlinkSync(old, f.userNext);
+	const r = (await f.init("--check", "make test"));
+	expect(r.code).toBe(0);
+	expect(r.out).toContain(`relinked ${f.userNext} → ${src} (was ${old})`);
+	expect(readlinkSync(f.userNext)).toBe(src);
+
+	unlinkSync(f.userNext);
+	writeFileSync(old, readFileSync(src));
+	symlinkSync(old, f.userNext);
+	expect((await f.init()).out).toContain(`kept ${f.userNext}`);
+	expect(readlinkSync(f.userNext)).toBe(old);
+
+	unlinkSync(f.userNext);
+	writeFileSync(f.userNext, "my own prompt");
+	expect((await f.init()).out).toContain(`kept ${f.userNext}`);
+	expect(readFileSync(f.userNext, "utf8")).toBe("my own prompt");
+});
+
 test("a project's own /roundhouse-next is left to override the shared one", async () => {
 	const f = (await fixture());
 	mkdirSync(join(f.repo, ".omp/commands"), { recursive: true });
