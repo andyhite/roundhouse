@@ -228,7 +228,7 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	same(line(watcher, n).args, { "--agents", '{"7":"working"}', "--asked", "{}", "--project", DIR }, "the watcher's inputs with the agent working")
 	b.event({ ev = "action", act = "open", value = DIR })
 	b.event({ ev = "select", item = b.state.data.scoped[DIR].rows[1].id })
-	has(b.text("main"), "working", "the row")
+	has(b.text("layer"), "working", "the session's sheet")
 	-- the agent waits for input: the window's agent_state, its `agents` action to the block, a line to the watcher
 	w.agents[1].state, w.agents[1].last_message = "waiting_input", "Proceed?"
 	w.fire("agent_state", { pane = 7, state = "waiting_input" })
@@ -243,15 +243,15 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	send()
 	eq(#watcher.writes, n + 2, "a line for the agent working again")
 	w.say(watcher, FIXTURES["host-working"])
-	has(b.text("main"), "working", "the row working again")
+	has(b.text("layer"), "working", "the sheet working again")
 	-- the pane exits: Tern reports no agent_finished for an agent typed into a shell; pane_exited is the host's word
 	w.fire("pane_exited", { pane = 7 })
 	eq(#watcher.writes, n + 3, "a line for the pane's exit")
 	same(line(watcher, n + 3).args, { "--agents", "{}", "--asked", "{}", "--project", DIR }, "the inputs without the exited pane, whatever kv agents says")
 	eq(w.kv.get("agents")["7"], "working", "kv agents still lists it until the window writes")
 	w.say(watcher, FIXTURES["host-ended"])
-	has(b.text("main"), "running", "the row once its pane exited")
-	lacks(b.text("main"), "working", "the row once its pane exited")
+	has(b.text("layer"), "running", "the sheet once its pane exited")
+	lacks(b.text("layer"), "working", "the sheet once its pane exited")
 	eq(w.now, 0, "the clock: no poll waited for")
 	-- a user's own shell polls nothing, a session's command line does
 	w.fire("pane_exited", { pane = 99 })

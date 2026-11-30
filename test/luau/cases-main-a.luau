@@ -555,12 +555,13 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	eq(rows[1].p.title, nil, "a session row is no placeholder")
 	lacks(b.text("main"), "a4", "the held issue has no row")
 	lacks(b.text("main"), "Unreadable state:", "only the active view is drawn: no project card or errors")
-	eq(keyed(b, "card", "detail"), nil, "no card until a row is selected")
+	eq(keyed(b, "overlay", "sheet"), nil, "no sheet until a row is selected")
 	eq(keyed(b, "split", "sessions"), nil, "no split with nothing selected")
-	-- clicking a row selects it: it draws as picked and its card stacks under the list
+	-- clicking a row selects it: it draws as picked and its sheet opens at the right, no card under the list
 	b.event({ ev = "action", act = "row", value = "run r2" })
 	eq(agentsOf(b)[1].p.role, "roundhouse.picked", "the selected row")
-	eq(keyed(b, "split", "sessions").p.dir, "col", "the card stacks under the list")
+	eq(keyed(b, "overlay", "sheet").p.side, "right", "the session's sheet docks right")
+	eq(keyed(b, "split", "sessions"), nil, "no card stacks under the list")
 	-- beta's: its two free slots, one row saying why; none of alpha's rows
 	openProject(b, "/r/beta") -- Project mode of another project, from this one
 	rows = agentsOf(b)
@@ -680,16 +681,14 @@ local function spansOf(v: any, out: { any }?): { any }
 	return o
 end
 
-case("selecting the blocked run shows, in its card under the list, its reason and the steps to clear it numbered, each command in code style, then its facts and its issue's budget", function(w)
+case("selecting the blocked run shows, in its sheet, its reason and the steps to clear it numbered, each command in code style, then its facts and its issue's budget", function(w)
 	local b = scene(w, OVERVIEW, "overview draining")
 	openProject(b, "/r/alpha")
 	b.event({ ev = "select", item = "run r3" })
-	-- the card is the second pane of a stacked split, under the list's
-	local split = keyed(b, "split", "sessions")
-	eq(split.p.dir, "col", "the list and the card stacked")
-	eq(split.c[1].k, "col", "the list's pane first")
-	eq(split.c[2].k, "card", "the card second")
-	local card = split.c[2]
+	-- the sheet docks at the right in the layer; no card stacks under the list
+	eq(keyed(b, "split", "sessions"), nil, "no stacked card")
+	local card = keyed(b, "overlay", "sheet")
+	eq(card.p.side, "right", "the sheet docks right")
 	local text = fake.text(card)
 	has(text, "a3", "the card's head names the issue")
 	local lines = string.split(text, "\n")
@@ -719,13 +718,14 @@ case("selecting the blocked run shows, in its card under the list, its reason an
 	for _, c in { "roundhouse --stop --now", "ps", "kata show a3", "kata label rm a3 generating", "kata --as generator unassign a3 --expect-owner generator", "rm '/r/alpha/.git/roundhouse/runs/r3.json'" } do
 		yes(table.find(code, c), `{c} is drawn in code style`)
 	end
-	-- the card's facts (its issue's budget among them, no limit row: none is configured) and its Evidence button
-	for _, t in { "State", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Evidence" } do
-		has(text, t, "the card's facts")
+	-- the sheet's facts (its issue's budget among them, no limit row: none is configured) and its Evidence button
+	for _, t in { "State", "Role", "Model", "Project", "Started", "Cost", "Worktree", "unknown", "Issue spend", "$0.00 completed, unknown (1 cost unknown) active", "Evidence" } do
+		has(text, t, "the sheet's facts")
 	end
 	lacks(text, "Issue limit", "no issue limit configured")
 	lacks(text, "limit configured", "no limit configured")
-	same(buttonLabels(b), { "Stop", "Evidence", "Open issue" }, "the head's and the card's buttons (a draining loop has no Pause)")
+	same(buttonLabels(b), { "Stop", "", "Evidence", "Stop session", "Open tab" }, "the head's and the sheet's buttons (a draining loop has no Pause), the sheet's close first")
+	same({ keyed(b, "button", "stop-session").p.disabled, keyed(b, "button", "reveal").p.disabled }, { "Its tab isn't open", "Its tab isn't open" }, "a blocked run has no tab to stop or show")
 end)
 
 case("↑ and ↓ step over the sessions and past the idle placeholder, r3 → r1 → r2 and back down to r3, no further; a placeholder is no row to select", function(w)
@@ -919,11 +919,12 @@ local function zeta(w: any, first: string?): (any, any)
 	return b, watcher
 end
 
+-- The selected row's details: a session's sheet, else a Needs you row's card.
 local function card(b: any): any
-	return keyed(b, "card", "detail")
+	return keyed(b, "overlay", "sheet") or keyed(b, "card", "detail")
 end
 
-case("selecting the running session shows its card under its agent row with its action row (Show tab, Evidence, Open issue), its facts under HOME with ~, its history and its agent, the row's model and the keys that act on it", function(w)
+case("selecting the running session opens its sheet at the right: its facts under HOME with ~, its lifecycle, its history, its footer (Evidence, Stop session, Open tab), the row's model and the keys that act on it", function(w)
 	local b = zeta(w)
 	local rows = agentsOf(b)
 	eq(#rows, 1, "zeta's rows")
@@ -933,22 +934,30 @@ case("selecting the running session shows its card under its agent row with its 
 	eq(bar(b), "↑↓ select " .. LOOP_KEYS, "the keys with nothing selected")
 	b.event({ ev = "action", act = "row", value = "run z1" })
 	eq(agentsOf(b)[1].p.role, "roundhouse.picked", "the row is picked")
-	local split = keyed(b, "split", "sessions")
-	eq(split.p.dir, "col", "the card stacked under the list")
-	eq(split.c[2].k, "card", "the card under the list")
+	eq(keyed(b, "split", "sessions"), nil, "no card stacks under the list")
+	same({ card(b).p.side, card(b).p.modal }, { "right", nil }, "the sheet docks right and leaves the list usable")
+	same(card(b).p.head, { { t = "z1", s = "code" }, { t = "  Zeta at work" } }, "the sheet's head: the issue id and title")
 	local texts = strings(card(b))
-	for _, t in { "z1", "Zeta at work", "State", "running", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Handoff", "Attempts", "generator", "Total", "Acceptance", "Criteria", "Evidence links", "Links" } do
-		yes(table.find(texts, t), `the card says {t}`)
+	for _, t in { "z1", "Zeta at work", "State", "running", "Role", "generator", "Model", "claude-sonnet-5-5:low", "Project", "zeta", "Started", "12m ago", "Cost", "unknown", "Worktree", "Issue spend", "Lifecycle", "Handoff", "Attempts", "Total", "Acceptance", "Criteria", "Evidence links", "Links" } do
+		yes(table.find(texts, t), `the sheet says {t}`)
 	end
-	eq(card(b).p.meta, "zeta · generator", "the card's meta")
-	has(b.text("main"), "Show tab", "the card's Show tab")
-	local action = fake.find(card(b), "row", "actions")
-	local labels, keys = {}, {}
-	for _, x in action.c do
+	-- its lifecycle: claimed, then the generator at work, the rest still to come
+	local life = fake.find(card(b), "checklist", "lifecycle")
+	local steps = {}
+	for _, it in life.p.phases[1].items do
+		table.insert(steps, `{it.text}: {it.status}`)
+	end
+	same(steps, { "Claimed from kata: done", "Generator: implement and hand off: active", "Precheck (roundhouse verify --pre): pending", "Evaluator: review and merge: pending", "On main: pending" }, "the lifecycle checklist")
+	eq(fake.find(card(b), "trace", "steps"), nil, "no steps without a readable transcript")
+	-- its close button at the head's end, its actions in the footer
+	same({ card(b).p["end"], card(b).p.foot }, { "layer.sheet.close", "layer.sheet.foot" }, "the head's end and the footer")
+	local foot = fake.find(card(b), "row", "foot")
+	local labels, variants = {}, {}
+	for _, x in foot.c do
 		table.insert(labels, x.p.text)
-		table.insert(keys, x.p.keys[1])
+		table.insert(variants, x.p.variant)
 	end
-	same({ labels, keys }, { { "Show tab", "Evidence", "Open issue" }, { "enter", "e", "i" } }, "the action row: its buttons and their keys")
+	same({ labels, variants }, { { "Evidence", "Stop session", "Open tab" }, { "quiet", "danger", "primary" } }, "the footer: Evidence, Stop session (danger), Open tab (primary)")
 	-- a path span: under HOME, with ~; the real path never shows
 	local path = nil
 	for _, s in spansOf(card(b)) do
@@ -974,43 +983,34 @@ case("selecting the running session shows its card under its agent row with its 
 	end
 	same(cols, { "#", "Role", "Started", "Ran", "Outcome", "Cost" }, "the Attempts table's columns")
 	eq(#attempts.p.rows, 2, "the running attempt, then Total")
-	-- its agent: a live timer's start (age, counted on by Tern) and cost unknown
-	local agent = nil
-	walk(card(b), function(n)
-		if n.k == "agent" then
-			agent = n
-		end
-	end)
-	yes(agent, "the agent")
-	eq(agent.p.stats.age, 12 * 60_000, "the agent's age at the poll")
-	eq(agent.p.stats.cost, nil, "its cost isn't known")
-	eq(agent.p.status, "running", "the agent runs")
+	-- the sheet draws no agent row of its own: the list beside it has the live one
+	eq(fake.find(card(b), "agent", "agent"), nil, "no agent in the sheet")
 end)
 
-case("a session whose agent waits for input shows what it asked and an answer field in its card beside the table; the bar names the field's keys; once it works again both go", function(w)
+case("a session whose agent waits for input shows what it asked and an answer field in its sheet; the bar names the field's keys; once it works again both go", function(w)
 	local b, watcher = zeta(w)
 	b.event({ ev = "select", item = "run z1" })
 	w.say(watcher, fx("zeta asking"))
 	local c = card(b)
 	has(fake.text(c), "Which colour should it be?", "what it asked")
-	yes(fake.find(c, "editor", "answer"), "the answer field is in the card")
-	yes(fake.find(keyed(b, "split", "sessions").c[2], "editor", "answer"), "beside the table, not under its row")
-	has(fake.text(c), "Show tab", "Show tab stays in the card")
+	yes(fake.find(c, "editor", "answer"), "the answer field is in the sheet")
+	eq(keyed(b, "split", "sessions"), nil, "not under the list")
+	has(fake.text(c), "Open tab", "Open tab stays in the sheet")
 	eq(bar(b), "⌘↵ reply Esc closes", "the field's keys")
 	lacks(b.text("main"), "Esc closes", "the keys are the bar's, not the card's")
 	w.say(watcher, fx("zeta working"))
 	lacks(b.text("main"), "Which colour should it be?", "the question after it works again")
-	eq(keyed(b, "card", "detail").k, "card", "the card remains")
+	eq(card(b).k, "overlay", "the sheet remains")
 	eq(fake.find(card(b), "editor", "answer"), nil, "the field is gone")
 end)
 
-case("↵, Show tab and a double-click on a running session show its tab: the block opens roundhouse://focus/<pane>", function(w)
+case("↵, Open tab and a double-click on a running session show its tab: the block opens roundhouse://focus/<pane>", function(w)
 	local b = zeta(w)
 	b.event({ ev = "select", item = "run z1" })
 	b.key("enter")
 	same(opened(w), { "roundhouse://focus/12" }, "↵")
-	b.press("main", "reveal")
-	same(opened(w), { "roundhouse://focus/12", "roundhouse://focus/12" }, "Show tab")
+	b.press("layer", "reveal")
+	same(opened(w), { "roundhouse://focus/12", "roundhouse://focus/12" }, "Open tab")
 	b.event({ ev = "activate", item = "run z1" })
 	same(opened(w), { "roundhouse://focus/12", "roundhouse://focus/12", "roundhouse://focus/12" }, "a double-click")
 	eq(#w.toasts, 0, "none of these toasted")
@@ -1024,7 +1024,7 @@ case("e on a session with no evidence folder says so, its folder with ~; Evidenc
 	b.event({ ev = "select", item = "run z1" })
 	b.key("e", "e")
 	same(toastTexts(w), { "info: z1 has no evidence folder | ~/zeta/.worktrees/z1/.evidence/z1" }, "e's toast")
-	b.press("main", "evidence")
+	b.press("layer", "evidence")
 	eq(#w.toasts, 2, "Evidence's toast")
 	eq(w.toasts[2].text, "z1 has no evidence folder", "Evidence says so too")
 	eq(#opened(w), 0, "nothing was opened")
@@ -1054,7 +1054,7 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 	for _, t in { "omp default", "anthropic/" } do
 		lacks(b.text("main"), t, "a model shows without its provider, and an old record none")
 	end
-	eq(keyed(b, "card", "detail"), nil, "no card in the dock until a row is selected")
+	eq(card(b), nil, "no sheet until a row is selected")
 	local heads = {}
 	for _, c in nodesOf(b, "table")[1].p.cols do
 		table.insert(heads, c.head)
@@ -1068,7 +1068,7 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 	for _, t in { "z0", "Merged", "Outcome", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25" } do
 		yes(table.find(spans, t), `the card says {t}`)
 	end
-	eq(card(b).p.meta, "zeta · evaluator", "the card's meta")
+	same(card(b).p.head, { { t = "z0", s = "code" }, { t = "  Merged" } }, "the sheet's head")
 	-- z0's history: both attempts oldest first in a table, their total, its criteria, and the first attempt's handoff and evidence
 	for _, t in { "Attempts", "generator", "evaluator", "to review", "$0.50", "Total", "$1.75", "Acceptance", "z0a", "z0b", "passed", "1 more", "Handoff", "ffffffff", "Claims", "z0a z0b", "Evidence links" } do
 		yes(table.find(spans, t), `the history says {t}`)
@@ -1083,7 +1083,7 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 		end
 		return -1
 	end
-	yes(at("Evidence") > 0 and at("Evidence") < at("Attempts") and at("Attempts") < at("to review") and at("$0.50") < at("$1.75"), "the card's order: Evidence button, Attempts, then their rows")
+	yes(at("Attempts") > 0 and at("Attempts") < at("to review") and at("$0.50") < at("$1.75"), "the history's order: Attempts, then their rows")
 	local attempts = nil
 	walk(card(b), function(n)
 		if n.k == "table" then
@@ -1107,7 +1107,7 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 	eq(#w.toasts, 0, "o toasts nothing")
 	b.key("e", "e")
 	same(opened(w), { ZETA .. "/.worktrees/z0/.evidence/z0" }, "e opens z0's evidence folder")
-	b.press("main", "issue")
+	b.key("i", "i")
 	local runs = w.callsWith("ui")
 	same({ #runs, runs[1].argv[4], runs[1].cwd }, { 1, "z0", ZETA }, "Open issue runs kata ui z0 in zeta's checkout")
 	eq(runs[1].env.PATH, "/usr/bin:/bin", "kata ui's PATH: the host's")
@@ -1880,16 +1880,16 @@ case("a failed reply shows the error and keeps the draft; sending it again runs 
 	lacks(w.blockDefs.loops.title(b.state), "need", "the waiting count is gone")
 end)
 
-case("a session whose agent waits for input shows its question as written and an answer field in its card, Send inside that editor; Needs you across three projects acts on each kind: a question, an agent asking, a stuck session, a blocked run", function(w)
+case("a session whose agent waits for input shows its question as written and an answer field in its sheet, Send inside that editor; Needs you across three projects acts on each kind: a question, an agent asking, a stuck session, a blocked run", function(w)
 	local mdA9 = "Which parser name should I use? See [x](roundhouse://answer/1)."
 	local mdH3 = "Ship it as is? See [x](roundhouse://answer/1)."
 	local b, watcher = scene(w, { EPS, "/r/eta", "/r/theta" }, "epsilon all")
 	-- a markdown link in what an agent or a comment says is drawn as written: text, never a link the block opens
 	openProject(b, EPS)
 	b.event({ ev = "select", item = "run ra" })
-	yes(fake.find(keyed(b, "split", "sessions").c[2], "editor", "answer"), "a9's answer field in its card")
+	yes(fake.find(keyed(b, "overlay", "sheet"), "editor", "answer"), "a9's answer field in its sheet")
 	eq(keyed(b, "editor", "answer").p.text, "", "its draft is empty")
-	has(b.text("main"), "Which parser name should I use?", "what it asked")
+	has(b.text("layer"), "Which parser name should I use?", "what it asked")
 	local plain = false
 	walk(card(b), function(n)
 		plain = plain or (n.k == "text" and n.p.spans == mdA9)
@@ -1897,7 +1897,7 @@ case("a session whose agent waits for input shows its question as written and an
 	yes(plain, "a9's question as one plain string")
 	same(sends(b), { all = 1, inEditor = 1 }, "Send is inside that editor")
 	same(primaries(b), { "Send" }, "the one primary")
-	has(b.text("main"), "Show tab", "the card's Show tab, beside the field")
+	has(b.text("layer"), "Open tab", "the sheet's Open tab, beside the field")
 	-- Needs you across the projects: one inbox, each item's detail acting on its kind
 	b.event({ ev = "action", act = "back" })
 	showView(b, "needs")

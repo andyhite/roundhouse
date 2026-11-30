@@ -902,9 +902,10 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	// each row's card: its facts and, for a session, its agent with the age that counts on while it runs
 	const { detail: d1, ...t1 } = v.targets["run r1"];
 	expect(t1).toEqual({ dir: a.dir, id: "a1", pane: 42, evidence: join(a.dir, ".worktrees/a1/.evidence/a1"), evidenceShown: join(a.dir, ".worktrees/a1/.evidence/a1"), hasEvidence: false, asked: null, alert: null, reason: null, clear: null, question: null });
-	const { agent: { stats, ...agent }, history: _running, ...card } = d1;
+	const { agent: { stats, ...agent }, history: _running, lifecycle, ...card } = d1;
+	expect(lifecycle.map((s) => `${s.id} ${s.status}`)).toEqual(["claimed done", "generator active", "precheck pending", "evaluator pending", "main pending"]);
 	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", stage: "generator working", facts: [
-		["State", [{ t: "running", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
+		["State", [{ t: "running", s: "success" }]], ["Role", [{ t: "generator" }]], ["Model", [{ t: "claude-opus-5-5:high", s: "code" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
 		["Cost", [{ t: "unknown", s: "muted" }]], ["Worktree", [{ t: join(a.dir, ".worktrees/a1"), s: "path" }]],
 		["Issue spend", [{ t: "$0.00 completed, unknown (1 cost unknown) active" }]],
 	] });
@@ -913,9 +914,10 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(stats.age).toBeLessThan(4 * 60_000);
 	const { detail: df1, ...tf1 } = v.targets["done f1"];
 	expect(tf1).toEqual({ dir: a.dir, id: "a2", pane: null, evidence: join(a.dir, ".worktrees/a2/.evidence/a2"), evidenceShown: join(a.dir, ".worktrees/a2/.evidence/a2"), hasEvidence: true, asked: null, alert: null, reason: null, clear: null, question: null });
-	const { history: _finished, ...df1Card } = df1;
+	const { history: _finished, lifecycle: finishedLife, ...df1Card } = df1;
+	expect(finishedLife.every((s) => s.status === "done")).toBe(true); // on main: every step done
 	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, stage: "on main", facts: [
-		["Outcome", [{ t: "closed", s: "success" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
+		["Outcome", [{ t: "closed", s: "success" }]], ["Role", [{ t: "evaluator" }]], ["Model", [{ t: "claude-sonnet-5-5:low", s: "code" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
 		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }]], ["Cost", [{ t: "$1.25", s: "mono" }]], ["Worktree", [{ t: "not recorded", s: "muted" }]],
 		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }]],
 	] });
@@ -2052,5 +2054,21 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 		expect(d("r4").tools).toEqual({ count: 0, current: null, recent: [] });
 		for (const id of ["r2", "r3", "r5", "r6"]) expect([id, "tools" in d(id)]).toEqual([id, false]);
 		expect(v.sections[0].rows.filter((x) => "tool" in x).map((x) => x.id)).toEqual(["run r1"]);
+		// the sheet's trace: the steps oldest first, a failed one an error with its note, the call in progress last
+		expect(d("r1").trace).toEqual([
+			{ id: "s0", icon: "terminal", title: "Ran", target: "bun test test/x.test.js", status: "error", took: 1000, detail: "exit 101" },
+			{ id: "s1", icon: "check", title: "Checked", target: "Running the precheck", status: "error", took: 10_000, detail: "2 failed" },
+			{ id: "s2", icon: "doc", title: "Read", target: "src/core.js:1-50", status: "done", took: 1000 },
+			{ id: "now", icon: "pen", title: "Editing", target: "Patching core", status: "running", age: 10_000 },
+		]);
+		expect(d("r4").trace).toEqual([]);
+		for (const id of ["r2", "r3", "r5", "r6"]) expect([id, "trace" in d(id)]).toEqual([id, false]);
+		// its lifecycle at the stage: the precheck active after the generator's work; an unknown stage guesses nothing
+		const life = (id) => d(id).lifecycle.map((s) => s.status).join(" ");
+		expect([life("r1"), life("r3"), life("r5"), life("r6")]).toEqual(["done done active pending pending", "active pending pending pending pending", "done done done active pending", "pending pending pending pending pending"]);
+		// the agent row: the call in progress as its tool line, and its tool count; a row with no transcript read has neither
+		const agentOf = (id) => v.sections[0].rows.find((x) => x.id === `run ${id}`).agent;
+		expect([agentOf("r1").tool, agentOf("r1").stats.tools]).toEqual([{ name: "edit", intent: "Patching core", age: 10_000 }, 4]);
+		expect(["tool" in agentOf("r2"), "tools" in agentOf("r2").stats, "tools" in agentOf("r4").stats]).toEqual([false, false, false]);
 	} finally { endLive(live); }
 });

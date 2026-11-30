@@ -197,22 +197,137 @@ case("rail: a project's Sessions are agent rows (issue id, role and state badges
 	eq(find(page(b), "card", "detail"), nil, "no card")
 end)
 
-case("rail: clicking an agent row selects it and stacks its card under the list; a double-click on a running session opens its tab", function(w)
+-- The session sheet, its texts in order: { "<title> <target>  <took/age> <status> <detail>" } of its trace's lines.
+local function traceLines(sheet: any): { string }
+	local out = {}
+	for _, l in find(sheet, "trace", "steps").p.lines do
+		table.insert(out, `{l.icon} {l.title} {l.target} {l.status} {l.took or l.age} {l.detail or ""}`)
+	end
+	return out
+end
+local function sheetOf(b: any): any
+	return b.view().layer and find(b.view().layer, "overlay", "sheet")
+end
+
+case("rail: a session row on a project's card in the Overview shows its current tool and target under it and its tool count; a click opens its project's page with its sheet at the right", function(w)
+	local b = scene(w)
+	local row = find(find(b.view().main, "card", "project " .. ALPHA), "agent", "run r2")
+	same({ row.p.tool.name, row.p.tool.intent, row.p.tool.age, row.p.stats.tools }, { "bash", "bun test test/loop.test.js", 8000, 7 }, "a2's tool line and its tool count")
+	eq(find(find(b.view().main, "card", "project " .. ALPHA), "agent", "run r1").p.tool, nil, "a1, with no transcript read, has no tool line")
+	b.event({ ev = "action", act = "go-row", value = "run r2" })
+	eq(shown(b), ALPHA, "its project's page")
+	local sheet = sheetOf(b)
+	yes(sheet, "a2's sheet")
+	same({ sheet.p.side, sheet.p.modal, sheet.p.head[1].t }, { "right", nil, "a2" }, "docked right, not modal, headed by the issue")
+	-- the same row on the project's page, with its tool line
+	local r2 = find(page(b), "agent", "run r2")
+	same({ r2.p.tool.intent, r2.p.stats.tools, r2.p.role }, { "bun test test/loop.test.js", 7, "roundhouse.picked" }, "the row on its page: its tool and count, selected")
+end)
+
+case("rail: the sheet shows the session's facts, its lifecycle at its stage and its recent steps, a failed one with its note; no card stacks under the list; a double-click opens its tab", function(w)
 	local b = scene(w)
 	railPick(b, ALPHA)
 	b.event({ ev = "action", act = "row", value = "run r2" })
-	local split = find(page(b), "split", "sessions")
-	yes(split, "the split")
-	eq(split.p.dir, "col", "stacked")
-	same(split.p.sizes, { 0.999, 0.001 }, "sizes")
-	same(split.p.min, { "6lines", "16lines" }, "min")
-	eq(split.c[1].p.key, "pane", "the list first")
-	yes(find(split.c[2], "card", "detail"), "the card under it")
-	eq(find(split, "agent", "run r2").p.role, "roundhouse.picked", "the row picked")
-	eq(find(split, "agent", "run r1").p.role, "roundhouse.row", "the other one not")
+	eq(find(page(b), "split", "sessions"), nil, "no card under the list")
+	eq(find(page(b), "agent", "run r2").p.role, "roundhouse.picked", "the row picked")
+	eq(find(page(b), "agent", "run r1").p.role, "roundhouse.row", "the other one not")
+	local sheet = sheetOf(b)
+	local text = fake.text(sheet)
+	for _, t in { "State", "working", "Role", "evaluator", "Model", "claude-sonnet-5-5:low", "Started", "12m ago", "Cost", "$1.50", "Worktree" } do
+		has(text, t, "the sheet's facts")
+	end
+	local items = {}
+	for _, it in find(sheet, "checklist", "lifecycle").p.phases[1].items do
+		table.insert(items, it.status)
+	end
+	same(items, { "done", "done", "done", "active", "pending" }, "an evaluator reviewing: claimed, generator and precheck done, evaluator active")
+	same(traceLines(sheet), {
+		"terminal Ran bun test test/loop.test.js error 41000 2 failed",
+		"pen Edited src/loop.js done 900 ",
+		"terminal Running bun test test/loop.test.js running 8000 ",
+	}, "its steps oldest first, the one in progress last")
 	same(w.events, {}, "a click opens nothing")
 	b.event({ ev = "action", act = "open-row", value = "run r2" })
 	same(w.events, { { pane = 5, open = "roundhouse://focus/12" } }, "the double-click's open")
+end)
+
+case("rail: with the sheet open ↑↓ move to the next session and the sheet follows; Esc closes it, and so does its close button", function(w)
+	local b = scene(w)
+	railPick(b, ALPHA)
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	eq(sheetOf(b).p.head[1].t, "a2", "a2's sheet")
+	b.key("up")
+	eq(b.state.sel, "run r1", "↑ selects a1")
+	eq(sheetOf(b).p.head[1].t, "a1", "the sheet follows to a1")
+	b.key("down")
+	eq(sheetOf(b).p.head[1].t, "a2", "↓ back to a2")
+	yes(b.key("escape"), "Esc is taken")
+	eq(sheetOf(b), nil, "Esc closed the sheet")
+	eq(b.state.sel, nil, "and dropped the selection")
+	yes(not b.state.railFocus, "the page keeps the keys")
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	same({ sheetOf(b).p["end"], find(sheetOf(b), "button", "close").p.actions.click }, { "layer.sheet.close", "sheet-close" }, "the close button at the head's end")
+	b.press("layer", "close")
+	eq(sheetOf(b), nil, "the close button closed it")
+end)
+
+case("rail: the sheet's Open tab shows its tab and Evidence its evidence; Stop session asks in the dock first: Cancel runs nothing, its Stop session closes the session's tab with tern close", function(w)
+	local b = scene(w)
+	railPick(b, ALPHA)
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	local foot = find(sheetOf(b), "row", "foot")
+	local labels = {}
+	for _, x in foot.c do
+		table.insert(labels, `{x.p.text}:{x.p.variant}`)
+	end
+	same(labels, { "Evidence:quiet", "Stop session:danger", "Open tab:primary" }, "the footer")
+	b.press("layer", "reveal")
+	same(w.events, { { pane = 5, open = "roundhouse://focus/12" } }, "Open tab shows its tab")
+	b.press("layer", "evidence")
+	eq(w.toasts[#w.toasts].text, "a2 has no evidence folder", "Evidence says it has none")
+	-- Stop session: the strip asks; Cancel closes it and runs nothing
+	b.press("layer", "stop-session")
+	has(b.text("dock"), "Stop a2's session?", "the strip asks")
+	eq(find(sheetOf(b), "button", "reveal").p.variant, "default", "the strip's choice is the one primary")
+	b.press("dock", "cancel")
+	lacks(b.text("dock"), "Stop a2's session?", "Cancel closed the strip")
+	b.key("escape") -- Esc in the strip cancels too; a second closes the sheet
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	b.press("layer", "stop-session")
+	yes(b.key("escape"), "Esc in the strip")
+	lacks(b.text("dock"), "Stop a2's session?", "Esc closed the strip")
+	yes(sheetOf(b), "the sheet stays")
+	eq(#w.callsWith("close"), 0, "nothing stopped")
+	-- its Stop session (↵ too) closes the session's tab, then toasts
+	w.respond(function(call)
+		return if call.argv[2] == "tern" and call.argv[3] == "close" then { status = 0 } else nil
+	end)
+	b.press("layer", "stop-session")
+	b.key("enter")
+	local runs = w.callsWith("close")
+	eq(#runs, 1, "tern close runs once")
+	same(runs[1].argv, { "/usr/bin/env", "tern", "close", "12" }, "it closes a2's tab")
+	eq(runs[1].cwd, ALPHA, "in its project")
+	lacks(b.text("dock"), "Stop a2's session?", "the strip closed")
+	w.flush()
+	eq(w.toasts[#w.toasts].text, "Stopped a2's session", "the toast once it closed")
+end)
+
+case("rail: a Stop session that fails toasts why; a blocked run's sheet offers no Stop session or Open tab", function(w)
+	local b = scene(w)
+	railPick(b, ALPHA)
+	w.respond(function(call)
+		return if call.argv[3] == "close" then { status = 1, stderr = "tern: no block 12\n" } else nil
+	end)
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	b.press("layer", "stop-session")
+	b.press("dock", "stop-session-ok")
+	w.flush()
+	same({ w.toasts[#w.toasts].text, w.toasts[#w.toasts].sub }, { "Can't stop a2's session", "tern: no block 12" }, "why it failed")
+	b.event({ ev = "select", item = "run r3" })
+	same({ find(sheetOf(b), "button", "stop-session").p.disabled, find(sheetOf(b), "button", "reveal").p.disabled }, { "Its tab isn't open", "Its tab isn't open" }, "a3 has no tab")
+	b.event({ ev = "action", act = "stop-session" })
+	lacks(b.text("dock"), "session?", "nothing to ask about")
 end)
 
 -- ---------------------------------------------------------------- keyboard

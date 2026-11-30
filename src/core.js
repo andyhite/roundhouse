@@ -1932,6 +1932,14 @@ export const guardedNamed = (old, now) => GUARDED.filter((g) => now.includes(g) 
 export const readReported = (file) => { try { return file ? readJson(file, null) : null; } catch { return null; } };
 const toolLabel = (tool) => tool.command?.split("\n")[0].trim() || tool.name;
 const ranFor = (since, now) => `${Math.floor(Math.max(0, now - Date.parse(since)) / 60_000)} min`;
+// A session's lifecycle, the session sheet's checklist (towerView's detail.lifecycle), and the step each stage is at:
+// merging is the evaluator's own step (its merge runs the check); on main is past the last.
+const LIFECYCLE = [["claimed", "Claimed from kata"], ["generator", "Generator: implement and hand off"], ["precheck", "Precheck (roundhouse verify --pre)"], ["evaluator", "Evaluator: review and merge"], ["main", "On main"]];
+const LIFE_AT = { claimed: 0, "generator working": 1, precheck: 2, "evaluator reviewing": 3, merging: 3, "on main": LIFECYCLE.length };
+// A tool step's words and icon in the session sheet's trace: done, in progress; any other tool by its name.
+const STEP_LOOK = { bash: ["Ran", "Running", "terminal"], edit: ["Edited", "Editing", "pen"], write: ["Wrote", "Writing", "pen"], read: ["Read", "Reading", "doc"],
+	grep: ["Searched", "Searching", "search"], find: ["Searched", "Searching", "search"], glob: ["Searched", "Searching", "search"], verify: ["Checked", "Checking", "check"] };
+const stepLook = (name) => { const [done, now, icon] = STEP_LOOK[name] ?? [name, name, "wand"]; return { done, now, icon }; };
 // The model a retrying session's failing requests go to and why they fail: "stub/m1 (429 rate limited)".
 export const retryLabel = (retry) => `${retry?.model ?? "its model"}${retry?.error ? ` (${retry.error.split("\n")[0].slice(0, 120)})` : ""}`;
 // A session omp stopped on its provider's usage limit, which omp/one-shot.js holds open until the limit resets, reports
@@ -2418,13 +2426,25 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const c = s.current;
 		return { count: s.count, current: c && Number.isFinite(c.at) ? { name: c.name, target: c.target, ran: Math.max(0, now - c.at) } : null, recent: s.recent };
 	};
+	// A session's lifecycle for its sheet's checklist: each step done before its stage, active at it, pending after; a
+	// stage the reads can't place (unknown) leaves every step pending. An evaluator only launches on a handed-off branch,
+	// whose precheck passed, so its stage marks the generator's steps done.
+	const lifecycleOf = (stage) => {
+		const at = LIFE_AT[stage] ?? -1;
+		return LIFECYCLE.map(([id, text], i) => ({ id, text, status: at < 0 || i > at ? "pending" : i < at ? "done" : "active" }));
+	};
+	// Its steps as `trace` lines, oldest first, the call in progress last; a failed one is an error with its note.
+	const traceOf = (tools) => [
+		...tools.recent.toReversed().map((s, i) => ({ id: `s${i}`, icon: stepLook(s.name).icon, title: stepLook(s.name).done, target: s.target, status: s.ok ? "done" : "error", took: s.ms, ...(s.note ? { detail: s.note } : {}) })),
+		...(tools.current ? [{ id: "now", icon: stepLook(tools.current.name).icon, title: stepLook(tools.current.name).now, target: tools.current.target, status: "running", age: tools.current.ran }] : []),
+	];
 	const detailOf = (repo, r, facts, agent = null, stage = "unknown") => {
-		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id], tools = toolsOf(r, now);
+		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id], tools = toolsOf(r, now), model = modelCell(r);
 		return { head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
-			facts[0], ["Project", [{ t: repo.name }]], ...facts.slice(1),
+			facts[0], ["Role", [{ t: r.role ?? "unknown" }]], ["Model", model ? [{ t: model, s: "code" }] : unknown], ["Project", [{ t: repo.name }]], ...facts.slice(1),
 			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.end ? endedWorktree(r.wt) : r.wt ? [{ t: homePath(r.wt), s: "path" }] : unknown],
 			...(b ? [["Issue spend", [{ t: b.spentText }]], ...(b.limit == null ? [] : [["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }]]])] : []),
-		], agent, stage, ...(tools && { tools }), history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
+		], agent, stage, lifecycle: lifecycleOf(stage), ...(tools && { tools, trace: traceOf(tools) }), history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: freshRead, last = null, error: readError, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed = [], update = false } = repo;
@@ -2676,19 +2696,24 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const idleReason = s.idle?.reason ?? (holds.length === 1 ? `held back: ${holds[0]}` : holds.length ? `${holds.length} held back` : null);
 		const idleTip = `${s.idle?.slots === 1 ? "A free slot" : `${s.idle?.slots} free slots`}${heldBack && holds.length > 1 ? `, held back:\n${holds.join("\n")}` : idleReason ? `: ${idleReason}` : ""}`;
 		// Each row also as an `agent` node's props, which a project's Sessions draws (host.luau): its issue id, its role
-		// and, unless it is plain working, its state as badges, its title as the task, model, cost and age (the age
-		// counting on while it runs), and the tool it runs now as the second line; its state's dot gives the glyph
+		// and, unless it is plain working, its state as badges, its title as the task, model, tool count, cost and age (the
+		// age counting on while it runs), and the tool it runs now as the second line; its state's dot gives the glyph
 		const AGENT_STATUS = { success: "running", error: "failed", muted: "idle" };
 		const agentRow = (st, a) => ({ name: a.name, task: a.task, status: stale || partialRepo ? "parked" : AGENT_STATUS[st.dot] ?? "pending",
 			badges: [...(a.role ? [{ text: a.role, tone: a.role === "evaluator" ? "accent" : "info" }] : []), ...(st.text === "working" || st.text === "running" ? [] : [{ text: st.text, tone: st.dot }])],
 			...(a.model ? { model: a.model } : {}), ...(a.tool ? { tool: a.tool } : {}),
-			stats: { ...(typeof a.cost === "number" ? { cost: a.cost } : {}), ...(Number.isFinite(a.start) ? { age: Math.max(0, now - a.start) } : {}) } });
-		const toolNow = (r) => (r.reported?.tool?.name ? { name: r.reported.tool.name, intent: toolLabel(r.reported.tool), ...(Number.isFinite(Date.parse(r.reported.tool.since)) ? { age: Math.max(0, now - Date.parse(r.reported.tool.since)) } : {}) } : null);
+			stats: { ...(a.tools ? { tools: a.tools } : {}), ...(typeof a.cost === "number" ? { cost: a.cost } : {}), ...(Number.isFinite(a.start) ? { age: Math.max(0, now - a.start) } : {}) } });
+		// the tool it runs now: its transcript's call in progress (its steps), else what its state file reports
+		const toolNow = (r) => {
+			const c = toolsOf(r, now)?.current;
+			if (c) return { name: c.name, intent: c.target || c.name, age: c.ran };
+			return r.reported?.tool?.name ? { name: r.reported.tool.name, intent: toolLabel(r.reported.tool), ...(Number.isFinite(Date.parse(r.reported.tool.since)) ? { age: Math.max(0, now - Date.parse(r.reported.tool.since)) } : {}) } : null;
+		};
 		const sessionTask = (r) => (sessionWait(r) || sessionHold(r) ? `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}` : r.title ?? r.id);
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, ...(toolsOf(r, now)?.current && { tool: toolsOf(r, now).current }), cells: [
 				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: sessionTask(r), s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
-			], agent: agentRow(state(r), { name: r.id, task: sessionTask(r), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start, tool: toolNow(r) }) })),
+			], agent: agentRow(state(r), { name: r.id, task: sessionTask(r), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start, tool: toolNow(r), tools: toolsOf(r, now)?.count }) })),
 			// a loop's free slots fold into one row, so ↑/↓ steps over them once
 			...(s.idle?.slots > 0 ? [{ id: `idle ${dir}`, disabled: idleTip, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(idleReason ?? "free"), "", "", ""],
 				agent: { name: `${s.idle.slots} idle`, task: idleReason ?? "Waiting for a ready issue", status: "idle" } }] : []),

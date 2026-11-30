@@ -1,6 +1,7 @@
 // The tower answers (towerView, src/core.js) the rail cases draw: three listed projects, every answer computed.
-//   ralpha: running 3 slots with a1 (generator, its agent waits for input), a2 (evaluator, working), a blocked run, one
-//           idle slot, a failing main and a run limit
+//   ralpha: running 3 slots with a1 (generator, its agent waits for input), a2 (evaluator, working, with its tool steps:
+//           a failed test run, an edit and a test run in progress), a blocked run, one idle slot, a failing main and a
+//           run limit
 //   rbeta:  running 2 slots, nothing busy, main ok, no run limit
 //   rcarol: stopped
 import { towerView } from "../../src/core.js";
@@ -13,7 +14,10 @@ const check = { full: { last20: { runs: 10, median: 120_000, wait: 45_000 }, slo
 
 const alpha = () => repo("ralpha", good({
 	slots: 3, main: { status: "fail", repair: { issue: "fix1" } }, times: check, idle: { slots: 1, reason: null },
-	active: [run("r1", "a1", "generator", "Parse the config", "11"), run("r2", "a2", "evaluator", "Check the parser", "12")],
+	active: [run("r1", "a1", "generator", "Parse the config", "11"), run("r2", "a2", "evaluator", "Check the parser", "12", { steps: {
+		count: 7, current: { name: "bash", target: "bun test test/loop.test.js", at: NOW - 8000 },
+		recent: [{ name: "edit", target: "src/loop.js", ok: true, note: null, ms: 900 }, { name: "bash", target: "bun test test/loop.test.js", ok: false, note: "2 failed", ms: 41_000 }],
+	} })],
 	pending: [{ runId: "r3", id: "a3", role: "generator", title: "Old claim", state: "blocked", reason: "claim intent left by a crashed loop", start: NOW - 9 * MIN }],
 	budget: { run: { limit: 5, state: "ok", text: "$1.00 of $5.00", spentText: "$1.00", completed: { usd: 1 }, active: { usd: 0 } }, issues: {} },
 }));

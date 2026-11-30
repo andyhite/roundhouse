@@ -24,8 +24,9 @@
 --   gives) and, muted, what isn't ready yet and why; Recent, its latest finished sessions (a range pager under them);
 --   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of 16 weeks and
 --   this week's bars, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
---   under them. A selected row's card stacks under its list (none while nothing is selected); Needs you's selected item
---   is beside its list. Tab/⇧Tab, [ and ] or
+--   under them. A selected session (Sessions, Recent) opens its sheet at the right (sessionSheet); another selected
+--   row's card stacks under its list (none while nothing is selected); Needs you's selected item is beside its list.
+--   Tab/⇧Tab, [ and ] or
 --   a click switch tabs; ←/→ page Recent, dropping a selected row the new page doesn't show, and show more or fewer of
 --   the Feed; `/` there opens a one-line filter (a row's `find` text holds what's typed, ignoring case; the pager counts
 --   the matches; Esc clears it and closes the field; a tab change clears it too); a click in the Feed's field opens it
@@ -64,8 +65,11 @@
 --
 -- Row actions: a click selects a row (each view keeps its own selection), ↑/↓ move it within the active view; a
 -- selected row a poll no longer lists is dropped, its card with it.
--- The selected session's card (towerView's target detail) shows, under its head, its Show tab, Evidence and Open issue buttons
--- (every card has its action row there), then its facts and its agent with a live timer. ↵, Show tab or a double-click on a running session shows its Tern tab:
+-- The selected session's sheet (towerView's target detail; sessionSheet) shows its facts, its lifecycle and its recent tool
+-- steps, Evidence, Stop session and Open tab in its footer; Esc or its close button closes it, ↑/↓ move to the next
+-- session. Stop session asks in the dock's confirm strip, then closes the session's tab (`tern close`, as the loop does).
+-- A Needs you row's card shows, under its head, its Show tab, Evidence and Open issue buttons (every card has its action
+-- row there), then its facts. ↵, Open tab, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
 -- Evidence opens the issue's .evidence/<id>/ in its worktree, `i` or Open issue runs `kata ui <id>` in the repo's main checkout
 -- (kata's web UI on that issue). Needs you's items and Feed rows name each issue by its title, its id after it.
@@ -640,9 +644,10 @@ local function publish(at: number)
 					state.sel = nil
 				end
 				-- Stop's strip closes once its loop no longer offers its ↵ choice: the loop stopped by itself, or drains;
-				-- Stop all's once no listed loop offers it
+				-- Stop all's once no listed loop offers it; Stop session's once its session has no tab
 				local want = state.confirm
-				if want and not (if want.all then stopAllOffers(state.data, want.act) else choice(section(state, want.dir), want.act)) then
+				local t = want and want.session and state.data.targets[want.session]
+				if want and not (if want.all then stopAllOffers(state.data, want.act) elseif want.session then t and t.pane ~= nil else choice(section(state, want.dir), want.act)) then
 					state.confirm = nil
 				end
 				if state.pendingAll then -- a palette command that opened this block: now there's an answer to act on
@@ -1504,9 +1509,20 @@ local function isQuestion(key: string?): boolean
 	return key ~= nil and string.sub(key, 1, 4) == "ask "
 end
 
+-- The session the sheet shows: the selected row's in a project's Sessions or Recent, when towerView gives it a lifecycle
+-- (a session's detail); nil anywhere else (Needs you keeps its card).
+local function sheetTarget(state: any): any
+	if state.view ~= "sessions" and state.view ~= "recent" then
+		return nil
+	end
+	local t = state.sel and state.data and state.data.targets[state.sel]
+	return if t and t.detail and t.detail.lifecycle then t else nil
+end
+
 -- What the one primary button is: "dialog" (an open overlay's own), "confirm", "send" (the selected reply or
--- answer field's) or "start=<dir>" (the Start panel opened or stepped last); nil leaves it to the selected
--- project's card (towerView's buttons). An overlay or a strip covers everything under it; the rest is rowPrimary's.
+-- answer field's), "sheet" (the session sheet's Open tab, while its session has a tab) or "start=<dir>" (the Start panel opened or stepped last); nil
+-- leaves it to the selected project's card (towerView's buttons). An overlay or a strip covers everything under it; the
+-- rest is rowPrimary's.
 local function primary(state: any): string?
 	if state.dialog then
 		return "dialog"
@@ -1514,6 +1530,8 @@ local function primary(state: any): string?
 		return "confirm"
 	elseif rowPrimary(state) == "send" or answering(state) then
 		return "send"
+	elseif (sheetTarget(state) or {}).pane ~= nil then
+		return "sheet"
 	elseif state.startDir and state.starts[state.startDir] then
 		return "start=" .. state.startDir
 	end
@@ -1752,9 +1770,20 @@ function allAction(state: any, cx: BlockCx, act: string)
 	cx:render()
 end
 
--- The open confirm strip, for the dock: Stop's (or Stop all's) question, what each choice does, Cancel and the choices.
+-- The open confirm strip, for the dock: Stop's (or Stop all's) question, what each choice does, Cancel and the choices;
+-- the session sheet's Stop session asks the same way, its one choice closing that session's tab.
 local function confirmStrip(state: any): any?
 	local want = state.confirm
+	local session = want and want.session and state.data and state.data.targets[want.session]
+	if session then
+		return tern.ui.card({ tern.ui.span(`Stop {session.id}'s session?`) }, {
+			tern.ui.node("row", { key = "end", gap = "sm" }, {
+				tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel=session" } }),
+				tern.ui.button("Stop session", { key = "stop-session-ok", variant = "primary", keys = { "enter" }, actions = { click = "stop-session-ok" } }),
+			}),
+			tern.ui.text({ tern.ui.span("Stop session  ", "strong"), tern.ui.span("Closes its tab, ending its agent; the loop records the run as tab closed, as when you close the tab yourself.", "muted") }),
+		}, { key = "confirm", tone = "error", ["end"] = "dock.confirm.end", actions = { outside = "cancel=session" } })
+	end
 	local stopAll = want and want.all and state.data and state.data.all.stop.confirm
 	if stopAll then
 		local lines, buttons = {}, { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel=all" } }) }
@@ -2133,6 +2162,28 @@ local function reveal(state: any, cx: BlockCx): boolean
 	return true
 end
 
+-- Stop session's strip, confirmed: `tern close <pane>` closes the session's tab, as the loop closes its own tabs; the loop
+-- then records the run as tab closed, as it does when you close the tab yourself. A failure toasts why.
+local function stopSession(state: any, cx: BlockCx)
+	local want = state.confirm
+	local t = want and want.session and state.data and state.data.targets[want.session]
+	state.confirm = nil
+	if not (t and t.pane) then
+		return
+	end
+	local ok, err = pcall(tern.process.run, { "/usr/bin/env", "tern", "close", tostring(t.pane) }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any)
+		if r.status == 0 then
+			cx:toast("success", `Stopped {t.id}'s session`)
+			pollNow()
+		else
+			cx:toast("error", `Can't stop {t.id}'s session`, failureText(r, "tern close", 15000))
+		end
+	end)
+	if not ok then
+		cx:toast("error", `Can't stop {t.id}'s session`, tostring(err))
+	end
+end
+
 local function evidence(state: any, cx: BlockCx): boolean
 	local t = target(state)
 	if not t then
@@ -2323,8 +2374,8 @@ local function keyed(node: any, key: string): any
 	return node
 end
 
--- The selected row's card under the Sessions, Needs you, Recent and Projects lists (towerView's target detail): under its
--- head the action row (buttons for ↵ and e), then its facts,
+-- The selected row's card under the Needs you and Projects lists (towerView's target detail; a session's shows in its
+-- sheet instead, sessionSheet): under its head the action row (buttons for ↵ and e), then its facts,
 -- a session's agent with its live timer, what the loop's watch alerts about it, a blocked run's clear steps, a
 -- waiting agent's answer field, an issue waiting on you's question and reply field (Send stays in its editor),
 -- then its issue's history (detail.history: a rule and a kv per part, a table for Attempts, which hides its least
@@ -2333,7 +2384,7 @@ end
 -- With a row selected the card is the second pane of a stacked split under the list, at a fixed height (INSPECTOR's
 -- least: the split's shares only ask for the least of it, which its minimum then holds, and styles.css takes the
 -- divider's drag away), each pane scrolling on its own. With nothing selected there is no second pane: the list
--- alone takes the view. ponytail: until the session sheet (its own issue) shows a row's details over the page.
+-- alone takes the view.
 local INSPECTOR = { "6lines", "16lines" }
 local function beside(key: string, list: any, card: any): any
 	if not card then
@@ -2342,10 +2393,18 @@ local function beside(key: string, list: any, card: any): any
 	return tern.ui.node("split", { key = key, grow = 1, dir = "col", sizes = { 0.999, 0.001 }, min = INSPECTOR }, { list, card })
 end
 
+-- A session's or issue's history under its card or sheet (detail.history): a rule and a kv per part, a table for Attempts.
+local function historyNodes(d: any, body: { any })
+	for _, h in d.history or {} do
+		table.insert(body, keyed(tern.ui.rule(h.title), "rule " .. h.title))
+		table.insert(body, keyed(if h.rows then tern.ui.table(ATTEMPT_COLS, h.rows) else tern.ui.kv(h.facts), "history " .. h.title))
+	end
+end
+
 local function detailCard(state: any, asking: any): any
 	local t = target(state)
 	local d = t and t.detail
-	if not d then
+	if not d or sheetTarget(state) then
 		return nil
 	end
 	-- the action row under the head, as in every card: Show tab, then Evidence and Open issue
@@ -2379,11 +2438,49 @@ local function detailCard(state: any, asking: any): any
 	if asking then
 		table.insert(body, tern.ui.col(answerField(state, asking)))
 	end
-	for _, h in d.history or {} do
-		table.insert(body, keyed(tern.ui.rule(h.title), "rule " .. h.title))
-		table.insert(body, keyed(if h.rows then tern.ui.table(ATTEMPT_COLS, h.rows) else tern.ui.kv(h.facts), "history " .. h.title))
-	end
+	historyNodes(d, body)
 	return tern.ui.card(d.head, body, { key = "detail", meta = d.meta })
+end
+
+-- The selected session's sheet (sheetTarget: a project's Sessions or Recent row; an Overview card's session row opens
+-- its project with that row selected), docked right in the block's layer, not modal, so the list beside it still takes
+-- clicks and ↑/↓ move the selection, the sheet following. Its head: the issue id and title, a close button (Esc does the
+-- same). Its body: towerView's facts, what the watch alerts about it, a blocked run's clear steps, a waiting agent's
+-- answer field, its lifecycle as a checklist (detail.lifecycle), its recent tool steps as a trace (detail.trace: none
+-- without a readable transcript), then its issue's history. Its footer: Evidence (e), Stop session (danger: asks in
+-- the dock's confirm strip, then closes its tab) and Open tab (↵, primary), the last two only while it has a tab.
+local function sessionSheet(state: any, asking: any): any
+	local t = sheetTarget(state)
+	if not t then
+		return nil
+	end
+	local d = t.detail
+	local live = t.pane ~= nil
+	local body = {
+		tern.ui.button("", { key = "close", icon = "x", size = "sm", variant = "quiet", title = "Close", keys = { "esc" }, actions = { click = "sheet-close" } }),
+		keyed(tern.ui.kv(d.facts), "facts"),
+	}
+	if type(t.alert) == "string" then
+		table.insert(body, tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span("  " .. t.alert, "warning") }))
+	end
+	if type(t.clear) == "table" then
+		table.insert(body, tern.ui.col(clearNotes(t)))
+	end
+	if asking then
+		table.insert(body, tern.ui.col(answerField(state, asking)))
+	end
+	table.insert(body, tern.ui.node("checklist", { key = "lifecycle", phases = { { id = "lifecycle", title = "Lifecycle", items = d.lifecycle } } }))
+	if d.trace and #d.trace > 0 then
+		table.insert(body, tern.ui.node("trace", { key = "steps", lines = d.trace }))
+	end
+	historyNodes(d, body)
+	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, {
+		tern.ui.button("Evidence", { key = "evidence", icon = "folder", variant = "quiet", keys = { "e" }, actions = { click = "evidence" } }),
+		tern.ui.button("Stop session", { key = "stop-session", variant = "danger", disabled = if live then nil else "Its tab isn't open", actions = { click = "stop-session" } }),
+		tern.ui.button("Open tab", { key = "reveal", icon = "terminal", variant = if primary(state) == "sheet" then "primary" else "default", keys = { "enter" },
+			disabled = if live then nil else "Its tab isn't open", actions = { click = "reveal" } }),
+	}))
+	return tern.ui.node("overlay", { key = "sheet", side = "right", size = "md", icon = "terminal", head = d.head, ["end"] = "layer.sheet.close", foot = "layer.sheet.foot" }, body)
 end
 
 -- A range pager under a paged table: page of total items, size a page.
@@ -3097,9 +3194,20 @@ tern.block.define("loops", {
 			table.insert(mainNodes, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
 		end
 		local main = tern.ui.col(mainNodes)
-		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live.
+		-- the layer: the selected session's sheet, under an open Add project or Set up overlay
+		local overlays = {}
+		local sheet = sessionSheet(state, answering(state))
+		if sheet then
+			table.insert(overlays, sheet)
+		end
+		if state.dialog then
+			table.insert(overlays, dialogOverlay(state.dialog))
+		end
+		local layer = if #overlays > 0 then tern.ui.col(overlays) else nil
+		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live (a session's
+		-- answer field is in its sheet, in the layer).
 		-- Ops queued here apply after this view's frame, which adds the field.
-		state.field = editorId(main, "main")
+		state.field = editorId(main, "main") or (layer and editorId(layer, "layer"))
 		-- the field is one line (a structured question's Something else…): ↵ sends there, as ⌘↵ does
 		state.oneLine = state.field ~= nil and string.sub(state.field, -10) == ".ask.other"
 		local want = state.field and `{state.sel} {state.field}`
@@ -3117,7 +3225,7 @@ tern.block.define("loops", {
 		if bar then
 			table.insert(docked, bar)
 		end
-		return { main = main, dock = if #docked > 0 then tern.ui.col(docked) else nil, layer = if state.dialog then tern.ui.col({ dialogOverlay(state.dialog) }) else nil }
+		return { main = main, dock = if #docked > 0 then tern.ui.col(docked) else nil, layer = layer }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
 		if ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then
@@ -3301,6 +3409,19 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "cancel" then
 			state.confirm = nil
 			cx:render()
+		elseif ev.ev == "action" and ev.act == "sheet-close" then
+			state.sel = nil -- the session sheet's close button, as Esc
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "stop-session" then
+			-- the sheet's Stop session asks first, in the dock's confirm strip
+			local t = sheetTarget(state)
+			if t and t.pane then
+				state.confirm = { session = state.sel }
+			end
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "stop-session-ok" then
+			stopSession(state, cx)
+			cx:render()
 		elseif ev.ev == "action" and ev.act == "pick" and type(ev.value) == "string" then
 			choose(state, cx, tonumber(ev.value) or 0)
 			cx:render()
@@ -3411,11 +3532,13 @@ tern.block.define("loops", {
 		if state.dialog then
 			return dialogKey(state, key, cx)
 		end
-		-- While Stop's strip asks, ↵ runs its ↵ choice and Esc cancels; other keys leave it asking.
+		-- While Stop's (or Stop session's) strip asks, ↵ runs its ↵ choice and Esc cancels; other keys leave it asking.
 		if state.confirm then
 			if key.name == "enter" then
 				if state.confirm.all then
 					allAction(state, cx, state.confirm.act)
+				elseif state.confirm.session then
+					stopSession(state, cx)
 				else
 					control(state, cx, state.confirm.dir, state.confirm.act)
 				end
@@ -3510,9 +3633,14 @@ tern.block.define("loops", {
 				return false
 			end
 		end
-		-- Esc, where nothing above took it, gives the rail the keys (it no longer goes back: the rail is the way to any page)
+		-- Esc closes the session sheet (the selection goes); where nothing above took it, it gives the rail the keys (it
+		-- no longer goes back: the rail is the way to any page)
 		if key.name == "escape" then
-			state.railFocus = true
+			if sheetTarget(state) then
+				state.sel = nil
+			else
+				state.railFocus = true
+			end
 			return true
 		end
 		if key.text == "[" or key.text == "]" then

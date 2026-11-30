@@ -592,7 +592,8 @@ case("main-b: the Overview is one card per project, none selected at first; the 
 	rawset(b.cx, "cols", 100)
 	yes(card(b, key).p.selected, "selected in a narrow block too")
 	rawset(b.cx, "cols", 140)
-	-- each other view: the list alone, then the row's card with Evidence and Open issue (no tab to show)
+	-- each other view: the list alone, then the row's details: a session's sheet (Sessions, Recent) with Evidence and
+	-- its tab's buttons disabled (no tab), Needs you's card under the list with Evidence and Open issue
 	open(b, dir)
 	for _, v in { { "sessions", "run s01" }, { "recent", "done f00" } } do
 		nav(b, v[1])
@@ -603,10 +604,22 @@ case("main-b: the Overview is one card per project, none selected at first; the 
 		else
 			pick(b, v[2])
 		end
-		local s = split(b, v[1])
-		eq(s.p.dir, "col", `{v[1]} stacked`)
-		eq(s.c[2].k, "card", `{v[1]}'s card`)
-		same((rowActions(s.c[2])), { "Evidence", "Open issue" }, `{v[1]}'s action row`)
+		if v[1] == "needs" then
+			local s = split(b, v[1])
+			eq(s.p.dir, "col", `{v[1]} stacked`)
+			eq(s.c[2].k, "card", `{v[1]}'s card`)
+			same((rowActions(s.c[2])), { "Evidence", "Open issue" }, `{v[1]}'s action row`)
+		else
+			eq(find(b.view().main, "split", v[1]), nil, `{v[1]}: no card under the list`)
+			local sheet = find(b.view().layer, "overlay", "sheet")
+			yes(sheet, `{v[1]}'s sheet`)
+			local foot = find(sheet, "row", "foot")
+			local labels = {}
+			for _, bt in foot.c do
+				table.insert(labels, `{bt.p.text}{if bt.p.disabled then " (disabled)" else ""}`)
+			end
+			same(labels, { "Evidence", "Stop session (disabled)", "Open tab (disabled)" }, `{v[1]}'s sheet footer`)
+		end
 	end
 	-- Needs you is an inbox: its list beside the selected item, side by side at any width
 	nav(b, "needs")
@@ -669,18 +682,18 @@ case("main-b: each table declares the same columns whatever its texts or selecti
 	eq(agent.p.badges[1].text, "generator", "the role badge")
 	yes(#agent.p.model > 60 and #agent.p.task > 60, "the long model and title come whole")
 	eq(agent.p.actions.click, "row=run c1r", "a click selects it")
-	-- selecting a row changes no column; its row going takes its card, not the columns
+	-- selecting a row changes no column; its row going takes its sheet, not the columns
 	answer(w, watcher, "mainb-columns-p3")
 	same(declared(), first, "the columns before a selection")
 	nav(b, "sessions")
 	b.event({ ev = "action", act = "row", value = "run c1r" })
-	eq(split(b, "sessions").c[2].k, "card", "c1's card")
+	yes(find(b.view().layer, "overlay", "sheet"), "c1's sheet")
 	eq(nodes(b.view().main, "agent")[1].p.role, "roundhouse.picked", "the selected row says so")
-	same(declared(), first, "the columns with a card")
+	same(declared(), first, "the columns with a sheet")
 	nav(b, "sessions")
 	answer(w, watcher, "mainb-columns-gone")
-	eq(#nodes(b.view().main, "card"), 0, "c1 ended: its card with it")
-	eq(find(b.view().main, "split", "sessions"), nil, "the list alone again")
+	eq(b.view().layer, nil, "c1 ended: its sheet with it")
+	eq(find(b.view().main, "split", "sessions"), nil, "the list alone")
 	same(declared(), first, "the columns after it")
 end)
 
@@ -787,14 +800,14 @@ end)
 
 -- ---- a selected row a poll no longer lists
 
-case("main-b: a selected row a poll no longer lists is dropped from the selection, its card with it", function(w)
+case("main-b: a selected row a poll no longer lists is dropped from the selection, its sheet with it", function(w)
 	local b, watcher = scene(w, { "/r/vga", "/r/vgb" }, "mainb-drop-with")
 	open(b, "/r/vga")
 	pick(b, "run vga1r")
-	yes(find(b.view().main, "card", "detail"), "its card")
+	yes(b.view().layer and find(b.view().layer, "overlay", "sheet"), "its sheet")
 	answer(w, watcher, "mainb-drop-without")
 	lacks(main(b), "vga session", "the row is gone")
-	eq(find(b.view().main, "card", "detail"), nil, "its card with it")
+	eq(b.view().layer, nil, "its sheet with it")
 	eq(find(b.view().main, "split", "sessions"), nil, "no pane for the row that's gone")
 	yes(find(b.view().main, "col", "sessions"), "the list alone")
 	-- p with nothing selected in vga's mode acts on vga's own loop only (the mode's loop keys), never vgb's
@@ -806,7 +819,7 @@ case("main-b: a selected row a poll no longer lists is dropped from the selectio
 	w.flush()
 	answer(w, watcher, "mainb-drop-with") -- the same row again: nothing selects it
 	has(main(b), "vga session", "the row back")
-	eq(find(b.view().main, "card", "detail"), nil, "not selected")
+	eq(b.view().layer, nil, "not selected")
 	eq(find(b.view().main, "split", "sessions"), nil, "still nothing selected")
 end)
 

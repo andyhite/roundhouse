@@ -98,9 +98,9 @@ const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 // and Stop all) and Add project on the Overview's page and the project's own buttons on its page, and with a structured
 // question and a proposal waiting on you, so Needs you's inbox has items. Each page, at each width, reached through the
 // rail (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and rail show clipped; on Needs
-// you's pages, a shot more with the question and with the proposal selected beside the list; then Stop's confirm strip
-// in the dock, the same. Every clipped control, at every width and view, is named once at the end, so a control clipped
-// only in a narrow block fails it as one clipped at both.
+// you's pages, a shot more with the question and with the proposal selected beside the list; then the session sheet
+// (its buttons whole inside it) and Stop's confirm strip in the dock, the same. Every clipped control, at every width
+// and view, is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
 test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-strip control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
 	const a = await project("alpha"), g = await project("gamma");
 	owner(a, 2);
@@ -194,6 +194,30 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 				await until(`${view}'s filter field closed`, () => within(regions().main, "sf-input").length === (view === "Feed" ? 1 : 0), 5_000);
 			}
 		}
+		// the session sheet: a click on alpha's session row opens it docked at the right, every button in its head and
+		// footer whole inside it and it inside the block's layer (which covers the bar too); Esc closes it
+		await showView("Sessions", "alpha");
+		const sheet = () => within(ctl("tree").tree, "sf-ov-card")[0] ?? null;
+		await until(`the session sheet at the ${width} width`, () => {
+			if (!sheet()) {
+				const row = within(regions().main, "sf-agent-row")[0];
+				if (row) ctl("click", String(row.rect[0] + row.rect[2] / 2), String(row.rect[1] + row.rect[3] / 2));
+				ctl("wait", "200");
+			}
+			return within(sheet(), "sf-btn-label").some((n) => n.text === "Open tab");
+		}, 10_000);
+		ctl("wait", "500"); // the sheet slides in
+		shot(`${width}-session-sheet`);
+		const card = sheet(), layer = within(ctl("tree").tree, "sf-overlay")[0];
+		if (!inside(card.rect, layer.rect)) seen.push(`${width}-session-sheet: the sheet at ${card.rect} outside the layer ${layer.rect}`);
+		for (const b of within(card, "sf-button")) {
+			const label = within(b, "sf-btn-label")[0];
+			if (!inside(b.rect, card.rect)) seen.push(`${width}-session-sheet: ${label?.text ?? b.title ?? "?"} at ${b.rect} outside the sheet ${card.rect}`);
+			else if (label && !inside(label.rect, b.rect)) seen.push(`${width}-session-sheet: ${label.text}'s label at ${label.rect} outside its button at ${b.rect}`);
+		}
+		expect(within(card, "sf-btn-label").map((n) => n.text)).toEqual(["Evidence", "Stop session", "Open tab"]);
+		ctl("key", "Escape");
+		await until("the sheet closed", () => !sheet(), 5_000);
 		// Stop's confirm strip in the dock, from the Overview (`s` on its one running loop)
 		await showView("Projects");
 		ctl("type", '"s"');
