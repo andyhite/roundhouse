@@ -93,9 +93,9 @@ function epsilon(o = {}) {
 	return json(towerView(repos, NOW, o.a9 ? { 9999: "waiting_input" } : {}, o.a9 ? { 9999: md } : {}));
 }
 
-function eta() {
+function eta(agents = { 21: "waiting_input", 22: "waiting_input" }, asked = { 21: "", 22: "" }) {
 	const run = (runId, id, role, title, tab) => ({ runId, id, role, title, state: "running", start: NOW - 12 * MIN, tab });
-	return json(towerView([repo("eta", good({ slots: 2, active: [run("r1", "e1", "generator", "Eta one", "21"), run("r2", "e2", "evaluator", "Eta two", "22")] }))], NOW, { 21: "waiting_input", 22: "waiting_input" }, { 21: "", 22: "" }));
+	return json(towerView([repo("eta", good({ slots: 2, active: [run("r1", "e1", "generator", "Eta one", "21"), run("r2", "e2", "evaluator", "Eta two", "22")] }))], NOW, agents, asked));
 }
 
 function pager() {
@@ -141,6 +141,8 @@ export function fixtures() {
 			"main-a overview stale": overview({ mainOk: true, draining: true, feed: true, stale: true, reported: { state: "working", since: iso(9), activity: iso(4), tool: { name: "bash", command: "bun test", since: iso(4) } } }),
 			// zeta
 			"main-a eta": eta(),
+			"main-a eta idle": eta({}, {}),
+			"main-a eta stray": eta({ 99: "waiting_input" }, { 99: "" }), // an agent no loop session runs waits
 			"main-a pager": pager(),
 			"main-a filter": filt(),
 			"main-a phi asked": phi({ asked: true }),

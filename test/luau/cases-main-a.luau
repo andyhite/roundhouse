@@ -1279,10 +1279,11 @@ end)
 
 -- ---- the palette's agent commands (window.luau), on two loop sessions whose agents wait for input
 
--- The host half with eta's two sessions drawn (panes 21 and 22; tabs 1 and 2 of the Tern session "agents"), and the window
--- half loaded, its agents listed as waiting (or none) and synced, as an agent_state event does.
-local function etaScene(w: any, waiting: boolean): any
-	local b = scene(w, { "/r/eta" }, "eta")
+-- The host half with eta's two sessions drawn (panes 21 and 22; tabs 1 and 2 of the Tern session "agents"), answered with
+-- the tower's answer for agents that wait ("eta") or none ("eta idle"), and the window half loaded, its agents listed
+-- as waiting (or none) and synced, as an agent_state event does: (block, watcher).
+local function etaScene(w: any, waiting: boolean): (any, any)
+	local b, watcher = scene(w, { "/r/eta" }, if waiting then "eta" else "eta idle")
 	w.load("window")
 	w.tabOf = { [21] = 1, [22] = 2 }
 	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 5 } }, { id = 2, name = "agents", current = false, tabs = { 1, 2 } } }
@@ -1290,7 +1291,7 @@ local function etaScene(w: any, waiting: boolean): any
 	w.agents = if waiting then { { pane = 21, state = "waiting_input", last_message = "" }, { pane = 22, state = "waiting_input", last_message = "" } } else {}
 	w.flush()
 	w.fire("agent_state", { pane = 21, state = if waiting then "waiting_input" else "working" })
-	return b
+	return b, watcher
 end
 
 local function currentSession(w: any): string
@@ -1303,7 +1304,7 @@ local function currentSession(w: any): string
 end
 
 case("palette: Answer waiting agent and Next waiting agent are offered only while a loop session's agent waits, Add project always; the two keys are their commands' keys", function(w)
-	etaScene(w, false)
+	local _, watcher = etaScene(w, false)
 	eq(w.commands.add.title, "Roundhouse: Add project…", "Add project's title")
 	eq(w.commands.add.available, nil, "Add project has no condition")
 	eq(w.commands.loops.available, nil, "Open overview has no condition")
@@ -1315,14 +1316,19 @@ case("palette: Answer waiting agent and Next waiting agent are offered only whil
 	eq(w.commands.next.available(), false, "Next while none waits")
 	same(w.commands.loops.keys, { "ctrl+alt+shift+r" }, "the Open overview key")
 	same(w.commands.next.keys, { "ctrl+alt+shift+n" }, "the Next waiting agent key")
-	-- both agents wait
+	-- both agents wait: the window's kv says so, the host's timer hands it to the watcher (no block is told here) and it answers
 	w.agents = { { pane = 21, state = "waiting_input", last_message = "" }, { pane = 22, state = "waiting_input", last_message = "" } }
 	w.fire("agent_state", { pane = 21, state = "waiting_input" })
+	w.advance(2000)
+	same(decode(watcher.writes[#watcher.writes]).args[2], '{"21":"waiting_input","22":"waiting_input"}', "the agents the watcher is asked with")
+	w.say(watcher, fx("eta"))
 	eq(w.commands.answer.available(), true, "Answer while they wait")
 	eq(w.commands.next.available(), true, "Next while they wait")
 	-- one that no loop session runs isn't one
 	w.agents = { { pane = 99, state = "waiting_input", last_message = "" } }
 	w.fire("agent_state", { pane = 99, state = "waiting_input" })
+	w.advance(2000)
+	w.say(watcher, fx("eta stray"))
 	eq(w.commands.next.available(), false, "a waiting agent no loop session runs")
 	-- Open overview with no block shown (the scene's is parked: no tab) opens one beside
 	w.commands.loops.run(w.cx)
@@ -1346,6 +1352,22 @@ case("palette: Next waiting agent cycles through the waiting sessions' tabs, swi
 		same({ w.focused, currentSession(w) }, { pane, "agents" }, `Next to show pane {pane}'s tab`)
 	end
 	eq(#w.toasts, 0, "no toast")
+end)
+
+case("palette: Next waiting agent from a pane past the last waiting one wraps to the first, and from one before them goes to the first", function(w)
+	etaScene(w, true)
+	for _, at in { 40, 3 } do
+		w.focused = at
+		w.commands.next.run(w.cx)
+		eq(w.focused, 21, `Next from pane {at}`)
+	end
+	eq(#w.toasts, 0, "no toast")
+end)
+
+case("palette: Next waiting agent run with none waiting says so and focuses nothing", function(w)
+	etaScene(w, false)
+	w.commands.next.run(w.cx)
+	same({ toastTexts(w), w.focused }, { { "info: No loop session's agent is waiting" }, 5 }, "the toast, and the focus left alone")
 end)
 
 case("palette: Answer waiting agent picks one of both by issue and role under the project, asks for the answer and gives it to that agent only, then interrupts its open question", function(w)

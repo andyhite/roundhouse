@@ -4,8 +4,8 @@
 --   if needed), else opening it: Roundhouse: Open overview (ctrl+alt+shift+r) shows its Overview; Add project… asks
 --   for Add project; Go to project opens the focused pane's project's Project mode; Start all, Stop all and Restart all
 --   run the block's head action; Answer waiting agent… and Next waiting agent
---   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input, answer it from a pick and
---   prompt, or show its tab, cycling through the waiting ones;
+--   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input (kv `tower`'s waiting, towerView's),
+--   answer it from a pick and prompt, or show its tab (kv `tower`'s next says which), cycling through the waiting ones;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written as the
@@ -29,7 +29,6 @@ local TICK_MS = 2000
 -- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's periods are
 local SYNC_MS = 10000 * (tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1)
 local wrote: string? = nil -- the agents and asked texts this window last wrote
-local asked: { [string]: string } = {} -- what sync last found waiting: { [pane]: what it asked }
 local drawn: string? = nil -- the loops the status line and tab titles were last redrawn for
 
 local function get(key: string): any
@@ -65,7 +64,6 @@ local function sync(cx: WindowCx)
 			end
 		end
 	end
-	asked = now
 	local text = tern.json.encode({ agents, now })
 	if text ~= wrote then
 		wrote = text
@@ -240,27 +238,18 @@ tern.command({
 	end,
 })
 
--- The loop sessions whose agent waits for input, by pane: { pane, project, issue, role, title, asked }.
--- A waiting agent no loop session runs isn't one (kv `tower` names the loops' panes).
+-- The loop sessions whose agent waits for input, by pane: { pane, project, issue, role, title, asked }, from the tower's
+-- answer (towerView's waiting): a waiting agent no loop session runs isn't one.
 local function waiting(): { any }
-	local list, sessions = {}, (get("tower") or {}).sessions or {}
-	for pane, text in asked do
-		local s = sessions[pane]
-		if s then
-			table.insert(list, { pane = tonumber(pane), project = s.project, issue = s.issue, role = s.role, title = s.title, asked = text })
-		end
-	end
-	table.sort(list, function(a, b)
-		return a.pane < b.pane
-	end)
-	return list
+	return (get("tower") or {}).waiting or {}
 end
 
 local function anyWaiting(): boolean
 	return #waiting() > 0
 end
 
--- The first waiting session after the focused pane, else the first: each press shows the next in turn.
+-- The first waiting session after the focused pane, else the first: each press shows the next in turn. Which that is, is
+-- the tower's (towerView's next, nextWaiting in src/core.js); this only looks it up.
 tern.command({
 	id = "next",
 	title = "Roundhouse: Next waiting agent",
@@ -268,17 +257,10 @@ tern.command({
 	keys = { "ctrl+alt+shift+n" },
 	available = anyWaiting,
 	run = function(cx)
-		local list, at = waiting(), cx.session:focused() or -1
-		local w = list[1]
-		for _, x in list do
-			if x.pane > at then
-				w = x
-				break
-			end
-		end
-		if not w then
+		local pick = (get("tower") or {}).next
+		if not pick then
 			cx:toast("info", "No loop session's agent is waiting")
-		elseif not focus(cx, w.pane) then
+		elseif not focus(cx, pick.after[(cx.session:focused() or -1) + 1] or pick.first) then
 			cx:toast("error", "That session's tab is gone")
 		end
 	end,

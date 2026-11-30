@@ -22,7 +22,8 @@
 --   one-line filter (a row's `find` text holds what's typed, ignoring case; the pager counts the matches; Esc clears it
 --   and closes the field; a tab change clears it too). A bar pinned under
 --   the view (the view's dock) holds the hints for the keys that act on the selection (towerView's keys);
--- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title, tab: its waiting-agent picks and tab titles),
+-- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title, tab: its tab titles), `waiting` (the loop
+--   sessions whose agent waits, by pane, and `next`, the lookup Next waiting agent picks by: towerView's own),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
 -- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
@@ -111,10 +112,12 @@
 -- one being sent) and their cursors, its mode, view and selected row. Its first poll drops a selection or project that's gone.
 
 -- The tower watcher's periods here (see "the tower watcher" below), scaled down by the tests (test/tern-harness.js) as
--- the loop's are. Every BACKSTOP_MS the watcher gets its inputs again and answers; one that exits starts again
+-- the loop's are. Every BACKSTOP_MS the watcher gets its inputs again and answers, and every AGENTS_MS when the window's kv
+-- agents or asked changed (waiting is what they say); one that exits starts again
 -- RESTART_MS later, the delay doubling up to RESTART_MAX_MS while each exits before a usable answer.
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
 local BACKSTOP_MS = 10000 * SCALE
+local AGENTS_MS = 2000 * SCALE
 local RESTART_MS = 1000 * SCALE
 local RESTART_MAX_MS = 30000 * SCALE
 -- tern.kv keys: each has one writer, since two VMs setting at once race (kv.json is rewritten whole and the
@@ -328,7 +331,7 @@ local seen: any = nil
 -- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
 local function writeTower(data: any)
-	local tower = { sessions = data.sessions, status = data.status, carly = data.carly }
+	local tower = { sessions = data.sessions, waiting = data.waiting, next = data.next, status = data.status, carly = data.carly }
 	local text = tern.json.encode(tower)
 	local ok, held = pcall(tern.kv.get, "tower")
 	if not ok or tern.json.encode(held) ~= text then
@@ -855,6 +858,16 @@ local function backstop()
 	pollNow()
 end
 tern.timer(BACKSTOP_MS, backstop)
+
+-- The window's agents and asked reach the watcher at once through a block's `agents` action; with no block open this
+-- timer is what notices them (agentsMoved reads kv, so it costs no process while they stand still).
+local function agentsTick()
+	tern.timer(AGENTS_MS, agentsTick) -- first, so nothing below can end it
+	if agentsMoved() then
+		pollNow()
+	end
+end
+tern.timer(AGENTS_MS, agentsTick)
 
 tern.on("unload", function()
 	if watcher then

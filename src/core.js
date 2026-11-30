@@ -2227,6 +2227,11 @@ export function selection({ sections, rows, needs, dock, scoped, recent, feed, t
 	for (const s of sections) if (s.buttons[0]?.variant === "primary") primary[s.row.id] = s.buttons[0].act;
 	return { loops, only: running.length === 1 ? running[0].dir : null, pages, primary };
 }
+// The first waiting session (a list of { pane }, by pane) after pane `at`, else the first: each press of Next waiting agent
+// shows the next in turn. null when none waits. `at` is the focused pane, -1 with none.
+export function nextWaiting(waiting, at) {
+	return waiting.find((w) => w.pane > at) ?? waiting[0] ?? null;
+}
 export function towerView(repos, now = Date.now(), agents, asked, outage = null, seen = null) {
 	agents ??= {}; asked ??= {}; // null from a caller is no map, as undefined is
 	let busy = 0, slots = 0, loops = 0, oldest = null;
@@ -2639,8 +2644,14 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		{ id: "queue", label: "Queue", count: s.queued.length, empty: s.controls.length ? "Nothing is ready" : "Its loop isn't running" },
 		{ id: "recent", label: "Recent", count: own(dock, s.dir).length, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: own(feedRows, s.dir).length, empty: "No loop events yet" }]) };
 	const shown = toastOf([...alerted, ...notices], sections, seen);
+	// The loop sessions whose agent waits for input, by pane (a waiting agent no loop session runs isn't one), and the window's
+	// Next waiting agent as a lookup: after[at + 1] is the pick for focused pane at below the last waiting pane, `first` for any other
+	// (a pane past the last, or none focused), so the window picks without searching. ponytail: dense by pane id; run-length it if panes reach the millions.
+	const waiting = Object.entries(sessions).filter(([pane]) => agents[pane] === "waiting_input")
+		.map(([pane, s]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, asked: asked[pane] ?? "" })).sort((a, b) => a.pane - b.pane);
+	const next = waiting.length ? { first: waiting[0].pane, after: Array.from({ length: waiting[waiting.length - 1].pane }, (_, at) => nextWaiting(waiting, at).pane) } : null;
 	return { title, head, stats, all, views, scopes, scoped, rows, needs: needList, queue, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, feed, targets }), sessions, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, feed, targets }), sessions, waiting, next, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.
