@@ -132,7 +132,7 @@ async function status(exec, json, env, alive) {
 	const checks = stateJson(join(dir, "checks.json"), {}) ?? {};
 	const result = checks.results?.[ref.out];
 	const main = { sha: ref.out || null, status: result?.status ?? "unknown", checkedAt: result?.at ?? null, repair: checks.repair ?? null };
-	// the block's Recent view keeps up to 100 finished sessions (towerView's DOCK); the text report lists 5
+	// the block's Recent section keeps up to 100 finished sessions (towerView's DOCK); the text report lists 5
 	const recent = history(dir, 100, records.map((r) => r.id));
 	unreadable.push(...recent.unreadable);
 	const pubs = await publications(dir, unreadable, exec);

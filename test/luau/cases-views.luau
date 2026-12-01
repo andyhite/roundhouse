@@ -447,7 +447,7 @@ case("views: a project's mode shows only its rows, its tab counts equal the Over
 		{ "sessions", pma[3], "xa1 session" },
 		{ "needs", pma[6], "xa5 stuck session" },
 		{ "queue", pma[4], "xa3" },
-		{ "recent", nil, "xa2" },
+		{ "sessions", nil, "xa2" }, -- Recent, under the running rows
 		{ "feed", nil, "xa feed entry" },
 	}
 	for _, v in mine do

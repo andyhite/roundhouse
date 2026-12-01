@@ -7,7 +7,7 @@
 	height: 100%;
 	min-height: 0;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] > :is([data-id='main.frame.page.sessions'], [data-id='main.frame.page.needs'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects'], [data-id='main.frame.page.recent'], [data-id='main.frame.page.feed']) {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] > :is([data-id='main.frame.page.sessions'], [data-id='main.frame.page.needs'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects'], [data-id='main.frame.page.feed']) {
 	flex: 1 1 0px;
 	min-height: 0;
 	overflow: hidden;

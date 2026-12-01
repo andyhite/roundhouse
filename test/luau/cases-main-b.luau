@@ -606,10 +606,10 @@ case("main-b: the Overview is one card per project, none selected at first; the 
 	rawset(b.cx, "cols", 100)
 	yes(card(b, key).p.selected, "selected in a narrow block too")
 	rawset(b.cx, "cols", 140)
-	-- each other view: the list alone, then the row's details: a session's sheet (Sessions, Recent) with Evidence and
+	-- each other view: the list alone, then the row's details: a session's sheet (Sessions, running or recent) with Evidence and
 	-- its tab's buttons disabled (no tab), Needs you's card under the list with Evidence and Open issue
 	open(b, dir)
-	for _, v in { { "sessions", "run s01" }, { "recent", "done f00" } } do
+	for _, v in { { "sessions", "run s01" }, { "sessions", "done f00" } } do
 		nav(b, v[1])
 		yes(find(b.view().main, "col", v[1]), `{v[1]} nothing selected: the list alone`)
 		eq(find(b.view().main, "split", v[1]), nil, `{v[1]} has no pane`)
@@ -648,46 +648,11 @@ end)
 
 -- ---- the columns the tables declare
 
-case("main-b: each table declares the same columns whatever its texts or selection; narrowing hides them in priority order; Sessions' agent rows carry their texts whole", function(w)
+case("main-b: Sessions' agent rows, running and recent, carry their texts whole whatever a poll brings; a selection or a row going changes none of that", function(w)
 	local dir = "/r/columns"
 	local b, watcher = scene(w, { dir }, "mainb-columns-p0")
 	open(b, dir)
-	local VIEWS = { "recent" } -- Needs you draws an inbox list and the Feed a timeline, no table
-	local function declared(): { string }
-		local out = {}
-		for _, v in VIEWS do
-			nav(b, v)
-			local t = nodes(b.view().main, "table")[1]
-			yes(t, `{v} draws a table`)
-			local cols = {}
-			for _, c in t.p.cols do
-				table.insert(cols, `{c.head}:{c.priority or 0}:{c.grow or 0}:{c.align or ""}`)
-			end
-			table.insert(out, `{v} {table.concat(cols, ",")}`)
-		end
-		return out
-	end
-	local first = declared()
-	for _, tag in { "p1", "p2", "p3", "p4", "p5" } do
-		answer(w, watcher, "mainb-columns-" .. tag)
-		same(declared(), first, `the columns after a poll with {tag}`)
-	end
-	-- narrowing hides the lowest priority first, the later of a tie first: Tern's rule, on the priorities the plugin declares
-	nav(b, "recent")
-	local order = {}
-	for i, c in nodes(b.view().main, "table")[1].p.cols do
-		table.insert(order, { head = c.head, priority = c.priority or 0, at = i })
-	end
-	table.sort(order, function(x, y)
-		return if x.priority ~= y.priority then x.priority < y.priority else x.at > y.at
-	end)
-	local hides = {}
-	for _, o in order do
-		table.insert(hides, o.head)
-	end
-	same(hides, { "Role", "Commit", "Criteria", "Model", "Cost", "Title", "Ended", "Outcome", "Issue" }, "the order narrowing hides them in")
 	-- Sessions has no columns: each session is an agent row carrying its whole texts, for the row to cut as it fits
-	nav(b, "sessions")
 	answer(w, watcher, "mainb-columns-p1")
 	local agent = nodes(b.view().main, "agent")[1]
 	eq(agent.p.key, "run c1r", "the row's key is its id")
@@ -696,24 +661,25 @@ case("main-b: each table declares the same columns whatever its texts or selecti
 	eq(agent.p.badges[1].text, "generator", "the role badge")
 	yes(#agent.p.model > 60 and #agent.p.task > 60, "the long model and title come whole")
 	eq(agent.p.actions.click, "row=run c1r", "a click selects it")
-	-- selecting a row changes no column; its row going takes its sheet, not the columns
+	-- the finished session's row under Recent: its title and model whole as well, the outcome a badge
+	local agents = nodes(b.view().main, "agent")
+	local finished = agents[#agents]
+	same({ finished.p.key, finished.p.name, finished.p.status, finished.p.badges[2].text }, { "done d1d", "d1", "done", "to review" }, "the finished row")
+	yes(#finished.p.model > 60 and #finished.p.task > 60, "its long model and title come whole")
+	-- selecting a row opens its sheet; its row going takes the sheet
 	answer(w, watcher, "mainb-columns-p3")
-	same(declared(), first, "the columns before a selection")
-	nav(b, "sessions")
 	b.event({ ev = "action", act = "row", value = "run c1r" })
 	yes(find(b.view().layer, "overlay", "sheet"), "c1's sheet")
 	eq(nodes(b.view().main, "agent")[1].p.role, "roundhouse.picked", "the selected row says so")
-	same(declared(), first, "the columns with a sheet")
-	nav(b, "sessions")
 	answer(w, watcher, "mainb-columns-gone")
 	eq(b.view().layer, nil, "c1 ended: its sheet with it")
 	eq(find(b.view().main, "split", "sessions"), nil, "the list alone")
-	same(declared(), first, "the columns after it")
+	eq(nodes(b.view().main, "agent")[1].p.key, "done d1d", "the finished session's row remains")
 end)
 
 -- ---- Project mode
 
-case("main-b: Project mode shows only the opened project's rows and counts in Sessions, Needs you, Queue, Recent and Feed; the Overview lists both projects and has no filter", function(w)
+case("main-b: Project mode shows only the opened project's rows and counts in Sessions (with its Recent), Needs you, Queue and Feed; the Overview lists both projects and has no filter", function(w)
 	local b = scene(w, { "/r/pfa", "/r/pfb" }, "mainb-modes")
 	local alerts = { pfa = "wants approval for a tool in its tab", pfb = "looks stuck: no activity from its agent for a while" }
 	local function noSelect()
@@ -734,7 +700,7 @@ case("main-b: Project mode shows only the opened project's rows and counts in Se
 		yes(find(find(b.view().main, "row", "title"), "text", "name"), `{name}'s head`)
 		has(main(b), `{id} session`, `{name}'s Sessions`)
 		lacks(main(b), `{oid} session`, `{name}'s Sessions`)
-		eq(#nodes(page(b), "rule"), 0, `{name}'s Sessions: no heading`)
+		eq(#nodes(page(b), "rule"), 1, `{name}'s Sessions: Recent's heading alone`)
 		eq(tabCount(b, "sessions"), "Sessions 1", `{name}'s Sessions count`)
 		noSelect()
 		nav(b, "needs")
@@ -748,11 +714,9 @@ case("main-b: Project mode shows only the opened project's rows and counts in Se
 		lacks(main(b), `{oid} queued work`, `{name}'s Queue`)
 		lacks(main(b), `{oid} later work`, `{name}'s Queue`)
 		eq(tabCount(b, "queue"), "Queue 1", `{name}'s Queue count`)
-		nav(b, "recent")
+		nav(b, "sessions")
 		has(main(b), `{id}2 finished`, `{name}'s Recent`)
 		lacks(main(b), `{oid}2 finished`, `{name}'s Recent`)
-		eq(#nodes(page(b), "rule"), 0, `{name}'s Recent: no heading`)
-		eq(tabCount(b, "recent"), "Recent 1", `{name}'s Recent count`)
 		nav(b, "feed")
 		has(main(b), `{id} feed entry`, `{name}'s Feed`)
 		lacks(main(b), `{oid} feed entry`, `{name}'s Feed`)
@@ -789,10 +753,14 @@ case("main-b: p and s act only on the selected row's own project's loop, ⇧S no
 	b.key("escape")
 	b.event({ ev = "action", act = "back" })
 	-- pgb's Recent row, then its Needs you row: no pause, no strip for pga's loop, none for pgb's own
-	for _, v in { { "recent", "done pgb2" }, { "needs", "run pgb1r" } } do
+	for _, v in { { "sessions", "done pgb2" }, { "needs", "run pgb1r" } } do
 		open(b, "/r/pgb")
 		nav(b, v[1])
-		pick(b, v[2])
+		if v[1] == "sessions" then
+			b.event({ ev = "action", act = "row", value = v[2] })
+		else
+			pick(b, v[2])
+		end
 		for _, k in { "p", "s", "S" } do
 			b.key(k, k)
 			yes(not asks("pga") and not asks("pgb"), `{v[1]} {k}: no strip`)
@@ -876,24 +844,20 @@ case("main-b: the Overview's Needs you is one inbox, its items in project order 
 	yes(not string.find(sessions, "gb%d"), "no grb row")
 	before(sessions, "ga1 work", "ga2 work", "gra's sessions, the alerting one first")
 	eq(#nodes(b.view().main, "table"), 0, "Sessions draws agent rows, not a table")
-	eq(#nodes(b.view().main, "agent"), 2, "one agent row per session")
-	same(rules(), {}, "no heading")
+	eq(#nodes(b.view().main, "agent"), 4, "an agent row per session, then one per finished session")
+	same(rules(), { "Recent " }, "one heading: Recent's")
+	has(sessions, "ga3 finished", "gra's Recent")
+	has(sessions, "ga4 finished", "gra's Recent")
+	before(sessions, "ga3 finished", "ga4 finished", "newest finished first")
+	before(sessions, "ga2 work", "ga3 finished", "the running rows, then Recent")
 	nav(b, "needs")
 	has(main(b), "ga1 work", "gra's alert")
 	lacks(main(b), "ga2 work", "gra's alert")
 	same(details(), { "gra" }, "only gra's items")
 	same(rules(), {}, "no heading")
-	nav(b, "recent")
-	has(main(b), "ga3 finished", "gra's Recent")
-	has(main(b), "ga4 finished", "gra's Recent")
-	yes(not string.find(main(b), "gb%d"), "no grb row")
-	before(main(b), "ga3 finished", "ga4 finished", "newest finished first")
-	eq(#nodes(b.view().main, "table"), 1, "one table")
-	same(rules(), {}, "no heading")
 	-- grb's mode: its own rows, though its sessions ended between gra's
 	b.event({ ev = "action", act = "back" })
 	open(b, "/r/grb")
-	nav(b, "recent")
 	has(main(b), "gb3 finished", "grb's Recent")
 	has(main(b), "gb4 finished", "grb's Recent")
 	yes(not string.find(main(b), "ga%d"), "no gra row")
@@ -901,7 +865,8 @@ case("main-b: the Overview's Needs you is one inbox, its items in project order 
 	b.event({ ev = "action", act = "back" })
 	open(b, "/r/grc")
 	has(main(b), "Nothing is running", "grc's empty Sessions")
-	same(rules(), {}, "no heading")
+	has(main(b), "No finished sessions yet", "and its empty Recent")
+	same(rules(), { "Recent " }, "Recent's heading alone")
 end)
 
 -- ---- Set up

@@ -98,19 +98,30 @@ function eta(agents = { 21: "waiting_input", 22: "waiting_input" }, asked = { 21
 	return json(towerView([repo("eta", good({ slots: 2, active: [run("r1", "e1", "generator", "Eta one", "21"), run("r2", "e2", "evaluator", "Eta two", "22")] }))], NOW, agents, asked));
 }
 
+// pager: one running session and sixty finished ones
 function pager() {
 	const recent = Array.from({ length: 60 }, (_, i) => ({ runId: `o${i}`, id: `o${i}`, role: "generator", title: `Omega ${i}`, start: new Date(NOW - (62 - i) * MIN).toISOString(), end: new Date(NOW - (60 - i) * MIN).toISOString(), exit: 0, status: "open", labels: [], omp: null }));
-	return json(towerView([repo("pager", good({ recent }))], NOW));
+	const active = [{ runId: "p1", id: "p1", role: "generator", title: "Pager at work", state: "running", start: NOW - 3 * MIN, tab: "41" }];
+	return json(towerView([repo("pager", good({ recent, active }))], NOW));
 }
 
-// filt: Feed holds sixty entries of issue ab12 ("step 1" to "step 60") and three of cd34 ("other 1" to "other 3"); Recent
-// holds 25 finished sessions ab0 to ab24 and 20 cd0 to cd19, the cd ones the newer, each titled "Job <id>".
+// mix: two running sessions and three finished ones, the newest crashed, then one sent back, the oldest landed
+function mix() {
+	const done = (id, role, start, end, over) => ({ runId: id, id, role, title: `Done ${id}`, start: iso(start), end: iso(end), exit: 0, status: "open", labels: [], landed: false, notes: [], ...over });
+	const run = (id, role, tab) => ({ runId: id, id, role, title: `Run ${id}`, state: "running", start: NOW - 5 * MIN, tab });
+	const recent = [
+		done("d1", "evaluator", 100, 90, { status: "closed", landed: true, omp: { cost: 1.5 }, handoff: { commit: "a".repeat(40), acceptance: { closed: 1, total: 1 } }, publish: { push: "pushed" } }),
+		done("d2", "generator", 60, 45, { labels: ["needs-work"], omp: { cost: 0.5 } }),
+		done("d3", "generator", 30, 20, { exit: 137, omp: { cost: 0.25 } }),
+	];
+	return json(towerView([repo("mix", good({ slots: 2, active: [run("m1", "generator", "31"), run("m2", "evaluator", "32")], recent }))], NOW));
+}
+
+// filt: Feed holds sixty entries of issue ab12 ("step 1" to "step 60") and three of cd34 ("other 1" to "other 3").
 function filt() {
-	const done = (id, n) => ({ runId: id, id, role: "generator", title: `Job ${id}`, start: iso(200 - n), end: iso(100 - n), exit: 0, status: "open", labels: [], omp: null });
-	const recent = [...Array.from({ length: 25 }, (_, i) => done(`ab${i}`, i)), ...Array.from({ length: 20 }, (_, i) => done(`cd${i}`, 25 + i))];
 	const feed = [...Array.from({ length: 60 }, (_, i) => ({ time: iso(10 + i), level: "info", issue: "ab12", text: `step ${i + 1}` })),
 		...Array.from({ length: 3 }, (_, i) => ({ time: iso(1 + i), level: "info", issue: "cd34", text: `other ${i + 1}` }))];
-	return json(towerView([repo("filt", good({ recent }), { feed })], NOW));
+	return json(towerView([repo("filt", good(), { feed })], NOW));
 }
 
 // tl: the Feed's kinds over three days (today: a landing, a warning, an approval asked, a failed check; a day and a half
@@ -160,6 +171,7 @@ export function fixtures() {
 			"main-a eta idle": eta({}, {}),
 			"main-a eta stray": eta({ 99: "waiting_input" }, { 99: "" }), // an agent no loop session runs waits
 			"main-a pager": pager(),
+			"main-a mix": mix(),
 			"main-a filter": filt(),
 			"main-a timeline": timeline(),
 			"main-a phi asked": phi({ asked: true }),

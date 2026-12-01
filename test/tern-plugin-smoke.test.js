@@ -46,6 +46,16 @@ const regions = () => {
 	return { main, head: byId("main.frame.page.head"), rail: byId("main.frame.rail"), answer: byId("main.frame.page.needs.split.answer"), dock };
 };
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
+// The Sessions page's agent rows (the running and the finished): each wholly inside the main region, and what it carries
+// (its badges and stats) inside the row.
+const rowFaults = () => {
+	const { main } = regions(), out = [];
+	for (const r of within(main, "sf-agent-row")) {
+		if (!inside(r.rect, main.rect)) out.push(`agent row at ${r.rect} outside ${main.rect}`);
+		for (const c of [...within(r, "sf-badge"), ...within(r, "sf-agent-stats")]) if (!inside(c.rect, r.rect)) out.push(`${c.text ?? c.class} at ${c.rect} outside its row ${r.rect}`);
+	}
+	return out;
+};
 // The head-row, rail, inbox item and dock controls clipped: each button (and the head's filter segments) not wholly
 // inside its region's box (the main region, or the dock), or whose label isn't wholly inside the button, named with its
 // rect and the box it overflows.
@@ -108,6 +118,14 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 	owner(a, 2);
 	board(a, {});
 	running(a, { runId: "a1", id: "a1", title: "Alpha at work" });
+	// three finished sessions, newest first: crashed, sent back, landed
+	const finished = (id, role, title, start, end, over) => ({ runId: `${id}r`, id, role, title, start: new Date(Date.now() - start * 60_000).toISOString(), end: new Date(Date.now() - end * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: { cost: 0.5 },
+		handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, ...over });
+	a.put("log.jsonl", [
+		finished("a7", "evaluator", "Landed docs fix", 90, 75, { status: "closed", landed: true, omp: { cost: 1.25 }, publish: { push: "pushed" } }),
+		finished("a8", "generator", "Sent back parser change", 60, 50, { labels: ["needs-work"] }),
+		finished("a9", "generator", "Crashed lexer rewrite", 30, 28, { exit: 1 }),
+	].map((e) => JSON.stringify(e)).join("\n") + "\n");
 	// a feed over two days and three landings, so the Feed draws its charts and its timeline under day rules
 	const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
 	a.put("feed.jsonl", [
@@ -149,7 +167,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		ctl("resize", ...size);
 		// the block draws again at the new size (cx.cols): the rail at the ordinary width, the dropdown at the narrow one
 		await until(`the ${width} layout`, () => (railItems().length > 0) === (width === "ordinary") && (jump() !== null) === (width === "narrow"), 10_000);
-		for (const [view, project] of [["Projects"], ["Needs you"], ["Sessions", "alpha"], ["Needs you", "alpha"], ["Queue", "alpha"], ["Recent", "alpha"], ["Feed", "alpha"]]) {
+		for (const [view, project] of [["Projects"], ["Needs you"], ["Sessions", "alpha"], ["Needs you", "alpha"], ["Queue", "alpha"], ["Feed", "alpha"]]) {
 			await showView(view, project);
 			if (project) expect([place(), activeView()]).toEqual([project, view]);
 			else expect([place(), activeView()]).toEqual([view === "Projects" ? "Overview" : view, null]); // the Overview's pages have no tabs
@@ -173,6 +191,14 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
 			seen.push(...clipped().map((c) => `${name}: ${c}`), ...barFaults().map((c) => `${name} bar: ${c}`));
+			// alpha's Sessions: its running session, then under a Recent head its three finished ones, the outcomes as badges, each
+			// row whole inside the block (the shot shows both sections)
+			if (view === "Sessions" && project) {
+				const text = textOf(regions().main);
+				for (const t of ["Alpha at work", "Recent", "Landed docs fix", "Sent back parser change", "Crashed lexer rewrite", "closed", "sent back", "failed"]) expect(text).toContain(t);
+				expect(within(regions().main, "sf-agent-row").length).toBe(4); // a1 and the three finished
+				seen.push(...rowFaults().map((c) => `${name}: ${c}`));
+			}
 			// the inbox: the question, the proposal, then the mirror, selected beside the list, each shot
 			if (view === "Needs you") {
 				for (const [item, shown] of [["Name the command", "Reply"], ["Fix the check wording", "Approve"], ["PROJ-1: Add login", "Plan with agent"]]) {
@@ -188,9 +214,9 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 					seen.push(...clipped().map((c) => `${what}: ${c}`));
 				}
 			}
-			// Recent's filter field (`/`) and the Feed's (always in its head row; `/` opens the filter), shot open: its whole
-			// box inside the block, Esc closing it (Recent's goes, the Feed's stays, empty)
-			if (view === "Recent" || view === "Feed") {
+			// the Feed's filter field (always in its head row; `/` opens the filter), shot open: its whole box inside the
+			// block, Esc closing it (the field stays, empty)
+			if (view === "Feed") {
 				ctl("type", '"/"');
 				await until(`${view}'s filter field at the ${width} width`, () => within(regions().main, "sf-input").length > 0, 5_000);
 				ctl("wait", "300");
@@ -198,7 +224,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 				const main = regions().main;
 				for (const f of within(main, "sf-input")) if (!inside(f.rect, main.rect)) seen.push(`${name}-filter: the field at ${f.rect} outside ${main.rect}`);
 				ctl("key", "Escape");
-				await until(`${view}'s filter field closed`, () => within(regions().main, "sf-input").length === (view === "Feed" ? 1 : 0), 5_000);
+				await until(`${view}'s filter field closed`, () => within(regions().main, "sf-input").length === 1, 5_000);
 			}
 		}
 		// the session sheet: a click on alpha's session row opens it docked at the right, every button in its head and

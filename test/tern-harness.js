@@ -165,7 +165,7 @@ const focusedNodes = () => {
 const shown = () => nodes(MAIN).map((n) => n.text).filter(Boolean).join("\n");
 // The first button labelled label in a plugin block (its label node), or null.
 const button = (label) => nodes(MAIN).find((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label) ?? null;
-// A project page's tabs (Sessions, Needs you, Queue, Recent and Feed; the Overview has none), not a segmented strip's
+// A project page's tabs (Sessions, Needs you, Queue and Feed; the Overview has none), not a segmented strip's
 // (the inbox's filter): the active one's label, and showView clicks one until it is active.
 const tabs = () => focusedNodes().filter((n) => classed(n, "sf-tabs") && !classed(n, "seg")).flatMap((t) => (t.children ?? []).filter((c) => classed(c, "sf-tab")));
 const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;

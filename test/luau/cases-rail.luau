@@ -128,9 +128,10 @@ case("rail: selecting a project shows its page: name, state badge, path, its but
 	end
 	has(stats, "failing", "its main")
 	local tabs = fake.text(find(page(b), "tabs", "nav"))
-	for _, s in { "Sessions", "Needs you", "Queue", "Recent", "Feed" } do
+	for _, s in { "Sessions", "Needs you", "Queue", "Feed" } do
 		has(tabs, s, "its tabs")
 	end
+	lacks(tabs, "Recent", "no Recent tab")
 	walk(b.view().main, function(n)
 		yes(n.k ~= "breadcrumb" and (n.p == nil or (n.p.key ~= "back" and n.p.key ~= "trail" and n.p.key ~= "breadcrumb")), `no breadcrumb or back: {n.k}`)
 	end)
@@ -446,10 +447,10 @@ case("rail: Tab moves between a project's tabs while the rail holds the keys", f
 	local b = scene(w)
 	railPick(b, ALPHA)
 	local seen = {}
-	for i = 1, 5 do
+	for i = 1, 4 do
 		table.insert(seen, b.state.view)
 		b.key("tab")
 	end
-	same(seen, { "sessions", "needs", "queue", "recent", "feed" }, "the tabs in order")
+	same(seen, { "sessions", "needs", "queue", "feed" }, "the tabs in order")
 	eq(shown(b), ALPHA, "the rail stays on the project")
 end)

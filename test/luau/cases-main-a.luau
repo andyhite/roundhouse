@@ -198,13 +198,26 @@ local function railItems(b: any): { any }
 	return out
 end
 
--- The agent rows of a project's Sessions, { id, p = the node's props }: unselectable ones (an idle slot, a merge) have
--- no actions.
+-- The agent rows of a project's Sessions' running part, { id, p = the node's props }: unselectable ones (an idle slot, a
+-- merge) have no actions. The Recent section's rows are recentOf's.
 local function agentsOf(b: any): { any }
 	local out = {}
-	for _, n in nodesOf(b, "agent") do
-		table.insert(out, { id = n.p.key, p = n.p })
-	end
+	walk(keyed(b, "col", "agents"), function(n)
+		if n.k == "agent" then
+			table.insert(out, { id = n.p.key, p = n.p })
+		end
+	end)
+	return out
+end
+
+-- The agent rows of a project's Recent section, as agentsOf's.
+local function recentOf(b: any): { any }
+	local out = {}
+	walk(keyed(b, "col", "recent"), function(n)
+		if n.k == "agent" then
+			table.insert(out, { id = n.p.key, p = n.p })
+		end
+	end)
 	return out
 end
 
@@ -498,7 +511,7 @@ case("the Queue lists alpha's picks in its loop's order, the held-back one in it
 	b.key("down")
 	eq(b.state.sel, nil, "↓ in the Queue selects nothing")
 	eq(keyed(b, "card", "detail"), nil, "no card opens")
-	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Recent 0", "Feed 0" }, "alpha's tabs")
+	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Feed 0" }, "alpha's tabs")
 end)
 
 -- ---- alpha's Project mode: Sessions
@@ -514,14 +527,14 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	has(headText(b), "alpha", "the head names the project")
 	has(headText(b), "/r/alpha", "the head names its path")
 	eq(activeTab(b), "sessions", "the view Project mode opens on")
-	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Recent 0", "Feed 0" }, "alpha's tabs")
+	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Feed 0" }, "alpha's tabs")
 	local labels = {}
 	for _, i in keyed(b, "stats", "stats").p.items do
 		table.insert(labels, i.label)
 	end
 	same(labels, { "Slots", "Main", "Check" }, "the project's own stats strip, no run budget without a limit")
 	eq(#nodesOf(b, "table"), 0, "no table: the sessions are agent rows")
-	eq(#pageNodes(b, "rule"), 0, "no project rule")
+	eq(#pageNodes(b, "rule"), 1, "no project rule: only Recent's head")
 	local held = "held back: Update the docs waits for Parse the config (both touch the parser)"
 	local rows = agentsOf(b)
 	local seen = {}
@@ -560,7 +573,7 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	eq(#rows, 1, "beta's rows")
 	same({ rows[1].p.name, rows[1].p.task, rows[1].p.title }, { "2 idle", "nothing is ready", "2 free slots: nothing is ready" }, "beta's idle row")
 	lacks(b.text("main"), "Parse the config", "none of alpha's rows")
-	same(tabs(b), { "Sessions 0", "Needs you 0", "Queue 0", "Recent 0", "Feed 0" }, "beta's tabs")
+	same(tabs(b), { "Sessions 0", "Needs you 0", "Queue 0", "Feed 0" }, "beta's tabs")
 end)
 
 -- ---- Carly, and switching views
@@ -581,7 +594,7 @@ case("Carly gets the context line and the loops export from the same state: loop
 	eq(table.concat(out, "; "), "alpha running 2/3 [session a2 wants approval]; beta running 0/2 []; delta error 0/nil []; gamma not set up 0/nil []", "the loops export")
 end)
 
-case("Tab, ⇧Tab, [ and ] switch views, each drawing only its own: the Overview's two, then alpha's five, wrapping at the ends", function(w)
+case("Tab, ⇧Tab, [ and ] switch views, each drawing only its own: the Overview's two, then alpha's four, wrapping at the ends", function(w)
 	local b = scene(w, OVERVIEW, "overview")
 	b.event({ ev = "select", item = "project /r/alpha" }) -- its card shows 2/3 busy
 	has(b.text("main"), "2/3 busy", "the Projects view")
@@ -607,12 +620,8 @@ case("Tab, ⇧Tab, [ and ] switch views, each drawing only its own: the Overview
 	eq(activeTab(b), "feed", "[ wraps to Feed")
 	has(b.text("main"), "No loop events yet", "the empty Feed")
 	b.key("bracketleft", "[")
-	eq(activeTab(b), "recent", "[ to Recent")
-	b.key("bracketleft", "[")
 	eq(activeTab(b), "queue", "[ to Queue")
 	has(b.text("main"), "Docs pass", "the Queue")
-	b.key("bracketright", "]")
-	eq(activeTab(b), "recent", "] to Recent")
 	b.key("bracketright", "]")
 	eq(activeTab(b), "feed", "] to Feed")
 	b.key("tab")
@@ -1046,29 +1055,17 @@ case("Open issue runs kata by name, and finds it through the plugin's PATH: tern
 	eq(runs[1].env.PATH, "/home/u/.local/bin:/opt/tools/bin", "the plugin's PATH, where kata lives")
 end)
 
-case("Recent lists the finished sessions newest first with their model, outcome, criteria, commit with its push outcome and cost, with no inspector until a row is selected; selecting one shows its card, its issue's history, its worktree with ~ (removed once gone, not recorded for an old record); e opens its evidence folder, o does nothing, Open issue opens its issue", function(w)
+case("Sessions' Recent section lists the finished sessions newest first as agent rows with their model, outcome, run time and cost, with no sheet until a row is selected; selecting one shows its sheet, its issue's history, its worktree with ~ (removed once gone, not recorded for an old record); e opens its evidence folder, o does nothing, Open issue opens its issue", function(w)
 	kataOpens(w)
 	local b, watcher = zeta(w)
-	showView(b, "recent")
-	local rows = rowsOf(b)
-	same({ #rows, rows[1].cells[2], rows[2].cells[2], rows[3].cells[2] }, { 3, "z0", "z8", "z0" }, "the finished sessions, newest first")
-	same(rows[1].cells, { "20m ago", "z0", "Merged", "evaluator", "claude-opus-5-5:high", "closed", "2/3", "01234567 pushed", "$1.25" }, "z0's evaluator record")
-	same({ rows[2].cells[1], rows[2].cells[3], rows[2].cells[5], rows[2].cells[6], rows[2].cells[7] }, { "40m ago", "Older", "", "sent back", "1/2" }, "z8's record: it predates models, so no model")
+	local rows = recentOf(b)
+	same({ #rows, rows[1].p.name, rows[2].p.name, rows[3].p.name }, { 3, "z0", "z8", "z0" }, "the finished sessions, newest first")
+	same({ rows[1].p.task, rows[1].p.model, rows[1].p.status, rows[1].p.stats }, { "Merged", "claude-opus-5-5:high", "done", { cost = 1.25, took = 4_200_000 } }, "z0's evaluator record: its model, its cost and the 70 minutes it ran")
+	same({ rows[2].p.task, rows[2].p.model, rows[2].p.status }, { "Older", nil, "aborted" }, "z8's record: it predates models, so no model; sent back")
 	lacks(b.text("main"), "· heavy", "the routing tier stays out")
-	yes(keyed(b, "col", "recent"), "the list alone takes the view")
-	eq(keyed(b, "split", "recent"), nil, "no split, no empty inspector, until a row is selected")
-	lacks(b.text("main"), "No session selected", "no empty inspector")
-	for _, t in { "omp default", "anthropic/" } do
-		lacks(b.text("main"), t, "a model shows without its provider, and an old record none")
-	end
 	eq(card(b), nil, "no sheet until a row is selected")
-	local heads = {}
-	for _, c in nodesOf(b, "table")[1].p.cols do
-		table.insert(heads, c.head)
-	end
-	same(heads, { "Ended", "Issue", "Title", "Role", "Model", "Outcome", "Criteria", "Commit", "Cost" }, "the Recent table's columns (Tern hides them by priority when narrow)")
 	-- z0's card: its keys have no ↵
-	b.event({ ev = "select", item = "done f1" })
+	b.event({ ev = "action", act = "row", value = "done f1" })
 	eq(bar(b), "e evidence i open issue " .. LOOP_KEYS, "a Recent row's keys: no ↵")
 	local text = fake.text(card(b))
 	local spans = strings(card(b))
@@ -1105,10 +1102,10 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 	spans = strings(card(b))
 	yes(table.find(spans, "~/worktrees/z0-run") and table.find(spans, "· removed"), "the worktree marked removed")
 	-- a record logged before the loop logged worktrees says so, never unknown
-	b.event({ ev = "select", item = "done f0" })
+	b.event({ ev = "action", act = "row", value = "done f0" })
 	local older = strings(card(b))
 	yes(table.find(older, "not recorded"), "z8's worktree is not recorded")
-	b.event({ ev = "select", item = "done f1" })
+	b.event({ ev = "action", act = "row", value = "done f1" })
 	-- o does nothing (Copy resume is gone), e opens z0's evidence folder, Open issue opens z0
 	eq(b.key("o", "o"), false, "o is no key")
 	eq(#w.toasts, 0, "o toasts nothing")
@@ -1120,6 +1117,64 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 	eq(runs[1].env.PATH, "/usr/bin:/bin", "kata ui's PATH: the host's")
 	w.flush()
 	same(toastTexts(w), { "success: Opened z0 in kata's web UI" }, "its toast")
+end)
+
+case("Sessions draws the running rows, then a Recent head with its count, then a row per finished session: the outcome toned (landed success, sent back warning, crashed error), how long it ran, what it cost and how long ago it ended", function(w)
+	local b = scene(w, { "/r/mix" }, "mix")
+	openProject(b, "/r/mix")
+	eq(#nodesOf(b, "table"), 0, "no table anywhere in Sessions")
+	eq(keyed(b, "tabs", "nav").p.active, "sessions", "no Recent tab: Project mode opens on Sessions")
+	same(tabs(b), { "Sessions 2", "Needs you 0", "Queue 0", "Feed 0" }, "the Sessions count is the running sessions'")
+	local running = agentsOf(b)
+	same({ #running, running[1].p.name, running[2].p.name }, { 2, "m1", "m2" }, "the running rows")
+	same(strings(keyed(b, "rule", "recent-head")), { "rule", "Recent", "3" }, "the Recent head and its count")
+	local text = b.text("main")
+	yes(string.find(text, "Run m2", 1, true) < string.find(text, "Recent", 1, true) and string.find(text, "Recent", 1, true) < string.find(text, "Done d3", 1, true), "the running rows, then Recent, then the finished ones")
+	local seen = {}
+	for _, r in recentOf(b) do
+		local badges = {}
+		for _, x in r.p.badges do
+			table.insert(badges, `{x.text}:{x.tone}`)
+		end
+		table.insert(seen, { r.p.name, r.p.task, r.p.status, table.concat(badges, " "), r.p.stats.took, r.p.stats.cost })
+	end
+	same(seen, {
+		{ "d3", "Done d3", "failed", "generator:info failed:error 20m ago:nil", 600_000, 0.25 },
+		{ "d2", "Done d2", "aborted", "generator:info sent back:warning 45m ago:nil", 900_000, 0.5 },
+		{ "d1", "Done d1", "done", "evaluator:accent closed:success 1h30m ago:nil", 600_000, 1.5 },
+	}, "each finished row: its glyph, role, outcome badge toned and age; its run time and cost")
+	eq(recentOf(b)[1].p.actions.click, "row=done d3", "a recent row selects like a running one's")
+	eq(recentOf(b)[1].p.role, "roundhouse.row", "drawn as a row")
+	eq(keyed(b, "pager", "pager").p.total, 3, "the pager stays under the section")
+end)
+
+case("↓ from the last running row selects the first recent row and opens its session sheet, with Evidence in its footer; ↑ goes back to the running row", function(w)
+	local b = scene(w, { "/r/mix" }, "mix")
+	openProject(b, "/r/mix")
+	b.event({ ev = "action", act = "row", value = "run m2" })
+	eq(card(b).p.head[2].t, "m2", "the running row's sheet")
+	b.key("down")
+	eq(b.state.sel, "done d3", "the first recent row")
+	eq(recentOf(b)[1].p.role, "roundhouse.picked", "it draws as picked")
+	same(card(b).p.head, { { t = "Session  ", s = "muted" }, { t = "d3", s = "code" } }, "its session sheet opens")
+	local labels = {}
+	for _, x in fake.find(card(b), "row", "foot").c do
+		table.insert(labels, x.p.text)
+	end
+	same(labels, { "Evidence", "Stop session", "Open tab" }, "Evidence is in its footer")
+	b.key("up")
+	eq(b.state.sel, "run m2", "↑ steps back through both sections as one list")
+end)
+
+case("with no finished session Recent says so under its head, and the running part's empty text is unchanged; no pager", function(w)
+	local b = scene(w, OVERVIEW, "overview")
+	openProject(b, "/r/beta")
+	same(strings(keyed(b, "rule", "recent-head")), { "rule", "Recent", "0" }, "the head counts none")
+	has(b.text("main"), "No finished sessions yet", "the empty line")
+	eq(keyed(b, "pager", "pager"), nil, "no pager for no rows")
+	same(#recentOf(b), 0, "no rows")
+	local idle = agentsOf(b)
+	eq(#idle, 1, "beta's idle row is still the running part's")
 end)
 
 -- ---- toasts: each notice once, with the project, the issue's title and why
@@ -1138,8 +1193,8 @@ case("merges, a failed push, an issue waiting on you and a loop's alert each toa
 	same(toastTexts(w), { "success: zeta: z1 reached main, push disabled | Zeta at work" }, "the merge toast")
 	answer("zeta merged again")
 	eq(#w.toasts, 1, "the next poll doesn't repeat it")
-	showView(b, "recent")
-	has(b.text("main"), "eeeeeeee push disabled", "z1's push outcome in the dock")
+	b.event({ ev = "action", act = "row", value = "done f2" })
+	has(fake.text(card(b)), "push disabled", "z1's push outcome, in its sheet")
 	-- a publication whose push failed toasts once with its retry, and its section counts it until a push carries it
 	answer("zeta push failed")
 	eq(toastTexts(w)[2], "error: zeta: ffffffff is on main but its push to origin failed | Retry: roundhouse push", "the push toast")
@@ -1192,14 +1247,13 @@ end)
 
 -- ---- Recent's pager
 
-case("with 60 finished sessions Recent shows 20 and its pager moves through all of them; ←/→ page too, a row the new page doesn't show is dropped with its card, and ↓ steps through the page's own rows", function(w)
+case("with 60 finished sessions Recent shows 20 and its pager moves through all of them; ←/→ page too while a recent row is selected, a row the new page doesn't show is dropped with its sheet, and ↓ steps through the running rows then the page's own", function(w)
 	local b = scene(w, { "/r/pager" }, "pager")
 	openProject(b, "/r/pager")
-	showView(b, "recent")
 	local function issues(): string
 		local out = {}
-		for _, r in rowsOf(b) do
-			table.insert(out, r.cells[2])
+		for _, r in recentOf(b) do
+			table.insert(out, r.p.name)
 		end
 		return table.concat(out, " ")
 	end
@@ -1214,41 +1268,57 @@ case("with 60 finished sessions Recent shows 20 and its pager moves through all 
 		return keyed(b, "pager", "pager").p
 	end
 	local function to(p: number)
-		b.event({ ev = "change", id = "main.frame.page.recent.pane.list.pager", value = p })
+		b.event({ ev = "change", id = "main.frame.page.sessions.pane.list.pager", value = p })
 	end
 	eq(issues(), page(0), "Recent's first page")
-	eq(tabs(b)[4], "Recent 60", "the tab counts all of them")
+	eq(tabs(b)[1], "Sessions 1", "the tab counts the running session alone")
+	same(strings(keyed(b, "rule", "recent-head")), { "rule", "Recent", "60" }, "the head counts all of them")
 	same({ pager().page, pager().total, pager().size, pager().label }, { 1, 60, 20, "sessions" }, "the range pager's first page")
-	has(bar(b), "←→ pages", "the bar names the paging keys")
+	eq(bar(b), "↑↓ select " .. LOOP_KEYS, "nothing selected: no paging keys")
+	-- ←/→ page only while a recent row is selected
+	eq(b.key("right"), false, "→ with nothing selected")
+	eq(issues(), page(0), "nothing paged")
+	b.key("down")
+	eq(b.state.sel, "run p1", "↓ starts at the running row")
+	eq(b.key("right"), false, "→ on a running row")
+	eq(issues(), page(0), "nothing paged")
+	b.key("down")
+	eq(b.state.sel, "done o59", "↓ from the last running row selects the first recent row")
+	yes(card(b), "its sheet")
+	has(bar(b), "←→ pages", "the bar names the paging keys while a recent row is selected")
 	to(2)
 	eq(issues(), page(20), "the second page")
 	same({ pager().page, pager().total }, { 2, 60 }, "the pager's second page")
+	eq(b.state.sel, nil, "the row page 2 doesn't show is dropped")
+	b.event({ ev = "action", act = "row", value = "done o39" })
 	b.key("right")
 	eq(issues(), page(40), "the third page, by →")
 	eq(pager().page, 3, "the pager's third page")
+	eq(b.state.sel, nil, "a selected row the new page doesn't show is deselected")
+	eq(card(b), nil, "its sheet too")
+	b.event({ ev = "action", act = "row", value = "done o19" })
 	b.key("right") -- the last page: it stays
 	eq(issues(), page(40), "→ on the last page")
-	to(2)
-	eq(issues(), page(20), "back to the second page")
+	eq(b.state.sel, "done o19", "the row it still shows stays selected")
 	b.key("left")
-	eq(issues(), page(0), "back to the first page, by ←")
-	-- roundhouse#jvww: a row selected on page 1 isn't on page 2: → drops it with its card, and ↓ then takes page 2's first row
-	b.event({ ev = "select", item = "done o57" })
-	yes(card(b), "o57's card")
+	eq(issues(), page(20), "back to the second page, by ←")
+	eq(b.state.sel, nil, "o19 isn't on it")
+	b.event({ ev = "action", act = "row", value = "done o39" })
+	b.key("left")
+	eq(issues(), page(0), "and the first")
+	-- roundhouse#jvww: ↓ after the page changed takes the first row shown, and the block steps through towerView's select.pages
+	b.event({ ev = "action", act = "row", value = "done o57" })
 	b.key("right")
-	eq(issues(), page(20), "page 2")
 	eq(b.state.sel, nil, "the selection dropped")
-	eq(card(b), nil, "its card too")
-	yes(keyed(b, "col", "recent"), "the list alone again")
-	lacks(b.text("main"), "No session selected", "no empty inspector")
 	b.key("down")
-	eq(b.state.sel, "done o39", "↓ takes page 2's first row")
-	-- roundhouse#1eaf (q6dg): the block steps through towerView's select.pages (the order the rows draw in), not rules of its own
+	eq(b.state.sel, "run p1", "↓ starts again at the running row")
+	b.key("down")
+	eq(b.state.sel, "done o39", "then page 2's first row")
 	b.key("down")
 	eq(b.state.sel, "done o38", "page 2's second row")
 end)
 
--- ---- the filter on Recent and Feed
+-- ---- the filter on the Feed
 
 local function typed(b: any, s: string)
 	for i = 1, #s do
@@ -1438,45 +1508,6 @@ case("a project's Feed starts on All and its first page when it's opened again",
 	showView(b, "feed")
 	eq(keyed(b, "tabs", "level").p.active, "all", "All again")
 	eq(#feedLines(b), 50, "its first page")
-end)
-
-case("on Recent a filter matches a session's id or title, pages through its matches only, drops a selection it hides, and a no-match shows the line", function(w)
-	local b = filterScene(w, "recent")
-	local function issues(): string
-		return table.concat(column(b, 2), " ")
-	end
-	eq(#rowsOf(b), 20, "the first page")
-	b.event({ ev = "select", item = "done cd3" })
-	yes(card(b), "cd3's card")
-	b.key("slash", "/")
-	typed(b, "AB")
-	local pager = keyed(b, "pager", "pager").p
-	same({ pager.page, pager.total, pager.size }, { 1, 25, 20 }, "25 matches, 20 a page")
-	eq(#rowsOf(b), 20, "a page of matches")
-	for _, id in column(b, 2) do
-		yes(string.sub(id, 1, 2) == "ab", "only ab sessions: " .. id)
-	end
-	eq(b.state.sel, nil, "a selected row the filter hides is dropped")
-	b.event({ ev = "change", id = "main.frame.page.recent.pane.list.pager", value = 2 })
-	eq(issues(), "ab4 ab3 ab2 ab1 ab0", "the last five matches")
-	-- a title match (the ids lack "job")
-	for _ = 1, 2 do
-		b.key("backspace")
-	end
-	typed(b, "job ab1")
-	eq(#rowsOf(b), 11, "Job ab1 and Job ab10 to Job ab19")
-	eq(keyed(b, "pager", "pager").p.page, 1, "a new filter shows its first page")
-	b.key("down")
-	eq(b.state.sel, "done ab19", "↓ steps through the matches")
-	for _ = 1, 7 do
-		b.key("backspace")
-	end
-	typed(b, "zz")
-	eq(#rowsOf(b), 0, "no rows")
-	eq(nodesOf(b, "table")[1].p.empty, `No rows match "zz"`, "the no-match line")
-	b.key("escape")
-	eq(#rowsOf(b), 20, "Esc brings the page back")
-	eq(keyed(b, "pager", "pager").p.total, 45, "all 45")
 end)
 
 case("the filter field edits at a caret: ←/→, Home, End, ⌫ and an editor's own edit event; Tab switches tab and clears it", function(w)

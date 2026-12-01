@@ -2402,6 +2402,8 @@ export const outcomeOf = (r) => r.interrupted ? "interrupted" : r.exit === -1 ? 
 	: r.labels?.includes("needs-human") ? "needs-human" : r.handoff?.reported?.blocker ? "blocked"
 	: r.labels?.includes("needs-work") ? "sent back" : r.labels?.includes("needs-review") ? "to review" : "unfinished";
 const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", interrupted: "info", blocked: "error", failed: "error", "tab closed": "error" };
+// A finished session's row badge: a handed-off one reads as done like a landed one, the rest as OUTCOME_TONE.
+const BADGE_TONE = { ...OUTCOME_TONE, "to review": "success" };
 // Records logged before `landed` was name it only in their notes.
 export const landedOf = (r) => r.landed ?? Boolean(r.notes?.some((n) => n.endsWith(" is in main")));
 // A landed record's push outcome (status --json's publish.push; roundhouse merge's published/<sha>.json),
@@ -2568,7 +2570,7 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   is shared; the label heads its group in the Overview's Needs you too). Every row in the lists carries `dir`, its project's.
 // - views: each scope's tabs, { [scope]: [{id, label, count, empty?}] }: the Overview's Projects (sections) and Needs you
 //   (needs rows but the disabled unknown ones); a project's Sessions (its session rows), Needs you, Queue (its queue
-//   rows), Recent (its dock rows) and Feed (its feed entries). empty: the line the view's table shows with no rows.
+//   rows) and Feed (its feed entries). empty: the line the view's table shows with no rows.
 // - scoped: { [dir]: { rows, needs, queue: { rows, notReady } } }: what a project's Project mode draws, its own rows of
 //   rows, needs and queue (below) and nothing of another project's.
 // - queue: the Queue view, every running loop's (status queue: roundhouse next --queue, which the loop writes on each
@@ -2597,14 +2599,17 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 // - inbox: { [scope]: { meta ("N items · oldest Xm", "Nothing needs you"), filters: [{ id: all | questions | proposals |
 //   approvals, label, count }] } }: each scope's Needs you page's head line and filters, counted as its tab counts.
 // - dock: the latest DOCK finished sessions across the repos, newest first, as rows under ended, issue,
-//   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost.
-// - recent: the Recent view's pages: { size (DOCK_PAGE), pages: { [dir]: that project's dock rows cut into pages
-//   of size, [[]] for none } }.
+//   title (the issue's, else its id), role, model, outcome, acceptance, commit (a landed one's SHA and push outcome), cost,
+//   and as an `agent` node's props like a Sessions row's: its glyph (done, failed or aborted by its outcome's tone), role,
+//   the outcome (a handed-off or landed one success, sent back warning, failed or crashed error) and how long ago it ended
+//   as badges, its model, cost and, as its timer, how long it ran.
+// - recent: the Recent section under a project's Sessions: { size (DOCK_PAGE), empty (its line with no rows), pages: { [dir]:
+//   that project's dock rows cut into pages of size, [[]] for none } }.
 // - feed: the Feed view: { size (FEED_PAGE: how many entries each Show more adds), rows: { [dir]: that project's
 //   entries, newest first (a bad date last), as feedRow's timeline lines, the issue named as Needs you does (the title
 //   a read of its repo gives, from its sessions, recent ones and what waits on you) }, charts: { [dir]: landedCharts of
 //   its section's landed, null with none } }. The Queue table's project cell is projectTag's badge, one tone per name.
-// - dock and feed rows carry `find`: their issue id, title and text, lower case, which the block's `/` filter searches.
+// - feed rows carry `find`: their issue id, title and text, lower case, which the block's `/` filter searches.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
 //   Tern action names: Sessions: show-tab (↵), open-evidence (e), open-issue (i: kata's web UI for it), pause-loop or
 //   resume-loop (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field),
@@ -2714,9 +2719,9 @@ export function toastOf(notices, sections, seen) {
 //   project's (a session's, a Needs you or Recent row's, a project's row), none while that project's loop isn't running.
 //   only: the loop they act on with nothing selected (or a row no list shows): the one running loop, else null.
 // - pages: { [scope]: { [view]: [[row id]] } }: each scope's views' pages (the Overview's, "all": Projects and Needs you;
-//   a project's: Sessions, Needs you, Queue, Recent and Feed), each page the row ids ↑/↓ step through, in the order
-//   they're drawn and without disabled rows: Projects, Sessions and Needs you one page, Recent its pages; Feed and
-//   Queue one, with nothing to select.
+//   a project's: Sessions, Needs you, Queue and Feed), each page the row ids ↑/↓ step through, in the order
+//   they're drawn and without disabled rows: Projects and Needs you one page; Sessions one page per page of its Recent
+//   section, each the running rows then that page's recent rows; Feed and Queue one, with nothing to select.
 // - primary: { [row id]: "send" | "start" | "retry-start" | "setup" }: the one primary button while that row is selected and no overlay,
 //   confirm strip or Start panel takes it: Send for an issue waiting on you and a session whose agent waits for input
 //   (their fields), else a project's card's primary (Start, Retry or Set up).
@@ -2729,7 +2734,7 @@ export function selection({ sections, rows, needs, dock, scoped, recent, targets
 		sessions: [ids(scoped[s.dir].rows)],
 		needs: [ids(scoped[s.dir].needs)],
 		queue: [[]],
-		recent: recent.pages[s.dir].map(ids),
+		sessions: recent.pages[s.dir].map((pg) => [...ids(scoped[s.dir].rows), ...ids(pg)]),
 		feed: [[]],
 	}])) };
 	const primary = {};
@@ -3151,11 +3156,18 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])], null, landedOf(r) ? "on main" : "unknown"));
-		return { id, dir: repo.dir, find: findText(r.id, r.title, outcome), cells: fitRow([
+		const tone = landedOf(r) ? "success" : BADGE_TONE[outcome] ?? "muted", ran = Date.parse(r.end) - Date.parse(r.start);
+		return { id, dir: repo.dir, cells: fitRow([
 			when, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
-		], DOCK_W) };
+		], DOCK_W),
+		// as a running row's agent (same name, role and model), its state a finished one's glyph, the outcome and how long
+		// ago it ended as badges, the run's length frozen as its timer
+		agent: { name: r.id, task: r.title ?? r.id, status: { success: "done", error: "failed" }[tone] ?? "aborted",
+			badges: [...(r.role ? [{ text: r.role, tone: r.role === "evaluator" ? "accent" : "info" }] : []), { text: outcome, tone }, ...(when ? [{ text: when }] : [])],
+			...(modelCell(r) ? { model: modelCell(r) } : {}),
+			stats: { ...(typeof r.omp?.cost === "number" ? { cost: r.omp.cost } : {}), ...(ran >= 0 ? { took: ran } : {}) } } };
 	});
 	// The one counting rule: a number that says what needs you counts Needs you rows, each condition once (two clones'
 	// question is one row) and only where it's drawn (a stale or unreadable project has only its unknown row), leaving
@@ -3244,7 +3256,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
 	const feedRows = fed.map((f) => f.row);
 	// The block's two modes: the Overview (scope "all": every project's row and one Needs you across them) and Project mode
-	// (scope a project's dir: Sessions, Needs you, Queue, Recent and Feed, only that project's rows). A scope's label (also
+	// (scope a project's dir: Sessions, Needs you, Queue and Feed, only that project's rows). A scope's label (also
 	// a Needs you group's heading) is the project's name, with its parent folder when another project has the same name,
 	// and its whole path (~ for HOME) when even that is shared.
 	const tally = (key) => sections.reduce((m, s) => m.set(key(s), (m.get(key(s)) ?? 0) + 1), new Map());
@@ -3255,7 +3267,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const own = (list, dir) => list.filter((r) => r.dir === dir);
 	const byDir = (f) => Object.fromEntries(sections.map((s) => [s.dir, f(s)]));
 	const feed = { size: FEED_PAGE, rows: byDir((s) => own(feedRows, s.dir)), charts: byDir((s) => landedCharts(s.landed)) };
-	const recent = { size: DOCK_PAGE, pages: byDir((s) => paged(own(dock, s.dir), DOCK_PAGE)) };
+	const recent = { size: DOCK_PAGE, empty: "No finished sessions yet", pages: byDir((s) => paged(own(dock, s.dir), DOCK_PAGE)) };
 	// the Queue view: every running loop's picks in order (its count: the ready issues), then what isn't ready yet
 	const queue = { rows: sections.flatMap((s) => s.queued), notReady: sections.flatMap((s) => s.notReady) };
 	// each project's lists as its Project mode draws them
@@ -3275,7 +3287,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const views = { all: [{ id: "projects", label: "Projects", count: sections.length }, needsView(neededRows)], ...byDir((s) => [
 		{ id: "sessions", label: "Sessions", count: own(selectable, s.dir).length, empty: "Nothing is running" }, needsView(own(neededRows, s.dir)),
 		{ id: "queue", label: "Queue", count: s.queued.length, empty: s.controls.length ? "Nothing is ready" : "Its loop isn't running" },
-		{ id: "recent", label: "Recent", count: own(dock, s.dir).length, empty: "No finished sessions yet" }, { id: "feed", label: "Feed", count: own(feedRows, s.dir).length, empty: "No loop events yet" }]) };
+		{ id: "feed", label: "Feed", count: own(feedRows, s.dir).length, empty: "No loop events yet" }]) };
 	// The block's rail (its dropdown in a narrow block): Overview, Needs you with the count its page shows, then each
 	// section by its scope label, its busy/slots · state, the needs-you count of its own page and its tone (main failing:
 	// error, else its state's dot). An entry's id is what the block opens: "overview", "needs" or the project's dir.
@@ -3450,7 +3462,7 @@ export function fitCell(cell, w) {
 	return { ...(isText ? cell : {}), text, ...(over && !cell?.title ? { title: plain } : {}) };
 }
 const fitRow = (cells, widths) => cells.map((c, i) => fitCell(c, widths[i]));
-// What Recent's and Feed's filter searches in a row, lower case (the block lowers what's typed): the issue's id and title and
+// What the Feed's filter searches in a row, lower case (the block lowers what's typed): the issue's id and title and
 // the row's text, whole (the cells are cut to their columns).
 const findText = (...parts) => parts.filter(Boolean).join(" ").toLowerCase();
 // A Feed entry as its timeline draws it (host.luau): { id, dir, find, day (the rule it sits under: Today, Yesterday, else

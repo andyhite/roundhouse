@@ -19,15 +19,17 @@
 --   argument, or window.luau's Go to project):
 --   its name, state badge, path and freshness, its own buttons at the right, its stats strip (towerView's section page),
 --   then its tabs, each with only that project's rows (towerView's views and scoped lists): Sessions, its sessions,
---   idle slots, waits and blocked runs as agent rows; Needs you, its own inbox; Queue,
+--   idle slots, waits and blocked runs as agent rows, then under a Recent head and its count the project's latest
+--   finished sessions as agent rows of the same look (towerView's recent: an outcome badge, how long each ran, its cost, how
+--   long ago it ended; a range pager under them); Needs you, its own inbox; Queue,
 --   its loop's ready issues in the order it picks them (towerView's queue, which the loop's own next-issue --queue
---   gives) and, muted, what isn't ready yet and why; Recent, its latest finished sessions (a range pager under them);
+--   gives) and, muted, what isn't ready yet and why;
 --   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of 16 weeks and
 --   this week's bars, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
---   under them. A selected session (Sessions, Recent) opens its sheet at the right (sessionSheet); another selected
+--   under them. A selected session (Sessions: a running or a recent one) opens its sheet at the right (sessionSheet); another selected
 --   row's card stacks under its list (none while nothing is selected); Needs you's selected item is beside its list.
 --   Tab/⇧Tab, [ and ] or
---   a click switch tabs; ←/→ page Recent, dropping a selected row the new page doesn't show, and show more or fewer of
+--   a click switch tabs; ↑/↓ step through both Sessions sections as one list, ←/→ page Recent while a row in it is selected (dropping a selected row the new page doesn't show), and show more or fewer of
 --   the Feed; `/` there opens a one-line filter (a row's `find` text holds what's typed, ignoring case; the pager counts
 --   the matches; Esc clears it and closes the field; a tab change clears it too); a click in the Feed's field opens it
 --   too. Esc, where nothing else takes it, gives the rail (or dropdown)
@@ -294,19 +296,6 @@ local function editorId(n: any, id: string): string?
 	end
 	return nil
 end
--- The Recent view's table, towerView's recent pages for the project. Title takes the spare width.
--- Narrow: role, then model, criteria and commit hide first.
-local DOCK_COLS = {
-	{ id = "ended", head = "Ended", mono = true, priority = 3 },
-	{ id = "issue", head = "Issue", mono = true, priority = 4 },
-	{ id = "title", head = "Title", grow = 1, priority = 2 },
-	{ id = "role", head = "Role" },
-	{ id = "model", head = "Model", mono = true, priority = 1 },
-	{ id = "outcome", head = "Outcome", priority = 4 },
-	{ id = "acceptance", head = "Criteria", align = "end", mono = true, priority = 1 },
-	{ id = "commit", head = "Commit", mono = true, priority = 1 },
-	{ id = "cost", head = "Cost", align = "end", mono = true, priority = 2 },
-} :: { any }
 -- The Queue view's tables (towerView's queue): its ready rows in pick order, title taking the spare width and status
 -- what a held-back one waits for; under them, muted, what isn't ready yet and why.
 local QUEUE_COLS = {
@@ -1635,10 +1624,10 @@ local function isQuestion(key: string?): boolean
 	return key ~= nil and string.sub(key, 1, 4) == "ask "
 end
 
--- The session the sheet shows: the selected row's in a project's Sessions or Recent, when towerView gives it a lifecycle
+-- The session the sheet shows: the selected row's in a project's Sessions (running or recent), when towerView gives it a lifecycle
 -- (a session's detail); nil anywhere else (Needs you keeps its card).
 local function sheetTarget(state: any): any
-	if state.view ~= "sessions" and state.view ~= "recent" then
+	if state.view ~= "sessions" then
 		return nil
 	end
 	local t = state.sel and state.data and state.data.targets[state.sel]
@@ -1964,7 +1953,7 @@ local function selectedLoop(state: any): string?
 end
 
 -- The mode a block shows is state.scope (towerView's scopes): "all", the Overview (its Projects and one Needs you across
--- every project), or a project's dir, its Project mode (that project's Sessions, Needs you, Queue, Recent and Feed, its
+-- every project), or a project's dir, its Project mode (that project's Sessions with its Recent section, Needs you, Queue and Feed, its
 -- lists towerView's scoped, recent and feed pages for it: no row of another project's). Each scope keeps its own views.
 
 -- The Needs you rows to draw: the scope's (towerView's needs, or the project's), less the ones a sent reply or answer
@@ -1995,72 +1984,41 @@ local function viewsOf(state: any): { any }
 	return state.data.views[state.scope] or state.data.views.all
 end
 
--- How many rows view id has in the scope.
-local function viewCount(state: any, id: string): number
-	for _, v in viewsOf(state) do
-		if v.id == id then
-			return v.count
-		end
-	end
-	return 0
-end
-
--- Recent's and Feed's filter text, lower case, while it has any (state.filter is nil unless the field is open in one of them).
+-- The Feed's filter text, lower case, while it has any (state.filter is nil unless the field is open in the Feed).
 local function needle(state: any): string?
 	local t = state.filter and state.filter.text
 	return if t and t ~= "" then string.lower(t) else nil
 end
 
--- The rows of Recent in the scope, as pages: towerView's own, or while the filter has text only the rows whose `find`
--- (their issue id, title and text, lower case) holds it, cut into pages of the view's size.
-local function rowPages(state: any, key: string): { { any } }
-	local view = state.data[key]
-	local pages, n = view.pages[state.scope], needle(state)
-	if not n then
-		return pages
-	end
-	local out, page = {}, nil
-	for _, pg in pages do
-		for _, r in pg do
-			if string.find(r.find, n, 1, true) then
-				if not page or #page == view.size then
-					page = {}
-					table.insert(out, page)
-				end
-				table.insert(page, r)
-			end
-		end
-	end
-	return if #out > 0 then out else { {} }
-end
-
--- How many rows Recent shows: the scope's count, or the filter's matches.
-local function shownCount(state: any, key: string): number
-	if not needle(state) then
-		return viewCount(state, key)
-	end
-	local n = 0
-	for _, pg in rowPages(state, key) do
-		n += #pg
-	end
-	return n
-end
-
--- The active view's pages in the scope (towerView's select.pages: each page the row ids ↑/↓ step through, as drawn;
--- Recent's cut again by the filter), and the page shown: the view's own, clamped into them.
+-- The active view's pages in the scope (towerView's select.pages: each page the row ids ↑/↓ step through, as drawn; a
+-- project's Sessions has one per page of its Recent section), and the page shown: the view's own, clamped into them.
 local function pagesOf(state: any): ({ { string } }, number)
 	local pages = state.data.select.pages[state.scope][state.view]
-	if needle(state) and state.view == "recent" then
-		pages = {}
-		for _, pg in rowPages(state, "recent") do
-			local ids = {}
-			for _, r in pg do
-				table.insert(ids, r.id)
-			end
-			table.insert(pages, ids)
+	return pages, math.clamp(state.pages[state.view] or 1, 1, #pages)
+end
+
+-- The project's Recent section under its Sessions (towerView's recent): the rows of the page shown, and how many finished
+-- sessions it holds in all.
+local function recentRows(state: any): ({ any }, number)
+	local _, p = pagesOf(state)
+	local pages, n = state.data.recent.pages[state.scope], 0
+	for _, pg in pages do
+		n += #pg
+	end
+	return pages[p], n
+end
+
+-- Whether row id is one of the Recent rows shown, the only place ←/→ page.
+local function inRecent(state: any, id: string?): boolean
+	if id == nil or state.view ~= "sessions" or state.scope == "all" then
+		return false
+	end
+	for _, r in (recentRows(state)) do
+		if r.id == id then
+			return true
 		end
 	end
-	return pages, math.clamp(state.pages[state.view] or 1, 1, #pages)
+	return false
 end
 
 -- The Feed's entries in the scope that the level filter (state.level: all, warn or landed) and the text filter keep,
@@ -2166,7 +2124,7 @@ local function enter(state: any, dir: string): boolean
 	end
 	state.picked[state.scope .. " " .. state.view] = state.sel
 	state.scope, state.view, state.sel, state.confirm, state.filter = dir, "sessions", nil, nil, nil
-	state.pages.recent, state.pages.feed, state.level = 1, 1, nil
+	state.pages.sessions, state.pages.feed, state.level = 1, 1, nil
 	return true
 end
 
@@ -2444,7 +2402,7 @@ local function hint(state: any): any
 	for _, k in list do
 		add(k)
 	end
-	if #pagesOf(state) > 1 then
+	if inRecent(state, sel) and #pagesOf(state) > 1 then
 		add(keys.pages)
 	elseif state.view == "feed" and keys.more and #feedRows(state) > state.data.feed.size then
 		add(keys.more)
@@ -2572,7 +2530,7 @@ local function detailCard(state: any, asking: any): any
 	return tern.ui.card(d.head, body, { key = "detail", meta = d.meta })
 end
 
--- The selected session's sheet (sheetTarget: a project's Sessions or Recent row; an Overview card's session row opens
+-- The selected session's sheet (sheetTarget: a project's Sessions row, running or recent; an Overview card's session row opens
 -- its project with that row selected), docked right in the block's layer, not modal, so the list beside it still takes
 -- clicks and ↑/↓ move the selection, the sheet following. Its head: the issue id and title, a close button (Esc does the
 -- same). Its body: towerView's facts, what the watch alerts about it, a blocked run's clear steps, a waiting agent's
@@ -2668,23 +2626,13 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A view's table beside the selected row's card (see beside); key names the view's root. Its pane scrolls the table
--- (with a paged view's pager under it: Recent). No rows: an empty table.
-local function tableView(state: any, key: string, cols: { any }): any
-	local _, p = pagesOf(state)
-	local rows = rowPages(state, key)[p]
-	local list = { tern.ui.table(cols, rows, { selectable = true, selected = state.sel, empty = emptyLine(state, key) }) }
-	table.insert(list, pager(p, shownCount(state, key), state.data.recent.size, "sessions"))
-	return beside(key, tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
-		tern.ui.node("scroll", { key = "list" }, list),
-	}), detailCard(state, nil))
-end
-
 -- A project's Sessions: each of its rows as an `agent` row (towerView's row agent: issue id, role badge, title, model,
--- cost, age and state), its free slots one idle row. Agent rows aren't a table's: a click on one selects it (`row`), a
+-- cost, age and state), its free slots one idle row; under them a Recent head with its count and the page shown of the
+-- project's latest finished sessions (towerView's recent), each an agent row of the same look with its outcome, run
+-- time and end as badges and timer, then the range pager. Agent rows aren't a table's: a click on one selects it (`row`), a
 -- double-click shows its tab (`open-row`), a right-click offers towerView's menu for it (`rowmenu`, as a table row's), and
 -- the selected one draws as such (styles.css, its role). A disabled row (idle slots, a merge) takes none, its reason
--- its tooltip. The selected row's card stacks under the list (beside).
+-- its tooltip. The selected row's session opens in the sheet; any other card stacks under the list (beside).
 local function menuLabel(name: string): string
 	local words = string.gsub(name, "%-", " ")
 	return string.upper(string.sub(words, 1, 1)) .. string.sub(words, 2)
@@ -2713,8 +2661,25 @@ local function sessionsView(state: any, asking: any): any
 	if #list == 0 then
 		table.insert(list, tern.ui.text(tern.ui.span(emptyLine(state, "sessions") or "", "muted")))
 	end
+	local recent, total = recentRows(state)
+	local done = {}
+	for _, r in recent do
+		table.insert(done, agentNode(state, r, "row=" .. r.id))
+	end
+	if total == 0 then
+		table.insert(done, tern.ui.text(tern.ui.span(state.data.recent.empty, "muted")))
+	end
+	local _, p = pagesOf(state)
+	local pane = {
+		tern.ui.node("col", { key = "agents", gap = "xs" }, list),
+		keyed(tern.ui.rule({ tern.ui.span("Recent "), tern.ui.span(tostring(total), "muted") }), "recent-head"),
+		tern.ui.node("col", { key = "recent", gap = "xs" }, done),
+	}
+	if total > 0 then
+		table.insert(pane, pager(p, total, state.data.recent.size, "sessions"))
+	end
 	return beside("sessions", tern.ui.node("col", { key = "pane", grow = 1, basis = 0 }, {
-		tern.ui.node("scroll", { key = "list" }, { tern.ui.node("col", { key = "agents", gap = "xs" }, list) }),
+		tern.ui.node("scroll", { key = "list" }, pane),
 	}), detailCard(state, asking))
 end
 
@@ -3072,16 +3037,10 @@ local function nav(state: any): any
 	return tern.ui.node("tabs", { key = "nav", active = state.view, items = items })
 end
 
--- Recent's and Feed's filter field (`/`, in Project mode): Recent's a one-line field between the tabs and the view,
--- while it's open; Feed's always in its head row (feedView). It is the block's input node "filter"; its caret is UTF-16
--- like the drafts'.
-local FILTER = PAGE .. ".filter"
+-- The Feed's filter field (`/`, in Project mode), always in its head row (feedView). It is the block's input node
+-- "filter"; its caret is UTF-16 like the drafts'.
 local FEED_FILTER = PAGE .. ".feed.head.filter"
 local LEVEL = PAGE .. ".feed.head.level"
-local function filterField(state: any): any
-	local f = state.filter
-	return tern.ui.node("input", { key = "filter", text = f.text, cursor = f.carets.text or u16(f.text), placeholder = "Filter by issue or text (Esc clears)", icon = "search" })
-end
 
 -- Puts text over UTF-16 range from..to of the filter, the caret after it (or at caret); newlines become spaces. A change
 -- shows the matches from their first page, dropping a selection they don't hold.
@@ -3095,16 +3054,16 @@ local function filterEdit(state: any, from: number, to: number, text: string, ca
 	end
 end
 
--- Keys for the filter: `/` in Recent or Feed (Project mode) opens it; while it is open Esc clears it and closes the
+-- Keys for the filter: `/` in the Feed (Project mode) opens it; while it is open Esc clears it and closes the
 -- field, ←/→, Home and End move its caret and typing, paste and ⌫ edit it there. Nil for a key it doesn't take (↑/↓, ↵
 -- and the like go on to the rows).
 local function filterKey(state: any, key: Key, cx: BlockCx): boolean?
 	local f = state.filter
 	if not f then
-		if key.text == "/" and not (key.meta or key.ctrl) and state.data and state.scope ~= "all" and (state.view == "recent" or state.view == "feed") then
+		if key.text == "/" and not (key.meta or key.ctrl) and state.data and state.scope ~= "all" and state.view == "feed" then
 			state.filter = { text = "", carets = {} }
 			cx:render()
-			cx:frame({ { "focus", if state.view == "feed" then FEED_FILTER else FILTER } })
+			cx:frame({ { "focus", FEED_FILTER } })
 			return true
 		end
 		return nil
@@ -3588,9 +3547,6 @@ tern.block.define("loops", {
 		if any and not overview then
 			table.insert(nodes, nav(state))
 		end
-		if state.filter and any and state.view == "recent" then
-			table.insert(nodes, filterField(state))
-		end
 		-- the four states: a failed poll with nothing to draw is an error card in the view's place (with data, it
 		-- sits above the view drawn stale); before the first answer a skeleton; no project listed, an empty state
 		if state.error then
@@ -3603,7 +3559,6 @@ tern.block.define("loops", {
 		if any then
 			local asking = answering(state)
 			table.insert(nodes, if state.view == "projects" then projectsView(state)
-				elseif state.view == "recent" then tableView(state, "recent", DOCK_COLS)
 				elseif state.view == "needs" then inboxView(state)
 				elseif state.view == "feed" then feedView(state)
 				elseif state.view == "queue" then queueView(state)
@@ -3692,7 +3647,7 @@ tern.block.define("loops", {
 				dialogEdit(d, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
 				cx:render()
 			end
-		elseif ev.ev == "edit" and ((ev.id == FILTER and state.filter) or (ev.id == FEED_FILTER and state.view == "feed")) then
+		elseif ev.ev == "edit" and ev.id == FEED_FILTER and state.view == "feed" then
 			-- the filter, edited the same way (the Feed's field is always there: an edit in it opens the filter)
 			state.filter = state.filter or { text = "", carets = {} }
 			local f = state.filter
@@ -4131,17 +4086,17 @@ tern.block.define("loops", {
 		if key.text == "[" or key.text == "]" then
 			return step(if key.text == "[" then -1 else 1)
 		end
-		-- ←/→ page Recent, and show fewer or more of the Feed
+		-- ←/→ page Recent while a row in it is selected, and show fewer or more of the Feed
 		if (key.name == "left" or key.name == "right") and state.data then
 			if state.view == "feed" then
 				local n = #feedRows(state)
 				state.pages.feed = math.clamp(feedLoaded(state, n) + (if key.name == "right" then 1 else -1), 1, math.max(1, math.ceil(n / state.data.feed.size)))
 				return true
-			elseif state.view ~= "recent" then
+			elseif not inRecent(state, state.sel) then
 				return false
 			end
 			local pages, p = pagesOf(state)
-			state.pages[state.view] = math.clamp(p + (if key.name == "right" then 1 else -1), 1, #pages)
+			state.pages.sessions = math.clamp(p + (if key.name == "right" then 1 else -1), 1, #pages)
 			dropHidden(state)
 			return true
 		end
