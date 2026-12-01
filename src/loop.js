@@ -275,7 +275,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const sh = features.shell ? features.shell.path : "sh";
 	if (!sh) fail(`${featureLine(features.shell)} ${features.shell.next} Then start again. Nothing was claimed.`);
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
-	// With judgeType omp (the default), the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
+	// With judgeType llm (the default), the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
 	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/one-shot.js)
 	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment

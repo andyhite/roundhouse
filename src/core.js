@@ -716,17 +716,17 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 
 const selector = (v) => v == null || (typeof v === "string" && Boolean(v.trim()));
 const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
-export const JUDGE_TYPES = ["omp", "systemone"];
-// How the judge is asked: "omp" (omp -p, any model) unless model.judgeType says "systemone" (omp's auth gateway).
-export const judgeTypeOf = (model) => (model && typeof model === "object" && model.judgeType) || "omp";
+export const JUDGE_TYPES = ["llm", "systemone"];
+// What the judge is: "llm" (any model, asked through omp -p) unless model.judgeType says "systemone" (a SystemOne model, only served through omp's auth gateway).
+export const judgeTypeOf = (model) => (model && typeof model === "object" && model.judgeType) || "llm";
 const unknownKeys = (name, v, keys) => {
 	const extra = Object.keys(v).filter((k) => !keys.includes(k));
 	return extra.length ? `${name} has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only ${keys.slice(0, -1).join(", ")} and ${keys.at(-1)}` : null;
 };
 function modelProblem(m) {
 	if (selector(m)) return null;
-	if (!isObject(m)) return "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors and a judgeType of omp or systemone";
-	return unknownKeys("model", m, [...ROLE_KEYS, "judgeType"]) || Object.entries(m).filter(([k, v]) => k === "judgeType" ? !(v == null || JUDGE_TYPES.includes(v)) : !selector(v)).map(([k, v]) => k === "judgeType" ? `model.judgeType ${JSON.stringify(v)} is not a judgeType of omp or systemone` : `model.${k} ${JSON.stringify(v)} must be a non-blank omp model selector or null`).join("; ") || null;
+	if (!isObject(m)) return "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors and a judgeType of llm or systemone";
+	return unknownKeys("model", m, [...ROLE_KEYS, "judgeType"]) || Object.entries(m).filter(([k, v]) => k === "judgeType" ? !(v == null || JUDGE_TYPES.includes(v)) : !selector(v)).map(([k, v]) => k === "judgeType" ? `model.judgeType ${JSON.stringify(v)} is not a judgeType of llm or systemone` : `model.${k} ${JSON.stringify(v)} must be a non-blank omp model selector or null`).join("; ") || null;
 }
 function budgetProblem(b) {
 	if (b === null) return null;

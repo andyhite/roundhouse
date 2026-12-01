@@ -175,7 +175,7 @@ describe("roundhouse config", () => {
 		expect(at("limits.rounds")).toMatchObject({ label: "Review rounds", hint: "Evaluations in a row that may send an issue back. (limits.rounds)" });
 		expect(at("route.tiers.light")).toMatchObject({ section: "Routing", draft: true, control: { k: "text", value: "" } });
 		expect(at("route.judge")).toBeUndefined();
-		expect(at("model.judgeType")).toMatchObject({ section: "Models", label: "Judge type", control: { k: "choice", value: "omp", options: [{ value: "omp", label: "omp -p (any model)" }, { value: "systemone", label: "SystemOne (gateway)" }] } });
+		expect(at("model.judgeType")).toMatchObject({ section: "Models", label: "Judge type", control: { k: "choice", value: "llm", options: [{ value: "llm", label: "LLM" }, { value: "systemone", label: "SystemOne" }] } });
 		expect(at("route-on")).toMatchObject({ needs: ["route.tiers.light", "route.tiers.standard", "route.tiers.heavy"].map((k) => `${k}@${fx.repo}`), control: { k: "action", act: "route-on" } });
 		expect(at("source.every")).toMatchObject({ section: "Source", changed: false, control: { k: "number", value: 300, min: 60 } });
 		expect(rows["source.command@global"]).toBeUndefined();

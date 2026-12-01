@@ -90,7 +90,7 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	expect(report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data)).toEqual([
 		{ role: "generator", selector: "g/model", modelRole: null, resolved: "g/model", source: ".roundhouse.json model.generator" },
 		{ role: "evaluator", selector: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium", source: "omp's default role" },
-		{ role: "judge", selector: "j/model", modelRole: null, resolved: "j/model", judgeType: "omp", source: ".roundhouse.json model.judge", typeSource: "default" },
+		{ role: "judge", selector: "j/model", modelRole: null, resolved: "j/model", judgeType: "llm", source: ".roundhouse.json model.judge", typeSource: "default" },
 	]);
 	expect(find("models", /^evaluator: @default → anthropic\/claude-opus-5-5:medium/)[0].status).toBe("ok"); // the role omp maps it to, not "omp default"
 	expect(find("config", /committed check/)[0].data.committedCheck).toBe(CHECK);

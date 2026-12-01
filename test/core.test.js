@@ -1203,7 +1203,7 @@ describe("loadConfig", () => {
 				{ tiers: { ...tiers, heavy: " " } }, { tiers: { ...tiers, huge: "c" } }, { tiers: { ...tiers, light: 3 } }],
 		};
 		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", model: SYS, route }))).toThrow(why);
-		for (const model of [{ judgeType: "gateway" }, { judgeType: 5 }]) expect(() => loadConfig(at({ check: "x", model }))).toThrow("judgeType of omp or systemone");
+		for (const model of [{ judgeType: "gateway" }, { judgeType: 5 }]) expect(() => loadConfig(at({ check: "x", model }))).toThrow("judgeType of llm or systemone");
 	});
 	test("route.judge moved to model.judge with model.judgeType systemone: a config file that has it is refused, naming the file", () => {
 		const tiers = { light: "a/l", standard: "a/s", heavy: "a/h" };
@@ -1226,7 +1226,7 @@ describe("loadConfig", () => {
 			"route.roles must be a string or": [{ tiers, roles: ["light"] }],
 		};
 		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", model: SYS, route }))).toThrow(why);
-		for (const model of [undefined, { judge: "typesafe/j" }, { judge: "typesafe/j", judgeType: "omp" }, "x/m"])
+		for (const model of [undefined, { judge: "typesafe/j" }, { judge: "typesafe/j", judgeType: "llm" }, "x/m"])
 			for (const route of [{ tiers, roles: { evaluator: "heavy" } }, { tiers, roles: "auto" }, { tiers }])
 				expect(() => loadConfig(at({ check: "x", model, route }))).toThrow('needs a SystemOne judge: set model.judgeType to "systemone"');
 	});
