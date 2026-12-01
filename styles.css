@@ -50,6 +50,17 @@
 	min-width: 0;
 	flex-shrink: 1;
 }
+/* the Overview's update notice (host.luau): a strip tinted with its tone, ringed in it, its tile and text at the left
+   and Restart centred at the right, with a card's breathing room around them */
+.sf-main[data-surface='plugin.roundhouse.loops'] .rh-callout {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 14px;
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--tc, var(--accent)) 8%, transparent);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc, var(--accent)) 30%, transparent);
+}
 /* the Feed's entries, the Queue's tables under their toolbar and the Overview's project cards */
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects']) > .sf-scroll {
 	flex: 1 1 0px;

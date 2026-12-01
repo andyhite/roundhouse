@@ -3435,13 +3435,19 @@ tern.block.define("loops", {
 			head = pageHead("head", "home", "accent", "Overview", nil, sub, headEnd)
 		end
 		local nodes = { head }
-		-- the update notice, the Overview's: the loops running older code than this install, and Restart for exactly those
+		-- the update notice, the Overview's: the loops running older code than this install, and Restart for exactly those.
+		-- A callout (styles.css's rh-callout), not a card, so it doesn't read as one more project: a tinted strip with its
+		-- tile, what's ready over the loops it names, and its button centred at the end
 		local update = overview and data and data.all and data.all.update
 		if update then
-			table.insert(nodes, tern.ui.card({ tern.ui.span(update.text) }, {
-				tern.ui.node("row", { key = "end", gap = "sm" }, { tern.ui.button(update.label, { key = "restart", icon = "repeat", size = "sm", actions = { click = "all=update" } }) }),
-				tern.ui.text(tern.ui.span(update.sub, "muted")),
-			}, { key = "update", tone = "warning", ["end"] = PAGE .. ".update.end" }))
+			table.insert(nodes, tern.ui.el("div", { key = "update", class = "rh-callout", tone = "warning" }, {
+				tern.ui.el("div", { key = "tile", class = "rh-tile", tone = "warning" }, { tern.ui.node("icon", { key = "icon", name = "sparkle" }) }),
+				tern.ui.node("col", { key = "text", gap = "xs", grow = 1, shrink = 1, min = { w = "0ch" } }, {
+					tern.ui.text(tern.ui.span(update.text, "strong")),
+					tern.ui.node("text", { key = "sub", spans = { tern.ui.span(update.sub, "muted") }, truncate = "end" }),
+				}),
+				tern.ui.button(update.label, { key = "restart", icon = "repeat", actions = { click = "all=update" } }),
+			}))
 		end
 		-- a project's page: what its buttons leave to show (a failed control, its errors, its Start panel, Set up's notes)
 		local notes = if proj then projectNotes(state, proj, primary(state)) else {}
