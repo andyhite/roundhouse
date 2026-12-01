@@ -227,7 +227,7 @@ case " $* " in *" --restore "*) eval "$(${JSON.stringify(bun)} ${JSON.stringify(
 # /roundhouse-next <role> <id> [project [rejected]]; restored, last is the issue itself
 id=$(printf '%s\\n' "$last" | awk '{ print (NF > 1 ? $3 : $1) }')
 role=$KATA_AUTHOR
-echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
+echo "$$ $last" > "$FAKE_DIR/omp-$id.started.tmp" && mv "$FAKE_DIR/omp-$id.started.tmp" "$FAKE_DIR/omp-$id.started" # whole at once: a test that sees the file reads a pid, never the empty file between open and write
 echo "$(pwd) $ROUNDHOUSE_MANAGED $ROUNDHOUSE_SESSION $(command -v roundhouse)" > "$FAKE_DIR/omp-$id.env"
 printf '%s' "$PATH" > "$FAKE_DIR/omp-$id.path"
 printf '%s\n' "$@" > "$FAKE_DIR/omp-$id.argv.tmp"
