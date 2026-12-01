@@ -1,10 +1,11 @@
-// The loop's worktrees (src/loop.js): how each session's worktree and the main check's folder are made and the shared
-// paths linked into them. makeWorktrees(deps) is called once by the loop, which passes the state and effects it uses:
+// The loop's worktrees (src/loop.js): how each session's worktree, the main check's folder and a task's (src/tasks.js)
+// are made and the shared paths linked into them. makeWorktrees(deps) is called once by the loop (and by roundhouse task
+// run), which passes the state and effects it uses:
 // config, root (the main checkout), common (its git dir), wtDir, tool (this checkout of roundhouse), run and must
 // (src/loop.js's commands), syncMain() (src/main-check.js), warn(text) (a feed warning), and platform, env and symlink,
 // with which links are placed (src/links.js: on Windows a junction, or a copy where the system refuses a symlink). It
-// returns worktree(id), add(wt, commit) and linkShared(wt, fresh).
-import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
+// returns worktree(id), add(wt, commit), linkShared(wt, fresh), pristine(wt, sha) and drift(wt, sha).
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { commandOut, excludeFromGit, KATA_EXT, sameContent } from "./core.js";
 import { ownCopy, place, refreshCopy } from "./links.js";
@@ -76,5 +77,33 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 		}
 		return wt;
 	}
-	return { worktree, add, linkShared };
+	// null when wt is a detached, clean checkout of sha (ignored build folders don't count), else why not.
+	async function drift(wt, sha) {
+		const git = (...a) => run(["git", ...a], { cwd: wt });
+		const head = await git("rev-parse", "HEAD");
+		if (head.code || head.out !== sha) return `its HEAD is ${head.out.slice(0, 8) || "unreadable"}, not ${sha.slice(0, 8)}`;
+		if ((await git("symbolic-ref", "-q", "HEAD")).code !== 1) return "its HEAD isn't detached";
+		const status = await git("status", "--porcelain");
+		if (status.code || status.out) return status.code ? `git status failed: ${status.err}` : "it has uncommitted or untracked files";
+		return null;
+	}
+	// wt, one of the loop's own folders (.main-check, a task's), made a pristine checkout of sha: tracked changes dropped,
+	// untracked (not ignored) files cleaned, then detached at sha. Ignored build folders stay. A folder that isn't this
+	// repository's worktree is left alone. A new one is made as a session's worktree is (add), at sha.
+	async function pristine(wt, sha) {
+		const fresh = !existsSync(wt);
+		if (fresh) await add(wt, sha);
+		else {
+			const git = (...a) => must(["git", ...a], { cwd: wt });
+			const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
+			if (realpathSync(top) !== realpathSync(wt) || realpathSync(gc) !== realpathSync(common)) throw new Error(`${wt} isn't this repository's worktree; left alone`);
+			await git("reset", "--hard", "-q");
+			await git("clean", "-fdq");
+			await git("switch", "--detach", "-q", sha);
+		}
+		await linkShared(wt, fresh); // its command reads shared inputs (fixtures, models' references) like any worktree's
+		const why = await drift(wt, sha);
+		if (why) throw new Error(`${wt} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${why}`);
+	}
+	return { worktree, add, linkShared, pristine, drift };
 }

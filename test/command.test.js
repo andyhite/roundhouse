@@ -104,6 +104,26 @@ test("an abort stops an unbounded command and its child, and resolves with the k
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 }, 15_000);
 
+// A task's command (src/tasks.js) runs with grace: its abort TERMs the group first, as a check's checks.timeout does.
+test("with grace an abort TERMs the command first; one that ignores TERM is KILLed grace ms later", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "roundhouse-grace-")), ready = join(dir, "ready");
+	const started = (f) => until("the command to run", () => { try { return readFileSync(f, "utf8") === "y"; } catch { return false; } }, 5000, { every: 20, scale: (t) => t });
+	try {
+		const polite = new AbortController();
+		const a = runCommand(["sh", "-c", `trap 'echo termed; exit 7' TERM; printf y > "$0"; while :; do sleep 0.05; done`, `${ready}.a`], { timeout: 0, signal: polite.signal, grace: 5000 });
+		await started(`${ready}.a`);
+		polite.abort();
+		expect(await a).toMatchObject({ code: 7, out: "termed" });
+		const stubborn = new AbortController();
+		const b = runCommand(["sh", "-c", `trap '' TERM; printf y > "$0"; while :; do sleep 0.05; done`, `${ready}.b`], { timeout: 0, signal: stubborn.signal, grace: 300 });
+		await started(`${ready}.b`);
+		const at = Date.now();
+		stubborn.abort();
+		expect(await b).toMatchObject({ code: 137, signal: "SIGKILL" });
+		expect(Date.now() - at).toBeGreaterThanOrEqual(290);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+}, 15_000);
+
 test("a signal aborted before the start runs the command no further than its kill", async () => {
 	const ac = new AbortController();
 	ac.abort();

@@ -18,19 +18,27 @@ export function killTree(pid, signal, { platform = process.platform, kill = (p, 
 // spawn: node's child_process.spawn, or a test's stand-in (Windows' taskkill goes through it too). trim: false keeps
 // the output as printed (a leading space can be data: the first entry of `git status --porcelain -z`). platform:
 // process.platform's names; on Windows the command isn't detached (no groups there; it would get a console of its own).
-export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, signal, spawn: start = spawn, trim = true, platform = process.platform } = {}) {
+// grace (ms): a deadline or an abort first TERMs the tree, as a check's checks.timeout does, and KILLs it only if it is
+// still running that long after.
+export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, signal, spawn: start = spawn, trim = true, platform = process.platform, grace = 0 } = {}) {
 	return new Promise((resolve) => {
-		let out = "", err = "", error = null, timedOut = false, killed = false, done = false, gone = 0;
+		let out = "", err = "", error = null, timedOut = false, killed = false, done = false, gone = 0, termed = null;
 		const p = start(cmd[0], cmd.slice(1), { cwd, env, detached: platform !== "win32" && (timeout > 0 || !!signal), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 		p.stdout.setEncoding("utf8").on("data", (text) => { out += text; });
 		p.stderr.setEncoding("utf8").on("data", (text) => { err += text; });
 		p.on("error", (e) => { error = e; });
-		const kill = () => {
+		const hard = () => {
 			killed = true;
 			if (p.pid) try { killTree(p.pid, "SIGKILL", { platform, spawn: start }); } catch { p.kill("SIGKILL"); }
 			else p.kill("SIGKILL");
 			p.stdout.destroy();
 			p.stderr.destroy();
+		};
+		const kill = () => {
+			if (!grace || !p.pid) return hard();
+			if (termed) return;
+			try { killTree(p.pid, "SIGTERM", { platform, spawn: start }); } catch {}
+			termed = setTimeout(hard, grace);
 		};
 		const timer = timeout > 0 ? setTimeout(() => { timedOut = true; kill(); }, timeout) : null;
 		if (signal?.aborted) kill();
@@ -39,6 +47,7 @@ export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, sign
 			if (done) return;
 			done = true;
 			clearTimeout(timer);
+			clearTimeout(termed);
 			clearInterval(watch);
 			signal?.removeEventListener("abort", kill);
 			const detail = error?.message ?? (err.trim() || (sig ? `${cmd[0]} terminated by ${sig}` : ""));

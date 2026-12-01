@@ -1349,7 +1349,7 @@ describe("loadConfig", () => {
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
 			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
-			expect(sources).toEqual({ worktrees: "default", shared: "project", clone: "default", lock: "default", push: "default", publish: "default", publishMethod: "default", holdWhenLocked: "default", keepAwake: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", source: "default" });
+			expect(sources).toEqual({ worktrees: "default", shared: "project", clone: "default", lock: "default", push: "default", publish: "default", publishMethod: "default", holdWhenLocked: "default", keepAwake: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", source: "default", tasks: "default" });
 		});
 	});
 });
@@ -2390,7 +2390,7 @@ describe("user and project config merge", () => {
 		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", model: "p/m", limits: null, budget: { issue: 1 }, notify: null, push: null }));
 		const { config, sources } = readConfig(root, { HOME: home });
 		expect(config).toMatchObject({ model: "p/m", limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: { run: 9, issue: 1 }, notify: null, push: true, route: { roles: "light" } });
-		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", publish: "default", publishMethod: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", authors: "default", holdWhenLocked: "default", keepAwake: "default", source: "default" });
+		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", publish: "default", publishMethod: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", authors: "default", holdWhenLocked: "default", keepAwake: "default", source: "default", tasks: "default" });
 	});
 });
 

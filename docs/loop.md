@@ -54,6 +54,10 @@ An issue labelled `source` is a read-only mirror of a ticket in an outside track
 
 With [`source`](configuration.md#source) configured, the loop runs the reconcile [`roundhouse sync`](cli.md#roundhouse-sync) runs: once at startup, then every `source.every` seconds, beside admission (admission never waits for it), never two at once, never while a hand-run `roundhouse sync` holds their shared lock (the loop skips that pass), and not while draining. Each change is one feed line: `sync <key>: mirrored as <id>`, `updated`, `left the filter`, `closed` or `reopened`; a pass with no change says nothing. A new mirror is announced as an issue waiting on you is, once: the feed, the notify hook and the block's toast say `<key> was assigned to you: plan it` (a mirror a hand-run `roundhouse sync` made is announced when waiting on you first lists it). A failed pass writes nothing to kata and never stops or drains the loop: the feed warns once, `The source command failed (<why>); tickets wait until it answers.`, and not again until a pass succeeds. The last pass is recorded in `.git/roundhouse/source.json`, which `roundhouse status` shows as its `Source:` line. Without `source` the loop runs no sync.
 
+### Scheduled tasks
+
+With [`tasks`](configuration.md#tasks) configured, the loop runs each task when it is due, beside admission and in no slot: headless, in the task's own clean worktree at `main`'s sha, never more than one run of a task at a time, none started while draining, and one run at startup for a task whose time passed while no loop ran. A drain waits for the runs in flight. A run's start, skip, pass and failure are feed lines, and a failure goes to `notify` too. [Tasks](tasks.md) has the rules.
+
 ### Intake keeps going
 
 A write that fails for one issue is warned once in the feed and retried on the next pass; the issues after it still go through intake. A drain or `--stop --now` waits for the issue being written to get its `intake.done` before the loop exits. An issue that already has a `roundhouse intake:` comment (a loop was killed between the comment and the mark) gets no second one.

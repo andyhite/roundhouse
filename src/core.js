@@ -384,6 +384,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["config view [<dir>...]", "the block's settings page as JSON: the user config and each dir's project, pages, sections and rows"],
 	["config set|unset (--user | --project) [--text] <key> [<json-value>]", "change the user config, or main's committed .roundhouse.json as one commit, validated as the loop validates them first (--text: the value as a settings field holds it, read by the key's type; set only)"],
 	["sync [--json]", "mirror the tickets .roundhouse.json's source command lists into kata (label source), and withdraw the ones that left (--json: { created, updated, closed, reopened, held, unchanged })"],
+	["task run <name> [--force]", "run one of .roundhouse.json's tasks now, headless at main, as the loop runs it (--force skips its if), and record it; exits 0 on a pass or skip, 1 on a failure, 2 for an unknown task"],
 	["init [--check <command>] [--project <name>] [--worktrees <path>]", "bind kata and write the loop's files in this repo"],
 	["--stop [--now]", "ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop"],
 	["--pause", "the running loop starts no new sessions or hand-offs; running ones finish and are finalized"],
@@ -712,12 +713,15 @@ export const dur = (ms) => {
 // board: { columns, doneDays } merged over BOARD one level (columns replace as a whole): the Board tab's columns, each
 // { title, statuses } holding the cards of those work.statuses (STATUSES; a status in one column at most, in none: not on
 // the board), and how many days back Done and the Issues tab's closed control reach (0 to 30; 0 removes both).
+// tasks: { <name>: { every | at, command, if?, timeout? } } (name [a-z0-9-]+): what a running loop runs on a schedule,
+// headless at main (src/tasks.js, docs/tasks.md): every N seconds (60 or more) or at "HH:MM" local time once a day, the
+// command with sh -c, skipped when if exits non-zero, timeout seconds (default 600) before TERM then KILL. Project-only.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "board", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
 const OBJECT_KEYS = ["limits", "intake", "ask", "checks", "board"];
 export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: Object.freeze([]) });
-export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "board", "source"];
+export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "board", "source", "tasks"];
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
 const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
 // Why publish/publishMethod (missing: their defaults) are refused, or null. Only "merge" keeps the verified sha in
@@ -817,6 +821,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["checks", checksProblem(c.checks)],
 		["board", boardProblem(c.board)],
 		["source", sourceProblem(c.source)],
+		["tasks", tasksProblem(c.tasks)],
 	].filter(([k, why]) => why && (!userOnly || USER_KEYS.includes(k)));
 	if (bad.length) {
 		const files = { user: [userFile], both: [projectFile, userFile] }, byFile = new Map(), named = new Set();
@@ -834,6 +839,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 	c.checks = { ...CHECKS, ...c.checks };
 	c.board = { ...BOARD, ...c.board };
 	if (c.source) c.source = { every: 300, ...c.source };
+	if (c.tasks) c.tasks = Object.fromEntries(Object.entries(c.tasks).map(([n, t]) => [n, { timeout: 600, ...t }]));
 	return { config: c, sources: Object.fromEntries(Object.entries(from).map(([k, s]) => [k, s === "both" ? "project" : s])) };
 }
 
@@ -885,6 +891,29 @@ function sourceProblem(s) {
 	if (typeof s.command !== "string" || !s.command.trim()) return "source.command must be a command (sh -c)";
 	if (s.every !== undefined && !(Number.isInteger(s.every) && s.every >= 60)) return `source.every ${JSON.stringify(s.every)} must be a whole number of seconds, 60 or more`;
 	return null;
+}
+// Why tasks (above) is refused, or null: every problem of every task, each naming its key.
+const TASK_NAME = /^[a-z0-9-]+$/, TASK_KEYS = ["every", "at", "command", "if", "timeout"];
+function tasksProblem(t) {
+	if (t == null) return null;
+	if (!isObject(t)) return "tasks must be an object of named tasks, each { every or at, command }";
+	const out = [];
+	const command = (v) => typeof v === "string" && Boolean(v.trim());
+	for (const [name, x] of Object.entries(t)) {
+		const at = `tasks.${name}`;
+		if (!TASK_NAME.test(name)) { out.push(`${at}: a task's name must be lowercase letters, digits and -`); continue; }
+		if (!isObject(x)) { out.push(`${at} must be an object with every or at, and command`); continue; }
+		const extra = Object.keys(x).filter((k) => !TASK_KEYS.includes(k));
+		if (extra.length) out.push(`${at} has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only every, at, command, if and timeout`);
+		if (("every" in x) === ("at" in x)) out.push(`${at} needs exactly one trigger, every or at`);
+		if ("every" in x && !(Number.isInteger(x.every) && x.every >= 60)) out.push(`${at}.every ${JSON.stringify(x.every)} must be a whole number of seconds, 60 or more`);
+		if ("at" in x && !(typeof x.at === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.at))) out.push(`${at}.at ${JSON.stringify(x.at)} must be "HH:MM", 24-hour local time`);
+		if (!("command" in x)) out.push(`${at} needs exactly one action: command`);
+		else if (!command(x.command)) out.push(`${at}.command must be a command (sh -c)`);
+		if ("if" in x && !command(x.if)) out.push(`${at}.if must be a command (sh -c)`);
+		if ("timeout" in x && !(Number.isFinite(x.timeout) && x.timeout > 0)) out.push(`${at}.timeout ${JSON.stringify(x.timeout)} must be a positive number of seconds`);
+	}
+	return out.join("; ") || null;
 }
 // The board's default: a column per status, titled as the status, and Done for 3 days (see board above).
 export const BOARD = Object.freeze({ columns: Object.freeze(STATUSES.map((s) => Object.freeze({ title: s[0].toUpperCase() + s.slice(1), statuses: Object.freeze([s]) }))), doneDays: 3 });

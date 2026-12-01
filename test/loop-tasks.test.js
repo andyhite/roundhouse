@@ -1,0 +1,196 @@
+// What the loop decides about a project's tasks (src/tasks.js), run in-process: when each runs (every, at, a missed
+// occurrence once at startup), its if, its headless rules (a changed worktree fails and is put back), its failures and
+// timeout in the feed and to notify, config refusals, and `roundhouse task run` with no loop. Run on
+// test/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts): a task's
+// commands (`sh -c <command>`) are answered here through fx.programs.
+import { afterAll, describe, expect } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { userConfigFile } from "../src/core.js";
+import { cli, fixture, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
+import { cleanup, exited, concurrent as test, setKata, waitFor } from "./loop-fixture.js";
+
+afterAll(() => cleanup());
+
+const ok = (out = "") => ({ code: 0, out, err: "", signal: null, timedOut: false });
+const HOUR = 3_600_000, DAY = 24 * HOUR;
+// A fixture with these tasks and no issue: each sh -c <command> goes to fx.calls ({ cmd, at, cwd, task, sha }) and is
+// answered by fx.answers[cmd](opts), else ok("ran <cmd>").
+async function world(tasks) {
+	const fx = await fixture({ tasks, notify: NOTIFY_LOG });
+	setKata(fx, (s) => { delete s.issues.g1; });
+	fx.calls = [];
+	fx.answers = {};
+	fx.programs.set("sh", (args, opts) => {
+		if (args[0] !== "-c") return { code: 2, out: "", err: "", signal: null, timedOut: false };
+		fx.calls.push({ cmd: args[1], at: fx.clock.now(), cwd: opts.cwd, task: opts.env.ROUNDHOUSE_TASK, sha: opts.env.ROUNDHOUSE_MAIN_SHA, opts });
+		return fx.answers[args[1]]?.(opts) ?? ok(`ran ${args[1]}`);
+	});
+	fx.main = () => fx.model.git(["rev-parse", "main"], fx.repo).out.trim();
+	fx.wt = (name) => join(fx.repo, ".worktrees", `.task-${name}`);
+	// a record as a loop leaves it: the last run started and ended at `at`
+	fx.ran = (name, at) => {
+		mkdirSync(join(fx.repo, ".git/roundhouse/tasks"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/tasks", `${name}.json`), JSON.stringify({ seen: at - DAY, started: at, ended: at, ok: true, skipped: false, code: 0, reason: null, tail: "" }));
+	};
+	return fx;
+}
+const stopped = async (fx, loop) => { loop.stop(); expect(await exited(fx, loop, "the loop to exit")).toBe(0); };
+const ran = (fx, cmd) => fx.calls.filter((c) => c.cmd === cmd);
+const hook = (fx) => fx.lines("hook.log").filter((l) => l.includes("task "));
+
+describe("tasks", () => {
+	test("a task with every 3600 first runs an hour after the loop first sees it, then once an hour, headless at main", async () => {
+		const fx = await world({ hourly: { every: 3600, command: "report" } });
+		const start = fx.clock.now();
+		const loop = startLoop(fx);
+		await waitFor(fx, "two runs", () => ran(fx, "report").length === 2, 120_000);
+		const [a, b] = ran(fx, "report");
+		expect(a.at - start).toBe(HOUR);
+		expect(b.at - a.at).toBe(HOUR);
+		expect(a).toMatchObject({ cwd: fx.wt("hourly"), task: "hourly", sha: fx.main() });
+		expect(fx.model.git(["rev-parse", "HEAD"], fx.wt("hourly")).out.trim()).toBe(fx.main());
+		expect(loop.out).toContain("task hourly: started");
+		expect(loop.out).toContain("✓ task hourly passed");
+		expect(hook(fx)).toEqual([]);
+		await stopped(fx, loop);
+	}, 180_000);
+
+	test("a task with at runs once when the clock passes that time, and next at that time the day after", async () => {
+		const t = new Date(Math.ceil((Date.now() + 10 * 60_000) / 60_000) * 60_000), at = t.toTimeString().slice(0, 5);
+		const fx = await world({ daily: { at, command: "nightly" } });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the run", () => ran(fx, "nightly").length === 1, 60_000);
+		expect(ran(fx, "nightly")[0].at).toBe(t.getTime());
+		await fx.assertQuiet(30, "a second run that day", () => ran(fx, "nightly").length === 1);
+		const tomorrow = new Date(t);
+		tomorrow.setDate(tomorrow.getDate() + 1);
+		expect((await status(fx)).tasks).toMatchObject([{ name: "daily", at, every: null, next: tomorrow.getTime(), last: { ok: true, started: t.getTime() } }]);
+		await stopped(fx, loop);
+	}, 120_000);
+
+	test("a loop started with a last run two days old runs the task once at startup, not once per missed hour", async () => {
+		const fx = await world({ hourly: { every: 3600, command: "report" } });
+		fx.ran("hourly", fx.clock.now() - 2 * DAY);
+		const start = fx.clock.now();
+		const loop = startLoop(fx);
+		await waitFor(fx, "the catch-up run", () => ran(fx, "report").length === 1);
+		expect(ran(fx, "report")[0].at - start).toBeLessThan(60_000);
+		await fx.assertQuiet(20, "a second catch-up run", () => ran(fx, "report").length === 1);
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("an if exiting 1 skips the run: the feed says so, no notify, recorded as skipped", async () => {
+		const fx = await world({ guarded: { every: 3600, if: "worth-it", command: "report" } });
+		fx.answers["worth-it"] = () => ({ code: 1, out: "", err: "", signal: null, timedOut: false });
+		fx.ran("guarded", fx.clock.now() - 2 * DAY);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the skip", () => loop.out.includes("task guarded: skipped (its if exited 1)"));
+		expect(ran(fx, "report")).toEqual([]);
+		expect(ran(fx, "worth-it")[0]).toMatchObject({ cwd: fx.wt("guarded"), task: "guarded" });
+		expect(hook(fx)).toEqual([]);
+		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: true, skipped: true, code: 1, reason: "its if exited 1" });
+		await stopped(fx, loop);
+	}, 60_000);
+
+	for (const [what, change, said] of [
+		["writes a file", (cwd) => writeFileSync(join(cwd, "made.txt"), "x"), /changed files made\.txt \(new\)/],
+		["commits", (cwd, fx) => { writeFileSync(join(cwd, "made.txt"), "x"); fx.model.git(["commit", "-q", "-a", "-m", "a task's commit"], cwd); }, /changed commits [0-9a-f]{7} a task's commit/],
+	]) test(`a headless command that ${what} fails naming the task and the change, to notify too; its worktree is put back at main`, async () => {
+		const fx = await world({ tidy: { every: 3600, command: "tidy-up" } });
+		fx.ran("tidy", fx.clock.now() - 2 * DAY);
+		const sha = fx.main();
+		fx.answers["tidy-up"] = (opts) => { change(opts.cwd, fx); return ok(); };
+		const loop = startLoop(fx);
+		await waitFor(fx, "the failure", () => loop.out.includes("task tidy failed:"));
+		const line = loop.out.split("\n").find((l) => l.includes("task tidy failed:"));
+		expect(line).toMatch(said);
+		expect(line).toContain('A task that commits needs "worktree": true');
+		expect(hook(fx)).toEqual([line]);
+		expect(fx.main()).toBe(sha);
+		expect(fx.model.git(["rev-parse", "HEAD"], fx.wt("tidy")).out.trim()).toBe(sha);
+		expect(fx.model.git(["status", "--porcelain"], fx.wt("tidy")).out).toBe("");
+		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: false, code: 0 });
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("a command that exits 3, and one that outlives its timeout, are recorded as failed, in the feed and to notify", async () => {
+		const fx = await world({ broken: { every: 3600, command: "exit-three" }, slow: { every: 3600, command: "forever", timeout: 60 } });
+		fx.ran("broken", fx.clock.now() - 2 * DAY);
+		fx.ran("slow", fx.clock.now() - 2 * DAY);
+		fx.answers["exit-three"] = () => ({ code: 3, out: "", err: "it broke", signal: null, timedOut: false });
+		// runs until its abort, the clock moving meanwhile: the TERM, then KILL grace is runCommand's (test/command.test.js)
+		fx.answers.forever = (opts) => new Promise((resolve) => {
+			const spin = () => { if (opts.signal.aborted) resolve({ code: 143, out: "", err: "", signal: "SIGTERM", timedOut: false }); else { fx.clock.next(); setImmediate(spin); } };
+			spin();
+		});
+		const loop = startLoop(fx);
+		await waitFor(fx, "both failures", () => loop.out.includes("task broken failed:") && loop.out.includes("task slow failed:"));
+		expect(loop.out).toContain("task broken failed: it exited 3");
+		expect(loop.out).toContain("task slow failed: it outlived its timeout (60 s) and was terminated");
+		expect(hook(fx).sort()).toEqual(["task broken failed: it exited 3", "task slow failed: it outlived its timeout (60 s) and was terminated"]);
+		expect(ran(fx, "forever")[0].opts).toMatchObject({ timeout: 0, grace: 10_000 });
+		const rows = Object.fromEntries((await status(fx)).tasks.map((t) => [t.name, t.last]));
+		expect(rows.broken).toMatchObject({ ok: false, code: 3, reason: "it exited 3", tail: "it broke" });
+		expect(rows.slow).toMatchObject({ ok: false, code: 143 });
+		expect(rows.slow.ended - rows.slow.started).toBe(60_000);
+		await stopped(fx, loop);
+	}, 60_000);
+
+	const BAD = [
+		["an unknown key", { t: { every: 3600, command: "x", issue: "y" } }, "tasks.t has unknown key issue"],
+		["both triggers", { t: { every: 3600, at: "03:00", command: "x" } }, "tasks.t needs exactly one trigger, every or at"],
+		["neither trigger", { t: { command: "x" } }, "tasks.t needs exactly one trigger, every or at"],
+		["no action", { t: { every: 3600 } }, "tasks.t needs exactly one action: command"],
+		["a blank command", { t: { every: 3600, command: " " } }, "tasks.t.command must be a command"],
+		["a bad name", { Tag_Release: { every: 3600, command: "x" } }, "tasks.Tag_Release: a task's name must be lowercase letters, digits and -"],
+		["a bad at", { t: { at: "25:00", command: "x" } }, 'tasks.t.at "25:00" must be "HH:MM"'],
+		["a short every", { t: { every: 59, command: "x" } }, "tasks.t.every 59 must be a whole number of seconds, 60 or more"],
+	];
+	test("each invalid shape stops the loop at startup and is refused by roundhouse config set, naming the key and the file", async () => {
+		for (const [what, tasks, said] of BAD) {
+			const fx = await world(tasks);
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, `the loop to refuse ${what}`)).toBe(1);
+			expect(loop.err).toContain(said);
+			expect(loop.err).toContain(join(fx.repo, ".roundhouse.json"));
+			writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+			fx.model.git(["commit", "-q", "-a", "-m", "no tasks"], fx.repo);
+			const r = await cli(fx, ["config", "set", "--project", "tasks", JSON.stringify(tasks)]);
+			expect(r.code, what).toBe(1);
+			expect(r.err).toContain(said);
+			expect(r.err).toContain(".roundhouse.json");
+			expect(fx.model.git(["show", "main:.roundhouse.json"], fx.repo).out).not.toContain("tasks");
+		}
+	}, 120_000);
+
+	test("tasks in the user config stop the loop and are refused by config set --user", async () => {
+		const fx = await world(undefined);
+		const r = await cli(fx, ["config", "set", "--user", "tasks", JSON.stringify({ t: { every: 3600, command: "x" } })]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("tasks is project-only");
+		mkdirSync(join(userConfigFile(fx.env), ".."), { recursive: true });
+		writeFileSync(userConfigFile(fx.env), JSON.stringify({ tasks: { t: { every: 3600, command: "x" } } }));
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain(`${userConfigFile(fx.env)}: tasks is project-only`);
+	}, 60_000);
+
+	test("roundhouse task run with no loop runs the command headless, prints it, records it, and status shows it", async () => {
+		const fx = await world({ "tag-release": { every: 86400, if: "worth-it", command: "tag" } });
+		fx.answers["worth-it"] = () => ({ code: 1, out: "", err: "", signal: null, timedOut: false });
+		expect(await cli(fx, ["task", "run", "nope"])).toMatchObject({ code: 2 });
+		const skipped = await cli(fx, ["task", "run", "tag-release"]);
+		expect(skipped).toMatchObject({ code: 0, out: "task tag-release: skipped (its if exited 1)\n" });
+		const r = await cli(fx, ["task", "run", "tag-release", "--force"]);
+		expect(r).toMatchObject({ code: 0, out: "ran tag\ntask tag-release passed\n" });
+		expect(ran(fx, "tag")[0]).toMatchObject({ cwd: fx.wt("tag-release"), task: "tag-release", sha: fx.main() });
+		const row = (await status(fx)).tasks[0];
+		expect(row).toMatchObject({ name: "tag-release", every: 86400, last: { ok: true, skipped: false, code: 0, tail: "ran tag" } });
+		expect(row.next).toBe(row.last.started + DAY);
+		expect((await cli(fx, ["status"])).out).toMatch(/^Tasks: tag-release \(every 86400 s\)  passed (\d+s ago|just now); next /m);
+		fx.answers.tag = () => ({ code: 3, out: "", err: "", signal: null, timedOut: false });
+		expect(await cli(fx, ["task", "run", "tag-release", "--force"])).toMatchObject({ code: 1, err: "task tag-release failed: it exited 3\n" });
+		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/tasks/tag-release.json"), "utf8"))).toMatchObject({ ok: false, code: 3 });
+	}, 60_000);
+});

@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { budgetSummary, readBudgets, CHECKS, committedChecks, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
 import { sourceLine, sourceState } from "./sources.js";
+import { taskLine, taskRows } from "./tasks.js";
 import { runCommand } from "./command.js";
 
 
@@ -176,6 +177,8 @@ async function status(exec, json, env, alive) {
 		// the source's last sync pass, the loop's or a hand-run roundhouse sync's (src/sources.js): { at, ok, error, mirrors,
 		// since }; null without a configured source
 		source: config.effective?.source ? sourceState(dir) : null,
+		// each configured task (src/tasks.js): { name, every, at, last (its last run's record, null if none), next (ms) }
+		tasks: taskRows(config.effective?.tasks, dir, Number(env.ROUNDHOUSE_NOW) || Date.now()),
 		// roundhouse verify's recorded check times, per kind (core.js checkTimes): the block's Check column reads `full`
 		times: checkTimes(readTimes(timesFile(common.out)), Number(env.ROUNDHOUSE_NOW) || Date.now()),
 	};
@@ -188,6 +191,7 @@ async function status(exec, json, env, alive) {
 		...(state.held ? [`Held: ${state.held}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
 		...(state.source ? [`Source: ${sourceLine(state.source, now)}`] : []),
+		...state.tasks.map((t) => taskLine(t, now)),
 		`Verification: ${v.holders.length ? v.holders.map((h) => `${verifyHolder(h, here)} runs the check · ${verifyTime(h, now)}`).join("; ") : "free"}${v.waiting.map((w) => `; ${verifyHolder(w, here)} waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`).join("")}`,
 		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),
 		...(state.merging ?? []).map((m) => `Merging: ${m.id}  ${m.pr ? `pull request #${m.pr.number}${m.pr.url ? ` ${m.pr.url}` : ""}` : "no pull request"}  ${m.state}${m.approvers?.length ? ` (${m.approvers.join(", ")} can approve)` : ""}`),

@@ -4,14 +4,14 @@
 // remote's for publish "pr" (syncMain). makeMainCheck(deps) is called once by the loop, which passes the state and
 // effects it uses: config, env, platform (process.platform's names), root, common, tool, statusDir, mainCheck, records, checks (checks.json), the commands
 // (run, must, as, kataDo, showIssue), the feed (say, alert, clock, clip and its colours), its timers (after, ms, round),
-// tick and finishIfDone, and its state as getters: draining(), with add and linkShared (src/worktrees.js). It returns
+// tick and finishIfDone, and its state as getters: draining(), with pristine and drift (src/worktrees.js). It returns
 // checkMain, syncMain, fetchMain and fastForward (src/pulls.js lands a merged pull request with
 // them), checking() and checkingSha() (board.json's checking), and stop() (a drain or detach aborts a running check).
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, CONFIG, MAIN_CHECK, pidAlive, readCi, verifyDir, verifyState } from "./core.js";
 
-export function makeMainCheck({ config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, add, linkShared }) {
+export function makeMainCheck({ config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, pristine, drift: driftOf }) {
 	let checking = false, checkingSha = null, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
 	// ── main stays green ────────────────────────────────────────────────────────────────────────
 	// Checked by SHA, saved in checks.json. Failing: a harness issue, and admission narrows to it.
@@ -68,34 +68,6 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 		try { check = JSON.parse(r.out)?.check; } catch { throw new Error(`${CONFIG} at ${sha.slice(0, 8)} isn't valid JSON`); }
 		if (typeof check !== "string" || !check.trim()) throw new Error(`${CONFIG} at ${sha.slice(0, 8)} has no check command`);
 		return check;
-	}
-	// null when .main-check is a detached, clean checkout of sha (ignored build folders don't count), else why not.
-	async function mainCheckDrift(sha) {
-		const git = (...a) => run(["git", ...a], { cwd: mainCheck });
-		const head = await git("rev-parse", "HEAD");
-		if (head.code || head.out !== sha) return `its HEAD is ${head.out.slice(0, 8) || "unreadable"}, not ${sha.slice(0, 8)}`;
-		if ((await git("symbolic-ref", "-q", "HEAD")).code !== 1) return "its HEAD isn't detached";
-		const status = await git("status", "--porcelain");
-		if (status.code || status.out) return status.code ? `git status failed: ${status.err}` : "it has uncommitted or untracked files";
-		return null;
-	}
-	// Only the loop's own .main-check is reset: tracked changes dropped, untracked (not ignored) files cleaned,
-	// then detached at sha. Ignored build folders stay. Anything that isn't that worktree is left alone. A new one is
-	// made as a session's worktree is (src/worktrees.js add), at sha.
-	async function refreshMainCheck(sha) {
-		const fresh = !existsSync(mainCheck);
-		if (fresh) await add(mainCheck, sha);
-		else {
-			const git = (...a) => must(["git", ...a], { cwd: mainCheck });
-			const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
-			if (realpathSync(top) !== realpathSync(mainCheck) || realpathSync(gc) !== realpathSync(common)) throw new Error(`${mainCheck} isn't this repository's worktree; left alone`);
-			await git("reset", "--hard", "-q");
-			await git("clean", "-fdq");
-			await git("switch", "--detach", "-q", sha);
-		}
-		await linkShared(mainCheck, fresh); // the check reads shared inputs (fixtures, models' references) like any worktree's
-		const drift = await mainCheckDrift(sha);
-		if (drift) throw new Error(`${mainCheck} couldn't be made a clean checkout of ${sha.slice(0, 8)}: ${drift}`);
 	}
 	// A main check this loop didn't start can still be building in .main-check: roundhouse verify runs in a process group
 	// of its own, so a loop killed outright (SIGKILL) leaves its check running, and resetting .main-check under it would
@@ -199,7 +171,7 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 				check = await committedCheck(sha); // missing or invalid is never a pass
 				// Always in the pristine .main-check, even if roundhouse merge just ran it: merge's worktree can hold files (untracked .env, a build of other sources) that a fresh clone of the main checkout lacks.
 				// --fresh: verify shares passes by SHA across worktrees, and merge's would otherwise stand in for this one.
-				await refreshMainCheck(sha);
+				await pristine(mainCheck, sha);
 				checkingSha = sha;
 				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
 				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too).
@@ -213,7 +185,7 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 				// Main moved on: record nothing for this SHA and check the new tip.
 				if (stopCheck.signal.aborted) return void (again = true, say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped because main is now ${movedTo.slice(0, 8)}`)));
 				if (!r.code) {
-					const drift = await mainCheckDrift(sha);
+					const drift = await driftOf(mainCheck, sha);
 					if (drift) { why = `it passed but ${drift}`; say(yellow(`${clock()}  the check passed at ${sha.slice(0, 8)} but ${drift}: not recorded as ok; it runs again`)); }
 					else { status = "ok"; say(`${clock()}  ${green("✓")} main passes the check at ${sha.slice(0, 8)}`); }
 				} else if (r.signal) { why = `it was interrupted (${r.signal})`; say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} was interrupted (${r.signal}); it runs again`)); }

@@ -29,6 +29,7 @@ import { main as configMain } from "../src/config.js";
 import { main as statusMain } from "../src/status.js";
 import { main as towerMain } from "../src/tower.js";
 import { main as unblockMain } from "../src/unblock.js";
+import { main as taskMain } from "../src/tasks.js";
 import { fakeGateway } from "./fake-gateway.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { answer, gitModel } from "./git-model.js";
@@ -505,14 +506,14 @@ export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform =
 // ── roundhouse's own commands, in-process ───────────────────────────────────────────────────
 // cli(fx, args, ms, cwd, platform) and status(fx) as test/loop-fixture.js's, with the same result ({ code, out, err }: what the
 // command printed, a line each) but run in this process, on the fixture's fake commands (fx.loopRun), env and fx.alive:
-// next, status, history, tower, waiting, reply, approve and --dry-run as their mains, verify through fx.verify (its wait
+// next, status, history, tower, waiting, reply, approve, config, task and --dry-run as their mains, verify through fx.verify (its wait
 // moves the clock, as waitFor does), and the loop's controls (--slots N, --pause, --resume, --stop: startLoop, as a
 // script's `roundhouse` would start it). Each other is a command in flight, so the fake clock stands still under it.
 // merge, init, doctor, project, supervise and run are the real bin/roundhouse process. A control's SIGTERM from --stop
 // would reach this process (the lock names it): the loop tests drain their loops with loop.stop(). platform: the OS a main
 // is told it runs on (unblock's tab program), else fx.platform, else this one's. fx.kill, when a test sets it, is the
 // kill(pid, signal) reply and the loop's controls get (by default process.kill).
-const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, unblock: unblockMain, approve: approveMain, config: configMain };
+const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, unblock: unblockMain, approve: approveMain, config: configMain, task: taskMain };
 export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	if (args[0] === "verify") {
 		const v = fx.verify(args.slice(1), { cwd: cwd ?? fx.repo });
@@ -525,6 +526,8 @@ export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	const main = mains[args[0]] ?? (dryRun ? dryMain : null);
 	const out = [], err = [];
 	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, alive: fx.alive, platform: platform ?? fx.platform, kill: fx.kill, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
+	// roundhouse task run: the loop's clock, and a task's lock as the loops' startup lock is kept (fx.locks)
+	if (args[0] === "task") Object.assign(deps, { clock: fx.clock, flock: async (f) => { fx.locks ??= new Map(); if (fx.locks.has(f)) return { code: 75 }; fx.locks.set(f, "cli"); return { code: 0, release: () => fx.locks.delete(f) }; } });
 	let code;
 	if (main) code = await fx.track(within(main(deps), ms, args.join(" ")));
 	else {

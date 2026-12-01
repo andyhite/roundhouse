@@ -203,6 +203,12 @@ export function gitModel() {
 			return answer(0, stat(changed));
 		}
 		case "log": { // git log -n N --stat=W --format=%h %s%n%b [-E --grep=RE] <rev>: first-parent history, newest first
+			if (a.length === 2 && a[0] === "--format=%h %s" && /^[^.]+\.\.[^.]+$/.test(a[1])) { // <a>..<b>: b's commits a lacks, a subject each
+				const [x, y] = a[1].split(".."), from = rev(x), to = rev(y);
+				if (!from || !to) return unknownRev(a[1]);
+				const had = new Set(history(from));
+				return answer(0, history(to).filter((b) => !had.has(b)).map((b) => `${b.slice(0, 7)} ${r.commits.get(b).message.split("\n")[0]}`).join("\n"));
+			}
 			const x = [...a];
 			const take = (f) => { const i = x.indexOf(f); if (i < 0) return null; const v = x[i + 1]; x.splice(i, 2); return v; };
 			const limit = Number(take("-n") ?? Infinity), grep = x.find((f) => f.startsWith("--grep="));

@@ -41,7 +41,9 @@
 // holds it: blocked); roundhouse next skips a triage issue (see intake below). At startup, open issues from before
 // work.status get theirs from their lane labels, which come off (core statusMigration). With source
 // configured, a reconcile of its tickets runs at startup and every source.every seconds beside admission (makeSourcePass
-// in src/sources.js), never two at once, never beside a hand-run roundhouse sync, and not while draining.
+// in src/sources.js), never two at once, never beside a hand-run roundhouse sync, and not while draining. With tasks
+// configured, each runs when due beside admission, headless at main, in no slot (makeTasks in src/tasks.js): one run of a
+// task at a time, none started while draining, and a drain waits for the ones running.
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. With publish "pr" that merge only submits a
 // pull request; the issue waits approved (no slot) while the loop follows it with gh each round (followPulls). A closed issue whose
@@ -72,6 +74,7 @@ import { makeMainCheck } from "./main-check.js";
 import { nextRun } from "./next.js";
 import { makePulls } from "./pulls.js";
 import { makeSourcePass } from "./sources.js";
+import { makeTasks } from "./tasks.js";
 import { fileLock } from "./verify.js";
 import { makeWaiting } from "./waiting.js";
 import { makeWorktrees } from "./worktrees.js";
@@ -454,10 +457,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// each gets the state and effects it uses (the loop's changing state as getters) and keeps its own.
 	const isDraining = () => draining, isInitializing = () => initializing;
 	const mainCheck = join(wtDir, ".main-check");
-	const { worktree, add, linkShared } = makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)), platform, env, symlink });
+	const { worktree, pristine, drift } = makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)), platform, env, symlink });
 	const { checkMain, syncMain, fetchMain, fastForward, checking: mainChecking, checkingSha: mainCheckingSha, stop: stopMainCheck } = makeMainCheck({
 		config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
-		after, ms, round, tick, finishIfDone, draining: isDraining, add, linkShared,
+		after, ms, round, tick, finishIfDone, draining: isDraining, pristine, drift,
 	});
 	const { checkLandings, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
 	const { followPulls, submittedHead, adoptMerging, merging, following: followingPulls } = makePulls({
@@ -479,6 +482,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// With source configured: a reconcile of its tickets at startup and every source.every seconds (src/sources.js).
 	const sourcePass = config.source && makeSourcePass({ source: config.source, root, env, statusDir, run, kata: (a) => kataDo(a, "roundhouse"), flock, now: time.now, cleanups: handle.cleanups,
 		announceMirror, say, clock, yellow, red, draining: isDraining, gone, round }).pass;
+	// With tasks configured: each runs when due, the ones missed while no loop ran once at startup (src/tasks.js).
+	const tasks = config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, pristine, flock, time, cleanups: handle.cleanups,
+		say, alert, clock, dim, green, draining: isDraining, gone, finishIfDone }) : null;
 
 	// ── tabs ────────────────────────────────────────────────────────────────────────────────────
 	// The session named by --session.
@@ -1124,7 +1130,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	repeat(() => started && saveBoard(), ms(1000)); // state no say() announced (an alert set after it was said)
 
 	function finishIfDone() {
-		if (draining && !initializing && !admitting && !running.size && !mainChecking() && !finalizing.size && !landingNow() && !followingPulls()) finish();
+		if (draining && !initializing && !admitting && !running.size && !mainChecking() && !finalizing.size && !landingNow() && !followingPulls() && !tasks?.running()) finish();
 	}
 	function finish() {
 		const counts = {};
@@ -1244,6 +1250,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 	function detach() {
 		stopMainCheck(); // the check runs in its own process group and would outlive this exit, building in .main-check unowned
+		tasks?.stop(); // so would a task's command
 		say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
 		stopped("detached");
 		exit(0);
@@ -1364,6 +1371,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	finishIfDone();
 	tick();
 	if (sourcePass) sourcePass(); // beside the first admission, never in front of it
+	tasks?.pass(); // the same: what is due now (missed while no loop ran) starts beside it
 }
 
 // ── the script: bin/roundhouse runs this file as its child, with real effects and the process's signals ──
