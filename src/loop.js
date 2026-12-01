@@ -56,6 +56,7 @@
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in core.js); budget.run drains
 // the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
+import { bunProblem, OMP_LOGIN, OMP_MISSING, ompMissing, ompSignedOut } from "./core.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
@@ -90,12 +91,13 @@ import { makeWorktrees } from "./worktrees.js";
 //   platform: the OS (process.platform's names), which picks the OS-dependent features (platformFeatures in src/core.js)
 //     and how --stop reaches a running loop and this loop hears it (signalLoop, takeSignals in src/core.js);
 //   kill(pid, signal): how --stop signals the running loop off Windows; process.kill by default;
-//   symlink: fs.symlinkSync, with which worktrees get their links (src/links.js; a test's can refuse, as Windows does).
+//   symlink: fs.symlinkSync, with which worktrees get their links (src/links.js; a test's can refuse, as Windows does);
+//   bun: { version, path }, the Bun it runs on (Bun.version, process.execPath): older than MIN_BUN (src/core.js) it refuses to start.
 // The handle: exited (a promise of that code), ready (settles once startup is done or failed), signal(name)
 // (SIGTERM/SIGHUP drain, SIGINT interrupts, SIGUSR1 detaches, SIGUSR2 is a reply), stop() (drain), pause(),
 // resume(), tick(), state() (what it holds now) and cleanup() (what an exit releases: the lock, start-error.json).
 export const realClock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval, sleep: (n) => Bun.sleep(n) };
-export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform, kill = (p, signal) => process.kill(p, signal), symlink = symlinkSync }) {
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform, kill = (p, signal) => process.kill(p, signal), symlink = symlinkSync, bun = { version: Bun.version, path: process.execPath } }) {
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
@@ -108,7 +110,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 		resolveExit(code);
 		exit(code);
 	};
-	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, stdout, stderr, platform, kill, symlink }, handle).catch((e) => {
+	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, stdout, stderr, platform, kill, symlink, bun }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		handle.error = e;
 		stderr(e);
@@ -118,7 +120,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 }
 const STOPPED = Symbol("stopped"); // what a startup exit throws, so nothing after it runs (process.exit doesn't return)
 
-async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform, kill, symlink }, handle) {
+async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform, kill, symlink, bun }, handle) {
 	// Once it has exited nothing more happens, as with a process that's gone: no output, timers or commands.
 	const gone = () => handle.code !== undefined;
 	const exit = (code) => handle.end(code);
@@ -259,6 +261,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		quit(0);
 	}
 	if (!args.session) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here
+	// Only doctor and init checked the Bun version; an old Bun starts the loop into the subprocess-wait bug the minimum exists for.
+	{ const old = bunProblem(bun); if (old) fail(`${old.text} ${old.next} Nothing was claimed.`); }
 
 	const { config, sources } = (() => { try { return readConfig(root, env); } catch (e) { return fail(e.message); } })();
 	// What this OS and PATH offer: holdWhenLocked needs screen-lock detection, so without it the loop doesn't start
@@ -368,10 +372,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// The file a role's selector came from, for the line that refuses it.
 		const fileOf = (source) => source === "user" ? userConfigFile(env) : source === "project" ? join(root, CONFIG) : "the defaults";
 		const from = (role) => role.startsWith("tier ") ? fileOf(sources.route) : args[`${role}Model`] ?? args.model ? "the command line" : fileOf(sources.model);
+		// omp itself missing (clone: false skips the worktree check above) is one cause, whatever each probe said; every probe failing, or one saying
+		// there are no credentials, points at omp login.
+		const whys = [...failed.map((f) => f.why), judgeWhy];
+		if (whys.some(ompMissing)) fail(`${OMP_MISSING} Nothing was claimed.`);
+		const probed = new Set(Object.values({ generator: models.generator, evaluator: models.evaluator, judge: s1 ? null : models.judge, ...tiers }).filter(Boolean));
+		const signedOut = (failed.length && failed.length === probed.size) || whys.some(ompSignedOut);
 		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`Routing judge ${config.route.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => f.notListed ? `Model ${f.selector} (${f.roles.map((r) => `${r}, from ${from(r)}`).join("; ")}) ${f.why}`
 				: `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")
-			+ "\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.");
+			+ `\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.${signedOut ? ` ${OMP_LOGIN}` : ""}`);
 		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model) => ompPrint(prompt, timeoutMs, model, run), s1);
 	}
 	startupDone();

@@ -34,12 +34,16 @@ export const noMain = (branch, hasCommits) => hasCommits
 	? ["there's no main branch: the loop publishes to main.", `Rename the trunk: git branch -m ${branch ?? "<trunk>"} main, then make main the default branch on the remote.`]
 	: ["this repo has no commits yet: the loop builds from main.", "Make a first commit on main."];
 export const MIN_BUN = "1.4.3";
+// What's wrong with a Bun this old (doctor, init and the loop's start say it the same way), or null: { text, next }.
+export const bunProblem = ({ version, path }) => Bun.semver.order(version, MIN_BUN) < 0
+	? { text: `bun ${version} at ${path} is older than ${MIN_BUN}, the oldest roundhouse runs on (older releases have a subprocess-wait bug).`, next: `Upgrade Bun to ${MIN_BUN} or newer (bun upgrade).` }
+	: null;
 // The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.
 // Only bun reports a version: running tern or omp could start a daemon or a session.
 export function toolFindings({ version, path }, which = Bun.which) {
-	const old = Bun.semver.order(version, MIN_BUN) < 0;
+	const old = bunProblem({ version, path });
 	const out = [old
-		? { area: "tools", status: "fail", text: `bun ${version} at ${path} is older than ${MIN_BUN}, the oldest roundhouse runs on (older releases have a subprocess-wait bug).`, next: `Upgrade Bun to ${MIN_BUN} or newer (bun upgrade).`, data: { name: "bun", path, version } }
+		? { area: "tools", status: "fail", ...old, data: { name: "bun", path, version } }
 		: { area: "tools", status: "ok", text: `bun ${version} at ${path}`, next: null, data: { name: "bun", path, version } }];
 	for (const name of TOOLS) {
 		const at = which(name);
@@ -175,11 +179,19 @@ export const platformFindings = (features, level = null) => Object.values(featur
 		data: { feature: f.feature, state: f.state, tool: f.tool, path: f.path, why: f.why, ...(keep && { level, inhibitor }) },
 	};
 });
-// Why the installed omp can't make the loop's worktrees (it has no `omp worktree add`), or null. `omp worktree --help`
+// A failure's text that says the omp executable isn't there: node's spawn ("spawn omp ENOENT") or Bun's ("Executable
+// not found in $PATH"). Its start error says so, whatever the command that found out.
+export const ompMissing = (text) => /\bENOENT\b|Executable not found in \$PATH/.test(text ?? "");
+export const OMP_MISSING = "omp isn't on PATH: install it (https://github.com/can1357/oh-my-pi), or link it into ~/.local/bin if your shell finds it and the block doesn't.";
+// A probe failure that says omp has no provider login: the start error then points at `omp login`.
+export const ompSignedOut = (text) => /no credentials|no api key|not (logged|signed) in|omp login/i.test(text ?? "");
+export const OMP_LOGIN = "If omp isn't signed in to a model provider yet, run omp login.";
+// Why the installed omp can't make the loop's worktrees (it isn't there, or has no `omp worktree add`), or null. `omp worktree --help`
 // only prints: it starts no session or daemon.
 export async function ompWorktreeProblem(run) {
 	const r = await run(["omp", "worktree", "--help"], { timeout: 15_000 });
 	if (/\bworktree add\b/.test(`${r.out}\n${r.err}`)) return null;
+	if (r.code && ompMissing(r.err)) return OMP_MISSING;
 	return `The installed omp has no \`omp worktree add\`${r.code ? ` (omp worktree --help: ${(r.err || r.out || `status ${r.code}`).split("\n")[0]})` : ""}: roundhouse makes its worktrees with it. Update omp, or set "clone": false in ${CONFIG} for plain checkouts.`;
 }
 

@@ -184,6 +184,56 @@ describe("worker model", () => {
 		}, 30_000);
 	}
 
+	const startError = (fx) => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/start-error.json"), "utf8")).error;
+	const fx_claims = (fx) => fx.count("kata.log", /\bclaim\b/);
+	test("every probe failing ends the start error with omp login; one failing of two keeps today's advice alone", async () => {
+		const advice = "Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.";
+		const all = await fixture({});
+		const loop = startLoop(all, ["--slots", "1", "--model", "bad/typo", "--judge-model", "bad/other"]);
+		expect(await exited(all, loop, "the loop to refuse")).not.toBe(0);
+		expect(startError(all)).toContain(`${advice} If omp isn't signed in to a model provider yet, run omp login.`);
+		expect(fx_claims(all)).toBe(0);
+
+		const some = await fixture({ model: { evaluator: "bad/typo", judge: "ok/j" } });
+		const second = startLoop(some, ["--slots", "1"]);
+		expect(await exited(some, second, "the loop to refuse")).not.toBe(0);
+		const text = startError(some);
+		expect(text).toContain("Model bad/typo (evaluator) failed its startup probe");
+		expect(text).not.toContain("ok/j (");
+		expect(text).toContain(advice);
+		expect(text).not.toContain("omp login");
+	}, 30_000);
+
+	for (const config of [{}, { clone: false }]) {
+		test(`with no omp on PATH (clone ${JSON.stringify(config.clone ?? true)}) the loop refuses to start with omp's own message`, async () => {
+			const fx = await fixture(config);
+			const real = fx.loopRun;
+			fx.loopRun = (cmd, opts) => cmd[0] === "omp" ? { code: 127, out: "", err: "spawn omp ENOENT", signal: null, timedOut: false } : real(cmd, opts);
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+			const text = startError(fx);
+			expect(text).toContain("omp isn't on PATH: install it (https://github.com/can1357/oh-my-pi), or link it into ~/.local/bin if your shell finds it and the block doesn't.");
+			expect(text).not.toContain("clone");
+			expect(fx_claims(fx)).toBe(0);
+		}, 30_000);
+	}
+
+	test("a Bun older than the minimum refuses to start with doctor's message; the real Bun starts", async () => {
+		const old = await fixture({});
+		const loop = startLoop(old, ["--slots", "1"], { bun: { version: "1.4.2", path: "/usr/bin/bun" } });
+		expect(await exited(old, loop, "the loop to refuse")).not.toBe(0);
+		expect(startError(old)).toContain("bun 1.4.2 at /usr/bin/bun is older than 1.4.3, the oldest roundhouse runs on (older releases have a subprocess-wait bug). Upgrade Bun to 1.4.3 or newer (bun upgrade).");
+		expect(fx_claims(old)).toBe(0);
+		expect(existsSync(old.f("probe.log"))).toBe(false); // refused before the startup probes
+
+		const fx = await fixture({});
+		const ok = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
+		ok.stop();
+		fx.release();
+		expect(await exited(fx, ok, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) {
 		test(`${signal} during a slow startup probe exits 0 with stopped.json and nothing claimed`, async () => {
 			const fx = await fixture({});
