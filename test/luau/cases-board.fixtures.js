@@ -1,6 +1,6 @@
 // The tower answers test/luau/cases-board.luau draws: real towerView output (src/core.js) for beta's issues, read as
 // roundhouse tower reads them (issueTree over kata's open and closed lists and next --queue's answer, src/next.js queue).
-import { issueTree, towerView } from "../../src/core.js";
+import { BOARD, issueTree, towerView } from "../../src/core.js";
 import { queue } from "../../src/next.js";
 
 const NOW = 1_800_000_000_000, HOUR = 3_600_000;
@@ -32,18 +32,32 @@ const blk = issue(9, "blk", "Wire the plugin", "blocked", { blockedBy: "tri" });
 const nos = issue(10, "nos", "No status yet", null);
 const done = issue(11, "done", "Shipped", "approved", { closedAgo: 2 * HOUR });
 
-const read = (open) => {
+const read = (open, closed = [done], doneDays) => {
 	const ready = open.filter((i) => !i.blocked_by && i.child_counts.open === 0);
 	const q = queue(ready, open, { today: iso(0).slice(0, 10) });
-	return issueTree(open, [done], q, NOW);
+	return issueTree(open, closed, q, NOW, doneDays);
 };
-const beta = (open) => JSON.stringify(towerView([{ dir: "/r/beta", name: "beta", listed: true, last: null, error: null, waiting: [], feed: [], status, issues: read(open), issuesError: null }], NOW));
+// board: the project's board config as the tower reads it from .roundhouse.json (core loadConfig's board), none for the default.
+const beta = (open, board, closed) => JSON.stringify(towerView([{ dir: "/r/beta", name: "beta", listed: true, last: null, error: null, waiting: [], feed: [], status, issues: read(open, closed, board?.doneDays), issuesError: null, ...(board ? { board: { ...BOARD, ...board } } : {}) }], NOW));
+
+// Shipped long before: past the default 3 days, inside 7.
+const old = issue(12, "old", "Shipped last week", "approved", { closedAgo: 5 * 24 * HOUR });
 
 export function fixtures() {
 	const all = [tri, rdy, acc, bld, rev, rvw, rej, app, blk, nos];
+	const three = [
+		{ title: "Todo", statuses: ["triage", "ready"] },
+		{ title: "In progress", statuses: ["building", "review", "reviewing", "rejected", "approved"] },
+		{ title: "Blocked", statuses: ["blocked"] },
+	];
 	return {
 		"board-each": beta(all),
 		// the next answer: Build the lexer handed off, now in review
 		"board-moved": beta(all.map((i) => (i === bld ? { ...bld, metadata: { ...bld.metadata, "work.status": "review" } } : i))),
+		"board-three": beta(all, { columns: three }),
+		"board-hidden": beta(all, { columns: three.slice(0, 2) }),
+		"board-no-done": beta(all, { doneDays: 0 }, [done, old]),
+		"board-seven": beta(all, { doneDays: 7 }, [done, old]),
+		"board-default-window": beta(all, undefined, [done, old]),
 	};
 }

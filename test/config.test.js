@@ -132,6 +132,35 @@ describe("roundhouse config", () => {
 		expect(JSON.parse(read(userFile(fx))).checks).toBeUndefined();
 	});
 
+	test("board: set --user with JSON and --text (settings row), shown with the project's file winning key by key; each invalid value is refused naming its key", async () => {
+		const fx = await fixture({ board: { doneDays: 7 } });
+		const cols = [{ title: "Todo", statuses: ["triage", "ready"] }, { title: "Rest", statuses: ["building", "review"] }];
+		expect((await cli(fx, ["config", "set", "--user", "board.columns", JSON.stringify(cols)])).code).toBe(0);
+		expect((await cli(fx, ["config", "set", "--user", "board.doneDays", "9"])).code).toBe(0);
+		expect((await cli(fx, ["config", "set", "--user", "--text", "board.columns", JSON.stringify(cols.slice(0, 1))])).code).toBe(0);
+		expect(JSON.parse(read(userFile(fx))).board).toEqual({ columns: cols.slice(0, 1), doneDays: 9 });
+		const keys = await config(fx);
+		expect(keys["board.columns"]).toMatchObject({ userValue: cols.slice(0, 1), value: cols.slice(0, 1), source: "user" });
+		expect(keys["board.doneDays"]).toMatchObject({ userValue: 9, projectValue: 7, value: 7, source: "project" });
+		const v = JSON.parse((await cli(fx, ["config", "view", fx.repo])).out);
+		const row = v.sections.flatMap((s) => s.rows).find((r) => r.id === `board.columns@${fx.repo}`);
+		expect(row.control).toMatchObject({ k: "text", value: "", placeholder: JSON.stringify(cols.slice(0, 1)) });
+		for (const [args, message] of [
+			[["--user", "board.columns", "[]"], "board.columns must be a non-empty list"],
+			[["--user", "board.columns", JSON.stringify([{ title: "A", statuses: ["nope"] }])], 'board.columns[0] has unknown status "nope"'],
+			[["--user", "board.columns", JSON.stringify([{ title: "A", statuses: ["ready"] }, { title: "B", statuses: ["ready"] }])], "board.columns lists status ready more than once"],
+			[["--user", "board.columns", JSON.stringify([{ statuses: ["ready"] }])], "board.columns[0] needs a title"],
+			[["--user", "board.columns", JSON.stringify([{ title: "A", statuses: [] }])], "board.columns[0] (A) needs statuses"],
+			[["--project", "board.doneDays", "31"], "board.doneDays 31 must be a whole number of days from 0 to 30"],
+			[["--project", "board.doneDays", "1.5"], "board.doneDays 1.5 must be a whole number of days from 0 to 30"],
+		]) {
+			const r = await cli(fx, ["config", "set", ...args]);
+			expect([args, r.code]).toEqual([args, 1]);
+			expect(r.err).toContain(message);
+		}
+		expect((await cli(fx, ["config", "set", "--user", "--text", "board.columns", "not json"])).err).toContain("board.columns must be JSON");
+	});
+
 	test("under ROUNDHOUSE_MANAGED=1 every write refuses before reading anything; a read still works", async () => {
 		const fx = await fixture();
 		writeFileSync(join(fx.env.HOME, "unreadable"), "");

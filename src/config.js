@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { commitToMain, mainWorktree } from "./approve.js";
 import { runCommand } from "./command.js";
-import { atomicWrite, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, ownerAlive, pidAlive, readJson, readJsonSafe, TIERS, USER_KEYS, userConfigFile } from "./core.js";
+import { atomicWrite, BOARD, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, ownerAlive, pidAlive, readJson, readJsonSafe, TIERS, USER_KEYS, userConfigFile } from "./core.js";
 import { settingsView } from "./settings.js";
 
 const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [<dir>...] | roundhouse config set (--user | --project) [--text] <key> <value> | roundhouse config unset (--user | --project) <key>";
@@ -72,6 +72,8 @@ export const SCHEMA = [
 	{ key: "checks.concurrent", label: "Concurrent checks", type: "integer", min: 1, default: CHECKS.concurrent, doc: "How many checks roundhouse verify runs at once." },
 	{ key: "checks.scope", label: "Check slot scope", type: "enum", enum: ["repo", "machine"], optionLabels: { repo: "This repo", machine: "This machine" }, default: CHECKS.scope, doc: "Share the check slots within this repo or across the machine." },
 	{ key: "checks.timeout", label: "Check timeout", type: "number", exclusiveMin: 0, default: CHECKS.timeout, doc: "Seconds one run of the check may take." },
+	{ key: "board.columns", label: "Board columns", type: "json", default: BOARD.columns, doc: 'The Board tab\'s columns, in order: a JSON list of { "title": "<text>", "statuses": ["<status>", …] }; a status in no column is not on the board.' },
+	{ key: "board.doneDays", label: "Done window", type: "integer", min: 0, max: 30, default: BOARD.doneDays, doc: "Days back the Board's Done column and the Issues tab's closed control reach; 0 removes both." },
 	{ key: "source.command", label: "Tracker command", type: "string", default: null, doc: "Command (sh -c) printing the outside tracker's tickets as JSON, which roundhouse sync mirrors into kata." },
 	{ key: "source.every", label: "Sync interval", type: "integer", min: 60, default: 300, doc: "Seconds between a running loop's syncs of the tracker, 60 or more." },
 ].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
@@ -91,7 +93,7 @@ export function leaf(obj, path) {
 }
 // Where a leaf's effective value comes from, under readConfig's overlay: the project file replaces a key, except at
 // these objects, which merge entry by entry when both files hold objects.
-const MERGES = new Set(["limits", "budget", "model", "intake", "ask", "checks", "route", "route.tiers", "route.roles"]);
+const MERGES = new Set(["limits", "budget", "model", "intake", "ask", "checks", "board", "route", "route.tiers", "route.roles"]);
 export function sourceOf(path, user, project) {
 	const raw = (o, pre) => pre.reduce((v, k) => (isObject(v) ? v[k] : undefined), o);
 	for (let i = 1; i <= path.length; i++) {
@@ -124,6 +126,7 @@ export function fromText(key, text) {
 	if (t === "" && nullable) return null;
 	if (s.type === "string[]") return t.split(",").map((x) => x.trim()).filter(Boolean);
 	if (s.type === "boolean") return t === "true" ? true : t === "false" ? false : fail(`${key} must be true or false. Nothing changed.`);
+	if (s.type === "json") try { return JSON.parse(t); } catch { fail(`${key} must be JSON, got ${JSON.stringify(text)}. Nothing changed.`); }
 	if (/^(number|integer)/.test(s.type)) return t !== "" && Number.isFinite(Number(t)) ? Number(t) : fail(`${key} must be a number, got ${JSON.stringify(text)}. Nothing changed.`);
 	return s.type === "enum" ? t : text;
 }

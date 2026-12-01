@@ -32,7 +32,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { createInterface } from "node:readline";
 import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, issueTree, loadConfig, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { atomicWrite, BOARD, issueTree, loadConfig, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 import { readQueue } from "./next.js";
 import { main as reply } from "./reply.js";
 import { main as status } from "./status.js";
@@ -256,7 +256,9 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		// The feed is read after the status, never before: a notice in the feed that a status change goes with (a caller writing the
 		// feed, then the board) then shows no later than the status does, and not an answer apart from it.
 		const feedOf = () => readFeed(join(common, "roundhouse/feed.jsonl"), 200);
-		const base = { dir, name, ...evidenceFor(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)) };
+		// The project's board config; one that can't be read (status says why) draws the default board.
+		const board = (() => { try { return loadConfig(dir, env).board; } catch { return BOARD; } })();
+		const base = { dir, name, ...evidenceFor(dir), listed, setup, board, wanted: listed && cwds.some((c) => wanted.has(c)) };
 		// A set-up project's issues, whatever its loop's state: the queue's kata calls (whose open list is the issues'),
 		// and one bounded list of closed ones (newest first) for those closed lately. A failed read is the section's issuesError.
 		// ponytail: a closed issue past the 200 most recently updated closed ones is missed; page with --cursor if that bites.
@@ -269,7 +271,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 			try {
 				const t = Number(env.ROUNDHOUSE_NOW) || Date.now();
 				const [{ open, queue }, closed] = await Promise.all([readQueue(json, { today: new Date(t).toISOString().slice(0, 10) }), json("list", "--status", "closed", "--limit", "200", "--json")]);
-				return { issues: issueTree(open, closed.issues ?? closed, queue, t), issuesError: null };
+				return { issues: issueTree(open, closed.issues ?? closed, queue, t, board.doneDays), issuesError: null };
 			} catch (e) { return { issues: null, issuesError: e.message }; }
 		})();
 		if (!existsSync(join(common, "roundhouse"))) return { ...base, ...(await issuesRead), feed: feedOf(), status: null, error: null, waiting: [] }; // listed, never run

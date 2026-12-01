@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyState } from "../src/core.js";
-import { checkTimes, dur, inhibitorCommand, selection, toastOf } from "../src/core.js";
+import { BOARD, checkTimes, dur, inhibitorCommand, issueTree, issueView, selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git, gitEnv } from "./git.js";
 import { kataCall } from "./fake-loop-kata.js";
@@ -1077,7 +1077,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 }, board: BOARD });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
@@ -1173,6 +1173,46 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", ask: {} })).ask).toEqual({ timeoutSeconds: 600 });
 		for (const bad of [-1, 1.5, "60", null]) expect(() => loadConfig(at({ check: "x", ask: { timeoutSeconds: bad } }))).toThrow(`ask.timeoutSeconds ${JSON.stringify(bad)} must be a whole number of seconds, 0 or more`);
 		for (const bad of [3, [], { timeout: 60 }]) expect(() => loadConfig(at({ check: "x", ask: bad }))).toThrow("ask must be an object with only timeoutSeconds");
+	});
+	test("board takes columns and doneDays over the default; the user config sets it and the project's keys win; each bad value is refused naming board.columns or board.doneDays", () => {
+		const cols = [{ title: "Todo", statuses: ["triage", "ready"] }, { title: "Rest", statuses: ["building"] }];
+		expect(loadConfig(at({ check: "x", board: { columns: cols } })).board).toEqual({ columns: cols, doneDays: 3 });
+		expect(loadConfig(at({ check: "x", board: { doneDays: 0 } })).board).toEqual({ columns: BOARD.columns, doneDays: 0 });
+		expect(loadConfig(at({ check: "x", board: null }), withUser({ board: { doneDays: 9 } })).board).toEqual(BOARD);
+		expect(loadConfig(at({ check: "x", board: { doneDays: 30 } }), withUser({ board: { columns: cols, doneDays: 9 } })).board).toEqual({ columns: cols, doneDays: 30 });
+		const bad = (board) => () => loadConfig(at({ check: "x", board }));
+		expect(bad({ columns: [] })).toThrow("board.columns must be a non-empty list");
+		expect(bad({ columns: "all" })).toThrow("board.columns must be a non-empty list");
+		expect(bad({ columns: [{ statuses: ["ready"] }] })).toThrow("board.columns[0] needs a title");
+		expect(bad({ columns: [{ title: " ", statuses: ["ready"] }] })).toThrow("board.columns[0] needs a title");
+		expect(bad({ columns: [{ title: "A" }] })).toThrow("board.columns[0] (A) needs statuses");
+		expect(bad({ columns: [{ title: "A", statuses: [] }] })).toThrow("board.columns[0] (A) needs statuses");
+		expect(bad({ columns: [{ title: "A", statuses: ["doing"] }] })).toThrow('board.columns[0] has unknown status "doing"');
+		expect(bad({ columns: [{ title: "A", statuses: ["ready"] }, { title: "B", statuses: ["ready"] }] })).toThrow("board.columns lists status ready more than once");
+		for (const v of [-1, 31, 1.5, "3", null]) expect(bad({ doneDays: v })).toThrow(`board.doneDays ${JSON.stringify(v)} must be a whole number of days from 0 to 30`);
+		expect(bad({ doneDays: 1, rows: [] })).toThrow("board has unknown key rows: only columns and doneDays");
+		expect(() => loadConfig(at({ check: "x" }), withUser({ board: { doneDays: 31 } }))).toThrow(/config\.json: board\.doneDays 31 must be/);
+	});
+	test("issueTree keeps the closed issues of the last doneDays days, none at 0; issueView builds its board from the config and counts the open issues no column holds", () => {
+		const NOW = 1_800_000_000_000, DAY = 86_400_000, iso = (ago) => new Date(NOW - ago).toISOString();
+		const issue = (id, work, extra = {}) => ({ short_id: id, title: id, status: "open", priority: 2, labels: [], created_at: iso(DAY), child_counts: { open: 0, total: 0 }, metadata: work ? { "work.status": work } : {}, ...extra });
+		const open = [issue("a", "triage"), issue("b", "building"), issue("c", "blocked"), issue("d", "review"), issue("e", "ready", { labels: [{ label: "acceptance" }] })];
+		const closed = [issue("x", "approved", { status: "closed", closed_at: iso(2 * DAY) }), issue("y", "approved", { status: "closed", closed_at: iso(5 * DAY) })];
+		const queue = { ready: [], notReady: [] };
+		const ids = (rows) => rows.filter((r) => r.state === "closed").map((r) => r.id);
+		expect(ids(issueTree(open, closed, queue, NOW))).toEqual(["x"]);
+		expect(ids(issueTree(open, closed, queue, NOW, 7))).toEqual(["x", "y"]);
+		expect(ids(issueTree(open, closed, queue, NOW, 0))).toEqual([]);
+		const view = (board, days) => issueView("/r", issueTree(open, closed, queue, NOW, days), null, undefined, board);
+		const shape = (v) => v.board.map((c) => `${c.id}/${c.label}: ${c.cards.map((k) => v.rows[k.at - 1].issue).join(",")}`);
+		const plain = view(undefined);
+		expect(shape(plain)).toEqual(["triage/Triage: a", "ready/Ready: ", "building/Building: b", "review/Review: d", "reviewing/Reviewing: ", "rejected/Rejected: ", "approved/Approved: ", "blocked/Blocked: c", "done/Done: x"]);
+		expect([plain.doneDays, plain.hidden]).toEqual([3, 0]);
+		const cfg = { columns: [{ title: "Todo", statuses: ["triage", "ready"] }, { title: "Doing", statuses: ["building", "review"] }], doneDays: 7 };
+		const mine = view(cfg, 7);
+		expect(shape(mine)).toEqual(["triage/Todo: a", "building/Doing: b,d", "done/Done: x,y"]);
+		expect([mine.doneDays, mine.hidden]).toEqual([7, 1]);
+		expect(shape(view({ ...cfg, doneDays: 0 }, 0))).toEqual(["triage/Todo: a", "building/Doing: b,d"]);
 	});
 	test("authors is a list of kata actors, from the project or the user config; other shapes are refused", () => {
 		expect(loadConfig(at({ check: "x", authors: ["review-loop"] })).authors).toEqual(["review-loop"]);
@@ -1309,7 +1349,7 @@ describe("loadConfig", () => {
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
 			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
-			expect(sources).toEqual({ worktrees: "default", shared: "project", clone: "default", lock: "default", push: "default", publish: "default", publishMethod: "default", holdWhenLocked: "default", keepAwake: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default", source: "default" });
+			expect(sources).toEqual({ worktrees: "default", shared: "project", clone: "default", lock: "default", push: "default", publish: "default", publishMethod: "default", holdWhenLocked: "default", keepAwake: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", source: "default" });
 		});
 	});
 });
@@ -2350,7 +2390,7 @@ describe("user and project config merge", () => {
 		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", model: "p/m", limits: null, budget: { issue: 1 }, notify: null, push: null }));
 		const { config, sources } = readConfig(root, { HOME: home });
 		expect(config).toMatchObject({ model: "p/m", limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: { run: 9, issue: 1 }, notify: null, push: true, route: { roles: "light" } });
-		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", publish: "default", publishMethod: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", authors: "default", holdWhenLocked: "default", keepAwake: "default", source: "default" });
+		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", publish: "default", publishMethod: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", authors: "default", holdWhenLocked: "default", keepAwake: "default", source: "default" });
 	});
 });
 

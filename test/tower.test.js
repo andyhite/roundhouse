@@ -393,6 +393,21 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	expect(err(br)).toStartWith("Can't list what's waiting on you: ");
 });
 
+test("a project's board comes from its .roundhouse.json: its columns, the Done window and the hidden count; an unreadable config draws the default board", async () => {
+	const r = root();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
+	const issue = (id, work) => ({ short_id: id, title: id, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": work, "intake.done": "done" }, comments: [] });
+	for (const x of [a, b]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { w1: issue("w1", "building"), k1: issue("k1", "blocked") } }));
+	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", board: { columns: [{ title: "Work", statuses: ["building", "review"] }], doneDays: 0 } }));
+	writeFileSync(join(b.dir, ".roundhouse.json"), JSON.stringify({ check: "true", board: { doneDays: 99 } }));
+	const v = await tower(a.dir, b.dir);
+	const mine = v.scoped[a.dir].issues, plain = v.scoped[b.dir].issues;
+	expect(mine.board.map((c) => [c.label, c.cards.length])).toEqual([["Work", 1]]);
+	expect([mine.doneDays, mine.hidden]).toEqual([0, 1]);
+	expect(plain.board.map((c) => c.label)).toEqual(["Triage", "Ready", "Building", "Review", "Reviewing", "Rejected", "Approved", "Blocked", "Done"]);
+	expect([plain.doneDays, plain.hidden]).toEqual([3, 0]);
+});
+
 test("an issue with a pending proposed change is a proposal row in Needs you; its card carries the files and the diff, and an issue that also asks keeps its question", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha");

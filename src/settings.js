@@ -31,6 +31,7 @@ const SECTIONS = [
 	["publishing", "Publishing", (k) => ["push", "publish", "publishMethod"].includes(k)],
 	["intake", "Intake and questions", (k) => k === "authors" || /^(intake|ask)\./.test(k)],
 	["source", "Source", (k) => k.startsWith("source.")],
+	["board", "Board", (k) => k.startsWith("board.")],
 	["notifications", "Notifications", (k) => k === "notify"],
 ];
 // The leaves a route can't be without (core routeProblem), written together by Turn on routing.
@@ -39,9 +40,9 @@ const RESTART = "Running loops read settings when they start";
 // Steppers whose unit is too small to step by one.
 const STEPS = { "ask.timeoutSeconds": 60 };
 
-const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) ? v.join(", ") || "none" : String(v));
+const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") || "none" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const hint = (k) => `${k.doc} (${k.key})`;
-const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join(", ") : String(v));
+const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
 // What an unset key falls back to past its schema default (core resolveModels): a role's model to the page's Default
 // model, and that to omp's own default role, @default.
 const fallback = (keys, k, inherited) => inherited

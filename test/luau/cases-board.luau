@@ -222,3 +222,63 @@ case("board: i and the right-click menu's Open issue open the selected card's is
 	end
 	same(opened, { `app {DIR}`, `rev {DIR}` }, "kata ui <id> in beta, from the menu, then i")
 end)
+
+-- Each column as `head: ids`, in the order drawn.
+local function summary(b: any): { string }
+	local got = {}
+	for _, c in columns(b) do
+		local ids = {}
+		for _, k in c.cards do
+			table.insert(ids, k.id)
+		end
+		table.insert(got, `{c.head}: {table.concat(ids, ",")}`)
+	end
+	return got
+end
+
+case("board: with three configured columns the board shows those three titles with all their statuses' cards, then Done", function(w)
+	local b = scene(w, "board-three")
+	same(summary(b), { "Todo  2: tri,rdy", "In progress  5: rev,rej,bld,rvw,app", "Blocked  1: blk", "Done  1: done" }, "Todo, In progress, Blocked, then Done; one column's cards in the loop's pick order, then priority")
+	eq(find(b.view().main, "text", "hidden"), nil, "nothing hidden: no head note")
+end)
+
+case("board: a status in no column has no card, and the board's head says how many open issues are hidden", function(w)
+	local b = scene(w, "board-hidden")
+	same(summary(b), { "Todo  2: tri,rdy", "In progress  5: rev,rej,bld,rvw,app", "Done  1: done" }, "no Blocked column")
+	eq(card(b, "blk"), nil, "the blocked issue has no card")
+	has(fake.text(find(b.view().main, "text", "hidden")), "1 open issue hidden", "the head counts it")
+end)
+
+-- The Issues tab's closed control: its labels, nil when the tab has none.
+local function closedControl(b: any): { string }?
+	b.event({ ev = "select", id = "main.frame.page.nav", item = "issues" })
+	local tabs = find(b.view().main, "tabs", "closed")
+	if not tabs then
+		return nil
+	end
+	local labels = {}
+	for _, it in tabs.p.items do
+		table.insert(labels, it.label)
+	end
+	return labels
+end
+
+case("board: doneDays 0 removes the Done column and the Issues tab's closed control", function(w)
+	local b = scene(w, "board-no-done")
+	same(#columns(b), 8, "the eight status columns and no Done")
+	eq(columns(b)[8].head, "Blocked  1", "Blocked last")
+	eq(closedControl(b), nil, "no closed control in Issues")
+end)
+
+case("board: doneDays 7 labels the closed control and reaches an issue closed 5 days ago", function(w)
+	local b = scene(w, "board-seven")
+	same(summary(b)[9], "Done  2: done,old", "Done holds both, newest closed first")
+	same(closedControl(b), { "Hide", "Last 7 days" }, "the control's label follows doneDays")
+end)
+
+case("board: with no board key the board and the closed control are as before: Done for 3 days", function(w)
+	local b = scene(w, "board-default-window")
+	same(#columns(b), 9, "nine columns")
+	same(summary(b)[9], "Done  1: done", "the issue closed 5 days ago is past Done's 3 days")
+	same(closedControl(b), { "Hide", "Last 3 days" }, "Hide or Last 3 days")
+end)

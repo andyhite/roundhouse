@@ -22,12 +22,13 @@
 --   idle slots, waits and blocked runs as agent rows, then under a Recent head and its count the project's latest
 --   finished sessions as agent rows of the same look (towerView's recent: an outcome badge, how long each ran, its cost, how
 --   long ago it ended; a range pager under them); Needs you, its own inbox; Issues, its head row (the filter field, the
---   sort: Queue, Priority, Updated, Created; the status: All or one; closed issues: Hide or Last 3 days), then the
+--   sort: Queue, Priority, Updated, Created; the status: All or one; closed issues: Hide or Last <doneDays> days, none with 0), then the
 --   project's issues as a table, each child under its parent indented by its depth (towerView's scoped issues: Queue
 --   numbers the loop's picks in its order and mutes the rest, why after their title); ←/→ close and open the selected
 --   parent, as a double-click toggles it, and the parents closed, the sort, the controls and the selection outlive a poll;
---   Board, a column per status with its count (towerView's scoped issues' board: Triage … Blocked, then Done), each open
---   issue's card in its status's column, scrolling sideways when they don't fit (Issues.boardView); ↑/↓ move within a
+--   Board, a column per board.columns entry with its count (towerView's scoped issues' board: by default Triage … Blocked, then Done,
+--   which doneDays 0 removes), each open
+--   issue's card in its status's column, scrolling sideways when they don't fit (Issues.boardView); its head says how many open issues no column shows; ↑/↓ move within a
 --   column, ←/→ to the next column with a card, and the selected card's column is kept in view, a poll moving it too;
 --   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of the last 7 days
 --   by hour and today's bars by hour, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
@@ -327,7 +328,7 @@ end
 -- The Issues view's parts, in one table (a Luau chunk holds at most 200 locals). COLS, its table's columns
 -- (towerView's scoped issues): # the loop's pick order (Queue sort only), the title (indented by depth, a parent's
 -- chevron) taking the spare width; a narrow block hides Owner first, then # and Children, Priority, Id. SORTS and
--- CLOSED, its controls: the sorts, and Hide or Last 3 days for closed issues (issueTree's CLOSED_SHOWN_DAYS).
+-- CLOSED's choices (closedItems): the sorts, and Hide or Last <doneDays> days for closed issues (board.doneDays).
 -- HEAD (its head row's id) and its functions follow below.
 local Issues: any = {
 	COLS = {
@@ -340,8 +341,11 @@ local Issues: any = {
 		{ id = "children", head = "Children", align = "end", mono = true, priority = 2 },
 	},
 	SORTS = { { id = "queue", label = "Queue" }, { id = "priority", label = "Priority" }, { id = "updated", label = "Updated" }, { id = "created", label = "Created" } },
-	CLOSED = { { id = "hide", label = "Hide" }, { id = "recent", label = "Last 3 days" } },
 }
+-- The closed control's choices for a project whose Done window is days (>0) long.
+function Issues.closedItems(days: number): { any }
+	return { { id = "hide", label = "Hide" }, { id = "recent", label = `Last {days} {if days == 1 then "day" else "days"}` } }
+end
 -- An issue's Attempts table in the selected row's card (towerView's history part with rows): oldest first, its
 -- Total last. A card too narrow for all six hides #, then Ran, then Started, then Role; Outcome and Cost stay.
 local ATTEMPT_COLS = {
@@ -2132,7 +2136,7 @@ local function feedLoaded(state: any, n: number): number
 end
 
 -- The Issues view's controls in the scope (its project's, kept through polls and tab changes): sort (towerView's
--- orders: queue, priority, updated, created), status (all, or one work.status), closed (hide, or recent: the last 3
+-- orders: queue, priority, updated, created), status (all, or one work.status), closed (hide, or recent: the last doneDays
 -- days') and shut (the parents closed, by row id; every parent starts open).
 function Issues.ui(state: any): any
 	local u = state.issueUi[state.scope]
@@ -3634,7 +3638,7 @@ local function feedView(state: any): any
 end
 
 -- The Issues view: its head row (the filter field, `/` or a click opening it, as the Feed's; the sort; the status, All or
--- one; closed issues hidden or the last 3 days'), then the project's issues (issueRows) as one selectable table, each
+-- one; closed issues hidden or the last doneDays days', none with 0), then the project's issues (issueRows) as one selectable table, each
 -- title indented by its depth with a guide per level and a parent's chevron (▾ open, ▸ closed). Muted: a closed
 -- issue (its close reason after its title), an ancestor shown only for context, and under Queue an issue the loop
 -- wouldn't pick (why after its title); under Queue the picks are numbered. An issue waiting on you has a warning
@@ -3649,7 +3653,7 @@ local function issuesView(state: any): any
 		tern.ui.node("input", { key = "filter", text = if f then f.text else "", cursor = if f then f.carets.text or u16(f.text) else 0, placeholder = "Filter issues", icon = "search", min = { w = "20ch" } }),
 		tern.ui.node("tabs", { key = "sort", variant = "segmented", active = u.sort, items = Issues.SORTS }),
 		tern.ui.node("select", { key = "status", value = u.status, options = statuses }),
-		tern.ui.node("tabs", { key = "closed", variant = "segmented", active = u.closed, items = Issues.CLOSED }),
+		if v.doneDays > 0 then tern.ui.node("tabs", { key = "closed", variant = "segmented", active = u.closed, items = Issues.closedItems(v.doneDays) }) else nil,
 	})
 	if v.error then
 		return tern.ui.node("col", { key = "issues", gap = "sm" }, { head, tern.ui.card({ tern.ui.span("Can't read the issues") }, {
@@ -3693,7 +3697,7 @@ local function issuesView(state: any): any
 	})
 end
 
--- The Board view: one column per status (towerView's board: Triage … Blocked, then Done), side by side in a row that
+-- The Board view: one column per towerView's board column (the project's board.columns, then Done unless doneDays is 0), side by side in a row that
 -- scrolls sideways when they don't fit (styles.css; a column never narrower than Issues.BOARD_MIN), each its name and
 -- count over its cards, which scroll down on their own. A card (an `issue <dir> <id>` row, the selection Issues and its
 -- sheet share): its title, then its id, priority, owner and children closed/total; a warning marker while it waits on a
@@ -3753,7 +3757,10 @@ function Issues.boardView(state: any): any
 	-- while the issue sheet docks over its right side, the columns get room past their end (styles.css), so the selected
 	-- card's column, Done's too, can scroll clear of it
 	local sheeted = Issues.picked(state) ~= nil and (state.cols or RAIL_COLS) >= RAIL_COLS
-	return tern.ui.node("col", { key = "board" }, { tern.ui.node("row", { key = "cols", gap = "md", align = "stretch", grow = 1, basis = 0, role = if sheeted then "roundhouse.sheeted" else nil }, cols) })
+	-- the head: how many open issues no column shows (the project's board.columns leave their statuses out)
+	local head = if v.hidden > 0 then tern.ui.node("text", { key = "hidden", spans = { tern.ui.span(`{v.hidden} open issue{if v.hidden == 1 then "" else "s"} hidden: their status is in no column`, "muted") } }) else nil
+	local row = tern.ui.node("row", { key = "cols", gap = "md", align = "stretch", grow = 1, basis = 0, role = if sheeted then "roundhouse.sheeted" else nil }, cols)
+	return tern.ui.node("col", { key = "board", gap = "sm" }, if head then { head, row } else { row })
 end
 
 -- A project's action buttons (towerView's buttons: the one primary, its loop controls, Add or Cancel start, Stop last),
@@ -4641,7 +4648,7 @@ tern.block.define("loops", {
 			state.level, state.pages.feed, state.railFocus = ev.item, 1, false
 			cx:render()
 		elseif ev.ev == "select" and (ev.id == Issues.HEAD .. ".sort" or ev.id == Issues.HEAD .. ".closed") and type(ev.item) == "string" and state.view == "issues" then
-			-- the Issues' sort, or Hide / Last 3 days for closed ones: a selection the rows no longer show dropped
+			-- the Issues' sort, or Hide / Last N days for closed ones: a selection the rows no longer show dropped
 			Issues.ui(state)[if ev.id == Issues.HEAD .. ".sort" then "sort" else "closed"] = ev.item
 			state.railFocus = false
 			dropHidden(state)

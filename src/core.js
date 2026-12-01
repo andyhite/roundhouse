@@ -709,12 +709,15 @@ export const dur = (ms) => {
 // reads main's committed copy, overlaid on the user config's (committedChecks).
 // source: null (off), or { command, every }: the command roundhouse sync (src/sources.js) runs to list the outside
 // tracker's tickets, every (seconds, at least 60, default 300) how often a loop would. Project-only.
+// board: { columns, doneDays } merged over BOARD one level (columns replace as a whole): the Board tab's columns, each
+// { title, statuses } holding the cards of those work.statuses (STATUSES; a status in one column at most, in none: not on
+// the board), and how many days back Done and the Issues tab's closed control reach (0 to 30; 0 removes both).
 export const CONFIG = ".roundhouse.json";
-export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
+export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "board", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
-const OBJECT_KEYS = ["limits", "intake", "ask", "checks"];
+const OBJECT_KEYS = ["limits", "intake", "ask", "checks", "board"];
 export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: Object.freeze([]) });
-export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "source"];
+export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "board", "source"];
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
 const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
 // Why publish/publishMethod (missing: their defaults) are refused, or null. Only "merge" keeps the verified sha in
@@ -731,7 +734,7 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 function overlay(key, u, p) {
 	if (!isObject(u) || !isObject(p)) return p;
 	if (key === "route") return { ...u, ...p, ...(isObject(u.tiers) && isObject(p.tiers) && { tiers: { ...u.tiers, ...p.tiers } }), ...(isObject(u.roles) && isObject(p.roles) && { roles: { ...u.roles, ...p.roles } }) };
-	return ["limits", "budget", "model", "intake", "ask", "checks"].includes(key) ? { ...u, ...p } : p;
+	return ["limits", "budget", "model", "intake", "ask", "checks", "board"].includes(key) ? { ...u, ...p } : p;
 }
 export const loadConfig = (root, env) => readConfig(root, env).config;
 // A config error naming the files to fix (none: there is no project file to fix).
@@ -812,6 +815,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["intake", intakeProblem(c.intake)],
 		["ask", askProblem(c.ask)],
 		["checks", checksProblem(c.checks)],
+		["board", boardProblem(c.board)],
 		["source", sourceProblem(c.source)],
 	].filter(([k, why]) => why && (!userOnly || USER_KEYS.includes(k)));
 	if (bad.length) {
@@ -828,6 +832,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 	c.intake = { defaultPriority: 2, ...c.intake };
 	c.ask = { timeoutSeconds: 600, ...c.ask };
 	c.checks = { ...CHECKS, ...c.checks };
+	c.board = { ...BOARD, ...c.board };
 	if (c.source) c.source = { every: 300, ...c.source };
 	return { config: c, sources: Object.fromEntries(Object.entries(from).map(([k, s]) => [k, s === "both" ? "project" : s])) };
 }
@@ -880,6 +885,34 @@ function sourceProblem(s) {
 	if (typeof s.command !== "string" || !s.command.trim()) return "source.command must be a command (sh -c)";
 	if (s.every !== undefined && !(Number.isInteger(s.every) && s.every >= 60)) return `source.every ${JSON.stringify(s.every)} must be a whole number of seconds, 60 or more`;
 	return null;
+}
+// The board's default: a column per status, titled as the status, and Done for 3 days (see board above).
+export const BOARD = Object.freeze({ columns: Object.freeze(STATUSES.map((s) => Object.freeze({ title: s[0].toUpperCase() + s.slice(1), statuses: Object.freeze([s]) }))), doneDays: 3 });
+function boardProblem(b) {
+	if (b === undefined) return null;
+	if (!isObject(b)) return "board must be an object with only columns and doneDays";
+	const out = [], extra = Object.keys(b).filter((k) => k !== "columns" && k !== "doneDays");
+	if (extra.length) out.push(`board has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only columns and doneDays`);
+	if (b.doneDays !== undefined && !(Number.isInteger(b.doneDays) && b.doneDays >= 0 && b.doneDays <= 30)) out.push(`board.doneDays ${JSON.stringify(b.doneDays)} must be a whole number of days from 0 to 30`);
+	const cols = b.columns;
+	if (cols !== undefined) {
+		if (!Array.isArray(cols) || !cols.length) out.push("board.columns must be a non-empty list of { title, statuses }");
+		else {
+			const seen = new Map();
+			cols.forEach((c, n) => {
+				const at = `board.columns[${n}]`;
+				if (!isObject(c)) return out.push(`${at} must be an object with a title and statuses`);
+				if (typeof c.title !== "string" || !c.title.trim()) out.push(`${at} needs a title (a non-blank string)`);
+				if (!Array.isArray(c.statuses) || !c.statuses.length) return out.push(`${at}${typeof c.title === "string" && c.title.trim() ? ` (${c.title})` : ""} needs statuses: a non-empty list of ${STATUSES.join(", ")}`);
+				for (const s of c.statuses) {
+					if (!STATUSES.includes(s)) out.push(`${at} has unknown status ${JSON.stringify(s)}: only ${STATUSES.join(", ")}`);
+					else if (seen.has(s)) out.push(`board.columns lists status ${s} more than once: a status belongs to one column`);
+					else seen.set(s, n);
+				}
+			});
+		}
+	}
+	return out.join("; ") || null;
 }
 
 // USD the sessions in log.jsonl spent (their omp.cost): one issue's (id), or those that ended at or
@@ -2615,10 +2648,8 @@ function problem(prefix, msg, dir, path = null) {
 // title that starts with `-` would parse as a flag; its leading dashes become U+2010 (the same glyph).
 export const tabName = (title, role, id, failed = false) => `${title || id} · ${failed ? "✗ " : ""}${role}`.replace(/^-+/, (d) => "\u2010".repeat(d.length));
 
-// How long a closed issue stays in a project's issues (issueTree), in days.
-export const CLOSED_SHOWN_DAYS = 3;
 // A project's issues for roundhouse tower (each section's `issues`): open (kata list's open issues), closed (kata list's
-// closed ones, of which those closed in the last CLOSED_SHOWN_DAYS are kept) and queue (roundhouse next --queue's answer)
+// closed ones, of which those closed in the last doneDays (board.doneDays) are kept) and queue (roundhouse next --queue's answer)
 // -> rows in display order, each child right after its parent at depth + 1, to any depth; an issue whose parent isn't
 // among them (closed long ago, another project's) is top-level (depth 0). Siblings: open before closed, then the pick
 // order's priority (none last) and age. A row: { id, title, state (open or closed), status (work.status, null without
@@ -2626,9 +2657,9 @@ export const CLOSED_SHOWN_DAYS = 3;
 // id or null), children ({ open, closed } counts), blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed
 // ({ at, reason } for a closed issue, else null), queue (an open issue's place in the picks, 1 the next) and why (an
 // open issue the loop wouldn't pick: --queue's reason), both null otherwise }. Never a body or a comment.
-export function issueTree(open, closed, queue, now) {
-	const since = now - CLOSED_SHOWN_DAYS * 86_400_000;
-	const all = [...open, ...closed.filter((i) => i.status === "closed" && Date.parse(i.closed_at) >= since)];
+export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays) {
+	const since = now - doneDays * 86_400_000;
+	const all = [...open, ...(doneDays > 0 ? closed.filter((i) => i.status === "closed" && Date.parse(i.closed_at) >= since) : [])];
 	const key = (i) => i.qualified_id ?? i.short_id, has = new Set(all.map(key));
 	const pos = new Map(queue.ready.map((p, n) => [p.id, n + 1])), why = new Map(queue.notReady.map((p) => [p.id, p.why]));
 	const order = (a, b) => (a.status === "closed") - (b.status === "closed") || (a.priority ?? 1e9) - (b.priority ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
@@ -2660,14 +2691,15 @@ export function issueTree(open, closed, queue, now) {
 // changes), menu (its right-click actions) }; absent fields are
 // empty. orders: { queue, priority, updated, created: every row's place, each child under its parent, siblings open
 // first, then by: queue the best pick in their subtree (none last), priority (none last), updated and created newest
-// first; ties keep issueTree's order }. board: the Board tab's columns in BOARD_COLS order, each { id, label, cards }:
-// every open issue with a work.status a card in its status's column, ordered by its place in the loop's picks (none
-// last), then priority (none last), then oldest first; Done the closed ones, newest closed first. A card: { at (its
-// row's place in rows), warn (attention's message, else its state, while it is needs-human or stuck), blocked
-// (`blocked by <ids>` while an open issue blocks it) }. An issue labelled acceptance is no card.
+// first; ties keep issueTree's order }. board (the project's config: { columns: [{ title, statuses }], doneDays }, BOARD
+// without one): the Board tab's columns in its order, each { id (its first status; Done's is "done"), label (its title),
+// cards }, then Done unless doneDays is 0: every open issue whose work.status is in the column a card, ordered by its place
+// in the loop's picks (none last), then priority (none last), then oldest first; Done the closed ones, newest closed first.
+// doneDays: how far back Done and the Issues tab's closed control reach (0: neither); hidden: how many open issues have a
+// work.status in no column. A card: { at (its row's place in rows), warn (attention's message, else its state, while it is
+// needs-human or stuck), blocked (`blocked by <ids>` while an open issue blocks it) }. An issue labelled acceptance is no card.
 const STATUS_TONE = { triage: "muted", ready: "info", building: "accent", review: "info", reviewing: "accent", rejected: "warning", approved: "success", blocked: "warning" };
-const BOARD_COLS = [...STATUSES, "done"].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
-export function issueView(dir, issues, error, evidence = () => null) {
+export function issueView(dir, issues, error, evidence = () => null, board = BOARD) {
 	const list = issues ?? [], stack = [];
 	const rows = list.map((i, n) => {
 		const closed = i.state === "closed", total = i.children.open + i.children.closed, ev = evidence(i.id);
@@ -2699,13 +2731,17 @@ export function issueView(dir, issues, error, evidence = () => null) {
 		walk(0);
 		return [k, out];
 	}));
-	const cards = Map.groupBy(list.map((i, n) => ({ i, at: n + 1 })).filter(({ i }) => !i.labels.includes("acceptance") && (i.state === "closed" || i.status)),
-		({ i }) => (i.state === "closed" ? "done" : i.status));
+	const colOf = new Map(board.columns.flatMap((c, n) => c.statuses.map((s) => [s, n])));
+	const kept = list.map((i, n) => ({ i, at: n + 1 })).filter(({ i }) => !i.labels.includes("acceptance") && (i.state === "closed" || i.status));
+	const hidden = kept.filter(({ i }) => i.state !== "closed" && !colOf.has(i.status)).length;
+	const cards = Map.groupBy(kept, ({ i }) => (i.state === "closed" ? "done" : colOf.get(i.status)));
 	const pick = (a, b) => (a.i.queue ?? 1e9) - (b.i.queue ?? 1e9) || (a.i.priority ?? 1e9) - (b.i.priority ?? 1e9) || (a.i.created ?? "").localeCompare(b.i.created ?? "");
-	const board = BOARD_COLS.map(({ id, label }) => ({ id, label, cards: (cards.get(id) ?? []).toSorted(id === "done" ? (a, b) => (b.i.closed?.at ?? "").localeCompare(a.i.closed?.at ?? "") : pick)
+	const newestClosed = (a, b) => (b.i.closed?.at ?? "").localeCompare(a.i.closed?.at ?? "");
+	const cols = [...board.columns.map((c, n) => ({ id: c.statuses[0], label: c.title, key: n, cmp: pick })), ...(board.doneDays > 0 ? [{ id: "done", label: "Done", key: "done", cmp: newestClosed }] : [])];
+	const columns = cols.map(({ id, label, key, cmp }) => ({ id, label, cards: (cards.get(key) ?? []).toSorted(cmp)
 		.map(({ i, at }) => ({ at, ...(["needs-human", "stuck"].includes(i.attention?.state) ? { warn: i.attention.message || i.attention.state } : {}),
 			...(i.blockedBy.length && i.state !== "closed" ? { blocked: `blocked by ${i.blockedBy.join(", ")}` } : {}) })) }));
-	return { ...(error ? { error } : {}), statuses: STATUSES, rows, orders, board };
+	return { ...(error ? { error } : {}), statuses: STATUSES, rows, orders, board: columns, doneDays: board.doneDays, hidden };
 }
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
@@ -2714,7 +2750,7 @@ export function issueView(dir, issues, error, evidence = () => null) {
 // evidence(id) -> bool (whether <worktrees>/<id>/.evidence/<id> is a folder), waiting: [roundhouse waiting
 // entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check, project, bound }, wanted
 // (the plugin keeps its loop running: stopped means starting), feed: readFeed's entries, issues: issueTree's rows | null,
-// issuesError | null }], dirs
+// issuesError | null, board: the project's config board ({ columns, doneDays }; BOARD without one) }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
 // as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
 // asked = { [pane]: what a waiting agent asked } (window.luau); outage = why the whole refresh failed (tower
@@ -3012,7 +3048,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		issueViews[repo.dir] = issueView(repo.dir, issues, error, (id) => {
 			const path = evidenceAt(repo, id);
 			return repo.evidence?.(id) ? { path, shown: homePath(path) } : null;
-		});
+		}, repo.board);
 	};
 	// A session's tool steps for its detail (status's `steps`, from ompSteps): the running call's age counts on from now.
 	// null when the read has none (no transcript yet, or an unreadable one): the fields are then left out, not emptied.

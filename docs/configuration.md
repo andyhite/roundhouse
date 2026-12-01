@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`keepAwake`](#keepawake), [`ask`](#ask), [`source`](#source), [`route` and `checks`](#notes-on-route-and-checks)
+- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`keepAwake`](#keepawake), [`ask`](#ask), [`source`](#source), [`board`](#board), [`route` and `checks`](#notes-on-route-and-checks)
 - [User config](#user-config): settings every project inherits
 - [Models](#models): which model each role runs on, and routing by issue
 - [Budget](#budget): cost limits per issue and per run
@@ -33,6 +33,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `ask` | ✓ | `{ "timeoutSeconds": 600 }` | How long a session's question to you (omp's `ask`) waits for your answer, in whole seconds, before the session puts it on the issue (the issue is `blocked`, `work.attention` `needs-human`) and finishes. [Details](#ask). |
 | `authors` | ✓ | `[]` | Kata actors, besides you (`kata whoami`) and roundhouse's own `generator`, `evaluator` and `roundhouse`, whose new issues intake admits: `["review-loop"]`. Anyone else's issue is `blocked` with `work.attention` `needs-human` at intake and never claimed. Anything but a list of non-blank strings stops the loop at startup. See [Trust](trust.md). |
 | `checks` | ✓ | `{ "concurrent": 1, "scope": "repo", "timeout": 1200 }` | How many checks `roundhouse verify` runs at once (`concurrent`, a positive integer) and over what (`scope`): `"repo"` shares the slots among this repo's checks, `"machine"` among every repo on this machine whose `checks` says `machine`. `timeout` (seconds, default 1200) bounds one run of the check. See [Notes on `route` and `checks`](#notes-on-route-and-checks). |
+| `board` | ✓ | `{ "columns": [one per status], "doneDays": 3 }` | The Board tab's columns (`{ "title", "statuses" }` each) and `doneDays` (0 to 30, 0 removes the Done column and the Issues tab's closed control). [Details](#board). |
 | `source` | no | `null` | The outside tracker whose tickets [`roundhouse sync`](cli.md#roundhouse-sync) mirrors into kata: `{ "command": "<sh>", "every": 300 }`. `null` turns it off. [Details](#source). |
 
 ### `precheck`
@@ -109,6 +110,28 @@ The loop passes it to each session's omp as `ask.timeout` (the run's `--config` 
 
 Other keys, or a value that isn't a whole number 0 or more, stop the loop at startup naming them. See [Questions](loop.md#questions).
 
+### `board`
+
+The Board tab's columns and how far back it and the Issues tab look for closed issues. Both keys are optional; the block reads them with each refresh, the loop not at all.
+
+- `columns`: a list of `{ "title": "<text>", "statuses": ["<status>", …] }` in display order. The statuses are `triage`, `ready`, `building`, `review`, `reviewing`, `rejected`, `approved` and `blocked`. A column holds the cards of all its statuses, ordered as one column's cards are (the loop's pick order, then priority, then oldest first). A status listed in no column is not on the board, and the board's head says how many open issues are hidden that way. Default: one column per status in the order above, titled `Triage`, `Ready` and so on.
+- `doneDays`: a whole number from 0 to 30, default `3`. It sets how many days back the Done column (always the last) and the Issues tab's closed control (`Last <n> days`) reach; `0` removes both.
+
+A column without a title or with no statuses, an unknown status, a status in two columns, an empty `columns` list and a `doneDays` that isn't a whole number from 0 to 30 are refused (the loop at startup, `roundhouse config set`), naming `board.columns` or `board.doneDays`. For one column for building and reviewing, a Blocked column, and the last week's Done:
+
+```json
+{
+  "board": {
+    "columns": [
+      { "title": "Todo", "statuses": ["triage", "ready"] },
+      { "title": "In progress", "statuses": ["building", "review", "reviewing", "rejected", "approved"] },
+      { "title": "Blocked", "statuses": ["blocked"] }
+    ],
+    "doneDays": 7
+  }
+}
+```
+
 ### `source`
 
 `command` (a non-blank string) runs with `sh -c` at the main checkout root and prints the tickets that are yours as one JSON array of `{ "key", "url", "title", "body" }`; its own CLI holds any tracker credential, roundhouse reads none. `every` is how often, in whole seconds (60 or more, default 300), a running loop syncs: at startup and then every `every` seconds. Any other key under `source`, a blank `command` or a bad `every` stops the loop at startup and is refused by `roundhouse config set`, naming the key and the file; `source` in the user config is refused as project-only. [Tracker sources](sources.md) gives the output contract, what a sync does and worked commands for GitHub Issues, Jira and Linear.
@@ -125,8 +148,8 @@ With `model.judgeType` `"systemone"`, `model.judge` is any omp selector for a ju
 
 Settings that belong to you rather than the repo go in `$XDG_CONFIG_HOME/roundhouse/config.json`, or `~/.config/roundhouse/config.json` when `XDG_CONFIG_HOME` isn't set (on Windows `%APPDATA%\roundhouse\config.json`, unless `XDG_CONFIG_HOME` is an absolute Windows path). Every project inherits it; without the file nothing changes.
 
-- It takes `model`, `route`, `budget`, `limits`, `notify`, `push`, `authors`, `ask`, `intake`, `checks`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone`. `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod` and `source`, which describe one repo's commands, paths and publishing, are project-only: in the user config they stop the loop at startup, naming the key and the file, and `roundhouse config set --user` refuses them.
-- A project's `.roundhouse.json` wins key by key. `limits`, `budget`, `model`, `intake`, `ask` and `checks` (when both are objects) merge one level, the project's entries winning: a project that sets only `checks.scope` keeps the user's `checks.concurrent`. `route` merges `tiers` and `roles` (when both are objects) entry by entry; the project's `subagents` replaces the user's. A config file that still has `route.judge` is refused: it moved to `model.judge` with `model.judgeType` `"systemone"`.
+- It takes `model`, `route`, `budget`, `limits`, `notify`, `push`, `authors`, `ask`, `intake`, `checks`, `board`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone`. `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod` and `source`, which describe one repo's commands, paths and publishing, are project-only: in the user config they stop the loop at startup, naming the key and the file, and `roundhouse config set --user` refuses them.
+- A project's `.roundhouse.json` wins key by key. `limits`, `budget`, `model`, `intake`, `ask`, `checks` and `board` (when both are objects) merge one level, the project's entries winning: a project that sets only `checks.scope` keeps the user's `checks.concurrent`, and one that sets only `board.doneDays` keeps the user's `board.columns`. `route` merges `tiers` and `roles` (when both are objects) entry by entry; the project's `subagents` replaces the user's. A config file that still has `route.judge` is refused: it moved to `model.judge` with `model.judgeType` `"systemone"`.
 - A project's `null` is the built-in default for that key, whether or not the user config sets it: `"route": null` routes nothing in that project, `"checks": null` runs the built-in `checks`, `"limits": null` the built-in limits (`"precheck": null` is the same as leaving it out).
 - The loop validates the merged result; each error names the file the bad value came from (`<project file> merged over <user file>` for a merged object).
 - `roundhouse verify` and `roundhouse status` read `checks` from `main`'s committed (or the main checkout's) `.roundhouse.json` over the user config's `checks`, the same way.
