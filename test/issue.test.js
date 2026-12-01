@@ -22,9 +22,9 @@ const kata = (cmd) => {
 	const shown = cmd[1] === "show" ? SHOWN[cmd[2]] : null;
 	return shown ? { code: 0, out: JSON.stringify(shown), err: "" } : { code: 4, out: "", err: JSON.stringify({ error: { kind: "not_found", message: `issue ${cmd[2]} not found` } }) };
 };
-const issue = async (argv, run = kata) => {
+const issue = async (argv, run = kata, env = {}) => {
 	const out = [], err = [];
-	const code = await main({ argv: ["issue", ...argv], run: async (cmd) => run(cmd), stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
+	const code = await main({ argv: ["issue", ...argv], env, run: async (cmd, opts) => run(cmd, opts), stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
 	return { code, out, err };
 };
 
@@ -48,4 +48,34 @@ test("issue on an unknown id, or a failed kata, exits 1 with one line on stderr 
 	expect(unknown.err[0]).toContain("zz9");
 	const down = await issue(["kid", "--json"], () => ({ code: 1, out: "", err: "kata: can't reach the kata daemon\nretry later\n" }));
 	expect([down.code, down.out, down.err]).toEqual([1, [], ["roundhouse issue: kata show kid: kata: can't reach the kata daemon"]]);
+});
+
+// What the sheet's comment field and label chips run: kata as you, never a loop role's author.
+test("issue comment posts the text with kata comment as you, whatever KATA_AUTHOR and KATA_TEAMMATE say", async () => {
+	const runs = [];
+	const run = (cmd, opts) => { runs.push({ cmd, env: opts.env }); return { code: 0, out: "", err: "" }; };
+	const r = await issue(["kid", "comment", "-m", "Looks good\n\n"], run, { PATH: "/bin", KATA_AUTHOR: "generator", KATA_TEAMMATE: "gen-1" });
+	expect([r.code, r.err, r.out]).toEqual([0, [], ["Posted your comment on kid."]]);
+	expect(runs).toEqual([{ cmd: ["kata", "comment", "kid", "-m", "Looks good"], env: { PATH: "/bin" } }]);
+	const down = await issue(["kid", "comment", "-m", "hi"], () => ({ code: 1, out: "", err: "kata: can't reach the kata daemon\n" }));
+	expect([down.code, down.out, down.err]).toEqual([1, [], ["roundhouse issue: kata comment kid: kata: can't reach the kata daemon"]]);
+	const empty = await issue(["kid", "comment", "-m", "  \n"], () => { throw new Error("ran"); });
+	expect([empty.code, empty.out, empty.err]).toEqual([2, [], ["Empty comment: nothing posted."]]);
+});
+
+test("issue label adds and removes a label, refuses acceptance and source with nothing run, and --labels lists the project's", async () => {
+	const runs = [];
+	const run = (cmd) => { runs.push(cmd); return { code: 0, out: JSON.stringify({ labels: [{ label: "bug", count: 3 }, { label: "enhancement", count: 1 }] }), err: "" }; };
+	expect((await issue(["kid", "label", "add", " bug "], run)).out).toEqual(["Added label bug to kid."]);
+	expect((await issue(["kid", "label", "rm", "bug"], run)).out).toEqual(["Removed label bug from kid."]);
+	expect(runs).toEqual([["kata", "label", "add", "kid", "bug"], ["kata", "label", "rm", "kid", "bug"]]);
+	for (const locked of ["acceptance", "source"]) {
+		for (const verb of ["add", "rm"]) {
+			const r = await issue(["kid", "label", verb, locked], () => { throw new Error("ran"); });
+			expect([r.code, r.out, r.err[0].startsWith(locked)]).toEqual([2, [], true]);
+		}
+	}
+	const labels = await issue(["--labels"], run);
+	expect([labels.code, JSON.parse(labels.out[0])]).toEqual([0, ["bug", "enhancement"]]);
+	expect((await issue(["kid", "label", "toggle", "bug"], run)).code).toBe(2);
 });

@@ -254,7 +254,7 @@ end)
 local function reads(w: any): { any }
 	local out = {}
 	for _, c in w.calls do
-		if c.argv[3] == "issue" then
+		if c.argv[3] == "issue" and c.argv[5] == "--json" then
 			table.insert(out, c)
 		end
 	end
@@ -285,9 +285,16 @@ case("issue sheet: selecting an issue runs roundhouse issue <id> --json in its p
 	layer = b.view().layer
 	eq(find(layer, "skeleton", "loading"), nil, "no skeleton once read")
 	local facts = fake.text(find(layer, "kv", "facts"))
-	for _, t in { "Status", "ready", "Attention", "needs-human · which lexer?", "Owner", "generator", "Priority", "P1", "Labels", "enhancement" } do
+	for _, t in { "Status", "ready", "Attention", "needs-human · which lexer?", "Owner", "generator", "Priority", "P1" } do
 		has(facts, t, "the facts")
 	end
+	local chips = {}
+	for _, c in find(layer, "row", "labels").c do
+		if c.p.key ~= "head" then
+			table.insert(chips, c.p.key)
+		end
+	end
+	same(chips, { "chip bug", "chip enhancement", "chip acceptance", "add" }, "the labels as chips, then Add label")
 	same(relations(b), { "Parent Parent work par ", "Child Grandchild gk blocked", "Blocked by Top task top open" }, "parent, child and blocker as rows")
 	has(find(layer, "md", "body").p.text, "Split it.", "the body as markdown")
 	local text = fake.text(layer)
@@ -384,4 +391,244 @@ case("issue sheet: in a block too narrow for list and sheet, it takes the page's
 	b.press("main", "back")
 	eq(b.state.sel, nil, "Back closes it")
 	yes(find(b.view().main, "scroll", "list"), "the list again")
+end)
+
+-- The sheet's own commands so far: `roundhouse issue <id> <verb> …` ("comment", "label"), in order.
+local function writes(w: any, verb: string): { any }
+	local out = {}
+	for _, c in w.calls do
+		if c.argv[3] == "issue" and c.argv[5] == verb then
+			table.insert(out, c)
+		end
+	end
+	return out
+end
+
+-- A block with `issue`'s sheet open and its detail read (`answer`, else its fixture): the sheet's own commands are the
+-- case's to answer.
+local function sheet(w: any, issue: string, answer: string?): any
+	local b = scene(w, "issues-tree", true)
+	select(b, issue)
+	b.view()
+	w.reply(reads(w)[1], { status = 0, stdout = answer or FIXTURES["issue-" .. issue] })
+	w.flush()
+	b.view()
+	return b
+end
+
+-- The comment editor, as drawn now.
+local function commentField(b: any): any
+	local field = find(b.view().layer, "editor", "issue-comment")
+	yes(field, "the comment field")
+	return field
+end
+
+-- Types text into the field the keys edit.
+local function type_(b: any, text: string)
+	for c in string.gmatch(text, ".") do
+		b.key(c, c)
+	end
+end
+
+-- The keys of a chip's parts.
+local function chipKeys(b: any, name: string): { string }
+	local out = {}
+	for _, c in find(b.view().layer, "row", `chip {name}`).c do
+		table.insert(out, c.p.key)
+	end
+	return out
+end
+
+-- A click on the remove control of label `name`'s chip.
+local function remove(b: any, name: string)
+	local chip = find(b.view().layer, "row", `chip {name}`)
+	yes(chip and chip.c[2], `{name} has a remove control`)
+	yes(not chip.c[2].p.disabled, `{name}'s remove control is enabled`)
+	b.click(chip.c[2].p.actions.click)
+end
+
+-- Opens Add label, answering the project's label names.
+local function addLabel(w: any, b: any)
+	b.click("label-open")
+	local names = {}
+	for _, c in w.calls do
+		if c.argv[3] == "issue" and c.argv[4] == "--labels" then
+			table.insert(names, c)
+		end
+	end
+	same({ #names, names[1].cwd }, { 1, DIR }, "the project's labels read once, in alpha")
+	w.reply(names[1], { status = 0, stdout = '["acceptance","bug","enhancement","found-by-review","source"]' })
+	w.flush()
+	b.view()
+end
+
+case("issue sheet: ⌘↵ on a typed comment runs one comment command with that text in the project's checkout and no author; the next detail shows it and the field is empty", function(w)
+	local b = sheet(w, "kid1")
+	local field = commentField(b)
+	eq(field.p.buttons[1].disabled, "Type a comment first", "Comment is disabled while the field is empty")
+	b.event({ ev = "focus", id = b.state.cfield })
+	type_(b, "Looks good")
+	eq(commentField(b).p.text, "Looks good", "the draft")
+	eq(commentField(b).p.buttons[1].disabled, nil, "Comment is enabled with a draft")
+	eq(b.key("enter", nil, { meta = true }), true, "⌘↵ taken")
+	local runs = writes(w, "comment")
+	same({ #runs, runs[1].argv[4], runs[1].argv[6], runs[1].argv[7], runs[1].cwd }, { 1, "kid1", "-m", "Looks good", DIR }, "one comment command, in alpha")
+	eq(runs[1].env.KATA_AUTHOR, nil, "no loop role is passed as author")
+	eq(runs[1].env.KATA_TEAMMATE, nil, "no teammate either")
+	w.reply(runs[1], { status = 0, stdout = "Posted your comment on kid1." })
+	w.flush()
+	local read = reads(w)[2]
+	same({ #reads(w), read.argv[4], read.argv[5] }, { 2, "kid1", "--json" }, "the detail is read again")
+	w.reply(read, { status = 0, stdout = FIXTURES["issue-kid1-posted"] })
+	w.flush()
+	local layer = b.view().layer
+	has(fake.text(layer), "Looks good", "the posted comment in the sheet")
+	eq(commentField(b).p.text, "", "the field is empty")
+	eq(find(layer, "text", "comment-error"), nil, "no error")
+end)
+
+case("issue sheet: a failed post keeps the draft and shows the command's error; pressing Comment twice quickly runs one command", function(w)
+	local b = sheet(w, "kid1")
+	b.event({ ev = "focus", id = b.state.cfield })
+	type_(b, "oops")
+	b.click("comment-post")
+	eq(commentField(b).p.buttons[1].disabled, "Posting…", "Comment is disabled while the post is in flight")
+	b.click("comment-post")
+	b.key("enter", nil, { meta = true })
+	local runs = writes(w, "comment")
+	same({ #runs, runs[1].argv[7] }, { 1, "oops" }, "one command for all three presses")
+	w.reply(runs[1], { status = 1, stderr = "roundhouse issue: kata comment kid1: kata: can't reach the kata daemon\n" })
+	w.flush()
+	eq(commentField(b).p.text, "oops", "the draft is kept")
+	eq(commentField(b).p.buttons[1].disabled, nil, "Comment works again")
+	has(fake.text(find(b.view().layer, "text", "comment-error")), "can't reach the kata daemon", "the error under the field")
+	eq(#reads(w), 1, "no read again after a failure")
+end)
+
+case("issue sheet: removing a chip runs one label removal, adding one runs one label add; neither changes the chips until kata's answer", function(w)
+	local b = sheet(w, "kid1")
+	same(chipKeys(b, "bug"), { "name", "rm" }, "bug has a remove control")
+	remove(b, "bug")
+	same(chipKeys(b, "bug"), { "name", "rm" }, "the chip stays until kata answers")
+	local rm = writes(w, "label")
+	same({ #rm, rm[1].argv[4], rm[1].argv[6], rm[1].argv[7], rm[1].cwd }, { 1, "kid1", "rm", "bug", DIR }, "one removal, in alpha")
+	eq(rm[1].env.KATA_AUTHOR, nil, "no loop role is passed as author")
+	same(find(b.view().layer, "row", "chip enhancement").c[2].p.disabled, true, "another change waits while one runs")
+	w.reply(rm[1], { status = 0, stdout = "Removed label bug from kid1." })
+	w.flush()
+	w.reply(reads(w)[2], { status = 0, stdout = FIXTURES["issue-kid1"] })
+	w.flush()
+	addLabel(w, b)
+	type_(b, "enhancement")
+	eq(b.key("enter"), true, "↵ in the field")
+	local add = writes(w, "label")
+	same({ #add, add[2].argv[4], add[2].argv[6], add[2].argv[7], add[2].cwd }, { 2, "kid1", "add", "enhancement", DIR }, "one label add, in alpha")
+	w.reply(add[2], { status = 0, stdout = "Added label enhancement to kid1." })
+	w.flush()
+	w.reply(reads(w)[3], { status = 0, stdout = FIXTURES["issue-kid1"] })
+	w.flush()
+	eq(find(b.view().layer, "input", "issue-label"), nil, "the field closes once added")
+end)
+
+case("issue sheet: Add label offers the project's labels as you type, ↓ picks one and ↵ adds it; acceptance and source have no remove control and are refused with no command", function(w)
+	local b = sheet(w, "kid1")
+	same(chipKeys(b, "acceptance"), { "name" }, "acceptance has no remove control")
+	addLabel(w, b)
+	local function offered(): { string }
+		local out = {}
+		local row = find(b.view().layer, "row", "offered")
+		for _, c in (if row then row.c else {}) do
+			table.insert(out, c.p.text)
+		end
+		return out
+	end
+	same(offered(), { "found-by-review" }, "the labels not on the issue and not locked")
+	type_(b, "so")
+	same(offered(), {}, "source is never offered")
+	type_(b, "urce")
+	b.key("enter")
+	eq(#writes(w, "label"), 0, "no command for source")
+	has(fake.text(find(b.view().layer, "text", "label-error")), "source marks a tracker ticket's mirror: the sync sets it", "source refused with its reason")
+	for _ = 1, 6 do
+		b.key("backspace")
+	end
+	type_(b, "acceptance")
+	b.key("enter")
+	eq(#writes(w, "label"), 0, "no command for acceptance")
+	has(fake.text(find(b.view().layer, "text", "label-error")), "acceptance marks an acceptance criterion of its parent: planning sets it", "acceptance refused with its reason too")
+	for _ = 1, 10 do
+		b.key("backspace")
+	end
+	type_(b, "fo")
+	same(offered(), { "found-by-review" }, "offered as you type")
+	eq(b.key("down"), true, "↓ highlights it")
+	b.key("enter")
+	local add = writes(w, "label")
+	same({ #add, add[1].argv[6], add[1].argv[7] }, { 1, "add", "found-by-review" }, "↵ adds the one picked")
+	w.reply(add[1], { status = 0, stdout = "Added label found-by-review to kid1." })
+	w.flush()
+	w.reply(reads(w)[2], { status = 0, stdout = FIXTURES["issue-kid1"] })
+	w.flush()
+end)
+
+case("issue sheet: a failed label change shows the error and leaves the chips as kata has them", function(w)
+	local b = sheet(w, "kid1")
+	remove(b, "enhancement")
+	local rm = writes(w, "label")
+	w.reply(rm[1], { status = 1, stderr = "roundhouse issue: kata label rm kid1 enhancement: kata: can't reach the kata daemon\n" })
+	w.flush()
+	has(fake.text(find(b.view().layer, "text", "label-error")), "can't reach the kata daemon", "the error under the chips")
+	w.reply(reads(w)[2], { status = 0, stdout = FIXTURES["issue-kid1"] })
+	w.flush()
+	same(chipKeys(b, "enhancement"), { "name", "rm" }, "the chip is still there: kata still has it")
+	has(fake.text(find(b.view().layer, "text", "label-error")), "can't reach the kata daemon", "the error stays")
+	remove(b, "enhancement") -- tried again: a second command, since the first ended
+	eq(#writes(w, "label"), 2, "a change after a failure runs")
+	w.reply(writes(w, "label")[2], { status = 0, stdout = "Removed label enhancement from kid1." })
+	w.flush()
+	w.reply(reads(w)[3], { status = 0, stdout = FIXTURES["issue-kid1"] })
+	w.flush()
+end)
+
+case("issue sheet: on a closed issue the comment field and the label controls are disabled, their tooltip saying it is closed", function(w)
+	local b = scene(w, "issues-tree", true)
+	b.event({ ev = "select", id = HEAD .. ".closed", item = "recent" })
+	select(b, "kid2")
+	b.view()
+	w.reply(reads(w)[1], { status = 0, stdout = FIXTURES["issue-kid2"] })
+	w.flush()
+	local layer = b.view().layer
+	local field = commentField(b)
+	same({ field.p.disabled, field.p.title, field.p.buttons[1].disabled }, { "This issue is closed", "This issue is closed", "This issue is closed" }, "the field and Comment")
+	local rm = find(layer, "row", "chip bug").c[2]
+	same({ rm.p.disabled, rm.p.title }, { "This issue is closed", "This issue is closed" }, "a chip's remove control")
+	same(chipKeys(b, "source"), { "name" }, "a locked chip has none anyway")
+	local add = find(layer, "button", "add")
+	same({ add.p.disabled, add.p.title }, { "This issue is closed", "This issue is closed" }, "Add label")
+	b.click("label-open")
+	b.click("label-rm=bug")
+	b.click("comment-post")
+	b.event({ ev = "focus", id = b.state.cfield })
+	type_(b, "late")
+	same({ #writes(w, "label"), #writes(w, "comment"), b.state.drafts[`comment issue {DIR} kid2`] }, { 0, 0, nil }, "nothing runs and nothing is typed")
+end)
+
+case("issue sheet: comments and labels work on an issue a session is reviewing", function(w)
+	local b = sheet(w, "rev", '{"id":"rev","title":"Review me","status":"review","labels":["bug"],"comments":[]}')
+	b.event({ ev = "focus", id = b.state.cfield })
+	type_(b, "fine")
+	b.key("enter", nil, { meta = true })
+	local c = writes(w, "comment")
+	same({ #c, c[1].argv[4], c[1].argv[7] }, { 1, "rev", "fine" }, "a comment on it")
+	w.reply(c[1], { status = 0 })
+	w.flush()
+	w.reply(reads(w)[2], { status = 0, stdout = '{"id":"rev","labels":["bug"],"comments":[]}' })
+	w.flush()
+	remove(b, "bug")
+	local l = writes(w, "label")
+	same({ #l, l[1].argv[4], l[1].argv[6], l[1].argv[7] }, { 1, "rev", "rm", "bug" }, "a label change on it")
+	w.reply(l[1], { status = 0 })
+	w.flush()
+	w.reply(reads(w)[3], { status = 0, stdout = '{"id":"rev","labels":[],"comments":[]}' })
+	w.flush()
 end)

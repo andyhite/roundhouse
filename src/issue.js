@@ -1,26 +1,56 @@
-// roundhouse issue <id> --json: one issue of this repo's kata project, shaped for the Tern block's issue sheet (host.luau's
-// Issues.sheet). Read-only: `kata show <id>`, then `kata show` of its parent and of the issues it is blocked by or blocks,
-// for their titles. Prints { id, title, status (work.status), attention ({ state, message } while work.attention isn't ok,
-// else null), owner, priority, labels, created, updated, closed ({ at, reason } once closed, else null), parent ({ id,
-// title } or null), children ([{ id, title, status: work.status, or "closed" }]), blockedBy and blocks ([{ id, title,
-// open }]), body, comments ([{ author, at, body }], oldest first) }. A failed kata read, an id kata doesn't know (or
-// another project's: refs with a `#` are refused) exits 1 with one line on stderr and nothing on stdout.
+// roundhouse issue: one issue of this repo's kata project, for the Tern block's issue sheet (host.luau's Issues.sheet).
+//   issue <id> --json            read-only: `kata show <id>`, then `kata show` of its parent and of the issues it is blocked by or
+//     blocks, for their titles. Prints { id, title, status (work.status), attention ({ state, message } while work.attention
+//     isn't ok, else null), owner, priority, labels, created, updated, closed ({ at, reason } once closed, else null), parent
+//     ({ id, title } or null), children ([{ id, title, status: work.status, or "closed" }]), blockedBy and blocks ([{ id, title,
+//     open }]), body, comments ([{ author, at, body }], oldest first) }.
+//   issue <id> comment -m <text> posts the text as a kata comment.
+//   issue <id> label add|rm <label> attaches or detaches a label (never `acceptance` or `source`: roundhouse sets those).
+//   issue --labels               the project's label names, a JSON array.
+// A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
+// stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
+// may run in a session's pane, and a comment must never be signed with a loop role.
 import { runCommand } from "./command.js";
 import { commands, normalizeShow } from "./core.js";
 
-const usage = "usage: roundhouse issue <id> --json";
+const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> | issue <id> label add|rm <label> | issue --labels";
+// labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror
+const LOCKED_LABELS = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
-	const ids = argv.slice(1).filter((a) => a !== "--json");
-	if (ids.length !== 1 || ids[0].startsWith("-") || ids[0].includes("#") || !argv.includes("--json")) { stderr(usage); return 2; }
-	const [id] = ids;
-	const { kata } = commands(run, { cwd, env, timeout: 20_000 });
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+	const env = { ...processEnv };
+	delete env.KATA_TEAMMATE;
+	delete env.KATA_AUTHOR;
+	const { must, kata } = commands(run, { cwd, env, timeout: 20_000 });
 	const line = (e) => e.message.split("\n").find((l) => l.trim()) ?? String(e);
+	const args = argv.slice(1);
+	if (args.length === 1 && args[0] === "--labels") {
+		try {
+			stdout(JSON.stringify((await kata("labels")).labels.map((l) => l.label)));
+			return 0;
+		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
+	}
+	const [id, verb, ...rest] = args;
+	if (id && !id.startsWith("-") && !id.includes("#") && (verb === "comment" || verb === "label")) {
+		const comment = verb === "comment";
+		if (comment ? !(rest.length === 2 && rest[0] === "-m") : !(rest.length === 2 && (rest[0] === "add" || rest[0] === "rm"))) { stderr(usage); return 2; }
+		const [a, b] = rest;
+		if (comment && !b.trim()) { stderr("Empty comment: nothing posted."); return 2; }
+		if (!comment && !b.trim()) { stderr("Empty label: nothing changed."); return 2; }
+		if (!comment && Object.hasOwn(LOCKED_LABELS, b.trim())) { stderr(`${LOCKED_LABELS[b.trim()]}: nothing changed.`); return 2; }
+		try {
+			await must(comment ? ["kata", "comment", id, "-m", b.trimEnd()] : ["kata", "label", a, id, b.trim()]);
+		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
+		stdout(comment ? `Posted your comment on ${id}.` : `${a === "add" ? "Added" : "Removed"} label ${b.trim()} ${a === "add" ? "to" : "from"} ${id}.`);
+		return 0;
+	}
+	const ids = args.filter((a) => a !== "--json");
+	if (ids.length !== 1 || ids[0].startsWith("-") || ids[0].includes("#") || !argv.includes("--json")) { stderr(usage); return 2; }
 	let shown;
 	try {
-		shown = normalizeShow(await kata("show", id));
+		shown = normalizeShow(await kata("show", ids[0]));
 	} catch (e) {
-		stderr(e.status === 4 ? `roundhouse issue: kata doesn't know ${id} in this project` : `roundhouse issue: ${line(e)}`);
+		stderr(e.status === 4 ? `roundhouse issue: kata doesn't know ${ids[0]} in this project` : `roundhouse issue: ${line(e)}`);
 		return 1;
 	}
 	const i = shown.issue, m = i.metadata ?? {};

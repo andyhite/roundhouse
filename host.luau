@@ -288,11 +288,25 @@ end
 -- as the worker names it: each child
 -- is <parent id>.<its key, else its 0-based index>. The focus op names it.
 local function editorId(n: any, id: string): string?
-	if n.k == "editor" or (n.k == "input" and n.p and n.p.key == "ask.other") then
+	if (n.k == "editor" and not (n.p and n.p.key == "issue-comment")) or (n.k == "input" and n.p and n.p.key == "ask.other") then
 		return id
 	end
 	for i, c in n.c or {} do
 		local found = editorId(c, id .. "." .. tostring(if c.p and c.p.key ~= nil then c.p.key else i - 1))
+		if found then
+			return found
+		end
+	end
+	return nil
+end
+-- The node id of the first node under n (whose id is id) keyed key, else nil: the issue sheet's comment and label fields,
+-- which editorId leaves out (they take no focus of their own: a click or Add label does).
+local function keyedId(n: any, id: string, key: string): string?
+	if n.p and n.p.key == key then
+		return id
+	end
+	for i, c in n.c or {} do
+		local found = keyedId(c, id .. "." .. tostring(if c.p and c.p.key ~= nil then c.p.key else i - 1), key)
 		if found then
 			return found
 		end
@@ -2197,6 +2211,258 @@ function Issues.go(state: any, id: string)
 	state.sel = id
 end
 
+-- The issue sheet's comment field and label chips. LOCKED: the labels roundhouse sets itself (planning marks an acceptance
+-- criterion, the sync a tracker ticket's mirror), which `roundhouse issue label` refuses too: their chips have no remove
+-- control and typing one is refused, with its reason. SHUT: why the controls of a closed issue are disabled.
+Issues.LOCKED = {
+	acceptance = "acceptance marks an acceptance criterion of its parent: planning sets it",
+	source = "source marks a tracker ticket's mirror: the sync sets it",
+}
+Issues.SHUT = "This issue is closed"
+
+-- The comment draft's key in state.drafts, cursors, sending and failed (a reply's is its row's id).
+function Issues.ckey(r: any): string
+	return "comment " .. r.id
+end
+
+-- The field of the picked issue's sheet the keys edit: "comment" or "label", set by a click in it (or Add label) and
+-- ending with the selection; nil while none is.
+function Issues.typing(state: any): string?
+	local t = state.typing
+	if t and not (t.sel == state.sel and Issues.picked(state)) then
+		state.typing = nil
+		return nil
+	end
+	return if t then t.kind else nil
+end
+
+-- The project's label names, read into state.labelNames[scope] for Add label to offer; a failed read offers none.
+function Issues.names(state: any, cx: BlockCx)
+	local scope = state.scope
+	pcall(roundhouse, { "issue", "--labels" }, scope, 20000, function(res: any)
+		local ok, v = pcall(tern.json.decode, res.stdout or "")
+		if res.status == 0 and ok and type(v) == "table" then
+			local names = {}
+			for _, n in v do
+				if type(n) == "string" then
+					table.insert(names, n)
+				end
+			end
+			state.labelNames[scope] = names
+			if blocks[cx] then
+				cx:render()
+			end
+		end
+	end)
+end
+
+-- The labels Add label offers for what's typed: the project's, not on the issue yet and not locked, whose name holds
+-- the text (any case); six at the most.
+function Issues.suggest(state: any, d: any): { string }
+	local have = {}
+	for _, l in (if type(d.data) == "table" and type(d.data.labels) == "table" then d.data.labels else {}) do
+		have[l] = true
+	end
+	local q, out = string.lower(trim(d.add.text)), {}
+	for _, name in (state.labelNames[state.scope] or {}) do
+		if not have[name] and not Issues.LOCKED[name] and (q == "" or string.find(string.lower(name), q, 1, true)) then
+			table.insert(out, name)
+			if #out == 6 then
+				break
+			end
+		end
+	end
+	return out
+end
+
+-- Posts the picked issue's comment draft as the user's own comment (`roundhouse issue <id> comment`) in the scope's
+-- project. One post at a time; a failure keeps the draft and says why under the field; a post clears it and reads the
+-- issue again, so the sheet shows it.
+function Issues.post(state: any, cx: BlockCx, r: any)
+	local key = Issues.ckey(r)
+	local text = state.drafts[key] or ""
+	if r.closed or trim(text) == "" or state.sending[key] then
+		return
+	end
+	state.sending[key], state.failed[key] = true, nil
+	local ok, err = pcall(roundhouse, { "issue", r.issue, "comment", "-m", text }, state.scope, 30000, function(res: any)
+		state.sending[key] = nil
+		if res.status == 0 then
+			state.drafts[key], state.cursors[key] = nil, nil
+			pollNow()
+			Issues.read(state, cx, r)
+		else
+			state.failed[key] = failureText(res, "roundhouse issue", 30000)
+		end
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+	if not ok then
+		state.sending[key], state.failed[key] = nil, errorLine(err)
+	end
+end
+
+-- Attaches (op "add") or detaches (op "rm") label name on the picked issue: one change at a time. A locked label is
+-- refused with its reason and no command. The chips are only ever kata's own: the issue is read again once the change
+-- ends, whichever way, and a failure shows its error under them (the Add label field stays, with what was typed).
+function Issues.label(state: any, cx: BlockCx, r: any, op: string, name: string)
+	local d = state.issueDetail[r.id]
+	name = trim(name)
+	if not d or r.closed or d.labelBusy or name == "" then
+		return
+	end
+	d.labelError = nil
+	if Issues.LOCKED[name] then
+		d.labelError = if op == "add" then Issues.LOCKED[name] else nil
+		return
+	end
+	d.labelBusy = true
+	local ok, err = pcall(roundhouse, { "issue", r.issue, "label", op, name }, state.scope, 30000, function(res: any)
+		d.labelBusy = false
+		if res.status == 0 then
+			if op == "add" then
+				d.add = nil
+				if state.typing and state.typing.kind == "label" then
+					state.typing = nil
+				end
+			end
+			pollNow()
+		else
+			d.labelError = failureText(res, "roundhouse issue", 30000)
+		end
+		Issues.read(state, cx, r)
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+	if not ok then
+		d.labelBusy, d.labelError = false, errorLine(err)
+	end
+end
+
+-- Add label's ↵ (or its Add button): the suggestion highlighted, else what's typed.
+function Issues.commit(state: any, cx: BlockCx, r: any)
+	local d = state.issueDetail[r.id]
+	if d and d.add then
+		Issues.label(state, cx, r, "add", Issues.suggest(state, d)[d.add.hi or 0] or d.add.text)
+	end
+end
+
+-- Add label opens its one-line field (open true; the keys edit it, and it takes the focus once drawn) or closes it.
+function Issues.openLabel(state: any, cx: BlockCx, open: boolean)
+	local r = Issues.picked(state)
+	local d = r and state.issueDetail[r.id]
+	if not (r and d) or r.closed then
+		return
+	end
+	if open then
+		d.add, d.labelError = { text = "", carets = {} }, nil
+		state.typing, state.wantFocus, state.railFocus = { kind = "label", sel = state.sel }, "label", false
+		Issues.names(state, cx)
+	else
+		d.add = nil
+		if Issues.typing(state) == "label" then
+			state.typing = nil
+		end
+	end
+	cx:render()
+end
+
+-- The keys of the field being typed in (Issues.typing), nil for ones it doesn't take: Esc leaves it (the comment draft
+-- stays; Add label's field closes), ⌘↵ posts the comment, ↵ in Add label adds the label (↑/↓ highlight a suggestion),
+-- and typing, paste, ↵ (a new line in the comment), ⌫, ←/→, Home and End edit at the caret.
+function Issues.key(state: any, key: Key, cx: BlockCx): boolean?
+	local kind, r = Issues.typing(state), Issues.picked(state)
+	if not (kind and r) or r.closed then
+		return nil
+	end
+	local d = state.issueDetail[r.id]
+	if key.name == "escape" then
+		if kind == "label" and d then
+			d.add = nil
+		end
+		state.typing = nil
+		return true
+	end
+	local texts, carets, field
+	if kind == "comment" then
+		texts, carets, field = state.drafts, state.cursors, Issues.ckey(r)
+		if key.name == "enter" and (key.meta or key.ctrl) then
+			Issues.post(state, cx, r)
+			return true
+		end
+		if state.sending[field] then
+			return nil
+		end
+	elseif d and d.add then
+		texts, carets, field = d.add, d.add.carets, "text"
+		if key.name == "enter" then
+			Issues.commit(state, cx, r)
+			return true
+		elseif key.name == "up" or key.name == "down" then
+			local n = #Issues.suggest(state, d)
+			if n == 0 then
+				return nil
+			end
+			local at = math.clamp((d.add.hi or 0) + (if key.name == "down" then 1 else -1), 0, n)
+			d.add.hi = if at == 0 then nil else at
+			return true
+		end
+	else
+		state.typing = nil
+		return nil
+	end
+	local text = texts[field] or ""
+	local c = carets[field] or u16(text)
+	if key.name == "left" or key.name == "right" then
+		carets[field] = step16(text, c, if key.name == "left" then -1 else 1)
+		return true
+	elseif key.name == "home" or key.name == "end" then
+		carets[field] = if key.name == "home" then 0 else u16(text)
+		return true
+	end
+	local from, to, put
+	if key.name == "enter" and kind == "comment" then
+		from, to, put = c, c, "\n"
+	elseif key.name == "backspace" then
+		from, to, put = step16(text, c, -1), c, ""
+	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
+		from, to, put = c, c, key.text
+	else
+		return nil
+	end
+	if kind == "label" then
+		put = string.gsub(put, "[\r\n]+", " ")
+		d.add.hi, d.labelError = nil, nil
+	end
+	splice(texts, carets, field, from, to, put)
+	return true
+end
+
+-- An `edit` event in the comment or label field (Tern's selection typed over, or a click placing the caret); one
+-- computed against another text than the field's (len) is stale: dropped.
+function Issues.edit(state: any, ev: UiEvent)
+	local r = Issues.picked(state)
+	if not r or r.closed or type(ev.from) ~= "number" or type(ev.to) ~= "number" or type(ev.cursor) ~= "number" then
+		return
+	end
+	local text = if type(ev.text) == "string" then ev.text else ""
+	if ev.id == state.cfield then
+		local key = Issues.ckey(r)
+		if not state.sending[key] and ev.len == u16(state.drafts[key] or "") then
+			splice(state.drafts, state.cursors, key, ev.from, ev.to, text, ev.cursor)
+		end
+	else
+		local d = state.issueDetail[r.id]
+		if d and d.add and ev.len == u16(d.add.text) then
+			local clean = string.gsub(text, "[\r\n]+", " ")
+			splice(d.add, d.add.carets, "text", ev.from, ev.to, clean, if clean == text then ev.cursor else nil)
+			d.add.hi, d.labelError = nil, nil
+		end
+	end
+end
+
 -- The row ids ↑/↓ step through on the page shown; in Needs you the inbox's rows (inboxRows: filtered, less the ones a
 -- sent reply or answer hides) that aren't disabled.
 local function order(state: any): { string }
@@ -2779,11 +3045,70 @@ local function sessionSheet(state: any, asking: any): any
 	return tern.ui.node("overlay", { key = "sheet", side = "right", size = "md", head = { tern.ui.span("Session  ", "muted"), tern.ui.span(t.id, "code") }, ["end"] = "layer.sheet.close", foot = "layer.sheet.foot" }, body)
 end
 
+-- The sheet's labels: a chip each with a remove control (none on a locked one), then Add label, which opens a one-line
+-- field (Add and close beside it) with the labels it offers as you type under the row, and under them the last label
+-- change's error. A closed issue's controls are disabled, their tooltip saying so.
+function Issues.labels(state: any, r: any, d: any, v: any): any
+	local shut = if r.closed then Issues.SHUT else nil
+	local row = { tern.ui.node("text", { key = "head", spans = { tern.ui.span("Labels", "muted") } }) }
+	for _, name in (if type(v.labels) == "table" then v.labels else {}) do
+		if type(name) == "string" then
+			local chip = { tern.ui.node("badge", { key = "name", text = name, tone = "muted", title = Issues.LOCKED[name] }) }
+			if not Issues.LOCKED[name] then
+				table.insert(chip, tern.ui.button("", { key = "rm", icon = "x", size = "sm", variant = "quiet", title = shut or `Remove {name}`, disabled = shut or d.labelBusy == true,
+					actions = { click = "label-rm=" .. name } }))
+			end
+			table.insert(row, tern.ui.node("row", { key = "chip " .. name, gap = "xs", align = "center" }, chip))
+		end
+	end
+	local nodes = {}
+	if d.add and not shut then
+		local typed = trim(d.add.text)
+		table.insert(row, tern.ui.node("input", { key = "issue-label", text = d.add.text, cursor = d.add.carets.text or u16(d.add.text), placeholder = "Add label", min = { w = "16ch" } }))
+		table.insert(row, tern.ui.button("Add", { key = "label-go", size = "sm", busy = d.labelBusy == true,
+			disabled = if d.labelBusy then "Adding…" elseif typed == "" and not d.add.hi then "Type a label first" else nil, actions = { click = "label-add-typed" } }))
+		table.insert(row, tern.ui.button("", { key = "label-x", icon = "x", size = "sm", variant = "quiet", title = "Close", actions = { click = "label-close" } }))
+		local offered = {}
+		for i, name in Issues.suggest(state, d) do
+			table.insert(offered, tern.ui.button(name, { key = "offer " .. name, size = "sm", variant = if i == d.add.hi then "default" else "quiet", actions = { click = "label-add=" .. name } }))
+		end
+		table.insert(nodes, tern.ui.node("row", { key = "labels", gap = "sm", align = "center", wrap = true }, row))
+		if #offered > 0 then
+			table.insert(nodes, tern.ui.node("row", { key = "offered", gap = "xs", align = "center", wrap = true }, offered))
+		end
+	else
+		table.insert(row, tern.ui.button("Add label", { key = "add", icon = "plus", size = "sm", variant = "quiet", title = shut, disabled = shut, actions = { click = "label-open" } }))
+		table.insert(nodes, tern.ui.node("row", { key = "labels", gap = "sm", align = "center", wrap = true }, row))
+	end
+	if d.labelError then
+		table.insert(nodes, tern.ui.node("text", { key = "label-error", spans = { tern.ui.span(d.labelError, "error") } }))
+	end
+	return tern.ui.node("col", { key = "label-box", gap = "xs" }, nodes)
+end
+
+-- The sheet's comment field under the comments: an editor (the draft, its caret) with a Comment button, disabled while
+-- the draft is empty (or only blank) or the post is in flight, and under it the error of a failed post. On a closed
+-- issue both are disabled, their tooltip saying so.
+function Issues.commentBox(state: any, r: any): { any }
+	local key = Issues.ckey(r)
+	local draft = state.drafts[key] or ""
+	local shut = if r.closed then Issues.SHUT else nil
+	local sending = state.sending[key] ~= nil
+	local nodes = { tern.ui.node("editor", { key = "issue-comment", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Comment on {r.issue}`, maxLines = 8, title = shut, disabled = shut,
+		buttons = { { act = "comment-post", text = "Comment", keys = { "⌘", "↵" }, busy = sending,
+			disabled = shut or (if sending then "Posting…" elseif trim(draft) == "" then "Type a comment first" else nil) } } }) }
+	if state.failed[key] then
+		table.insert(nodes, tern.ui.node("text", { key = "comment-error", spans = { tern.ui.span(state.failed[key], "error") } }))
+	end
+	return nodes
+end
+
 -- The selected issue's sheet (Issues.picked: an Issues row; its detail Issues.load reads, `roundhouse issue --json`):
--- its head (the title, under it its id and status), then, once read, its facts (status, attention, owner, priority,
--- labels; closed and why), its parent, children and blockers as rows of a table (a click selects that issue: Issues.go),
--- its body and then its comments, oldest first, as Markdown whose shell code blocks offer no Run (issue text is
--- untrusted). While the first read runs a skeleton stands under the head; a failed read shows its reason and Retry.
+-- its head (the title, under it its id and status), then, once read, its facts (status, attention, owner, priority; closed
+-- and why), its labels as chips (Issues.labels), its parent, children and blockers as rows of a table (a click selects
+-- that issue: Issues.go), its body and then its comments, oldest first, as Markdown whose shell code blocks offer no Run
+-- (issue text is untrusted), and under them the comment field (Issues.commentBox). While the first read runs a skeleton
+-- stands under the head; a failed read shows its reason and Retry.
 -- Returns its body's nodes and its footer row (Show tab while a session runs on it, Evidence when it has a folder, Open
 -- issue), or nil with no issue picked. A wide block docks them in the layer's sheet; a narrow one shows them in the
 -- page's place (the block's view).
@@ -2823,11 +3148,12 @@ function Issues.sheet(state: any): ({ any }?, any)
 		end
 		table.insert(facts, fact("Owner", text(v.owner)))
 		table.insert(facts, fact("Priority", if type(v.priority) == "number" then `P{v.priority}` else ""))
-		table.insert(facts, fact("Labels", if type(v.labels) == "table" then table.concat(v.labels, ", ") else ""))
+		local labels = Issues.labels(state, r, d, v)
 		if type(v.closed) == "table" then
 			table.insert(facts, fact("Closed", string.sub(text(v.closed.at), 1, 10) .. (if text(v.closed.reason) ~= "" then " · " .. text(v.closed.reason) else ""), "muted"))
 		end
 		table.insert(body, keyed(tern.ui.kv(facts), "facts"))
+		table.insert(body, labels)
 		-- the relations: a row each, its id the Issues row's when the list has that issue (else a click does nothing)
 		local rels = {}
 		local function rel(kind: string, x: any, status: string)
@@ -2870,6 +3196,9 @@ function Issues.sheet(state: any): ({ any }?, any)
 				keyed(tern.ui.text({ tern.ui.span(text(c.author), "strong"), tern.ui.span(`  {string.sub(at, 1, 10)} {string.sub(at, 12, 16)}`, "muted") }), "by"),
 				tern.ui.node("md", { key = "text", text = text(c.body), run = false }),
 			}))
+		end
+		for _, n in Issues.commentBox(state, r) do
+			table.insert(body, n)
 		end
 	end
 	local buttons = {}
@@ -3705,7 +4034,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the watcher's latest answer until the next
-		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, issueUi = {}, issueDetail = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, issueUi = {}, issueDetail = {}, labelNames = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the mode, its view and its selection (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -3960,6 +4289,9 @@ tern.block.define("loops", {
 			end
 		end
 		local layer = if #overlays > 0 then tern.ui.col(overlays) else nil
+		-- the issue sheet's comment and Add label fields (it holds one at most), whose ids the events name
+		state.cfield = keyedId(main, "main", "issue-comment") or (layer and keyedId(layer, "layer", "issue-comment"))
+		state.lfield = keyedId(main, "main", "issue-label") or (layer and keyedId(layer, "layer", "issue-label"))
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live (a session's
 		-- answer field is in its sheet, in the layer).
 		-- Ops queued here apply after this view's frame, which adds the field.
@@ -3973,6 +4305,12 @@ tern.block.define("loops", {
 		end
 		-- while an overlay holds the focus, forget it so the field takes it back when the overlay closes
 		state.focused = if held then nil else want
+		-- Add label's field takes the focus once drawn
+		local wanted = if state.wantFocus == "label" then state.lfield else nil
+		if wanted then
+			cx:frame({ { "focus", wanted } })
+		end
+		state.wantFocus = nil
 		local bar = statusBar(state)
 		return { main = main, dock = if bar then tern.ui.col({ bar }) else nil, layer = layer }
 	end,
@@ -3989,6 +4327,10 @@ tern.block.define("loops", {
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(state.drafts[state.sel] or "") then
 				splice(state.drafts, state.cursors, state.sel, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
 			end
+		elseif ev.ev == "edit" and ev.id ~= nil and (ev.id == state.cfield or ev.id == state.lfield) then
+			-- the issue sheet's comment draft or Add label field, edited the same way
+			Issues.edit(state, ev)
+			cx:render()
 		elseif ev.ev == "edit" and (ev.id == FIELD or ev.id == PROJECT_FIELD) and state.dialog and not (ev.id == PROJECT_FIELD and (state.dialog.kind ~= "setup" or state.dialog.bound)) then
 			-- the overlay's fields, edited the same way (Set up's Project: unless .kata.toml binds it)
 			local d = state.dialog
@@ -4008,6 +4350,14 @@ tern.block.define("loops", {
 			end
 			cx:render()
 		elseif ev.ev == "focus" and type(ev.id) == "string" then
+			-- a click in the issue sheet's comment field (or Add label's) is where the keys go; in any other, they go elsewhere
+			if ev.id == state.cfield or ev.id == state.lfield then
+				if state.sel and Issues.picked(state) then
+					state.typing, state.railFocus = { kind = if ev.id == state.cfield then "comment" else "label", sel = state.sel }, false
+				end
+			else
+				state.typing = nil
+			end
 			-- a click in the Feed's or Issues' field opens the filter, so what's typed goes there and the page holds the keys
 			if ev.id == filterField(state) and not state.filter then
 				state.filter, state.railFocus = { text = "", carets = {} }, false
@@ -4080,6 +4430,26 @@ tern.block.define("loops", {
 			local r = Issues.picked(state)
 			if r then
 				Issues.read(state, cx, r)
+			end
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "comment-post" then
+			local r = Issues.picked(state)
+			if r then
+				Issues.post(state, cx, r)
+			end
+			cx:render()
+		elseif ev.ev == "action" and (ev.act == "label-open" or ev.act == "label-close") then
+			Issues.openLabel(state, cx, ev.act == "label-open")
+		elseif ev.ev == "action" and (ev.act == "label-rm" or ev.act == "label-add") and type(ev.value) == "string" then
+			local r = Issues.picked(state)
+			if r then
+				Issues.label(state, cx, r, string.sub(ev.act, 7), ev.value)
+			end
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "label-add-typed" then
+			local r = Issues.picked(state)
+			if r then
+				Issues.commit(state, cx, r)
 			end
 			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.id) == "string" and string.match(ev.id, "%.rel$") and type(ev.item) == "string" and state.view == "issues" then
@@ -4406,6 +4776,11 @@ tern.block.define("loops", {
 				return true
 			end
 			return rowKey(state, cx, key.text or "")
+		end
+		-- the issue sheet's comment or Add label field, once clicked into (or opened), takes its keys before the page's
+		local typed = Issues.key(state, key, cx)
+		if typed ~= nil then
+			return typed
 		end
 		-- `/` and the open filter's keys come before the draft's and the row keys
 		local filtered = filterKey(state, key, cx)

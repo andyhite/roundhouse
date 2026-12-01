@@ -41,14 +41,15 @@ const alpha = (over) => ({ dir: "/r/alpha", name: "alpha", listed: true, last: n
 const view = (repo) => JSON.stringify(towerView([repo], NOW));
 
 // `roundhouse issue <id> --json`'s answer (src/issue.js, run in-process on kata show answers as kata gives them):
-// Child one with its parent, its child, a blocker, a body holding a shell code block and two comments.
-async function detail(id) {
+// Child one with its parent, its child, a blocker, a body holding a shell code block and two comments, `more` after them.
+async function detail(id, more = []) {
 	const ref = (x) => ({ short_id: x, status: "open" });
 	const shown = {
 		kid1: { issue: { ...kid1, body: "Split it.\n\n```sh\nrm -rf build\n```", owner: "generator", metadata: { ...kid1.metadata, "work.attention": "needs-human", "work.attention_msg": "which lexer?" } },
-			labels: [{ label: "enhancement" }], children: [gk], links: [{ type: "blocks", from: ref("top"), to: ref("kid1") }],
-			comments: [{ author: "evaluator", created_at: "2026-01-02T10:00:00Z", body: "Sent back: **tests** missing." }, { author: "generator", created_at: "2026-01-01T09:30:00Z", body: "Plan: split the lexer." }] },
+			labels: [{ label: "bug" }, { label: "enhancement" }, { label: "acceptance" }], children: [gk], links: [{ type: "blocks", from: ref("top"), to: ref("kid1") }],
+			comments: [{ author: "evaluator", created_at: "2026-01-02T10:00:00Z", body: "Sent back: **tests** missing." }, { author: "generator", created_at: "2026-01-01T09:30:00Z", body: "Plan: split the lexer." }, ...more] },
 		gk: { issue: { ...gk, body: "Name them." }, children: [], links: [], comments: [] },
+		kid2: { issue: { ...kid2, body: "Shipped." }, labels: [{ label: "bug" }, { label: "source" }], children: [], links: [], comments: [] },
 		par: { issue: par }, top: { issue: top },
 	};
 	const out = [];
@@ -70,5 +71,8 @@ export async function fixtures() {
 		"issues-error": view(alpha({ issues: null, issuesError: "kata: can't reach the kata daemon" })),
 		"issue-kid1": await detail("kid1"),
 		"issue-gk": await detail("gk"),
+		"issue-kid2": await detail("kid2"),
+		// after the user's comment "Looks good" was posted on it
+		"issue-kid1-posted": await detail("kid1", [{ author: "andy", created_at: "2026-01-03T10:00:00Z", body: "Looks good" }]),
 	};
 }

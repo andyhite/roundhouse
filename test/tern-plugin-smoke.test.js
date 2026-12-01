@@ -163,7 +163,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		m1: { ...waiting("m1", "PROJ-1: Add login", { "source.key": "PROJ-1" }, [{ author: "roundhouse", body: "roundhouse sync: PROJ-1 is yours. Plan it into issues: roundhouse plan m1", created_at: at }]), labels: ["source"] },
 		// the Issues tab: a parent, its child and grandchild, nested
 		par: { short_id: "par", title: "Rework the parser and every caller of it across the tool", status: "open", labels: [], priority: 1, created_at: at, updated_at: at, metadata: { "work.status": "triage" }, child_counts: { open: 1, total: 1 } },
-		kid: { short_id: "kid", title: "Split the lexer out", status: "open", labels: ["enhancement"], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 1, total: 1 }, parent: { short_id: "par", status: "open" },
+		kid: { short_id: "kid", title: "Split the lexer out", status: "open", labels: ["enhancement", "bug"], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 1, total: 1 }, parent: { short_id: "par", status: "open" },
 			body: "Move the lexer into **its own module**, with its tests.\n\n```sh\nbun test test/lexer.test.js\n```", comments: [{ author: "generator", body: "Plan: move `lex()` and its helpers, then the callers.", created_at: at }] },
 		gk: { short_id: "gk", title: "Name the token kinds", status: "open", labels: [], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 0, total: 0 }, parent: { short_id: "kid", status: "open" } },
 	} }));
@@ -293,6 +293,8 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		shot(`${width}-issue-sheet`);
 		const issueCard = issueBox(), issueText = textOf(issueCard);
 		for (const t of ["Split the lexer out", "Relations", "Rework the parser", "Name the token kinds", "its own module", "Comments"]) expect(issueText).toContain(t);
+		// the label chips and the comment field under the comments: Add label, a remove control per chip, Comment
+		for (const t of ["enhancement", "bug", "Add label", "Comment"]) expect(issueText).toContain(t);
 		for (const n of [...within(issueCard, "sf-button"), ...within(issueCard, "sf-tbl-row")]) {
 			const label = within(n, "sf-btn-label")[0];
 			if (!inside(n.rect, issueCard.rect)) seen.push(`${width}-issue-sheet: ${label?.text ?? textOf(n) ?? n.title ?? "?"} at ${n.rect} outside the sheet ${issueCard.rect}`);
