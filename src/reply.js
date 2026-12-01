@@ -13,11 +13,14 @@
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
 //   running loop (SIGUSR2; on Windows a file it reads, core signalLoop), which launches the issue again; with no loop running, the next one applies it. Outside the
 //   project's repo it posts nothing; a failure after posting says the reply was posted. On a tracker ticket's mirror (label
-//   source, never built) it only posts and takes needs-human off: no counters, no wake, no --budget (exit 2).
+//   source, never built) it only posts and takes needs-human off: no counters, no wake, no --budget (exit 2). On a child
+//   holding roundhouse sync's "left your tracker filter" question (src/sources.js dropsChild), the reply "Drop it" closes it
+//   as wontfix (no wake); its mirror closes at the next sync once nothing planned from it is open.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
 import { bounded, commands, loggedSpend, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, storedQuestion } from "./core.js";
+import { dropsChild } from "./sources.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
 
@@ -108,14 +111,18 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			if (posted) {
 				await must(["kata", "comment", short, "-m", text]);
 			}
+			const drop = !source && dropsChild(shown.issue, text);
+			if (drop) await must(["kata", "close", short, "--wontfix", "-m", "Dropped on your reply: its tracker ticket left your filter."])
+				.catch((e) => fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but closing it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`));
 			try {
-				if (!source) requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
+				if (!source && !drop) requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
 				await must(["kata", "label", "rm", short, "needs-human"]);
 			} catch (e) {
 				fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but removing needs-human failed: ${e.message}\nRun the same command again to retry the removal; the reply isn't posted twice.`);
 			}
 			const done = `${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human.`;
 			if (source) { stdout(`${done} It's a tracker ticket's mirror, which is never built: it stays open${shown.children.length ? "" : `; plan it with roundhouse plan ${short}`}.`); return 0; }
+			if (drop) { stdout(`${done} Closed ${short} as wontfix: its tracker ticket left your filter. Its mirror closes at the next sync once nothing planned from it is open.`); return 0; }
 			const owner = lockOwner(join(dir, "loop.lock"));
 			let woke = false;
 			if (owner?.protocol === 2 && pidAlive(owner.pid)) try { signalLoop(dir, owner, "SIGUSR2", { platform, kill }); woke = true; } catch {} // gone since: the next loop applies it

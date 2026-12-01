@@ -18,6 +18,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
 import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
+import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
 
 const usage = `usage: roundhouse doctor [--json]
@@ -227,6 +228,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		});
 
 		const dir = join(common, "roundhouse");
+		// The tracker source in one line, from the last pass's record (src/sources.js): never runs the command.
+		if (config) await check("source", () => {
+			if (!config.source) return add("source", "note", "not configured: no tracker decides which tickets are yours (docs/sources.md)", null, { configured: false });
+			const s = sourceState(dir), text = `configured (${config.source.command}, every ${config.source.every} s); last sync: ${sourceLine(s, Date.now())}`;
+			if (s.ok === false) return add("source", "fail", text, `Run the command in ${root} to see its error, fix it or source.command in ${CONFIG}, then roundhouse sync.`, { configured: true, ...s });
+			add("source", "ok", text, null, { configured: true, ...s });
+		});
 		await check("loop", () => {
 			const ownerFile = join(dir, "loop.lock/owner.json");
 			let owner;

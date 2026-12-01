@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, commands, CONFIG, questionWrites, readConfig, readJson } from "./core.js";
+import { ago, atomicWrite, commands, CONFIG, questionWrites, readConfig, readJson } from "./core.js";
 import { fileLock } from "./verify.js";
 
 export const usage = "usage: roundhouse sync [--json]";
@@ -34,6 +34,13 @@ export const goneQuestion = (key) => ({
 	recommended: "Drop it",
 	why: "The ticket is no longer yours in the tracker, so its work likely isn't wanted.",
 });
+// Whether a reply of text to issue answers goneQuestion with Drop it: its work.question (a string or an object) is
+// roundhouse sync's, and text is "Drop it" (any case, a final full stop allowed). roundhouse reply closes it then.
+export function dropsChild(issue, text) {
+	let q = issue?.metadata?.["work.question"];
+	if (typeof q === "string") try { q = JSON.parse(q); } catch { return false; }
+	return q?.by === "roundhouse" && typeof q.decision === "string" && q.decision.endsWith(goneQuestion("").decision) && /^drop it\.?$/i.test(text.trim());
+}
 
 // The last pass, in the loop's state dir (.git/roundhouse): { at (ms, when it ended), ok, error (null when ok), mirrors
 // (open mirrors after the last pass that succeeded), since (ms: when the run of failures began; null when ok) }.
@@ -41,6 +48,11 @@ export const sourceFile = (dir) => join(dir, "source.json");
 export const lockFile = (dir) => join(dir, "sync.lock");
 const NEVER = { at: null, ok: null, error: null, mirrors: null, since: null };
 export function sourceState(dir) { try { return readJson(sourceFile(dir), null) ?? NEVER; } catch { return NEVER; } }
+// The last pass in a line (status's Source line, doctor's source finding): when it ran and how many open mirrors
+// (tickets) it left, or since when it fails.
+export const sourceLine = (s, now) => s.ok === null ? "not synced yet"
+	: s.ok ? `synced ${ago(now, s.at, { secs: true }) || "just now"}, ${s.mirrors} ticket${s.mirrors === 1 ? "" : "s"}`
+	: `failing since ${new Date(s.since ?? s.at).toTimeString().slice(0, 5)}: ${s.error}`;
 export function recordPass(dir, { ok, error = null, mirrors = null }, at) {
 	const last = sourceState(dir);
 	const rec = { at, ok, error: ok ? null : error, mirrors: ok ? mirrors : last.mirrors, since: ok ? null : last.ok === false ? last.since : at };

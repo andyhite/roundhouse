@@ -35,6 +35,20 @@ test("on a source mirror, --budget is refused with exit 2 and nothing posted: a 
 	expect(existsSync(f.state)).toBe(false);
 });
 
+test("Drop it on a child holding sync's left-the-filter question closes it as wontfix, with no clear asked; another answer or another question's Drop it queues it as usual", async () => {
+	const gone = (by) => ({ "work.question": JSON.stringify({ decision: "T-2 left your tracker filter. Keep building this?", options: [], recommended: "Drop it", why: "", by, at: "2026-01-02T00:00:00Z" }) });
+	const f = fixture(asked("c1", [c("roundhouse", "Decision: …", 2)], { metadata: gone("roundhouse") }), asked("c2", [c("roundhouse", "Decision: …", 2)], { metadata: gone("roundhouse") }),
+		asked("c3", [c("generator", "Drop it or keep it?", 2)], { metadata: gone("generator") }));
+	let r = await f.cli(["reply", "c1", "-m", "drop it."]);
+	expect([r.code, r.out, r.err]).toEqual([0, "Posted your reply on c1; removed needs-human. Closed c1 as wontfix: its tracker ticket left your filter. Its mirror closes at the next sync once nothing planned from it is open.\n", ""]);
+	expect(f.issues().c1).toMatchObject({ status: "closed", closed_reason: "wontfix", labels: [] });
+	expect(existsSync(join(f.state, "replied/c1"))).toBe(false);
+	for (const [id, text] of [["c2", "Keep building"], ["c3", "Drop it"]]) {
+		r = await f.cli(["reply", id, "-m", text]);
+		expect([r.code, f.issues()[id].status, existsSync(join(f.state, `replied/${id}`))]).toEqual([0, "open", true]);
+	}
+});
+
 test("waiting lists every issue waiting on you, oldest first, with its question: the newest comment that isn't yours", async () => {
 	const f = fixture(
 		asked("h2", [c("roundhouse", "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply.", 4)], { created_at: "2026-01-03T00:00:00Z" }),

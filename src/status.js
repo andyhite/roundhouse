@@ -5,8 +5,8 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ago, budgetSummary, readBudgets, CHECKS, committedChecks, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
-import { sourceState } from "./sources.js";
+import { budgetSummary, readBudgets, CHECKS, committedChecks, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { sourceLine, sourceState } from "./sources.js";
 import { runCommand } from "./command.js";
 
 
@@ -113,10 +113,6 @@ function timesText(times) {
 		...kinds.flatMap(([kind, k]) => [KIND_NAMES[kind] ?? kind, win("last 7 days", k.week), win("last 20 runs", k.last20), win("20 before", k.before20),
 			...(k.last20.runs && k.before20.median > 0 ? [`  last 20 vs 20 before: median ${k.last20.median >= k.before20.median ? "+" : ""}${Math.round((k.last20.median / k.before20.median - 1) * 100)}%${k.slower ? "  slower" : ""}`] : [])])].join("\n");
 }
-// status's Source line: when the last sync pass ran and how many open mirrors (tickets) it left, or since when it fails.
-const sourceLine = (s, now) => s.ok === null ? "not synced yet"
-	: s.ok ? `synced ${ago(now, s.at, { secs: true }) || "just now"}, ${s.mirrors} ticket${s.mirrors === 1 ? "" : "s"}`
-	: `failing since ${new Date(s.since ?? s.at).toTimeString().slice(0, 5)}: ${s.error}`;
 
 // Reads saved state only; returns the text report (or JSON) and whether every state file was readable.
 async function status(exec, json, env, alive) {

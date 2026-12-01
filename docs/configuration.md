@@ -111,7 +111,7 @@ Other keys, or a value that isn't a whole number 0 or more, stop the loop at sta
 
 ### `source`
 
-`command` (a non-blank string) runs with `sh -c` at the main checkout root and prints the tickets that are yours as one JSON array of `{ "key", "url", "title", "body" }`; its own CLI holds any tracker credential, roundhouse reads none. `every` is how often, in whole seconds (60 or more, default 300), a loop would run it; nothing runs it on a schedule yet. Any other key under `source`, a blank `command` or a bad `every` stops the loop at startup and is refused by `roundhouse config set`, naming the key and the file; `source` in the user config is refused as project-only. [Tracker sources](sources.md) gives the output contract and what a sync does.
+`command` (a non-blank string) runs with `sh -c` at the main checkout root and prints the tickets that are yours as one JSON array of `{ "key", "url", "title", "body" }`; its own CLI holds any tracker credential, roundhouse reads none. `every` is how often, in whole seconds (60 or more, default 300), a running loop syncs: at startup and then every `every` seconds. Any other key under `source`, a blank `command` or a bad `every` stops the loop at startup and is refused by `roundhouse config set`, naming the key and the file; `source` in the user config is refused as project-only. [Tracker sources](sources.md) gives the output contract, what a sync does and worked commands for GitHub Issues, Jira and Linear.
 
 ### Notes on `route` and `checks`
 

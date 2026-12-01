@@ -104,6 +104,21 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	expect(find("tool", /installed copy isn't checked/)[0].status).toBe("unknown");
 });
 
+concurrent("doctor's source line: a note when none is configured; configured, the command with the last sync's result, a failing one a fail; it never runs the command", async () => {
+	const { w, r, state } = healthy();
+	const line = async () => { const { report } = await doctor(w); return report.findings.filter((f) => f.area === "source").map(({ status, text, next }) => ({ status, text, next })); };
+	expect(await line()).toEqual([{ status: "note", text: "not configured: no tracker decides which tickets are yours (docs/sources.md)", next: null }]);
+	const command = `touch "$FAKE_DIR/source-ran"; echo []`;
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "lock.sh", source: { command } }));
+	expect(await line()).toEqual([{ status: "ok", text: `configured (${command}, every 300 s); last sync: not synced yet`, next: null }]);
+	writeFileSync(join(state, "source.json"), JSON.stringify({ at: Date.now() - 120_000, ok: true, error: null, mirrors: 3, since: null }));
+	expect(await line()).toEqual([{ status: "ok", text: `configured (${command}, every 300 s); last sync: synced 2m ago, 3 tickets`, next: null }]);
+	const since = new Date(2026, 0, 2, 14, 2).getTime();
+	writeFileSync(join(state, "source.json"), JSON.stringify({ at: since + 60_000, ok: false, error: "the source command exited 1: 401", mirrors: null, since }));
+	expect(await line()).toEqual([{ status: "fail", text: `configured (${command}, every 300 s); last sync: failing since 14:02: the source command exited 1: 401`, next: `Run the command in ${r.dir} to see its error, fix it or source.command in .roundhouse.json, then roundhouse sync.` }]);
+	expect(w.calls.some((c) => c.cmd[0] === "sh")).toBe(false);
+});
+
 concurrent("doctor never shows a password or token from the push remote, in URL or scp form", async () => {
 	const { w, r } = healthy();
 	for (const [url, shown] of [["https://user:s3cret@host/x.git", "https://host/x.git"], ["user:s3cret@host:x.git", "host:x.git"]]) {

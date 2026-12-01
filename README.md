@@ -22,6 +22,7 @@ Roundhouse works through a project's [kata](https://katatracker.com) issues unat
 - **`main` stays green.** A commit lands only after your check passes on it, and only by fast-forward.
 - **Runs in parallel.** Up to 8 sessions at once by default; issues that would collide are held back.
 - **One inbox.** Agents' questions and proposed changes from every project wait in **Needs you**.
+- **Your tracker decides.** Tickets assigned to you in GitHub Issues, Jira or Linear come in as kata issues for you to plan: [Tracker sources](docs/sources.md).
 - **Limits you set.** Cost limits per issue and per run. Anything stuck or over a limit waits for you.
 
 > [!WARNING]
