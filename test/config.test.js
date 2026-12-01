@@ -164,8 +164,8 @@ describe("roundhouse config", () => {
 		// an unset field with a default holds nothing: the default is its placeholder (a project's, the inherited value)
 		expect(at("worktrees").control).toMatchObject({ k: "text", value: "", placeholder: ".worktrees" });
 		expect(rows["checks.timeout@global"].control).toMatchObject({ k: "text", value: "", placeholder: "1200" });
-		// models: the judge's pi/smol; a role's model, with no Default model set, omp's own default
-		expect([at("model.judge").control.placeholder, at("model.generator").control.placeholder, at("model.default").control.placeholder]).toEqual(["pi/smol", "omp's default model", "omp's default model"]);
+		// models: the judge's pi/smol; a role's model, with no Default model set, omp's own default role
+		expect([at("model.judge").control.placeholder, at("model.generator").control.placeholder, at("model.default").control.placeholder]).toEqual(["pi/smol", "@default", "@default"]);
 		const withDefault = settingsView({ keys: SCHEMA.filter((s) => s.user).map((s) => ({ ...s, value: s.key === "model.default" ? "c/m" : s.default, userValue: s.key === "model.default" ? "c/m" : undefined })) }, []);
 		expect(withDefault.sections.flatMap((s) => s.rows).find((r) => r.id === "model.evaluator@global").control).toMatchObject({ value: "", placeholder: "c/m" });
 		expect(at("ask.timeoutSeconds").control).toMatchObject({ k: "number", step: 60 });
