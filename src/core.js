@@ -59,17 +59,9 @@ export function toolFindings({ version, path }, which = Bun.which) {
 // (which): each { feature, required, state, tool, path, why, next }. state is "on" (its tool found, at path), "off" (its
 // tool isn't on PATH: why) or "unavailable" (nothing implements it on this OS: why). Locks are required (lockTool);
 // keep-awake's inhibitor is caffeinate on macOS and systemd-inhibit on Linux (none on Windows); screen-lock detection
-// (ioreg on macOS, loginctl on Linux, for holdWhenLocked and the locked-screen alert; none on Windows); board lanes are tern-kata's machine lanes.toml,
-// path being lanesFile's; on Windows only, shell: the sh check, precheck and notify run with (findShell), required.
-// doctor reports them (platformFindings), init seeds the lanes there and the loop's startup acts on them.
+// (ioreg on macOS, loginctl on Linux, for holdWhenLocked and the locked-screen alert; none on Windows); on Windows only, shell: the sh
+// check, precheck and notify run with (findShell), required. doctor reports them (platformFindings) and the loop's startup acts on them.
 const OS_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
-// tern-kata's lanes.toml on platform, or null (Windows without APPDATA).
-export function lanesFile(platform, env = process.env) {
-	if (platform === "win32") return env.APPDATA ? win32.join(env.APPDATA, "tern-kata", "lanes.toml") : null;
-	const home = env.HOME || homedir();
-	if (platform === "darwin") return join(home, "Library/Application Support/tern-kata/lanes.toml");
-	return join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(home, ".config"), "tern-kata/lanes.toml");
-}
 // Path text compared the way platform's file system names it: on Windows either separator and any case (C:\x and c:/x
 // are one folder). pathWithin: path is dir itself or inside it.
 const pathKey = (p, platform) => (platform === "win32" ? p.replaceAll("\\", "/").toLowerCase() : p).replace(/\/+$/, "");
@@ -121,13 +113,12 @@ export function platformFeatures({ platform = process.platform, which = Bun.whic
 		const why = state === "unavailable" ? `nothing implements it on ${OS_NAMES[platform] ?? platform}` : state === "off" ? `${tool} isn't on PATH` : null;
 		return { feature, required: false, state, tool, path, why: why && `${why}; ${effect}`, next: null };
 	};
-	const lock = lockTool(which, platform), lanes = lanesFile(platform, env), [noLock, lockNext] = noLockTool(platform);
+	const lock = lockTool(which, platform), [noLock, lockNext] = noLockTool(platform);
 	const lockName = platform === "win32" ? WINDOWS_LOCK : lock ?? LOCK_TOOLS.join(" or ");
 	return {
 		locks: { feature: "locks", required: true, state: lock ? "on" : "off", tool: lockName, path: lock && which(lock), why: lock ? null : noLock, next: lock ? null : lockNext },
 		keepAwake: byOs("keep-awake", { darwin: "caffeinate", linux: "systemd-inhibit" }, "the machine may sleep while sessions run"),
 		screenLock: screenLockFeature(platform, which, env, byOs),
-		lanes: { feature: "board lanes", required: false, state: lanes ? "on" : "off", tool: null, path: lanes, why: lanes ? null : "APPDATA isn't set; init can't seed tern-kata's board lanes", next: null },
 		...(platform === "win32" && { shell: shellFeature(which) }), // macOS and Linux always have one
 	};
 }

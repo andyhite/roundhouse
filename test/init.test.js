@@ -1,16 +1,15 @@
 import { expect } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { LOCK_TOOL_NEXT, NO_LOCK_TOOL, lanesFile } from "../src/core.js";
+import { basename, join } from "node:path";
+import { LOCK_TOOL_NEXT, NO_LOCK_TOOL } from "../src/core.js";
 import { main as doctorMain } from "../src/doctor.js";
 import { main as initMain } from "../src/init.js";
 import { writeCopy } from "../src/links.js";
 import { answer, repoWorld } from "./repo-world.js";
-import { backstop, concurrent as test, isolatedEnv, patient, refuseFileLinks, scratchDir } from "./loop-fixture.js";
-import { runCommand } from "../src/command.js";
+import { concurrent as test, refuseFileLinks, scratchDir } from "./loop-fixture.js";
 
 // Runs roundhouse init in-process on a repoWorld: git comes from the world's model, kata is answered here (project
-// uid UID1, metadata from a test) and every kata call is logged. Nothing touches the real tracker. platform: the OS init
+// uid UID1) and every kata call is logged. Nothing touches the real tracker. platform: the OS init
 // is told it runs on (macOS unless a test says; on Windows the world's PATH has powershell, the lock's tool there),
 // env: additions to the world's, name: the checkout's folder. f.kata({ [project]: aliases | null }): what `kata projects
 // show` says of those names: the checkouts (a path, local://) or remotes (git) that use it, or null for kata's not_found;
@@ -19,7 +18,7 @@ function fixture({ commit = false, platform = "darwin", env = {}, symlink, name 
 	const w = repoWorld({ prefix: "init-" });
 	if (platform === "win32") w.onPath("powershell");
 	const r = w.repo(join(w.base, name), { commit }), repo = r.dir, home = w.home, log = [];
-	let metadata = "{}", projects = {};
+	let projects = {};
 	w.override((cmd) => {
 		if (cmd[0] !== "kata") return undefined;
 		log.push(cmd.slice(1).join(" "));
@@ -27,7 +26,7 @@ function fixture({ commit = false, platform = "darwin", env = {}, symlink, name 
 			const known = projects[cmd[3]];
 			if (known === null) return answer(4, "", JSON.stringify({ error: { kind: "not_found", message: `project selector "${cmd[3]}" did not match any project`, exit_code: 4 } }));
 			const aliases = (known ?? []).map((a) => (a.startsWith("/") ? { alias_identity: `local://${a}`, alias_kind: "local" } : { alias_identity: a, alias_kind: "git" }));
-			return answer(0, JSON.stringify({ kata_api_version: 1, project: { uid: "UID1", name: cmd[3], metadata: JSON.parse(metadata) }, aliases }));
+			return answer(0, JSON.stringify({ kata_api_version: 1, project: { uid: "UID1", name: cmd[3], metadata: {} }, aliases }));
 		}
 		return undefined; // init: the world's fake kata writes .kata.toml
 	});
@@ -35,7 +34,7 @@ function fixture({ commit = false, platform = "darwin", env = {}, symlink, name 
 	// tern-kata's lanes file as src/init.js finds it on that platform, under the world's HOME: the test reads no host file, so it runs anywhere.
 	const lanes = { darwin: join(home, "Library/Application Support/tern-kata/lanes.toml"), linux: join(home, ".config/tern-kata/lanes.toml") }[platform];
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
-	return { w, r, repo, init, lanes, seed, bin: w.bin, kata: (p) => { projects = p; }, metadata: (json) => { metadata = json; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };
+	return { w, r, repo, init, lanes, seed, bin: w.bin, kata: (p) => { projects = p; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };
 }
 
 test("without a check it changes nothing and asks for one", async () => {
@@ -286,7 +285,6 @@ test("a project's own /roundhouse-next is left to override the shared one", asyn
 test("on Windows with symlinks refused: init copies kata.js and every prompt with the tool's bytes; doctor fails a copy of an older prompt, naming it, until init refreshes it; a prompt of the user's own is kept and doctor says so", async () => {
 	const symlink = refuseFileLinks();
 	const f = await fixture({ platform: "win32", symlink });
-	f.metadata('{"tern.lanes":"[]"}'); // no lanes file to place: APPDATA is the next issue's
 	const prompts = join(import.meta.dir, "../prompts"), names = readdirSync(prompts).filter((n) => n.endsWith(".md"));
 	const doctor = async () => JSON.parse((await f.w.main(doctorMain, ["doctor", "--json"], { cwd: f.repo, platform: "win32" })).out).findings.filter((x) => x.area === "links");
 	const r = await f.init("--check", "make test");
@@ -324,60 +322,42 @@ test("on Windows with symlinks refused: init copies kata.js and every prompt wit
 	expect(own.text).toBe(`${f.userNext} is a file, not roundhouse's link: it doesn't follow tool updates.`);
 });
 
-const lanesOf = (f) => Bun.TOML.parse(readFileSync(f.lanes, "utf8"));
-const ordered = ["needs-human", "generating", "evaluating", "needs-review", "needs-work"];
+// init writes nothing for tern-kata (a board lanes file nothing in roundhouse reads): no folder of that name under HOME
+// on either path rule, an existing lanes.toml's bytes untouched, and no failure connected to it.
+const ternKata = (dir) => readdirSync(dir, { recursive: true }).filter((p) => basename(p) === "tern-kata");
 
-test("seeds the board lanes under the project's real uid, and a rerun leaves the file alone", async () => {
-	const f = (await fixture());
-	expect((await f.init("--check", "make test")).code).toBe(0);
-	expect(lanesOf(f)).toEqual({ UID1: { name: "repo", labels: ordered } });
-	const bytes = readFileSync(f.lanes, "utf8");
-	expect((await f.init()).code).toBe(0);
-	expect(readFileSync(f.lanes, "utf8")).toBe(bytes);
-});
-
-test("on Linux the lanes go to ~/.config/tern-kata/lanes.toml without an absolute XDG_CONFIG_HOME, and under it with one", async () => {
-	for (const xdg of [undefined, "relative/config"]) {
-		const f = await fixture({ platform: "linux", env: { XDG_CONFIG_HOME: xdg } });
+test("init creates no tern-kata folder under HOME on the macOS and Linux path rules, an absolute XDG_CONFIG_HOME included", async () => {
+	const xdg = scratchDir("init-xdg-");
+	for (const [platform, env] of [["darwin", {}], ["linux", {}], ["linux", { XDG_CONFIG_HOME: "relative/config" }], ["linux", { XDG_CONFIG_HOME: xdg }]]) {
+		const f = fixture({ platform, env });
 		const r = await f.init("--check", "make test");
 		expect(r.code).toBe(0);
-		expect(r.out).toContain(`added board lanes for repo to ${f.lanes}`);
-		expect(lanesOf(f)).toEqual({ UID1: { name: "repo", labels: ordered } });
-		expect(existsSync(join(f.w.home, "Library"))).toBe(false);
+		expect(r.out).not.toMatch(/lanes|tern-kata/i);
+		expect(ternKata(f.w.home)).toEqual([]);
+		expect(existsSync(f.lanes)).toBe(false);
 	}
-	const xdg = scratchDir("init-xdg-");
-	const f = await fixture({ platform: "linux", env: { XDG_CONFIG_HOME: xdg } });
-	expect((await f.init("--check", "make test")).code).toBe(0);
-	expect(Bun.TOML.parse(readFileSync(join(xdg, "tern-kata/lanes.toml"), "utf8"))).toEqual({ UID1: { name: "repo", labels: ordered } });
+	expect(ternKata(xdg)).toEqual([]);
 });
 
-test("an existing local mapping, other projects and Done settings survive byte for byte", async () => {
-	const f = (await fixture());
-	const mine = '# mine\n["OTHER"]\nname = "x"\nlabels = ["a"]\n\n["UID1"]\nname = "custom"\nlabels = ["b", "c"]\ndone_days = 3\n';
-	f.seed(mine);
-	expect((await f.init("--check", "make test")).code).toBe(0);
-	expect(readFileSync(f.lanes, "utf8")).toBe(mine);
-	const g = (await fixture());
-	const other = '# mine\n["OTHER"]\nname = "x"\nlabels = ["a"]\ndone_cards = 5';
-	g.seed(other);
-	expect((await g.init("--check", "make test")).code).toBe(0);
-	expect(readFileSync(g.lanes, "utf8").startsWith(other)).toBe(true);
-	expect(lanesOf(g)).toEqual({ OTHER: { name: "x", labels: ["a"], done_cards: 5 }, UID1: { name: "repo", labels: ordered } });
+test("an existing lanes.toml, a malformed one included, keeps its bytes through init and a rerun", async () => {
+	for (const platform of ["darwin", "linux"]) {
+		for (const mine of ['# mine\n["OTHER"]\nname = "x"\nlabels = ["a"]\n\n["UID1"]\nname = "custom"\nlabels = ["b", "c"]\ndone_days = 3\n', "[broken"]) {
+			const f = fixture({ platform });
+			f.seed(mine);
+			expect((await f.init("--check", "make test")).code).toBe(0);
+			expect((await f.init()).code).toBe(0);
+			expect(readFileSync(f.lanes, "utf8")).toBe(mine);
+			expect(existsSync(`${f.lanes}.lock`)).toBe(false);
+		}
+	}
 });
 
-test("shared project lanes are not shadowed by a machine entry", async () => {
-	const f = (await fixture());
-	f.metadata('{"tern.lanes":{"labels":["a"]}}');
-	expect((await f.init("--check", "make test")).code).toBe(0);
-	expect(existsSync(f.lanes)).toBe(false);
-});
-
-test("a malformed lanes file is reported and left untouched", async () => {
-	const f = (await fixture());
-	f.seed("[broken");
-	const r = (await f.init("--check", "make test"));
-	expect(r.code).toBe(1);
-	expect(readFileSync(f.lanes, "utf8")).toBe("[broken");
+test("on Windows with APPDATA unset init succeeds and says nothing of board lanes", async () => {
+	const f = fixture({ platform: "win32", symlink: refuseFileLinks() });
+	const r = await f.init("--check", "make test");
+	expect(r.code).toBe(0);
+	expect(r.out).not.toMatch(/lanes|tern-kata|APPDATA/i);
+	expect(ternKata(f.w.home)).toEqual([]);
 });
 
 test("a kata project of the folder's name another checkout uses is refused with nothing written; --project picks another; a bound checkout reruns", async () => {
@@ -421,21 +401,3 @@ test("a .kata.toml naming a project kata lacks is refused before anything is wri
 	expect(r.out).toBe(".kata.toml names the kata project gone, which this machine's kata doesn't have. Create it: kata projects create gone, then Set up again. Nothing changed.\n");
 	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
 });
-
-// Real processes: the race is between inits in separate processes, and the lock is the kernel's. Each repo is its own
-// kata project (the fake kata's uid-<name>), all with one HOME and so one lanes.toml and one set of prompt links.
-test("concurrent inits of different projects in separate processes each keep their board lanes", async () => {
-	const root = scratchDir("init-race-"), home = join(root, "home"), bin = join(root, "bin");
-	for (const d of [home, bin]) mkdirSync(d);
-	symlinkSync(join(import.meta.dir, "fake-loop-kata.js"), join(bin, "kata"));
-	const env = isolatedEnv({ HOME: home, PATH: `${bin}:${process.env.PATH}` });
-	const names = ["p0", "p1", "p2", "p3", "p4", "p5"];
-	const rs = await Promise.all(names.map(async (name) => {
-		const dir = join(root, name);
-		mkdirSync(dir);
-		expect((await runCommand(["git", "init", "-q", "-b", "main"], { cwd: dir, env })).code).toBe(0);
-		return runCommand([join(import.meta.dir, "../bin/roundhouse"), "init", "--check", "true"], { cwd: dir, env, timeout: patient(20_000) });
-	}));
-	for (const r of rs) expect(r).toMatchObject({ code: 0, err: "" });
-	expect(Object.keys(Bun.TOML.parse(readFileSync(lanesFile(process.platform, env), "utf8"))).sort()).toEqual(names.map((n) => `uid-${n}`)); // real processes: this OS's lanes file
-}, backstop(30_000));

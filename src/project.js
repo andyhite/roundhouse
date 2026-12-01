@@ -29,8 +29,8 @@ export const tempFolders = (env, platform = process.platform) => (platform === "
 
 
 // main({ argv }) (argv as after `roundhouse`) returns the exit code. Commands run through `run`, in `cwd` with `env`;
-// platform is the OS (process.platform's names). flock: init's lanes.toml lock (src/init.js), passed on.
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock, stdout = console.log, stderr = console.error, platform = process.platform }) {
+// platform is the OS (process.platform's names).
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform }) {
 	const [sub, ...args] = argv.slice(1);
 	const out = (v, code = 0) => { stdout(JSON.stringify(v)); return code; };
 	const home = env.HOME || homedir();
@@ -142,7 +142,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (!before) return out({ ok: false, wrote: [], output: "", error: `${dir} isn't a git checkout.` }, 1);
 		const so = [], se = [];
 		let code, steps = { warnings: [], next: [] };
-		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, flock, stdout: (t) => so.push(t), stderr: (t) => se.push(t), report: (r) => { steps = r; } }); } catch (e) { code = 1; se.push(e?.message ?? String(e)); }
+		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, stdout: (t) => so.push(t), stderr: (t) => se.push(t), report: (r) => { steps = r; } }); } catch (e) { code = 1; se.push(e?.message ?? String(e)); }
 		const o = so.join("\n").trim(), er = se.join("\n").trim();
 		const after = (await status()) ?? new Map();
 		const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();

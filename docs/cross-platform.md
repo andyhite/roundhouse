@@ -35,7 +35,6 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | `cp -c -R` | `src/worktrees.js:52` | `caches` | The copy fails silently; the worktree builds from scratch |
 | `caffeinate -i`/`-di`/`-dims -w <pid>` (`keepAwake`) | `src/loop.js` (`inhibitorCommand` in `src/core.js`) | Keeping the Mac awake while a loop runs; Linux uses `systemd-inhibit` | One feed line; the loop goes on, sessions keep their `power.sleepPrevention` |
 | `ioreg` (`CGSSessionScreenIsLocked`) | `src/loop.js` (`lockProbe`, `lockState` in `src/core.js`) | `holdWhenLocked`, the screen-locked alert; Linux reads `loginctl` (`LockedHint`) | A probe that can't be read is unknown: no alert, launches go on, the feed says so once |
-| `~/Library/Application Support/tern-kata/lanes.toml` | `src/init.js:105` | Board lanes | Written to a folder nothing reads |
 | `~/Library/Application Support/Tern/omp/bin`, Homebrew folders | `host.luau`'s `buildPath` | The plugin's PATH on macOS only; Linux and Windows get their own folders | Skipped when absent |
 
 ### POSIX only (works on Linux, not on Windows)
@@ -84,7 +83,7 @@ What Windows doesn't get:
 
 1. The precheck runs on Linux in a container with one command.
 2. Locks work on Linux.
-3. `doctor` and loop startup say which OS-dependent features are on, off or unavailable; init's board-lanes path is per OS.
+3. `doctor` and loop startup say which OS-dependent features are on, off or unavailable.
 4. Worktrees are made by `omp worktree add`; `caches`, `busy` and `cp -c` are gone.
 5. `keepAwake` is a per-project setting on every OS.
 6. Screen-lock detection works on Linux and is reported unavailable where it can't work.

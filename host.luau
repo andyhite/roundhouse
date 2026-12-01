@@ -1325,7 +1325,7 @@ local function dialogOverlay(d: any): any
 		field("Check command", nil, "field", "text")
 		table.insert(body, keyed(tern.ui.text(tern.ui.span(if d.bound then "Project: the kata project .kata.toml binds." else "Project: the kata project whose issues this loop builds.", "muted")), "project-about"))
 		field("Project", nil, "project", "project", if d.bound then "Bound by .kata.toml" else nil)
-		table.insert(body, keyed(tern.ui.text(tern.ui.span("Also links slash commands into omp's prompts folder, adds the project to kata and adds board lanes. Details: docs/files.md.", "muted")), "outside"))
+		table.insert(body, keyed(tern.ui.text(tern.ui.span("Also links slash commands into omp's prompts folder and adds the project to kata. Details: docs/files.md.", "muted")), "outside"))
 		if d.error then
 			table.insert(body, keyed(tern.ui.text(tern.ui.span(d.error, "error")), "error"))
 		end

@@ -47,7 +47,7 @@ test.skipIf(process.platform !== "win32")("Windows only, for real: init in a tem
 	const dir = mkdtempSync(join(tmpdir(), "roundhouse-win-")), repo = join(dir, "repo"), home = join(dir, "home"), bin = join(dir, "bin");
 	try {
 		for (const d of [repo, home, bin]) mkdirSync(d, { recursive: true });
-		// Only looked for on PATH: kata is answered in-process below, and the lanes lock is the stand-in flock.
+		// Only looked for on PATH: kata is answered in-process below.
 		writeFileSync(join(bin, "kata.cmd"), "@exit /b 1\r\n");
 		const env = {
 			...process.env, HOME: home, USERPROFILE: home, XDG_STATE_HOME: join(home, ".state"), XDG_CONFIG_HOME: join(home, ".config"), APPDATA: join(home, "AppData"),
@@ -61,7 +61,7 @@ test.skipIf(process.platform !== "win32")("Windows only, for real: init in a tem
 			return { code: 1, out: "", err: `no kata ${cmd[1]} here` };
 		};
 		const out = [];
-		const deps = { cwd: repo, env, run, flock: async () => ({ code: 0, release() {} }), stdout: (t) => out.push(t), stderr: (t) => out.push(t) };
+		const deps = { cwd: repo, env, run, stdout: (t) => out.push(t), stderr: (t) => out.push(t) };
 		const code = await initMain({ ...deps, argv: ["init", "--check", "exit 0"] });
 		expect({ code, out }).toMatchObject({ code: 0 });
 		out.length = 0;

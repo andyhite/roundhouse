@@ -4,10 +4,7 @@
 // .omp/extensions/kata.js (kata's contract in every omp prompt; kept out of git through .git/info/exclude, and the loop
 // links it into each worktree) and, user-level, every prompt in prompts/: /roundhouse-next, which every session starts
 // with, and the commands you run yourself (a project's .omp/commands/<name>.md overrides one), to this tool so every
-// repo runs the current version. Outside the repo it also adds the loop's board
-// lanes for the project to tern-kata's lanes.toml (lanesFile in src/core.js: macOS ~/Library/Application Support/tern-kata/,
-// Linux $XDG_CONFIG_HOME or ~/.config/tern-kata/, Windows %APPDATA%\tern-kata\) when neither kata
-// nor that file has them, under flock(2) on lanes.toml.lock beside it, so concurrent inits keep each other's entries.
+// repo runs the current version.
 // Never overwrites a file; a link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked.
 // On Windows a link is placed as src/links.js does (a copy where the system refuses a symlink), and a copy of its own
 // whose source changed is refreshed. For a publish "pr" project it also
@@ -17,14 +14,12 @@
 // another), and a .kata.toml naming a project this machine's kata lacks is refused with how to create it.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process
-// (symlink: fs.symlinkSync or a stand-in, as src/links.js takes it). flock(file)
-// takes the lanes.toml lock as verify's fileLock does (asked once, without waiting; { code: 75 } while another holds it).
+// (symlink: fs.symlinkSync or a stand-in, as src/links.js takes it).
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, atomicWrite, excludeFromGit, kataNotFound, lanesFile, loadConfig, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, sameContent, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, excludeFromGit, kataNotFound, loadConfig, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, sameContent, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
-import { fileLock } from "./verify.js";
 import { ownCopy, place, refreshCopy } from "./links.js";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
@@ -36,7 +31,7 @@ const NEW_BUDGET = { issue: 10, run: 50 };
 export const NAME_TAKEN = "kata already has a project named";
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {} }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {} }) {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
 	const wrote = [];
 	let code = 0;
@@ -117,13 +112,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 		let proj;
 		try { proj = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
-		if (!proj) fail(".kata.toml names no [project] name: can't seed the board lanes.");
+		if (!proj) fail(".kata.toml names no [project] name.");
 		const shown = await show(proj);
 		if (shown.code && kataNotFound(shown)) { const m = missingProject(proj); fail(`${m.text} ${m.next}`); }
 		if (shown.code) fail(`kata projects show ${proj} failed: ${shown.err || shown.out}`);
-		let info;
-		try { info = JSON.parse(shown.out).project; } catch { fail(`kata projects show ${proj} returned unreadable JSON.`); }
-		if (!info?.uid) fail(`kata projects show ${proj} returned no uid.`);
 
 		if (hasConfig) done.push(`kept ${CONFIG}`);
 		else {
@@ -140,41 +132,6 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (config.publish === "pr")
 			for (const f of await prFindings({ run, cwd: here, env, which }))
 				if (f.status === "ok") done.push(f.text); else warnings.push(f.next ? `${f.text} ${f.next}` : f.text);
-
-		// Board lanes: tern-kata reads project.metadata['tern.lanes'], then the machine lanes.toml table keyed by
-		// the project's uid. Seed the loop's lanes only where neither exists; never touch a table that's there.
-
-		if (info.metadata?.["tern.lanes"]) done.push(`kept the shared board lanes of ${proj}`);
-		else {
-			const lanes = lanesFile(platform, env);
-			if (!lanes) fail("APPDATA isn't set: can't place tern-kata's board lanes file.");
-			const lockFile = `${lanes}.lock`;
-			// Held through the read and the write, so concurrent inits each append to the file the other left. Asked
-			// every 200 ms for up to 30 s; the kernel frees it however init ends.
-			mkdirSync(dirname(lanes), { recursive: true });
-			let hold;
-			for (const deadline = Date.now() + 30_000; ; await Bun.sleep(200)) {
-				try { hold = await flock(lockFile); } catch (e) { fail(`can't open ${lockFile}: ${e.message}`); }
-				if (hold.code !== 75 || Date.now() >= deadline) break;
-			}
-			if (hold.code !== 0) fail(`couldn't lock ${lockFile}: ${hold.error ?? `${lockTool(which, platform)} exited ${hold.code}.`} ${lanes} left untouched.`);
-			try {
-				let text = "";
-				try { text = readFileSync(lanes, "utf8"); } catch (e) { if (e.code !== "ENOENT") fail(`can't read ${lanes}: ${e.message}`); }
-				const parse = (t) => { try { return Bun.TOML.parse(t); } catch (e) { fail(`${lanes} isn't valid TOML, left untouched: ${e.message}`); } };
-				// The trailing newline surfaces a header cut off at EOF that some parsers accept.
-				const table = parse(text + "\n");
-				if (table[info.uid]) done.push(`kept the board lanes of ${proj} in ${lanes}`);
-				else {
-					const labels = JSON.stringify(["needs-human", "generating", "evaluating", "needs-review", "needs-work"]).replaceAll(",", ", ");
-					const sep = !text ? "" : text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
-					const next = `${text}${sep}[${JSON.stringify(info.uid)}]\nname = ${JSON.stringify(info.name ?? proj)}\nlabels = ${labels}\n`;
-					parse(next);
-					atomicWrite(lanes, next);
-					done.push(`added board lanes for ${proj} to ${lanes}`);
-				}
-			} finally { hold.release(); }
-		}
 
 		const link = (src, dest) => {
 			let st = null;

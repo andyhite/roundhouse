@@ -291,7 +291,7 @@ concurrent("doctor fails on a PATH with neither lockf nor flock, naming both, on
 	expect(linux.find("platform", /lockf|flock/)).toEqual([expect.objectContaining({ status: "ok", text: `locks on: flock at ${at}`, data: { feature: "locks", state: "on", tool: "flock", path: at, why: null } })]);
 });
 
-concurrent("doctor's platform area on macOS: locks, keep-awake (its level and inhibitor) and screen-lock detection on, the lanes file's path; a missing tool is a note naming it", async () => {
+concurrent("doctor's platform area on macOS: locks, keep-awake (its level and inhibitor) and screen-lock detection on; a missing tool is a note naming it", async () => {
 	const { w } = healthy();
 	const caffeinate = w.onPath("caffeinate"), ioreg = w.onPath("ioreg");
 	const mac = await doctor(w, undefined, { platform: "darwin" });
@@ -300,7 +300,6 @@ concurrent("doctor's platform area on macOS: locks, keep-awake (its level and in
 		["ok", `locks on: lockf at ${join(w.bin, "lockf")}`],
 		["ok", `keep-awake "idle" on: caffeinate -i -w <loop pid> (caffeinate at ${caffeinate})`],
 		["ok", `screen-lock detection on: ioreg at ${ioreg}`],
-		["ok", `board lanes: ${join(w.home, "Library/Application Support/tern-kata/lanes.toml")}`],
 	]);
 	expect(mac.find("platform", /^keep-awake/)[0].data).toMatchObject({ level: "idle", inhibitor: "caffeinate -i -w <loop pid>" });
 	expect(mac.human).toContain(`✓ platform: keep-awake "idle" on: caffeinate -i -w <loop pid> (caffeinate at ${caffeinate})`);
@@ -336,20 +335,18 @@ concurrent("doctor on Linux: locks on with flock; keep-awake through systemd-inh
 	const loginctl = w.onPath("loginctl");
 	expect((await doctor(w, undefined, { platform: "linux" })).find("platform", /^screen-lock/)).toEqual([expect.objectContaining({ status: "note", data: expect.objectContaining({ state: "unavailable", why: expect.stringContaining("no login session") }) })]);
 	expect((await doctor(w, undefined, { platform: "linux", env: { XDG_SESSION_ID: "2" } })).find("platform", /^screen-lock/)).toEqual([expect.objectContaining({ status: "ok", text: `screen-lock detection on: loginctl at ${loginctl}`, data: expect.objectContaining({ state: "on", tool: "loginctl" }) })]);
-	expect(find("platform", /^board lanes/)[0].text).toBe(`board lanes: ${join(w.home, ".config/tern-kata/lanes.toml")}`);
 	expect(human).toStartWith("Nothing to fix.");
 	const inhibit = w.onPath("systemd-inhibit");
 	expect((await doctor(w, undefined, { platform: "linux" })).find("platform", /^keep-awake/)[0]).toMatchObject({ status: "ok", text: `keep-awake "idle" on: systemd-inhibit --what=idle --who=roundhouse --why=a roundhouse loop is running --mode=block sh -c while kill -0 <loop pid> 2>/dev/null; do sleep 1; done (systemd-inhibit at ${inhibit})` });
 });
 
-concurrent("doctor on Windows: the lanes file is under APPDATA; keep-awake and screen-lock detection are unavailable; no APPDATA is a note", async () => {
+concurrent("doctor on Windows: keep-awake and screen-lock detection are unavailable; --json has no entry mentioning lanes, with or without APPDATA", async () => {
 	const { w } = healthy();
-	const appdata = "C:\\Users\\a\\AppData\\Roaming";
-	const win = await doctor(w, undefined, { platform: "win32", env: { APPDATA: appdata } });
-	expect(win.find("platform", /^board lanes/)[0]).toMatchObject({ status: "ok", text: `board lanes: ${appdata}\\tern-kata\\lanes.toml`, data: { path: `${appdata}\\tern-kata\\lanes.toml` } });
-	for (const f of [/^keep-awake/, /^screen-lock/]) expect(win.find("platform", f)[0]).toMatchObject({ status: "note", data: { state: "unavailable", why: expect.stringContaining("nothing implements it on Windows") } });
-	const bare = await doctor(w, undefined, { platform: "win32" });
-	expect(bare.find("platform", /^board lanes/)[0]).toMatchObject({ status: "note", text: "board lanes off: APPDATA isn't set; init can't seed tern-kata's board lanes.", data: { path: null } });
+	for (const env of [{ APPDATA: "C:\\Users\\a\\AppData\\Roaming" }, {}]) {
+		const win = await doctor(w, undefined, { platform: "win32", env });
+		for (const f of [/^keep-awake/, /^screen-lock/]) expect(win.find("platform", f)[0]).toMatchObject({ status: "note", data: { state: "unavailable", why: expect.stringContaining("nothing implements it on Windows") } });
+		expect(JSON.stringify(win.report)).not.toMatch(/lanes/i);
+	}
 });
 
 concurrent("doctor on Windows: locks are on through powershell, which Windows ships, naming the mechanism, with neither lockf nor flock; without powershell on PATH they fail naming it", async () => {

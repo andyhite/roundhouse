@@ -913,7 +913,7 @@ case("main-b: Set up asks for the check, runs roundhouse init with it, lists wha
 	end
 	pick(b, "project /r/lambda")
 	b.press("main", "setup")
-	for _, t in { "Set up lambda", "Check command for lambda", "scripts/check", "Cancel", "Set up", "Also links slash commands into omp's prompts folder, adds the project to kata and adds board lanes. Details: docs/files.md." } do
+	for _, t in { "Set up lambda", "Check command for lambda", "scripts/check", "Cancel", "Set up", "Also links slash commands into omp's prompts folder and adds the project to kata. Details: docs/files.md." } do
 		has(overlay(), t, "the check overlay, the suggestion filled in")
 	end
 	-- Esc closes the overlay and runs nothing

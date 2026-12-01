@@ -255,7 +255,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		ctl("wait", "400");
 		shot(`${width}-setup`);
 		const form = setupCard();
-		expect(textOf(form)).toContain("Also links slash commands into omp's prompts folder, adds the project to kata and adds board lanes. Details: docs/files.md.");
+		expect(textOf(form)).toContain("Also links slash commands into omp's prompts folder and adds the project to kata. Details: docs/files.md.");
 		for (const b of [...within(form, "sf-button"), ...within(form, "sf-input")]) {
 			const label = within(b, "sf-btn-label")[0];
 			if (!inside(b.rect, form.rect)) seen.push(`${width}-setup: ${label?.text ?? "field"} at ${b.rect} outside the overlay ${form.rect}`);
