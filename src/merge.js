@@ -80,7 +80,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand } from "./command.js";
-import { CHECKS, committedChecks, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
+import { CHECKS, committedChecks, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId, statusUnderHold } from "./core.js";
 import { fileLock, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
@@ -167,14 +167,14 @@ export function startMerge({ argv, cwd = process.cwd(), env = process.env, run =
 const ownerOf = (text, branch) => {
 	try {
 		const list = JSON.parse(text);
-		return (Array.isArray(list) ? list : list.issues).find((i) => (i.labels ?? []).includes("evaluating") && i.metadata?.["work.branch"] === branch)?.short_id ?? null;
+		return (Array.isArray(list) ? list : list.issues).find((i) => statusUnderHold(i) === "reviewing" && i.metadata?.["work.branch"] === branch)?.short_id ?? null;
 	} catch { return null; }
 };
 // The issue in kata's `list --json` whose work.branch is branch (an evaluating one first), or null.
 const issueOf = (text, branch) => {
 	try {
 		const list = JSON.parse(text), mine = (Array.isArray(list) ? list : list.issues).filter((i) => i.metadata?.["work.branch"] === branch);
-		return mine.find((i) => (i.labels ?? []).includes("evaluating")) ?? mine[0] ?? null;
+		return mine.find((i) => statusUnderHold(i) === "reviewing") ?? mine[0] ?? null;
 	} catch { return null; }
 };
 

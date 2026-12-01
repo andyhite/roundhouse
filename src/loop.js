@@ -856,7 +856,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const outcome = r.exit === -1 ? yellow("■ tab closed")
 			: r.exit !== 0 ? red(`✗ exited ${r.exit}`)
 			: r.status === "closed" ? green("✓ closed")
-			: r.labels.includes("needs-human") ? yellow("⚑ needs you")
+			: r.labels.includes("needs-human") ? yellow("⚑ needs you") // the labels the session left, as outcomeOf reads them
 			: r.labels.includes("needs-work") ? magenta("↺ needs work")
 			: r.labels.includes("needs-review") ? blue("→ review")
 			: dim("… unfinished");

@@ -7,6 +7,20 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win
 import { runCommand } from "./command.js";
 
 export const WORKING = ["generating", "evaluating"];
+// An issue's status in the loop, from a kata issue row (kata list's, kata show's with its label objects, or a run record's
+// {labels, status}): blocked (needs-human), reviewing (evaluating), building (generating), approved (merging), review
+// (needs-review), rejected (needs-work), triage (no intake.done) or ready, first match wins; null for what is no pipeline
+// item (labelled acceptance or source, or closed). statusUnderHold skips the hold: what a blocked issue returns to.
+const STATUS_LABELS = [["evaluating", "reviewing"], ["generating", "building"], ["merging", "approved"], ["needs-review", "review"], ["needs-work", "rejected"]];
+export const issueStatus = (row) => statusOf(row, true);
+export const statusUnderHold = (row) => statusOf(row, false);
+function statusOf(row, hold) {
+	const i = row?.issue ?? row ?? {}, labels = (row?.labels ?? i.labels ?? []).map((l) => l?.label ?? l);
+	if ((row?.status ?? i.status) === "closed" || labels.includes("acceptance") || labels.includes("source")) return null;
+	if (hold && labels.includes("needs-human")) return "blocked";
+	for (const [label, status] of STATUS_LABELS) if (labels.includes(label)) return status;
+	return (row?.metadata ?? i.metadata)?.["intake.done"] == null ? "triage" : "ready";
+}
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
 // infrastructure failures in a row before the loop drains. .roundhouse.json `limits` overrides them.
 export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
@@ -1141,11 +1155,10 @@ export function makeRouter(route, judge, gateway, warn, opts) {
 // Every open issue passes intake once before roundhouse next may pick it (its intake.done meta: done, asked or exempt).
 // What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: source issues, acceptance
 // children, the main-check repair issue, and work already in flight), "wait" (needs-human: until it leaves it), or "check".
-export const IN_FLIGHT = [...WORKING, "needs-review", "needs-work"];
 export function intakeKind(issue, repairId) {
-	const labels = issue.labels ?? [];
-	if (labels.includes("source") || labels.includes("acceptance") || issue.short_id === repairId || issue.owner || labels.some((l) => IN_FLIGHT.includes(l))) return "exempt";
-	return labels.includes("needs-human") ? "wait" : "check";
+	const under = statusUnderHold(issue);
+	if (!under || issue.short_id === repairId || issue.owner || ["building", "reviewing", "review", "rejected"].includes(under)) return "exempt";
+	return issueStatus(issue) === "blocked" ? "wait" : "check";
 }
 // A source issue (label source) mirrors an outside tracker's ticket: it is planned into child issues and never built.
 // Why it isn't picked, from its children (kata show's, closed ones too), for --queue and --dry-run alike.
@@ -2397,7 +2410,9 @@ export function supervision(p, repo) {
 }
 
 // ── control tower ───────────────────────────────────────────────────────────────────────────
-// A finished session's outcome (a log.jsonl record), as the loop's closing summary and the tower's dock name it.
+// A finished session's outcome (a log.jsonl record), as the loop's closing summary and the tower's dock name it. It reads
+// the labels the session left, not the issue's status (issueStatus): a closed issue's hold is still a blocker, and
+// needs-work names the sending back even beside needs-review.
 export const outcomeOf = (r) => r.interrupted ? "interrupted" : r.exit === -1 ? "tab closed" : r.exit ? "failed" : r.status === "closed" ? "closed"
 	: r.labels?.includes("needs-human") ? "needs-human" : r.handoff?.reported?.blocker ? "blocked"
 	: r.labels?.includes("needs-work") ? "sent back" : r.labels?.includes("needs-review") ? "to review" : "unfinished";

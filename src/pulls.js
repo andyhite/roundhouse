@@ -7,7 +7,7 @@
 // merging) and following() (a pass in flight, which the drain waits for).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWrite, PR_FIELDS, prState, submittedWork, WORKING } from "./core.js";
+import { atomicWrite, issueStatus, PR_FIELDS, prState, statusUnderHold, submittedWork } from "./core.js";
 
 export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, escalate, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
 	// ── pull requests (publish "pr") ────────────────────────────────────────────────────────────
@@ -48,8 +48,8 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			const seen = new Set();
 			for (const i of open.issues ?? open) {
 				const id = i.short_id, labels = i.labels ?? [], branch = i.metadata?.["work.branch"];
-				const tracked = labels.includes("merging");
-				if (!tracked && !(labels.includes("needs-review") && !i.owner && !labels.some((l) => WORKING.includes(l) || l === "needs-human"))) continue;
+				const tracked = statusUnderHold(i) === "approved";
+				if (!tracked && !(issueStatus(i) === "review" && !i.owner)) continue;
 				let pub = null;
 				try {
 					if (tracked) pub = submittedWork(statusDir, branch);

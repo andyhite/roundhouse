@@ -16,12 +16,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runCommand } from "./command.js";
-import { ago, atomicWrite, commands, CONFIG, questionWrites, readConfig, readJson } from "./core.js";
+import { ago, atomicWrite, commands, CONFIG, questionWrites, readConfig, readJson, statusUnderHold } from "./core.js";
 import { fileLock } from "./verify.js";
 
 export const usage = "usage: roundhouse sync [--json]";
 const DEADLINE = 60_000;
-const IN_FLIGHT = ["generating", "evaluating", "needs-review", "merging"];
+// a child in flight: being built or reviewed, waiting for review, or its pull request followed (merging)
+const IN_FLIGHT = ["building", "reviewing", "review", "approved"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 export const ticketHash = (t) => sha(JSON.stringify([t.key, t.url, t.title, t.body]));
@@ -148,7 +149,7 @@ export async function reconcile(tickets, { kata, now = () => new Date().toISOStr
 			const q = goneQuestion(key);
 			for (const c of open) {
 				const labels = c.labels ?? [];
-				if (c.owner || labels.some((l) => IN_FLIGHT.includes(l)) || askedAlready(c, q)) continue;
+				if (c.owner || IN_FLIGHT.includes(statusUnderHold(c)) || askedAlready(c, q)) continue;
 				for (const w of questionWrites("roundhouse", c.short_id, q, labels, now())) await kata(w);
 				asked++;
 			}

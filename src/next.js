@@ -25,7 +25,7 @@
 // fake kata; nextRun is the same for the loop and --dry-run, with runCommand's result.
 import { randomUUID } from "node:crypto";
 import { runCommand } from "./command.js";
-import { sourceWhy } from "./core.js";
+import { issueStatus, sourceWhy, statusUnderHold } from "./core.js";
 
 export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]";
 
@@ -34,19 +34,18 @@ const issues = (v) => (Array.isArray(v) ? v : v.issues);
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // The pick order, the one both the picks and --queue use: highest priority first (none set: last), then issues
 // for review, then the oldest.
-const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || (lab(a, "needs-review") ? 0 : 1) - (lab(b, "needs-review") ? 0 : 1) || cmp(a.created_at ?? "", b.created_at ?? "");
+// a source issue has no status (it's never built), so its labels rank it, as they hold it below
+const review = (i) => ((lab(i, "source") ? lab(i, "needs-review") : statusUnderHold(i) === "review") ? 0 : 1);
+const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || review(a) - review(b) || cmp(a.created_at ?? "", b.created_at ?? "");
 
-// kata ready's issues -> every pick in order, [{role, id, title, priority}]; acceptance entries are never picked.
+// kata ready's issues -> every pick in order, [{role, id, title, priority}]; acceptance entries (status null) are never picked.
 export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
 	return issues(ready)
 		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only))
 		.map((i) => (released.includes(i.short_id) ? { ...i, owner: null, labels: (i.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : i))
-		.filter((i) => i.owner == null && !lab(i, "generating") && !lab(i, "evaluating") && !lab(i, "merging") && !lab(i, "source") && i.metadata?.["intake.done"] != null)
+		.filter((i) => i.owner == null && ["review", "rejected", "ready"].includes(statusUnderHold(i)))
 		.sort(rank)
-		.flatMap((i) => {
-			const role = lab(i, "needs-review") ? "evaluator" : lab(i, "acceptance") ? null : "generator";
-			return role ? [{ role, id: i.short_id, title: i.title ?? null, priority: i.priority ?? null }] : [];
-		});
+		.map((i) => ({ role: statusUnderHold(i) === "review" ? "evaluator" : "generator", id: i.short_id, title: i.title ?? null, priority: i.priority ?? null }));
 }
 
 // kata ready's and kata list's issues -> --queue's {ready, notReady}; today is YYYY-MM-DD (UTC); children: Map of a
@@ -62,7 +61,8 @@ export function queue(ready, open, { today, children = new Map(), ...opts }) {
 		return by.length ? `blocked by ${by.join(", ")}` : "blocked";
 	};
 	const notReady = issues(open)
-		.filter((i) => !picked.has(i.short_id) && i.owner == null && !["generating", "evaluating", "acceptance", "needs-human", "merging"].some((l) => lab(i, l)))
+		// a source issue has no status (it's never built), so its hold is read off its needs-human label
+		.filter((i) => !picked.has(i.short_id) && i.owner == null && (lab(i, "source") ? !lab(i, "needs-human") : ["triage", "ready", "review", "rejected"].includes(issueStatus(i))))
 		.sort(rank)
 		.map((i) => ({ id: i.short_id, title: i.title ?? null, priority: i.priority ?? null, why: why(i) }));
 	return { ready: q, notReady };

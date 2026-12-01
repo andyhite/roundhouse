@@ -17,7 +17,7 @@
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, judgeTypeOf, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, submittedWork, TIERS, trunkRefusal, usage, WORKING } from "./core.js";
+import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, judgeTypeOf, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, statusUnderHold, submittedWork, TIERS, trunkRefusal, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 import { sourceState } from "./sources.js";
@@ -84,14 +84,14 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 	const settled = new Map();
 	const git = (cmd) => run(cmd, { cwd: root, env });
 	const prOf = (sub) => `pull request #${sub.pr.number}${sub.pr.url ? ` (${sub.pr.url})` : ""}`;
-	for (const i of open.filter((i) => i.labels?.includes("needs-review"))) {
+	for (const i of open.filter((i) => statusUnderHold(i) === "review")) {
 		const branch = i.metadata?.["work.branch"], p = await publishedWork(dir, branch, git);
 		if (p) { settled.set(i.short_id, `${p.was}: the loop settles it without another evaluator`); continue; }
 		const sub = submittedWork(dir, branch);
 		if (sub && (await git(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha) settled.set(i.short_id, `${branch} was submitted as ${prOf(sub)}: the loop puts it in merging and follows it, without another evaluator`);
 	}
 	// merging: the pull request the loop follows each round (src/loop.js followPulls), from roundhouse merge's record
-	const merging = new Map(open.filter((i) => i.labels?.includes("merging")).map((i) => [i.short_id, submittedWork(dir, i.metadata?.["work.branch"])])
+	const merging = new Map(open.filter((i) => statusUnderHold(i) === "approved").map((i) => [i.short_id, submittedWork(dir, i.metadata?.["work.branch"])])
 		.filter(([, sub]) => sub).map(([id, sub]) => [id, `${prOf(sub)}, submitted ${sub.at}`]));
 	const limit = (role, id) => {
 		if (role === "evaluator" && settled.has(id)) return settled.get(id);
