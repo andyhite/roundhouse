@@ -298,25 +298,25 @@ concurrent("doctor's platform area on macOS: locks, keep-awake (its level and in
 	expect(mac.code).toBe(0);
 	expect(mac.report.findings.filter((f) => f.area === "platform").map((f) => [f.status, f.text])).toEqual([
 		["ok", `locks on: lockf at ${join(w.bin, "lockf")}`],
-		["ok", `keep-awake "system" on: caffeinate -dims -w <loop pid> (caffeinate at ${caffeinate})`],
+		["ok", `keep-awake "idle" on: caffeinate -i -w <loop pid> (caffeinate at ${caffeinate})`],
 		["ok", `screen-lock detection on: ioreg at ${ioreg}`],
 		["ok", `board lanes: ${join(w.home, "Library/Application Support/tern-kata/lanes.toml")}`],
 	]);
-	expect(mac.find("platform", /^keep-awake/)[0].data).toMatchObject({ level: "system", inhibitor: "caffeinate -dims -w <loop pid>" });
-	expect(mac.human).toContain(`✓ platform: keep-awake "system" on: caffeinate -dims -w <loop pid> (caffeinate at ${caffeinate})`);
+	expect(mac.find("platform", /^keep-awake/)[0].data).toMatchObject({ level: "idle", inhibitor: "caffeinate -i -w <loop pid>" });
+	expect(mac.human).toContain(`✓ platform: keep-awake "idle" on: caffeinate -i -w <loop pid> (caffeinate at ${caffeinate})`);
 	rmSync(caffeinate);
 	const off = await doctor(w, undefined, { platform: "darwin" });
 	expect(off.code).toBe(0);
-	expect(off.find("platform", /^keep-awake/)).toEqual([expect.objectContaining({ status: "note", text: 'keep-awake "system" off: caffeinate isn\'t on PATH; the machine may sleep while sessions run.', next: null, data: expect.objectContaining({ state: "off", tool: "caffeinate", path: null, level: "system", inhibitor: null }) })]);
-	expect(off.human).toContain('· platform: keep-awake "system" off: caffeinate isn\'t on PATH');
+	expect(off.find("platform", /^keep-awake/)).toEqual([expect.objectContaining({ status: "note", text: 'keep-awake "idle" off: caffeinate isn\'t on PATH; the machine may sleep while sessions run.', next: null, data: expect.objectContaining({ state: "off", tool: "caffeinate", path: null, level: "idle", inhibitor: null }) })]);
+	expect(off.human).toContain('· platform: keep-awake "idle" off: caffeinate isn\'t on PATH');
 });
 
-concurrent("doctor's keep-awake finding follows the config's keepAwake: idle names caffeinate -i; off is fine with no inhibitor", async () => {
+concurrent("doctor's keep-awake finding follows the config's keepAwake: system names caffeinate -dims; off is fine with no inhibitor", async () => {
 	const { w, r } = healthy();
 	const caffeinate = w.onPath("caffeinate");
 	const file = join(r.dir, ".roundhouse.json"), base = JSON.parse(readFileSync(file, "utf8"));
-	writeFileSync(file, JSON.stringify({ ...base, keepAwake: "idle" }));
-	expect((await doctor(w, undefined, { platform: "darwin" })).find("platform", /^keep-awake/)[0]).toMatchObject({ status: "ok", text: `keep-awake "idle" on: caffeinate -i -w <loop pid> (caffeinate at ${caffeinate})` });
+	writeFileSync(file, JSON.stringify({ ...base, keepAwake: "system" }));
+	expect((await doctor(w, undefined, { platform: "darwin" })).find("platform", /^keep-awake/)[0]).toMatchObject({ status: "ok", text: `keep-awake "system" on: caffeinate -dims -w <loop pid> (caffeinate at ${caffeinate})` });
 	writeFileSync(file, JSON.stringify({ ...base, keepAwake: "off" }));
 	expect((await doctor(w, undefined, { platform: "darwin" })).find("platform", /^keep-awake/)[0]).toMatchObject({ status: "ok", text: 'keep-awake: keepAwake is "off": the loop starts no inhibitor and sessions keep nothing awake.', data: { level: "off", inhibitor: null } });
 });
@@ -331,7 +331,7 @@ concurrent("doctor on Linux: locks on with flock; keep-awake through systemd-inh
 	expect(code).toBe(0);
 	expect(report).toMatchObject({ ok: true, failed: 0 });
 	expect(find("platform", /^locks/)[0]).toMatchObject({ status: "ok", text: `locks on: flock at ${flock}` });
-	expect(find("platform", /^keep-awake/)).toEqual([expect.objectContaining({ status: "note", text: 'keep-awake "system" off: systemd-inhibit isn\'t on PATH; the machine may sleep while sessions run.', data: expect.objectContaining({ state: "off", tool: "systemd-inhibit", path: null }) })]);
+	expect(find("platform", /^keep-awake/)).toEqual([expect.objectContaining({ status: "note", text: 'keep-awake "idle" off: systemd-inhibit isn\'t on PATH; the machine may sleep while sessions run.', data: expect.objectContaining({ state: "off", tool: "systemd-inhibit", path: null }) })]);
 	expect(find("platform", /^screen-lock/)).toEqual([expect.objectContaining({ status: "note", text: "screen-lock detection off: loginctl isn't on PATH; holdWhenLocked can't be on and a locked screen isn't alerted.", data: expect.objectContaining({ state: "off", tool: "loginctl" }) })]);
 	const loginctl = w.onPath("loginctl");
 	expect((await doctor(w, undefined, { platform: "linux" })).find("platform", /^screen-lock/)).toEqual([expect.objectContaining({ status: "note", data: expect.objectContaining({ state: "unavailable", why: expect.stringContaining("no login session") }) })]);
@@ -339,7 +339,7 @@ concurrent("doctor on Linux: locks on with flock; keep-awake through systemd-inh
 	expect(find("platform", /^board lanes/)[0].text).toBe(`board lanes: ${join(w.home, ".config/tern-kata/lanes.toml")}`);
 	expect(human).toStartWith("Nothing to fix.");
 	const inhibit = w.onPath("systemd-inhibit");
-	expect((await doctor(w, undefined, { platform: "linux" })).find("platform", /^keep-awake/)[0]).toMatchObject({ status: "ok", text: `keep-awake "system" on: systemd-inhibit --what=idle:sleep --who=roundhouse --why=a roundhouse loop is running --mode=block sh -c while kill -0 <loop pid> 2>/dev/null; do sleep 1; done (systemd-inhibit at ${inhibit})` });
+	expect((await doctor(w, undefined, { platform: "linux" })).find("platform", /^keep-awake/)[0]).toMatchObject({ status: "ok", text: `keep-awake "idle" on: systemd-inhibit --what=idle --who=roundhouse --why=a roundhouse loop is running --mode=block sh -c while kill -0 <loop pid> 2>/dev/null; do sleep 1; done (systemd-inhibit at ${inhibit})` });
 });
 
 concurrent("doctor on Windows: the lanes file is under APPDATA; keep-awake and screen-lock detection are unavailable; no APPDATA is a note", async () => {
