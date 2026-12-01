@@ -128,7 +128,7 @@ case("rail: selecting a project shows its page: name, state badge, path, its but
 	end
 	has(stats, "failing", "its main")
 	local tabs = fake.text(find(page(b), "tabs", "nav"))
-	for _, s in { "Sessions", "Needs you", "Queue", "Feed" } do
+	for _, s in { "Sessions", "Needs you", "Issues", "Feed" } do
 		has(tabs, s, "its tabs")
 	end
 	lacks(tabs, "Recent", "no Recent tab")
@@ -451,6 +451,6 @@ case("rail: Tab moves between a project's tabs while the rail holds the keys", f
 		table.insert(seen, b.state.view)
 		b.key("tab")
 	end
-	same(seen, { "sessions", "needs", "queue", "feed" }, "the tabs in order")
+	same(seen, { "sessions", "needs", "issues", "feed" }, "the tabs in order")
 	eq(shown(b), ALPHA, "the rail stays on the project")
 end)

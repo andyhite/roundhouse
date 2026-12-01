@@ -446,7 +446,7 @@ case("views: a project's mode shows only its rows, its tab counts equal the Over
 	local mine = {
 		{ "sessions", pma[3], "xa1 session" },
 		{ "needs", pma[6], "xa5 stuck session" },
-		{ "queue", pma[4], "xa3" },
+		{ "issues", nil, "No open issues" },
 		{ "sessions", nil, "xa2" }, -- Recent, under the running rows
 		{ "feed", nil, "xa feed entry" },
 	}
@@ -1087,14 +1087,4 @@ case("views: replying to a mirror sends it through roundhouse reply and dismisse
 	ran(lastCall(w), { "reply", "m1", "-m", "Not mine" }, SIGMA, "the reply", 30000)
 	answer(w, lastCall(w), 0, "Posted your reply on m1; back to ready.\n")
 	same(needIds(b, SIGMA), { ask(SIGMA, "h1"), ask(SIGMA, "h2") }, "the items once m1 is answered")
-end)
-
-case("views: the Queue shows a mirror's source: reason under Not ready", function(w)
-	local b = scene(w, { { path = SIGMA }, { path = TAU } }, "views_source")
-	page(b, SIGMA)
-	tab(b, "queue")
-	local main = b.text("main")
-	has(main, "Not ready", "the rule")
-	has(main, "PROJ-1 Add login", "the mirror's row")
-	has(main, "source: needs planning", "its reason")
 end)

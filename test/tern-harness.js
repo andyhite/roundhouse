@@ -165,7 +165,7 @@ const focusedNodes = () => {
 const shown = () => nodes(MAIN).map((n) => n.text).filter(Boolean).join("\n");
 // The first button labelled label in a plugin block (its label node), or null.
 const button = (label) => nodes(MAIN).find((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label) ?? null;
-// A project page's tabs (Sessions, Needs you, Queue and Feed; the Overview has none), not a segmented strip's
+// A project page's tabs (Sessions, Needs you, Issues and Feed; the Overview has none), not a segmented strip's
 // (the inbox's filter): the active one's label, and showView clicks one until it is active.
 const tabs = () => focusedNodes().filter((n) => classed(n, "sf-tabs") && !classed(n, "seg")).flatMap((t) => (t.children ?? []).filter((c) => classed(c, "sf-tab")));
 const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
@@ -180,7 +180,11 @@ const railItems = () => {
 	const panes = box?.children?.filter((c) => classed(c, "sf-split-pane")) ?? [];
 	return panes.length > 1 ? within(panes[0], "sf-item") : [];
 };
-const jump = () => focusedNodes().find((n) => classed(n, "sf-select")) ?? null;
+// The narrow block's dropdown: a select above the frame (a select in the page, as Issues' status, isn't it).
+const jump = () => {
+	const all = focusedNodes(), frame = all.findIndex((n) => classed(n, "sf-split")), at = all.findIndex((n) => classed(n, "sf-select"));
+	return at >= 0 && (frame < 0 || at < frame) ? all[at] : null;
+};
 // The entry whose page shows: the rail's selected one, else the dropdown's value.
 const place = () => {
 	const sel = railItems().find((n) => classed(n, "sel"));

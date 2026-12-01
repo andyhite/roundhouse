@@ -21,17 +21,19 @@
 --   then its tabs, each with only that project's rows (towerView's views and scoped lists): Sessions, its sessions,
 --   idle slots, waits and blocked runs as agent rows, then under a Recent head and its count the project's latest
 --   finished sessions as agent rows of the same look (towerView's recent: an outcome badge, how long each ran, its cost, how
---   long ago it ended; a range pager under them); Needs you, its own inbox; Queue,
---   its loop's ready issues in the order it picks them (towerView's queue, which the loop's own next-issue --queue
---   gives) and, muted, what isn't ready yet and why;
+--   long ago it ended; a range pager under them); Needs you, its own inbox; Issues, its head row (the filter field, the
+--   sort: Queue, Priority, Updated, Created; the status: All or one; closed issues: Hide or Last 3 days), then the
+--   project's issues as a table, each child under its parent indented by its depth (towerView's scoped issues: Queue
+--   numbers the loop's picks in its order and mutes the rest, why after their title); ←/→ close and open the selected
+--   parent, as a double-click toggles it, and the parents closed, the sort, the controls and the selection outlive a poll;
 --   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of 16 weeks and
 --   this week's bars, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
 --   under them. A selected session (Sessions: a running or a recent one) opens its sheet at the right (sessionSheet); another selected
 --   row's card stacks under its list (none while nothing is selected); Needs you's selected item is beside its list.
 --   Tab/⇧Tab, [ and ] or
 --   a click switch tabs; ↑/↓ step through both Sessions sections as one list, ←/→ page Recent while a row in it is selected (dropping a selected row the new page doesn't show), and show more or fewer of
---   the Feed; `/` there opens a one-line filter (a row's `find` text holds what's typed, ignoring case; the pager counts
---   the matches; Esc clears it and closes the field; a tab change clears it too); a click in the Feed's field opens it
+--   the Feed; `/` there and in Issues opens a one-line filter (a row's `find` text, or an issue's id and title, holds what's typed, ignoring case; the pager counts
+--   the matches; Esc clears it and closes the field; a tab change clears it too); a click in the field opens it
 --   too. Esc, where nothing else takes it, gives the rail (or dropdown)
 --   the keys: ↑/↓ show the entry before or after, ↵, → or Esc give them back to the page. A status bar pinned under
 --   the view (the view's dock, towerView's bar) shows the loops' live status, and its ? the keys that act on the selection (towerView's keys);
@@ -296,22 +298,24 @@ local function editorId(n: any, id: string): string?
 	end
 	return nil
 end
--- The Queue view's tables (towerView's queue): its ready rows in pick order, title taking the spare width and status
--- what a held-back one waits for; under them, muted, what isn't ready yet and why.
-local QUEUE_COLS = {
-	{ id = "n", head = "#", align = "end", mono = true, priority = 2 },
-	{ id = "project", head = "Project", priority = 3 },
-	{ id = "issue", head = "Issue", grow = 1, priority = 5 },
-	{ id = "role", head = "Role", priority = 2 },
-	{ id = "priority", head = "Priority", mono = true, priority = 1 },
-	{ id = "status", head = "Status", grow = 1, priority = 4 },
-} :: { any }
-local NOT_READY_COLS = {
-	{ id = "project", head = "Project", priority = 3 },
-	{ id = "issue", head = "Issue", grow = 1, priority = 5 },
-	{ id = "priority", head = "Priority", mono = true, priority = 1 },
-	{ id = "why", head = "Why", grow = 1, priority = 4 },
-} :: { any }
+-- The Issues view's parts, in one table (a Luau chunk holds at most 200 locals). COLS, its table's columns
+-- (towerView's scoped issues): # the loop's pick order (Queue sort only), the title (indented by depth, a parent's
+-- chevron) taking the spare width; a narrow block hides Owner first, then # and Children, Priority, Id. SORTS and
+-- CLOSED, its controls: the sorts, and Hide or Last 3 days for closed issues (issueTree's CLOSED_SHOWN_DAYS).
+-- HEAD (its head row's id) and its functions follow below.
+local Issues: any = {
+	COLS = {
+		{ id = "n", head = "#", align = "end", mono = true, priority = 2 },
+		{ id = "issue", head = "Issue", grow = 1, priority = 6 },
+		{ id = "id", head = "Id", mono = true, priority = 4 },
+		{ id = "status", head = "Status", priority = 5 },
+		{ id = "owner", head = "Owner", priority = 1 },
+		{ id = "priority", head = "Priority", mono = true, priority = 3 },
+		{ id = "children", head = "Children", align = "end", mono = true, priority = 2 },
+	},
+	SORTS = { { id = "queue", label = "Queue" }, { id = "priority", label = "Priority" }, { id = "updated", label = "Updated" }, { id = "created", label = "Created" } },
+	CLOSED = { { id = "hide", label = "Hide" }, { id = "recent", label = "Last 3 days" } },
+}
 -- An issue's Attempts table in the selected row's card (towerView's history part with rows): oldest first, its
 -- Total last. A card too narrow for all six hides #, then Ran, then Started, then Role; Outcome and Cost stay.
 local ATTEMPT_COLS = {
@@ -1953,7 +1957,7 @@ local function selectedLoop(state: any): string?
 end
 
 -- The mode a block shows is state.scope (towerView's scopes): "all", the Overview (its Projects and one Needs you across
--- every project), or a project's dir, its Project mode (that project's Sessions with its Recent section, Needs you, Queue and Feed, its
+-- every project), or a project's dir, its Project mode (that project's Sessions with its Recent section, Needs you, Issues and Feed, its
 -- lists towerView's scoped, recent and feed pages for it: no row of another project's). Each scope keeps its own views.
 
 -- The Needs you rows to draw: the scope's (towerView's needs, or the project's), less the ones a sent reply or answer
@@ -2038,6 +2042,82 @@ local function feedLoaded(state: any, n: number): number
 	return math.clamp(state.pages.feed or 1, 1, math.max(1, math.ceil(n / state.data.feed.size)))
 end
 
+-- The Issues view's controls in the scope (its project's, kept through polls and tab changes): sort (towerView's
+-- orders: queue, priority, updated, created), status (all, or one work.status), closed (hide, or recent: the last 3
+-- days') and shut (the parents closed, by row id; every parent starts open).
+function Issues.ui(state: any): any
+	local u = state.issueUi[state.scope]
+	if not u then
+		u = { sort = "queue", status = "all", closed = "hide", shut = {} }
+		state.issueUi[state.scope] = u
+	end
+	return u
+end
+
+-- The scope's Issues tab (towerView's scoped issues), nil in the Overview.
+function Issues.of(state: any): any
+	local s = state.data and state.scope ~= "all" and state.data.scoped[state.scope]
+	return s and s.issues
+end
+
+-- The Issues row whose id is id, in the scope's Issues tab.
+function Issues.row(state: any, id: string?): any
+	local v = Issues.of(state)
+	for _, r in (if v and id then v.rows else {}) do
+		if r.id == id then
+			return r
+		end
+	end
+	return nil
+end
+
+-- The Issues rows drawn, in the sort's order: a row the status, closed and `/` filters keep, and each of its
+-- ancestors for context, minus what a closed parent hides. Each { row, context (an ancestor only shown for a match
+-- under it, drawn muted) }.
+function Issues.rows(state: any): { any }
+	local v, out = Issues.of(state), {}
+	if not v then
+		return out
+	end
+	local u, n, rows, keep = Issues.ui(state), needle(state), v.rows, {}
+	for i, r in rows do
+		if (u.status == "all" or r.status == u.status) and (not r.closed or u.closed == "recent") and (not n or string.find(string.lower(r.issue .. " " .. r.title), n, 1, true)) then
+			keep[i] = "match"
+			local up = r.up
+			while up and not keep[up] do
+				keep[up] = "context"
+				up = rows[up].up
+			end
+		end
+	end
+	for _, at in v.orders[u.sort] or v.orders.queue do
+		local up, hidden = rows[at].up, false
+		while up and not hidden do
+			hidden = u.shut[rows[up].id] == true
+			up = rows[up].up
+		end
+		if keep[at] and not hidden then
+			table.insert(out, { row = rows[at], context = keep[at] == "context" })
+		end
+	end
+	return out
+end
+
+-- → (open true), ← (false) or a double-click (nil: the other way) on the selected Issues row: its children shown or
+-- hidden; false when it has none.
+function Issues.fold(state: any, open: boolean?): boolean
+	local r = Issues.row(state, state.sel)
+	if not (r and r.kids > 0) then
+		return false
+	end
+	local shut = Issues.ui(state).shut
+	if open == nil then
+		open = shut[r.id] == true
+	end
+	shut[r.id] = if open then nil else true
+	return true
+end
+
 -- The row ids ↑/↓ step through on the page shown; in Needs you the inbox's rows (inboxRows: filtered, less the ones a
 -- sent reply or answer hides) that aren't disabled.
 local function order(state: any): { string }
@@ -2045,7 +2125,12 @@ local function order(state: any): { string }
 	if not state.data then
 		return ids
 	end
-	if state.view == "needs" then
+	if state.view == "issues" then
+		for _, x in Issues.rows(state) do
+			table.insert(ids, x.row.id)
+		end
+		return ids
+	elseif state.view == "needs" then
 		for _, r in inboxRows(state) do
 			if not r.disabled then
 				table.insert(ids, r.id)
@@ -2232,8 +2317,15 @@ function openProject(state: any, cx: BlockCx, path: string)
 	cx:render()
 end
 
+-- What the row actions (↵, e, i and the right-click menu's) act on: towerView's target for the selection, or for an
+-- Issues row its issue in the scope's project (its evidence folder, when it has one).
 local function target(state: any): any
-	return state.sel and state.data and state.data.targets[state.sel]
+	local t = state.sel and state.data and state.data.targets[state.sel]
+	if t then
+		return t
+	end
+	local r = Issues.row(state, state.sel)
+	return r and { dir = state.scope, id = r.issue, hasEvidence = r.evidence ~= nil, evidence = r.evidence and r.evidence.path, evidenceShown = r.evidence and r.evidence.shown }
 end
 
 local function reveal(state: any, cx: BlockCx): boolean
@@ -2398,9 +2490,13 @@ local function hint(state: any): any
 	local sel = state.sel
 	local picked = sel and state.data.targets[sel]
 	local field = sel and (isQuestion(sel) or answering(state))
-	local list = if field then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
-	for _, k in list do
+	local row = not field and Issues.row(state, sel)
+	local list = if field then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) elseif row and keys.issues then keys.issues[state.scope] else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
+	for i, k in list do
 		add(k)
+		if i == 1 and row and row.kids > 0 then
+			add(keys.fold) -- a parent's ←→ after ↑↓
+		end
 	end
 	if inRecent(state, sel) and #pagesOf(state) > 1 then
 		add(keys.pages)
@@ -2877,16 +2973,64 @@ local function feedView(state: any): any
 	})
 end
 
--- The Queue view: the project's loop's ready issues in pick order, then a muted Not ready section (under a rule) while
--- it has something there. Nothing is selectable; its tables scroll (styles.css).
-local function queueView(state: any): any
-	local q = state.data.scoped[state.scope].queue
-	local list = { tern.ui.table(QUEUE_COLS, q.rows, { empty = emptyLine(state, "queue") }) }
-	if #q.notReady > 0 then
-		table.insert(list, keyed(tern.ui.rule("Not ready"), "rule"))
-		table.insert(list, keyed(tern.ui.table(NOT_READY_COLS, q.notReady), "later"))
+-- The Issues view: its head row (the filter field, `/` or a click opening it, as the Feed's; the sort; the status, All or
+-- one; closed issues hidden or the last 3 days'), then the project's issues (issueRows) as one selectable table, each
+-- title indented by its depth with a guide per level and a parent's chevron (▾ open, ▸ closed). Muted: a closed
+-- issue (its close reason after its title), an ancestor shown only for context, and under Queue an issue the loop
+-- wouldn't pick (why after its title); under Queue the picks are numbered. An issue waiting on you has a warning
+-- marker after its title. A failed issue read is an error card with Retry in the table's place.
+local function issuesView(state: any): any
+	local v, u, f = Issues.of(state), Issues.ui(state), state.filter
+	local statuses = { { value = "all", label = "All statuses" } }
+	for _, s in v.statuses do
+		table.insert(statuses, { value = s, label = s })
 	end
-	return tern.ui.node("col", { key = "queue" }, { tern.ui.node("scroll", { key = "list" }, list) })
+	local head = tern.ui.node("row", { key = "head", gap = "sm", align = "center", wrap = true }, {
+		tern.ui.node("input", { key = "filter", text = if f then f.text else "", cursor = if f then f.carets.text or u16(f.text) else 0, placeholder = "Filter issues", icon = "search", min = { w = "20ch" } }),
+		tern.ui.node("tabs", { key = "sort", variant = "segmented", active = u.sort, items = Issues.SORTS }),
+		tern.ui.node("select", { key = "status", value = u.status, options = statuses }),
+		tern.ui.node("tabs", { key = "closed", variant = "segmented", active = u.closed, items = Issues.CLOSED }),
+	})
+	if v.error then
+		return tern.ui.node("col", { key = "issues", gap = "sm" }, { head, tern.ui.card({ tern.ui.span("Can't read the issues") }, {
+			tern.ui.button("Retry", { key = "end", actions = { click = "issues-retry" } }),
+			tern.ui.code(v.error),
+		}, { key = "error", tone = "error", ["end"] = PAGE .. ".issues.error.end" }) })
+	end
+	local queue = u.sort == "queue"
+	local rows = {}
+	for _, x in Issues.rows(state) do
+		local r = x.row
+		local muted = x.context or r.closed or (queue and r.n == nil)
+		local tone = if muted then "muted" else nil
+		-- the indent's spaces are no-break ones (U+00A0): a run of plain spaces collapses to one when drawn
+		local title = {}
+		for _ = 1, r.depth do
+			table.insert(title, tern.ui.span("│\u{A0}\u{A0}\u{A0}", "muted"))
+		end
+		table.insert(title, tern.ui.span(if r.kids == 0 then "\u{A0}\u{A0}\u{A0}" elseif u.shut[r.id] then "▸\u{A0}\u{A0}" else "▾\u{A0}\u{A0}", "muted"))
+		table.insert(title, tern.ui.span(r.title, tone))
+		if r.waits then
+			table.insert(title, tern.ui.span("\u{A0}\u{A0}● waits on you", "warning"))
+		end
+		if r.note or (queue and r.why) then
+			table.insert(title, tern.ui.span("\u{A0}\u{A0}· " .. (r.note or r.why), "muted"))
+		end
+		table.insert(rows, { id = r.id, menu = r.menu, cells = {
+			if queue and r.n then tern.ui.span(tostring(r.n), "mono") else "",
+			{ text = title, title = r.title },
+			tern.ui.span(r.issue, if muted then "mono muted" else "mono"),
+			if r.badge then { badge = r.badge } else "",
+			tern.ui.span(r.owner or "", tone),
+			tern.ui.span(r.priority or "", tone),
+			tern.ui.span(r.children or "", tone),
+		} })
+	end
+	local empty = if #v.rows == 0 or needle(state) then emptyLine(state, "issues") elseif u.status ~= "all" then `No {u.status} issues` else "No open issues"
+	return tern.ui.node("col", { key = "issues", gap = "sm" }, {
+		head,
+		tern.ui.node("scroll", { key = "list" }, { tern.ui.table(Issues.COLS, rows, { selectable = true, selected = state.sel, empty = empty }) }),
+	})
 end
 
 -- A project's action buttons (towerView's buttons: the one primary, its loop controls, Add or Cancel start, Stop last),
@@ -3037,10 +3181,13 @@ local function nav(state: any): any
 	return tern.ui.node("tabs", { key = "nav", active = state.view, items = items })
 end
 
--- The Feed's filter field (`/`, in Project mode), always in its head row (feedView). It is the block's input node
--- "filter"; its caret is UTF-16 like the drafts'.
-local FEED_FILTER = PAGE .. ".feed.head.filter"
+-- The filter field (`/`, in Project mode) of the Feed and of Issues, always in its view's head row (feedView,
+-- issuesView): the block's input node "filter", nil in another view; its caret is UTF-16 like the drafts'.
+local function filterField(state: any): string?
+	return if state.view == "feed" or state.view == "issues" then `{PAGE}.{state.view}.head.filter` else nil
+end
 local LEVEL = PAGE .. ".feed.head.level"
+Issues.HEAD = PAGE .. ".issues.head"
 
 -- Puts text over UTF-16 range from..to of the filter, the caret after it (or at caret); newlines become spaces. A change
 -- shows the matches from their first page, dropping a selection they don't hold.
@@ -3054,16 +3201,17 @@ local function filterEdit(state: any, from: number, to: number, text: string, ca
 	end
 end
 
--- Keys for the filter: `/` in the Feed (Project mode) opens it; while it is open Esc clears it and closes the
+-- Keys for the filter: `/` in the Feed or Issues (Project mode) opens it; while it is open Esc clears it and closes the
 -- field, ←/→, Home and End move its caret and typing, paste and ⌫ edit it there. Nil for a key it doesn't take (↑/↓, ↵
 -- and the like go on to the rows).
 local function filterKey(state: any, key: Key, cx: BlockCx): boolean?
 	local f = state.filter
 	if not f then
-		if key.text == "/" and not (key.meta or key.ctrl) and state.data and state.scope ~= "all" and state.view == "feed" then
+		local field = filterField(state)
+		if key.text == "/" and not (key.meta or key.ctrl) and state.data and state.scope ~= "all" and field then
 			state.filter = { text = "", carets = {} }
 			cx:render()
-			cx:frame({ { "focus", FEED_FILTER } })
+			cx:frame({ { "focus", field } })
 			return true
 		end
 		return nil
@@ -3373,7 +3521,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the watcher's latest answer until the next
-		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, issueUi = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the mode, its view and its selection (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -3561,7 +3709,7 @@ tern.block.define("loops", {
 			table.insert(nodes, if state.view == "projects" then projectsView(state)
 				elseif state.view == "needs" then inboxView(state)
 				elseif state.view == "feed" then feedView(state)
-				elseif state.view == "queue" then queueView(state)
+				elseif state.view == "issues" then issuesView(state)
 				else sessionsView(state, asking))
 		elseif not data and not state.error then
 			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
@@ -3647,8 +3795,8 @@ tern.block.define("loops", {
 				dialogEdit(d, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
 				cx:render()
 			end
-		elseif ev.ev == "edit" and ev.id == FEED_FILTER and state.view == "feed" then
-			-- the filter, edited the same way (the Feed's field is always there: an edit in it opens the filter)
+		elseif ev.ev == "edit" and ev.id == filterField(state) then
+			-- the filter, edited the same way (the Feed's and Issues' field is always there: an edit in it opens the filter)
 			state.filter = state.filter or { text = "", carets = {} }
 			local f = state.filter
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(f.text) then
@@ -3656,8 +3804,8 @@ tern.block.define("loops", {
 			end
 			cx:render()
 		elseif ev.ev == "focus" and type(ev.id) == "string" then
-			-- a click in the Feed's field opens the filter, so what's typed goes there and the page holds the keys
-			if ev.id == FEED_FILTER and state.view == "feed" and not state.filter then
+			-- a click in the Feed's or Issues' field opens the filter, so what's typed goes there and the page holds the keys
+			if ev.id == filterField(state) and not state.filter then
 				state.filter, state.railFocus = { text = "", carets = {} }, false
 				cx:render()
 			end
@@ -3710,6 +3858,19 @@ tern.block.define("loops", {
 			-- the Feed's level filter: its entries from the first page again
 			state.level, state.pages.feed, state.railFocus = ev.item, 1, false
 			cx:render()
+		elseif ev.ev == "select" and (ev.id == Issues.HEAD .. ".sort" or ev.id == Issues.HEAD .. ".closed") and type(ev.item) == "string" and state.view == "issues" then
+			-- the Issues' sort, or Hide / Last 3 days for closed ones: a selection the rows no longer show dropped
+			Issues.ui(state)[if ev.id == Issues.HEAD .. ".sort" then "sort" else "closed"] = ev.item
+			state.railFocus = false
+			dropHidden(state)
+			cx:render()
+		elseif ev.ev == "change" and ev.id == Issues.HEAD .. ".status" and type(ev.value) == "string" and state.view == "issues" then
+			-- the Issues' status: All, or one status's issues with their ancestors
+			Issues.ui(state).status = ev.value
+			dropHidden(state)
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "issues-retry" then
+			pollNow() -- a failed issue read: the watcher reads them again
 		elseif (ev.ev == "select" or ev.ev == "activate") and (ev.id == PLACES or ev.id == PROJECT_LIST) and type(ev.item) == "string" then
 			-- a rail entry: its page, and the rail takes the keys (↑↓ walk it)
 			go(state, string.sub(ev.item, #ev.id + 2))
@@ -3768,9 +3929,11 @@ tern.block.define("loops", {
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel, state.railFocus = ev.item, false
 			if ev.ev == "activate" then
-				-- a double-click: a session's tab, or a project's page
+				-- a double-click: a session's tab, a project's page, or an Issues parent opened or closed
 				if not reveal(state, cx) and state.view == "projects" and picked(state) then
 					enter(state, picked(state).dir)
+				elseif state.view == "issues" then
+					Issues.fold(state)
 				end
 			end
 			cx:render()
@@ -4086,12 +4249,15 @@ tern.block.define("loops", {
 		if key.text == "[" or key.text == "]" then
 			return step(if key.text == "[" then -1 else 1)
 		end
-		-- ←/→ page Recent while a row in it is selected, and show fewer or more of the Feed
+		-- ←/→ page Recent while a row in it is selected, show fewer or more of the Feed, and close or open the selected
+		-- Issues parent
 		if (key.name == "left" or key.name == "right") and state.data then
 			if state.view == "feed" then
 				local n = #feedRows(state)
 				state.pages.feed = math.clamp(feedLoaded(state, n) + (if key.name == "right" then 1 else -1), 1, math.max(1, math.ceil(n / state.data.feed.size)))
 				return true
+			elseif state.view == "issues" then
+				return Issues.fold(state, key.name == "right")
 			elseif not inRecent(state, state.sel) then
 				return false
 			end

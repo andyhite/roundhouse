@@ -16,7 +16,7 @@
 // one it saved first, so a crash mid-claim can be told from someone else's claim. --role (with --claim) skips picks of the other role.
 // --released <id> (repeatable) picks as if that issue's claim were already given back (no owner, its claim's status
 // released: core releasedRow): --dry-run, for a dead loop's claim its startup recovery will release.
-// --queue prints every pick in order instead, as JSON, for the loop's status (the block's Queue tab):
+// --queue prints every pick in order instead, as JSON, for the loop's status (the block's Queue column):
 // {"ready": [{role, id, title, priority}], "notReady": [{id, title, priority, why}]}. ready is the order the picks
 // above come from (picks); notReady, in the same order, is the open issues no role would pick yet and why
 // (queue): blocked by open issues, scheduled for later, someday, waiting for intake, or a source issue (sourceWhy). It claims nothing, so it

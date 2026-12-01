@@ -679,7 +679,7 @@ end)
 
 -- ---- Project mode
 
-case("main-b: Project mode shows only the opened project's rows and counts in Sessions (with its Recent), Needs you, Queue and Feed; the Overview lists both projects and has no filter", function(w)
+case("main-b: Project mode shows only the opened project's rows and counts in Sessions (with its Recent), Needs you, Issues and Feed; the Overview lists both projects and has no filter", function(w)
 	local b = scene(w, { "/r/pfa", "/r/pfb" }, "mainb-modes")
 	local alerts = { pfa = "wants approval for a tool in its tab", pfb = "looks stuck: no activity from its agent for a while" }
 	local function noSelect()
@@ -708,12 +708,9 @@ case("main-b: Project mode shows only the opened project's rows and counts in Se
 		lacks(main(b), alerts[other], `{name}'s Needs you`)
 		eq(#nodes(page(b), "rule"), 0, `{name}'s Needs you: no heading`)
 		eq(tabCount(b, "needs"), "Needs you 1", `{name}'s Needs you count`)
-		nav(b, "queue")
-		has(main(b), `{id} queued work`, `{name}'s Queue`)
-		has(main(b), `{id} later work`, `{name}'s Queue`)
-		lacks(main(b), `{oid} queued work`, `{name}'s Queue`)
-		lacks(main(b), `{oid} later work`, `{name}'s Queue`)
-		eq(tabCount(b, "queue"), "Queue 1", `{name}'s Queue count`)
+		nav(b, "issues")
+		has(main(b), "No open issues", `{name}'s Issues`)
+		eq(tabCount(b, "issues"), "Issues 0", `{name}'s Issues count`)
 		nav(b, "sessions")
 		has(main(b), `{id}2 finished`, `{name}'s Recent`)
 		lacks(main(b), `{oid}2 finished`, `{name}'s Recent`)

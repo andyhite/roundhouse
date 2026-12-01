@@ -117,11 +117,11 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"alpha: recovery generator a3 tab vanished 0m",
 		"beta: running generator b1 Left over no recorded activity 0m ?",
 	]);
-	const none = (queue) => [{ id: "sessions", label: "Sessions", count: 0, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 0, empty: "Nothing needs you" }, { id: "queue", label: "Queue", count: 0, empty: queue }, { id: "feed", label: "Feed", count: 0, empty: "No loop events yet" }];
+	const none = () => [{ id: "sessions", label: "Sessions", count: 0, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 0, empty: "Nothing needs you" }, { id: "issues", label: "Issues", count: 0, empty: "No open issues" }, { id: "feed", label: "Feed", count: 0, empty: "No loop events yet" }];
 	expect(v.views).toEqual({
 		all: [{ id: "projects", label: "Projects", count: 2 }, { id: "needs", label: "Needs you", count: 2, empty: "Nothing needs you" }],
-		[a.dir]: [{ ...none()[0], count: 3 }, { ...none()[1], count: 2 }, ...none("Nothing is ready").slice(2)],
-		[b.dir]: [{ ...none()[0], count: 1 }, ...none("Its loop isn't running").slice(1)],
+		[a.dir]: [{ ...none()[0], count: 3 }, { ...none()[1], count: 2 }, ...none().slice(2)],
+		[b.dir]: [{ ...none()[0], count: 1 }, ...none().slice(1)],
 	});
 	// Needs you: the stuck session's alert and the run in recovery, each issue by its title, its id after it; nothing else waits on you
 	expect(grouped(v, v.needs)).toEqual([
@@ -1442,8 +1442,8 @@ test("a loop over its slot count shows it honestly, shrinking, with no negative 
 	expect((await tower(x.dir)).sections[0].live).toBeNull();
 });
 
-// 20zq: the Queue view, from each running loop's board queue (roundhouse next --queue, its picks' order).
-test("the Queue lists each running loop's ready issues in pick order: the first not held back next, a held one what it waits for, the rest queued; then what isn't ready, muted", async () => {
+// 20zq: the Overview's Queue column, from each running loop's board queue (roundhouse next --queue, its picks).
+test("the Overview's Queue column counts each running loop's ready issues, none while its loop isn't running", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), off = await repo(r, "off");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
@@ -1460,31 +1460,12 @@ test("the Queue lists each running loop's ready issues in pick order: the first 
 	board(b, { ready: [{ role: "generator", id: "b1", title: "Beta thing", priority: 0, held: null }], notReady: [] });
 	off.put("loop.lock/board.json", { queue: { ready: [{ role: "generator", id: "o1", title: "Off", priority: 0, held: null }], notReady: [] } }); // no loop: never shown
 	const v = await tower(a.dir, b.dir, off.dir);
-	const line = (row) => row.cells.map(cell).filter(Boolean).join(" | ");
-	expect(v.queue.rows.map(line)).toEqual([
-		"1 | alpha | Config loader  a2 | generator | P1 | held back: waits for Parse the config (both change src/config.js)",
-		"2 | alpha | Review the cache  a3 | evaluator | P2 | next",
-		"3 | alpha | Docs  a4 | generator | P3 | queued",
-		"1 | beta | Beta thing  b1 | generator | P0 | next",
-	]);
-	expect(v.queue.rows.map((row) => row.cells[5].dot)).toEqual(["warning", "success", "muted", "success"]);
-	expect(v.queue.rows[0].cells[2]).toEqual([{ t: "Config loader" }, { t: "  a2", s: "muted" }]);
-	expect(v.queue.notReady.map(line)).toEqual(["alpha | Later work  a5 | P1 | blocked by a2", "alpha | New idea  a6 | waits for intake"]);
-	expect(v.queue.notReady.every((row) => row.cells.slice(1).every((c) => c.every((s) => s.s === "muted" || !s.t)))).toBe(true);
-	// Project mode: every row carries its project's dir, and a project's Queue count is its ready issues
-	expect([...v.queue.rows, ...v.queue.notReady].map((row) => row.dir)).toEqual([a.dir, a.dir, a.dir, b.dir, a.dir, a.dir]);
-	expect(v.views[a.dir][2]).toEqual({ id: "queue", label: "Queue", count: 3, empty: "Nothing is ready" });
-	expect(v.views[b.dir][2]).toEqual({ id: "queue", label: "Queue", count: 1, empty: "Nothing is ready" });
-	expect(v.views[off.dir][2]).toEqual({ id: "queue", label: "Queue", count: 0, empty: "Its loop isn't running" });
-	expect(v.scoped[a.dir].queue.rows.map((row) => row.id)).toEqual(v.queue.rows.filter((row) => row.dir === a.dir).map((row) => row.id));
-	expect(v.scoped[a.dir].queue.notReady.length).toBe(2);
-	// the Overview's Queue column: the ready issues of a running loop, empty while there is none
 	expect(v.sections.map((s) => [s.name, cell(s.row.cells[3])])).toEqual([["alpha", "3"], ["beta", "1"], ["off", ""]]);
-	expect(Object.keys(v.ids).some((id) => id.startsWith("queue ") || id.startsWith("later "))).toBe(false); // nothing to select
+	expect(v.sections.map((s) => s.card.queue)).toEqual([3, 1, null]);
 	// no loop running anywhere: nothing queued, and the empty line says why
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 2 });
 	const stopped = await tower(a.dir, b.dir);
-	expect([stopped.queue, stopped.views[a.dir][2], stopped.sections.map((s) => cell(s.row.cells[3]))]).toEqual([{ rows: [], notReady: [] }, { id: "queue", label: "Queue", count: 0, empty: "Its loop isn't running" }, ["", ""]]);
+	expect(stopped.sections.map((s) => cell(s.row.cells[3]))).toEqual(["", ""]);
 });
 
 // b3aa: a loop runs the code it started with (owner.json hash); the tower tells it from the code it runs from itself.
@@ -1627,19 +1608,18 @@ test("each project's Project mode lists only its own rows, its tab counts are it
 	expect(v.needs.map((row) => row.id)).toEqual(["run r1", "run r2"]);
 	expect(v.dock.length).toBe(3);
 	expect(v.feed.rows[a.dir].length + v.feed.rows[b.dir].length).toBe(4);
-	const want = { [a.dir]: { sessions: 1, needs: 1, queue: 0, feed: 2 }, [b.dir]: { sessions: 1, needs: 1, queue: 0, feed: 2 }, [c.dir]: { sessions: 0, needs: 0, queue: 0, feed: 0 } };
+	const want = { [a.dir]: { sessions: 1, needs: 1, issues: 0, feed: 2 }, [b.dir]: { sessions: 1, needs: 1, issues: 0, feed: 2 }, [c.dir]: { sessions: 0, needs: 0, issues: 0, feed: 0 } };
 	for (const s of v.sections) {
 		const dir = s.dir, own = v.scoped[dir], tabs = Object.fromEntries(v.views[dir].map((x) => [x.id, x.count]));
-		expect(v.views[dir].map((x) => x.id), s.name).toEqual(["sessions", "needs", "queue", "feed"]);
+		expect(v.views[dir].map((x) => x.id), s.name).toEqual(["sessions", "needs", "issues", "feed"]);
 		// every list says whose it is, and its tab counts what it draws
 		const recent = v.recent.pages[dir].flat(), feed = v.feed.rows[dir];
-		for (const [name, rows] of [["rows", own.rows], ["needs", own.needs], ["queue", own.queue.rows], ["notReady", own.queue.notReady], ["recent", recent], ["feed", feed]]) expect(rows.every((row) => row.dir === dir), `${s.name} ${name}`).toBe(true);
-		expect(tabs, s.name).toEqual({ sessions: own.rows.filter((row) => !row.disabled && v.targets[row.id]).length, needs: own.needs.filter((row) => !row.disabled).length, queue: own.queue.rows.length, feed: feed.length });
+		for (const [name, rows] of [["rows", own.rows], ["needs", own.needs], ["recent", recent], ["feed", feed]]) expect(rows.every((row) => row.dir === dir), `${s.name} ${name}`).toBe(true);
+		expect(tabs, s.name).toEqual({ sessions: own.rows.filter((row) => !row.disabled && v.targets[row.id]).length, needs: own.needs.filter((row) => !row.disabled).length, issues: own.issues.rows.filter((row) => !row.closed).length, feed: feed.length });
 		expect(tabs, s.name).toEqual(want[dir]);
-		// the Overview row says the same: Sessions, Queue (a running loop's), Needs you
-		const [sessions, queue, needs] = [2, 3, 5].map((i) => cell(s.row.cells[i]));
+		// the Overview row says the same: Sessions, Needs you
+		const [sessions, needs] = [2, 5].map((i) => cell(s.row.cells[i]));
 		expect([Number(sessions || 0), Number(needs)], s.name).toEqual([tabs.sessions, tabs.needs]);
-		expect(queue, s.name).toBe(s.controls.length ? String(tabs.queue) : "");
 	}
 	expect(v.views[b.dir][3]).toMatchObject({ count: 2, empty: "No loop events yet" });
 	expect([a.dir, b.dir, c.dir].map((dir) => v.recent.pages[dir].flat().length)).toEqual([1, 2, 0]); // the Recent section under Sessions, not a tab

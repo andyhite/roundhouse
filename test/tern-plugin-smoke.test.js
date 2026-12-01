@@ -43,7 +43,8 @@ const regions = () => {
 		walk(main);
 		return hit ? all.find((n) => n.class === hit.class && String(n.rect) === String(hit.rect)) ?? null : null;
 	};
-	return { main, head: byId("main.frame.page.head"), rail: byId("main.frame.rail"), answer: byId("main.frame.page.needs.split.answer"), dock };
+	return { main, head: byId("main.frame.page.head"), rail: byId("main.frame.rail"), answer: byId("main.frame.page.needs.split.answer"), dock,
+		issuesHead: byId("main.frame.page.issues.head"), issuesList: byId("main.frame.page.issues.list") };
 };
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
 // The Sessions page's agent rows (the running and the finished): each wholly inside the main region, and what it carries
@@ -54,6 +55,17 @@ const rowFaults = () => {
 		if (!inside(r.rect, main.rect)) out.push(`agent row at ${r.rect} outside ${main.rect}`);
 		for (const c of [...within(r, "sf-badge"), ...within(r, "sf-agent-stats")]) if (!inside(c.rect, r.rect)) out.push(`${c.text ?? c.class} at ${c.rect} outside its row ${r.rect}`);
 	}
+	return out;
+};
+// The Issues tab: its head row's controls (the filter field, the sort, the status, Hide / Last 3 days) and its table's
+// rows, each wholly inside the main region.
+const issueFaults = () => {
+	const { main, issuesHead, issuesList } = regions(), out = [];
+	if (!issuesHead || !issuesList) return ["no Issues head row or list"];
+	for (const c of [...(issuesHead.children ?? []), ...within(issuesHead, "sf-tab")]) if (!inside(c.rect, main.rect)) out.push(`Issues control ${textOf(c) || c.class} at ${c.rect} outside ${main.rect}`);
+	const rows = within(issuesList, "sf-tbl-row");
+	if (rows.length < 5) out.push(`${rows.length} Issues rows drawn`);
+	for (const r of rows) if (!inside(r.rect, main.rect)) out.push(`Issues row ${textOf(r)} at ${r.rect} outside ${main.rect}`);
 	return out;
 };
 // The head-row, rail, inbox item and dock controls clipped: each button (and the head's filter segments) not wholly
@@ -149,6 +161,10 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		q1: waiting("q1", "Name the command", { "work.question": question }, [{ author: "generator", body: "Decision: Should the new command be called **sync** or `pull`?", created_at: at }]),
 		p1: waiting("p1", "Fix the check wording", {}, []),
 		m1: { ...waiting("m1", "PROJ-1: Add login", { "source.key": "PROJ-1" }, [{ author: "roundhouse", body: "roundhouse sync: PROJ-1 is yours. Plan it into issues: roundhouse plan m1", created_at: at }]), labels: ["source"] },
+		// the Issues tab: a parent, its child and grandchild, nested
+		par: { short_id: "par", title: "Rework the parser and every caller of it across the tool", status: "open", labels: [], priority: 1, created_at: at, updated_at: at, metadata: { "work.status": "triage" }, child_counts: { open: 1, total: 1 } },
+		kid: { short_id: "kid", title: "Split the lexer out", status: "open", labels: [], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 1, total: 1 }, parent: { short_id: "par", status: "open" } },
+		gk: { short_id: "gk", title: "Name the token kinds", status: "open", labels: [], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 0, total: 0 }, parent: { short_id: "kid", status: "open" } },
 	} }));
 	a.put("proposals/p1.json", { id: "p1", files: ["AGENTS.md"], patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-`bun test` must pass.\n+`bun test` must pass before handoff.\n", branch: "roundhouse/p1", by: "generator", at });
 	setProjects(a.dir, g.dir);
@@ -167,7 +183,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		ctl("resize", ...size);
 		// the block draws again at the new size (cx.cols): the rail at the ordinary width, the dropdown at the narrow one
 		await until(`the ${width} layout`, () => (railItems().length > 0) === (width === "ordinary") && (jump() !== null) === (width === "narrow"), 10_000);
-		for (const [view, project] of [["Projects"], ["Needs you"], ["Sessions", "alpha"], ["Needs you", "alpha"], ["Queue", "alpha"], ["Feed", "alpha"]]) {
+		for (const [view, project] of [["Projects"], ["Needs you"], ["Sessions", "alpha"], ["Needs you", "alpha"], ["Issues", "alpha"], ["Feed", "alpha"]]) {
 			await showView(view, project);
 			if (project) expect([place(), activeView()]).toEqual([project, view]);
 			else expect([place(), activeView()]).toEqual([view === "Projects" ? "Overview" : view, null]); // the Overview's pages have no tabs
@@ -193,6 +209,12 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			seen.push(...clipped().map((c) => `${name}: ${c}`), ...barFaults().map((c) => `${name} bar: ${c}`));
 			// alpha's Sessions: its running session, then under a Recent head its three finished ones, the outcomes as badges, each
 			// row whole inside the block (the shot shows both sections)
+			// alpha's Issues: the parent, its child and grandchild nested, its head row's controls and rows whole in the block
+			if (view === "Issues") {
+				const text = textOf(regions().main);
+				for (const t of ["Rework the parser", "Split the lexer out", "Name the token kinds", "Queue", "Last 3 days"]) expect(text).toContain(t);
+				seen.push(...issueFaults().map((c) => `${name}: ${c}`));
+			}
 			if (view === "Sessions" && project) {
 				const text = textOf(regions().main);
 				for (const t of ["Alpha at work", "Recent", "Landed docs fix", "Sent back parser change", "Crashed lexer rewrite", "closed", "sent back", "failed"]) expect(text).toContain(t);

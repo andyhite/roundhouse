@@ -48,7 +48,7 @@ Before each admission pass, every open issue the loop hasn't seen goes through i
 
 ### Source issues
 
-An issue labelled `source` is a read-only mirror of a ticket in an outside tracker: you plan it into child issues (`--parent <mirror>`), and the loop builds those children like any issue. The mirror itself is never built: `roundhouse next` never picks it, for either role, whatever its other labels; intake marks it `exempt` and does nothing else (no judge request, no priority, no comment, no hold, whoever filed it); and waiting's triage never unblocks it. The queue (`roundhouse next --queue`, the block's Queue tab) lists it under not ready, and `--dry-run` skips it, with why: `source: needs planning` (no child issues yet), `source: <n> open` (n open children) or `source: all work closed`.
+An issue labelled `source` is a read-only mirror of a ticket in an outside tracker: you plan it into child issues (`--parent <mirror>`), and the loop builds those children like any issue. The mirror itself is never built: `roundhouse next` never picks it, for either role, whatever its other labels; intake marks it `exempt` and does nothing else (no judge request, no priority, no comment, no hold, whoever filed it); and waiting's triage never unblocks it. The queue (`roundhouse next --queue`, the block's Issues tab under its Queue sort) lists it as not ready, and `--dry-run` skips it, with why: `source: needs planning` (no child issues yet), `source: <n> open` (n open children) or `source: all work closed`.
 
 ### Source sync
 

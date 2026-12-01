@@ -7,7 +7,7 @@
 	height: 100%;
 	min-height: 0;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] > :is([data-id='main.frame.page.sessions'], [data-id='main.frame.page.needs'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects'], [data-id='main.frame.page.feed']) {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] > :is([data-id='main.frame.page.sessions'], [data-id='main.frame.page.needs'], [data-id='main.frame.page.issues'], [data-id='main.frame.page.projects'], [data-id='main.frame.page.feed']) {
 	flex: 1 1 0px;
 	min-height: 0;
 	overflow: hidden;
@@ -61,8 +61,8 @@
 	background: color-mix(in srgb, var(--tc, var(--accent)) 8%, transparent);
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc, var(--accent)) 30%, transparent);
 }
-/* the Feed's entries, the Queue's tables under their toolbar and the Overview's project cards */
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects']) > .sf-scroll {
+/* the Feed's entries, the Issues table under its toolbar and the Overview's project cards */
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.issues'], [data-id='main.frame.page.projects']) > .sf-scroll {
 	flex: 1 1 0px;
 	overflow: hidden;
 }
@@ -82,7 +82,7 @@
 }
 /* a filled scroll's view (the box that scrolls, and clips) fills it too, not only its content's height: else a card's
    menu opened near the content's end was cut off at the last card, and the view under it scrolled on its own */
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.queue'], [data-id='main.frame.page.projects'], [data-id$='.pane'], .sf-split-body) > .sf-scroll > .sf-scroll-view {
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.issues'], [data-id='main.frame.page.projects'], [data-id$='.pane'], .sf-split-body) > .sf-scroll > .sf-scroll-view {
 	height: 100%;
 }
 /* the inbox (host.luau's inboxView): its split of the list and the selected item fills the view under the project tab's

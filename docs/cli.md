@@ -170,7 +170,7 @@ Issues intake hasn't marked yet (`triage`) are skipped. A claim takes a `ready` 
 
 `--exclude` skips an issue (repeatable: the ones other sessions already work); `--released` picks as if that issue's claim were already given back (repeatable: what `--dry-run` does for a dead loop's claims); `--only` asks about that one issue.
 
-`--queue` prints every pick in that order instead, as JSON (`ready`: role, id, title, priority; `notReady`: the open issues not picked yet, with why), claiming nothing: what the loop writes into its status for the Queue tab.
+`--queue` prints every pick in that order instead, as JSON (`ready`: role, id, title, priority; `notReady`: the open issues not picked yet, with why), claiming nothing: what the loop writes into its status for the Overview's Queue column; the block's Issues tab numbers its picks the same way.
 
 `--role` and `--run` shape a claim, so they need `--claim`; with `--queue` they, or `--claim`, are a usage error (exit 2).
 

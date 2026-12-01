@@ -2660,8 +2660,8 @@ describe("the block's selection rules", () => {
 	});
 	test("pages: each scope's views' rows ↑/↓ step through per page, as drawn, without disabled rows", () => {
 		expect(v.pages.all).toEqual({ projects: [["project /a", "project /b"]], needs: [["ask /a#a9", "run r2"]] }); // the Overview: every project, Needs you across them
-		expect(v.pages["/a"]).toEqual({ sessions: [["run r1", "done f1", "done f3"]], needs: [["ask /a#a9"]], queue: [[]], feed: [[]] }); // Sessions: the running rows, then Recent's page
-		expect(v.pages["/b"]).toEqual({ sessions: [["run r2", "done f2"]], needs: [["run r2"]], queue: [[]], feed: [[]] }); // pages, nothing to select in Queue and Feed
+		expect(v.pages["/a"]).toEqual({ sessions: [["run r1", "done f1", "done f3"]], needs: [["ask /a#a9"]], issues: [[]], feed: [[]] }); // Sessions: the running rows, then Recent's page
+		expect(v.pages["/b"]).toEqual({ sessions: [["run r2", "done f2"]], needs: [["run r2"]], issues: [[]], feed: [[]] }); // pages; Issues the block orders, nothing to select in Feed
 	});
 	test("primary: Send for a question and for a session whose agent waits, a project's card's primary, nothing else", () => {
 		expect(v.primary).toEqual({ "ask /a#a9": "send", "run r2": "send", "project /b": "setup" });

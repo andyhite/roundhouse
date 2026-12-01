@@ -481,39 +481,6 @@ case("Needs you across all projects lists a2's alert and a3's blocked run, then 
 	eq(b.state.sel, "run r3", "↓ steps over the disabled items")
 end)
 
-case("the Queue lists alpha's picks in its loop's order, the held-back one in its place with what it waits for, then under Not ready a7 and why; nothing in it is selectable", function(w)
-	local b = scene(w, OVERVIEW, "overview")
-	openProject(b, "/r/alpha")
-	showView(b, "queue")
-	local tbls = nodesOf(b, "table")
-	eq(#tbls, 2, "the ready table and the not-ready one")
-	eq(#pageNodes(b, "rule"), 1, "the Not ready rule")
-	eq(cellText(pageNodes(b, "rule")[1].p.label), "Not ready", "the rule's label")
-	local flat = {}
-	for i, t in tbls do
-		flat[i] = {}
-		for _, r in t.p.rows do
-			local cells = {}
-			for _, c in r.cells do
-				table.insert(cells, cellText(c, " "))
-			end
-			table.insert(flat[i], table.concat(cells, " "))
-		end
-	end
-	same(flat, {
-		{
-			"1 alpha Update the docs a4 generator P1 held back: waits for Parse the config (both touch the parser)",
-			"2 alpha Review the cache a5 evaluator P2 next",
-			"3 alpha Docs pass a6 generator P3 queued",
-		},
-		{ "alpha Lexer rewrite a7 P1 blocked by a4" },
-	}, "the queue's rows")
-	b.key("down")
-	eq(b.state.sel, nil, "↓ in the Queue selects nothing")
-	eq(keyed(b, "card", "detail"), nil, "no card opens")
-	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Feed 0" }, "alpha's tabs")
-end)
-
 -- ---- alpha's Project mode: Sessions
 
 case("alpha's Project mode lists its sessions as agent rows, the ones that need you first, an idle slot as a muted placeholder saying why and a held-back issue in no row of its own; beta's two free slots are one row", function(w)
@@ -527,7 +494,7 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	has(headText(b), "alpha", "the head names the project")
 	has(headText(b), "/r/alpha", "the head names its path")
 	eq(activeTab(b), "sessions", "the view Project mode opens on")
-	same(tabs(b), { "Sessions 3", "Needs you 2", "Queue 3", "Feed 0" }, "alpha's tabs")
+	same(tabs(b), { "Sessions 3", "Needs you 2", "Issues 0", "Feed 0" }, "alpha's tabs")
 	local labels = {}
 	for _, i in keyed(b, "stats", "stats").p.items do
 		table.insert(labels, i.label)
@@ -573,7 +540,7 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	eq(#rows, 1, "beta's rows")
 	same({ rows[1].p.name, rows[1].p.task, rows[1].p.title }, { "2 idle", "nothing is ready", "2 free slots: nothing is ready" }, "beta's idle row")
 	lacks(b.text("main"), "Parse the config", "none of alpha's rows")
-	same(tabs(b), { "Sessions 0", "Needs you 0", "Queue 0", "Feed 0" }, "beta's tabs")
+	same(tabs(b), { "Sessions 0", "Needs you 0", "Issues 0", "Feed 0" }, "beta's tabs")
 end)
 
 -- ---- Carly, and switching views
@@ -620,8 +587,8 @@ case("Tab, ⇧Tab, [ and ] switch views, each drawing only its own: the Overview
 	eq(activeTab(b), "feed", "[ wraps to Feed")
 	has(b.text("main"), "No loop events yet", "the empty Feed")
 	b.key("bracketleft", "[")
-	eq(activeTab(b), "queue", "[ to Queue")
-	has(b.text("main"), "Docs pass", "the Queue")
+	eq(activeTab(b), "issues", "[ to Issues")
+	has(b.text("main"), "No open issues", "the empty Issues")
 	b.key("bracketright", "]")
 	eq(activeTab(b), "feed", "] to Feed")
 	b.key("tab")
@@ -1124,7 +1091,7 @@ case("Sessions draws the running rows, then a Recent head with its count, then a
 	openProject(b, "/r/mix")
 	eq(#nodesOf(b, "table"), 0, "no table anywhere in Sessions")
 	eq(keyed(b, "tabs", "nav").p.active, "sessions", "no Recent tab: Project mode opens on Sessions")
-	same(tabs(b), { "Sessions 2", "Needs you 0", "Queue 0", "Feed 0" }, "the Sessions count is the running sessions'")
+	same(tabs(b), { "Sessions 2", "Needs you 0", "Issues 0", "Feed 0" }, "the Sessions count is the running sessions'")
 	local running = agentsOf(b)
 	same({ #running, running[1].p.name, running[2].p.name }, { 2, "m1", "m2" }, "the running rows")
 	same(strings(keyed(b, "rule", "recent-head")), { "rule", "Recent", "3" }, "the Recent head and its count")

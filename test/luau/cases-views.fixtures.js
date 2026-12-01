@@ -98,7 +98,7 @@ const inbox = view([{
 	waiting: [{ id: "h1", title: "Decide h1", question: { author: "evaluator", at: iso(5 * MIN), body: "Which name should the parser use?" }, ask: null, reason: null }],
 }]);
 
-// ── Source: sigma syncs a tracker; m1 mirrors PROJ-1 (in its inbox and under its Queue's Not ready) beside two questions.
+// ── Source: sigma syncs a tracker; m1 mirrors PROJ-1 (in its inbox) beside two questions.
 // tau has no source. Each answer is sigma's last sync: 2m ago, a second ago (after Sync now), or failing.
 const sigma = (source) => ({
 	dir: "/r/sigma", name: "sigma", listed: true, last: null, error: null, feed: [],
