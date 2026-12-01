@@ -16,7 +16,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from "node:path";
 import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, NO_SHELL, pidAlive, readTimes, SHELL_NEXT, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
 import { fileLock, startVerify } from "../src/verify.js";
-import { runCommand } from "../src/command.js";
+import { main as statusMain } from "../src/status.js";
 import { git as realGit } from "./git.js";
 import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "./loop-fixture.js";
 import { bothPlatforms, verifyWorld } from "./verify-harness.js";
@@ -845,16 +845,24 @@ async function repo(config = { check: bodyCheck }) {
 	await realGit(dir, "add", ".roundhouse.json");
 	await realGit(dir, "-c", "user.name=Verify Test", "-c", "user.email=verify@example.invalid", "commit", "-qm", "check");
 	const order = () => (existsSync(join(dir, "order.log")) ? readFileSync(join(dir, "order.log"), "utf8").split("\n").filter(Boolean) : []);
-	const status = async () => JSON.parse((await runCommand([bin, "status", "--json"], { cwd: dir, env: base })).out);
+	// status in-process (its git through runCommand, liveness pidAlive): a status process per read could sit out its whole
+	// 60 s deadline under the check's load with nothing printed (main at 587b6f9f), and what status says is the point here,
+	// not that it runs as a process.
+	const statusText = async (args) => {
+		let out = "";
+		await statusMain({ argv: ["status", ...args], cwd: dir, env: base, stdout: (t) => { out += t; }, stderr: () => {} });
+		return out;
+	};
+	const status = async () => JSON.parse(await statusText(["--json"]));
 	const vdir = join(dir, ".git/roundhouse/verify");
 	// The queue as status reports it (status --json's verify.waiting), read in-process: a wait polls it every 25 ms, and a
 	// status process per poll would starve the very verify processes it waits on under the check's load.
 	const waiting = () => verifyState(vdir).waiting;
 	const feed = () => (existsSync(join(dir, ".git/roundhouse/feed.jsonl")) ? readFileSync(join(dir, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-	return { dir, procs, order, status, waiting, vdir, feed, go: (name) => writeFileSync(join(dir, `go-${name}`), "") };
+	return { dir, procs, order, status, statusText, waiting, vdir, feed, go: (name) => writeFileSync(join(dir, `go-${name}`), "") };
 }
 
-// ok may be async and may throw (a status read that came back empty under load): both just retry until the deadline.
+// ok may be async and may throw: both just retry until the deadline.
 const until = (what, ok, ms) => poll(what, ok, ms, { retry: true });
 // A verify whose check (bodyCheck) logs enter/exit around a wait for the test's go-<name> file. detached: its own
 // process group, so a test can kill just the verify process (pid) or the whole group (-pid). done: its exit code, its
@@ -922,7 +930,7 @@ test("as processes: overlapping verifications enter the protected section one at
 	expect(s.waiting).toEqual([expect.objectContaining({ for: "merge feat", pid: b.p.pid, session: null, position: 1 })]);
 	expect(s.holders[0].elapsedMs).toBeGreaterThanOrEqual(0);
 	expect(s.waiting[0].elapsedMs).toBeGreaterThanOrEqual(0);
-	const text = (await runCommand([bin, "status"], { cwd: r.dir, env: base })).out;
+	const text = await r.statusText([]);
 	expect(text).toContain(`Verification: i1 (pid ${a.p.pid}) runs the check · 0 min`);
 	expect(text).toContain(`merge feat (pid ${b.p.pid}) waits for the check, 1st in line · 0 min · held by i1 (pid ${a.p.pid}) (0 min)`);
 	await until("b to say it waits", () => said(r, "merge feat")); // not merely slow to start: it ran its wait
