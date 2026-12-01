@@ -13,7 +13,7 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 
 | Question | Decision |
 |---|---|
-| Locks | Keep the design (a kernel `flock` on a descriptor the holder keeps open). The tool is `lockf` on macOS and `flock` on Linux. Windows is decided in its own issue. |
+| Locks | Keep the design (a kernel lock the operating system drops when its holder dies; no heartbeat, no takeover by timeout). The tool is `lockf` on macOS and `flock` on Linux. On Windows it is a byte-range lock (`LockFileEx`, through .NET's `FileStream.Lock`) on one byte far past the lock file's contents, held by a `powershell` process the holder starts (Windows ships it, so nothing is installed); it ends, and Windows drops the lock, on `release` or when its owner dies (its stdin closes). For `roundhouse verify` that process is also the guard: if verify dies mid-check it stops every process descended from the check (by `Win32_Process` parent links, so they are found after the check's `sh` is gone) and holds the slot until none is left. |
 | What runs `check`, `precheck` and `notify` on Windows | `sh`, which Git for Windows ships, so one command works on all three. `doctor` fails clearly when it is missing. |
 | Worktrees | `omp worktree add` (copy-on-write clone where the disk supports it, plain copy otherwise). `caches` and `busy` are removed; `"clone": false` asks for plain checkouts. A config that still has the old keys stops at startup, naming the replacement. |
 | Keep-awake | A per-project `keepAwake` setting (`off`, `idle`, `display`, `system`), passed to each session's omp as `power.sleepPrevention`, plus a loop-level inhibitor where a tool exists. The default keeps today's behaviour. |
@@ -43,7 +43,7 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | What | Where | Needed for |
 |---|---|---|
 | `sh -c` | `src/verify.js` (check, precheck), `src/loop.js` (notify) | Running the project's commands; on Windows the `sh` is PATH's, else the one in the Git for Windows install of PATH's `git` (`findShell` in `src/core.js`); without one `doctor` fails, the loop refuses to start and `roundhouse verify` exits 1 |
-| The verify guard, a `sh` script holding descriptor 3 | `src/verify.js:91-95`, `:368` | Keeping a slot held, and stopping the check, when verify is killed |
+| The verify guard, a `sh` script holding descriptor 3 | `src/verify.js:91-95`, `:368` | Keeping a slot held, and stopping the check, when verify is killed; on Windows the powershell process holding the slot's lock is the guard |
 | Process groups (`detached`, `kill(-pid)`) | `killTree` in `src/command.js`, used by `runCommand`, `src/merge.js`'s push and `src/verify.js`'s check | Deadlines and stopping a check with its children; on Windows `taskkill /T /F` instead, and nothing is detached |
 | `SIGUSR1`, `SIGUSR2` | `src/loop.js:237`, `:273`, `:280`, `src/reply.js:112` | `--stop --now`, waking the loop for a reply |
 | `ps -o command= -p`, `pgrep -f` | `src/main-check.js` (on Windows PowerShell's `Win32_Process`; an unreadable command line is left alone, the feed says so), `src/worktrees.js:35` | A killed loop's leftover verify; `busy` |

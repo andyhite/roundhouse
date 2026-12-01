@@ -48,7 +48,7 @@ test.skipIf(process.platform !== "win32")("Windows only, for real: init in a tem
 	try {
 		for (const d of [repo, home, bin]) mkdirSync(d, { recursive: true });
 		// Only looked for on PATH: kata is answered in-process below, and the lanes lock is the stand-in flock.
-		for (const t of ["kata", "flock"]) writeFileSync(join(bin, `${t}.cmd`), "@exit /b 1\r\n");
+		writeFileSync(join(bin, "kata.cmd"), "@exit /b 1\r\n");
 		const env = {
 			...process.env, HOME: home, USERPROFILE: home, XDG_STATE_HOME: join(home, ".state"), XDG_CONFIG_HOME: join(home, ".config"), APPDATA: join(home, "AppData"),
 			PATH: `${bin};${process.env.PATH}`, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",

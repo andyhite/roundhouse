@@ -19,7 +19,7 @@ import { fileLock, startVerify } from "../src/verify.js";
 import { runCommand } from "../src/command.js";
 import { git as realGit } from "./git.js";
 import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "./loop-fixture.js";
-import { verifyWorld } from "./verify-harness.js";
+import { bothPlatforms, verifyWorld } from "./verify-harness.js";
 
 const bin = join(import.meta.dir, "../bin/roundhouse");
 const base = isolatedEnv();
@@ -30,7 +30,9 @@ const said = (r, prefix) => r.feed().some((e) => e.text.startsWith(`${prefix}: w
 const bothWays = (names) => names.flatMap((n) => [`enter-${n}`, `exit-${n}`]);
 
 // ── 1. what verify decides: in-process, every effect a fake, on a fake clock ─────────────────
-// Each check is ended by the test as soon as it is seen running, so the queue alone decides who runs next.
+// Each check is ended by the test as soon as it is seen running, so the queue alone decides who runs next. Each test of
+// parts 1 and 2 runs twice: as on macOS and Linux, and with the platform set to Windows (decision: bothPlatforms).
+const decision = bothPlatforms(test);
 async function drain(w, r, vs) {
 	for (const v of vs) {
 		await w.until(`${v.name} to run`, () => r.order.includes(`enter-${v.name}`));
@@ -473,12 +475,23 @@ test("a check that ignores TERM is KILLed 10 s on, and a check inside checks.tim
 });
 
 test("on Windows with no sh on PATH or in Git for Windows' folder, verify exits 1 saying it can't run sh and naming Git for Windows; nothing ran", async () => {
-	const w = verifyWorld(), r = w.repo(); // the world's PATH is empty
-	const q = await w.invoke(r, [], { platform: "win32" });
+	const w = verifyWorld(), r = w.repo();
+	const q = await w.invoke(r, [], { platform: "win32", env: { PATH: "" } });
 	expect(q.code).toBe(1);
 	expect(q.err).toBe(`roundhouse verify: can't run sh: ${NO_SHELL}. ${SHELL_NEXT} Nothing ran.`);
 	expect(q.err).toContain("Git for Windows");
 	expect(r.order).toEqual([]);
+});
+
+test("on Windows the slot's lock holder is the check's guard: told the check's pid, named as the holder's guard while it runs, and released as the check exits", async () => {
+	const w = verifyWorld({ platform: "win32" }), r = w.repo(), v = await holding(w, r);
+	expect(v.guarded).toBe(v.check.pid);
+	const [h] = (await w.status(r)).verify.holders;
+	expect(h).toMatchObject({ pid: v.pid, for: "h" });
+	expect([h.guard === v.pid, w.alive(h.guard)]).toEqual([false, true]);
+	v.exit();
+	expect(await w.ended(v)).toBe(0);
+	expect(w.alive(h.guard)).toBe(false);
 });
 
 // ── the check-times record: <git common dir>/roundhouse/times.jsonl ──────────────────────────
@@ -1132,19 +1145,78 @@ test("recording a result keeps only the newest 200 in results/ by mtime", async 
 });
 
 // ── on Windows, for real (the CI Windows job) ───────────────────────────────────────────────
-// roundhouse verify's own code on real git, sh and processes, in this process. Locks don't work on Windows yet (a later
-// issue), so its slot is a stand-in that is always free, and the guard gets no descriptor of it. The checks write their
-// processes' Windows pids (Git for Windows' /proc/<pid>/winpid), which no `$$` gives.
-const windowsVerify = async (config) => {
+// roundhouse verify's own code on real git, sh, powershell and processes, in this process or as roundhouse verify
+// processes. Its slot is the real lock (fileLock: a byte-range lock powershell holds, which is the guard too). The
+// checks write their processes' Windows pids (Git for Windows' /proc/<pid>/winpid), which no `$$` gives.
+const onWindows = test.skipIf(process.platform !== "win32");
+const windowsRepo = async (config) => {
 	const dir = scratchDir("roundhouse-win-verify-");
 	writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config));
 	await realGit(dir, "init", "-q", "-b", "main");
 	await realGit(dir, "add", "-A");
 	await realGit(dir, "commit", "-q", "-m", "the check");
+	return dir;
+};
+const windowsVerify = async (config) => {
+	const dir = await windowsRepo(config);
 	let err = "";
-	const h = startVerify({ argv: ["verify", "--for", "windows"], cwd: dir, env: isolatedEnv(), flock: async () => ({ code: 0, fd: "ignore", release() {} }), exit: () => {}, stdout: () => {}, stderr: (t) => { err += `${t}\n`; } });
+	const h = startVerify({ argv: ["verify", "--for", "windows"], cwd: dir, env: isolatedEnv(), exit: () => {}, stdout: () => {}, stderr: (t) => { err += `${t}\n`; } });
 	return { dir, code: await h.exited, err };
 };
+// A roundhouse verify process in dir, its output ignored (its check's children may hold it), killed at the end.
+const windowsProcess = (dir, name) => {
+	const p = Bun.spawn([process.execPath, bin, "verify", "--for", name], { cwd: dir, env: isolatedEnv(), stdio: ["ignore", "ignore", "ignore"] });
+	onCleanup(() => { try { p.kill("SIGKILL"); } catch {} });
+	return p;
+};
+const realTime = { every: 100, scale: (t) => t };
+const pidsIn = (dir, names) => names.map((n) => Number(readFileSync(join(dir, n), "utf8")));
+onWindows("on Windows, for real: of two processes asking for one lock the second gets 75, and once the holder is killed outright the next asker gets it within 2 s (Windows only, skipped elsewhere: powershell's byte-range lock)", async () => {
+	const dir = scratchDir("roundhouse-lock-"), file = join(dir, "lock"), taken = join(dir, "taken");
+	const holder = Bun.spawn([process.execPath, "-e", `
+		const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/verify.js"))});
+		const r = await fileLock(${JSON.stringify(file)});
+		require("node:fs").writeFileSync(${JSON.stringify(taken)}, String(r.code));
+		setInterval(() => {}, 60_000);`], { stdout: "ignore", stderr: "inherit" });
+	onCleanup(() => { try { holder.kill("SIGKILL"); } catch {} });
+	await poll("the holder to take the lock", () => existsSync(taken) && readFileSync(taken, "utf8") === "0", 30_000, realTime);
+	expect(await fileLock(file)).toEqual({ code: 75 });
+	expect(await fileLock(file)).toEqual({ code: 75 }); // asked again: still not waiting, still 75
+	holder.kill("SIGKILL");
+	const killed = Date.now();
+	let mine;
+	while ((mine = await fileLock(file)).code === 75 && Date.now() - killed < 10_000);
+	const took = Date.now() - killed;
+	expect(mine.code).toBe(0);
+	expect(took).toBeLessThan(2000);
+	expect(await fileLock(file)).toEqual({ code: 75 }); // ours now: another asker, in this process too, is refused
+	writeFileSync(file, "merge's holder line\n"); // its bytes stay writable and readable while it is held
+	expect(readFileSync(file, "utf8")).toBe("merge's holder line\n");
+	mine.release();
+	let next;
+	await poll("the released lock to be free", async () => (next = await fileLock(file)).code === 0, 10_000, realTime);
+	next.release();
+}, 60_000);
+onWindows("on Windows, for real: a roundhouse verify killed outright mid-check leaves no process of its check, its sh or its sleep, and its slot is free afterwards (Windows only, skipped elsewhere: its guard is powershell's)", async () => {
+	const dir = await windowsRepo({ check: "cat /proc/$$/winpid > sh.pid; sleep 60 & cat /proc/$!/winpid > sleep.pid; wait" });
+	const v = windowsProcess(dir, "killed");
+	await poll("the check to start its sleep", () => ["sh.pid", "sleep.pid"].every((n) => existsSync(join(dir, n)) && readFileSync(join(dir, n), "utf8").trim()), 30_000, realTime);
+	const pids = pidsIn(dir, ["sh.pid", "sleep.pid"]);
+	expect(pids.every((p) => p > 0 && pidAlive(p))).toBe(true);
+	v.kill("SIGKILL");
+	await within(exitOf(v), 10_000, "the verify process to die");
+	await poll("every process of the check to be gone", () => pids.every((p) => !pidAlive(p)), 20_000, realTime);
+	const slot = join(dir, ".git/roundhouse/verify/lock.0");
+	let free;
+	await poll("its slot to be free", async () => (free = await fileLock(slot)).code === 0, 10_000, realTime);
+	free.release();
+}, 60_000);
+onWindows("on Windows, for real: two roundhouse verify runs on one repo with checks.concurrent 1 never run their checks at the same time (Windows only, skipped elsewhere: powershell's byte-range lock)", async () => {
+	const dir = await windowsRepo({ check: "echo enter >> order.log; sleep 2; echo exit >> order.log", checks: { concurrent: 1 } });
+	const runs = [windowsProcess(dir, "a"), windowsProcess(dir, "b")];
+	expect(await Promise.all(runs.map((p) => within(exitOf(p), 60_000, "a verify run to end")))).toEqual([0, 0]);
+	expect(readFileSync(join(dir, "order.log"), "utf8").split(/\r?\n/).filter(Boolean)).toEqual(["enter", "exit", "enter", "exit"]);
+}, 90_000);
 test.skipIf(process.platform !== "win32")("on Windows roundhouse verify runs the check through sh and exits with its status, 3 for `exit 3` (Windows only, skipped elsewhere: it proves Windows' sh lookup and spawn)", async () => {
 	const { code, err } = await windowsVerify({ check: "exit 3" });
 	expect([code, err]).toEqual([3, ""]);

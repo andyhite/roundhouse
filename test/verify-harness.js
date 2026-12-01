@@ -17,8 +17,9 @@
 //
 // What only a process shows (the kernel dropping a dead holder's lock, the guard, signals reaching a process
 // group) stays with the real `roundhouse verify` processes in test/verify.test.js.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { verifyState } from "../src/core.js";
 import { main as statusMain } from "../src/status.js";
@@ -30,16 +31,33 @@ import { scratchDir } from "./loop-fixture.js";
 const settle = () => new Promise((r) => setImmediate(r)); // every promise chain that waits on no timer has run by then
 let pids = 5_000_000; // pids above any real one: nothing signals them
 
-export function verifyWorld({ clock = fakeClock(), model = gitModel() } = {}) {
+// The platform a test's worlds (this one's and test/merge-harness.js's) are told they run on: POSIX's, or Windows'
+// for a test bothPlatforms registered the second time. bothPlatforms(test) is a test function that registers each test
+// twice, as it is and with the platform set to Windows, its name saying so.
+const platformOf = new AsyncLocalStorage();
+export const testPlatform = () => platformOf.getStore() ?? "linux";
+export const bothPlatforms = (test) => (name, fn, ...rest) => {
+	test(name, fn, ...rest);
+	test(`${name} (with the platform set to Windows)`, (...a) => platformOf.run("win32", () => fn(...a)), ...rest);
+};
+
+// platform: as testPlatform() says by default. On Windows the world's PATH has an sh (verify looks for one there; the
+// world's checks are its effects, so it never runs), and a slot's lock is held by a holder process of its own, which
+// guards the check (fileLock's { pid, guard }): here a live pid the release ends.
+export function verifyWorld({ clock = fakeClock(), model = gitModel(), platform = testPlatform() } = {}) {
 	const locks = new Map(), live = new Set(), running = new Map();
 	const state = scratchDir("roundhouse-verify-state-"); // $XDG_STATE_HOME: where machine scope keeps its slots
 	const env = { HOME: state, XDG_STATE_HOME: state };
+	if (platform === "win32") {
+		env.PATH = scratchDir("roundhouse-verify-bin-");
+		for (const n of ["sh", "sh.cmd"]) { writeFileSync(join(env.PATH, n), ""); chmodSync(join(env.PATH, n), 0o755); }
+	}
 	const alive = (pid) => live.has(pid);
 	const git = (cmd, cwd) => {
 		if (cmd[0] !== "git") throw new Error(`the fake world runs only git, not: ${cmd.join(" ")} in ${cwd}`);
 		return model.git(cmd.slice(1), cwd);
 	};
-	const world = { clock, env, alive, live, model, settle, effect: null, slots: join(state, "roundhouse/verify") };
+	const world = { clock, env, alive, live, model, settle, platform, effect: null, slots: join(state, "roundhouse/verify") };
 	// A new live pid, for a holder or ticket a test writes by hand.
 	world.pid = () => { const pid = ++pids; live.add(pid); return pid; };
 
@@ -71,9 +89,9 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel() } = {}) {
 
 	// roundhouse verify <args> in repo r (at cwd, its root by default), named name on its order. stall(args): a promise a
 	// git call of this verify waits for. out and err: what it printed, then its check's output. pid: its own, else a new one.
-	// platform: the OS verify is told it runs on; POSIX's by default, whatever runs the test: the world's checks are its
-	// effects, so no sh is looked for on its PATH (it has none).
-	world.verify = (r, name, { args = ["--for", name], env: extra = {}, stubborn = false, cwd = r.dir, effect = null, pid = ++pids, platform = "linux" } = {}) => {
+	// platform: the OS verify is told it runs on; the world's by default. On POSIX the world's checks are its
+	// effects, so no sh is looked for on its PATH (it has none). v.guarded: the check's pid its Windows lock was told to guard.
+	world.verify = (r, name, { args = ["--for", name], env: extra = {}, stubborn = false, cwd = r.dir, effect = null, pid = ++pids, platform = world.platform } = {}) => {
 		const v = { name, pid, out: "", err: "", signals: [], check: null, command: null, code: undefined, stall: null };
 		live.add(pid);
 		const run = async (cmd, opts = {}) => {
@@ -84,7 +102,10 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel() } = {}) {
 			if (!existsSync(file)) writeFileSync(file, ""); // as lockf leaves it
 			if (locks.has(file)) return { code: 75 };
 			locks.set(file, v);
-			return { code: 0, release: () => { if (locks.get(file) === v) locks.delete(file); } };
+			const release = () => { if (locks.get(file) === v) locks.delete(file); };
+			if (platform !== "win32") return { code: 0, release };
+			const holder = world.pid();
+			return { code: 0, pid: holder, guard: (p) => { v.guarded = p; }, release: () => { live.delete(holder); release(); } };
 		};
 		const end = (code, signal, mark) => {
 			const child = v.check;

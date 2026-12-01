@@ -19,13 +19,15 @@ import { main as pushMain } from "../src/push.js";
 import { main as statusMain } from "../src/status.js";
 import { fakeClock } from "./loop-harness.js";
 import { scratchDir } from "./loop-fixture.js";
+import { testPlatform } from "./verify-harness.js";
 
 const answer = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
 const text = (config) => (config === null ? null : typeof config === "string" ? config : JSON.stringify(config));
 
 // One repo: main at a commit whose .roundhouse.json is config (an object, a string for a file that isn't JSON, null
-// for none), checked out at w.root; branch feat one commit ahead (w.sha), checked out at w.wt.path.
-export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
+// for none), checked out at w.root; branch feat one commit ahead (w.sha), checked out at w.wt.path. platform: the OS its
+// merges are told they run on (testPlatform(): POSIX's, or Windows' for bothPlatforms' second run).
+export function mergeWorld({ config = { check: "scripts/check" }, platform = testPlatform() } = {}) {
 	const clock = fakeClock(), base = scratchDir("roundhouse-merge-");
 	const root = join(base, "repo"), common = join(root, ".git");
 	mkdirSync(common, { recursive: true });
@@ -250,7 +252,7 @@ export function mergeWorld({ config = { check: "scripts/check" } } = {}) {
 		const push = fakePush(m.pushes, m.reads);
 		w.live.add(m.pid);
 		m.handle = startMerge({
-			argv: ["merge", ...args], cwd: root, env: { ...env, ...extra }, run, flock, verify, push, clock, pid: m.pid, alive: (p) => w.live.has(p), exit: () => {},
+			argv: ["merge", ...args], cwd: root, env: { ...env, ...extra }, run, flock, verify, push, clock, pid: m.pid, alive: (p) => w.live.has(p), exit: () => {}, platform,
 			stdout: (t) => { m.stdout += `${t}\n`; m.out += `${t}\n`; }, stderr: (t) => { m.stderr += `${t}\n`; m.out += `${t}\n`; },
 		});
 		m.signal = (sig) => m.handle.signal(sig);

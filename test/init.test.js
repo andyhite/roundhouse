@@ -11,9 +11,11 @@ import { runCommand } from "../src/command.js";
 
 // Runs roundhouse init in-process on a repoWorld: git comes from the world's model, kata is answered here (project
 // uid UID1, metadata from a test) and every kata call is logged. Nothing touches the real tracker. platform: the OS init
-// is told it runs on (macOS unless a test says), env: additions to the world's.
+// is told it runs on (macOS unless a test says; on Windows the world's PATH has powershell, the lock's tool there),
+// env: additions to the world's.
 function fixture({ commit = false, platform = "darwin", env = {}, symlink } = {}) {
 	const w = repoWorld({ prefix: "init-" });
+	if (platform === "win32") w.onPath("powershell");
 	const r = w.repo(join(w.base, "Repo"), { commit }), repo = r.dir, home = w.home, log = [];
 	let metadata = "{}";
 	w.override((cmd) => {

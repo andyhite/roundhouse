@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { LOCK_TOOL_NEXT, MIN_BUN, NO_LOCK_TOOL, NO_SHELL, SHELL_NEXT, clearSteps, loadConfig, makeChecks, stepLines, toolFindings } from "../src/core.js";
+import { LOCK_TOOL_NEXT, MIN_BUN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, clearSteps, loadConfig, makeChecks, stepLines, toolFindings } from "../src/core.js";
 import { main } from "../src/doctor.js";
 import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
@@ -335,6 +335,16 @@ concurrent("doctor on Windows: the lanes file is under APPDATA; keep-awake and s
 	for (const f of [/^keep-awake/, /^screen-lock/]) expect(win.find("platform", f)[0]).toMatchObject({ status: "note", data: { state: "unavailable", why: expect.stringContaining("nothing implements it on Windows") } });
 	const bare = await doctor(w, undefined, { platform: "win32" });
 	expect(bare.find("platform", /^board lanes/)[0]).toMatchObject({ status: "note", text: "board lanes off: APPDATA isn't set; init can't seed tern-kata's board lanes.", data: { path: null } });
+});
+
+concurrent("doctor on Windows: locks are on through powershell, which Windows ships, naming the mechanism, with neither lockf nor flock; without powershell on PATH they fail naming it", async () => {
+	const { w } = healthy();
+	rmSync(join(w.bin, "lockf"));
+	const none = await doctor(w, undefined, { platform: "win32" });
+	expect(none.find("platform", /^locks|powershell/)).toEqual([expect.objectContaining({ status: "fail", text: `${NO_POWERSHELL}.`, next: POWERSHELL_NEXT, data: { feature: "locks", state: "off", tool: WINDOWS_LOCK, path: null, why: NO_POWERSHELL } })]);
+	const ps = w.onPath("powershell");
+	const win = await doctor(w, undefined, { platform: "win32" });
+	expect(win.find("platform", /^locks/)).toEqual([expect.objectContaining({ status: "ok", text: `locks on: a byte-range lock (LockFileEx) held by powershell at ${ps}`, next: null, data: { feature: "locks", state: "on", tool: WINDOWS_LOCK, path: ps, why: null } })]);
 });
 
 concurrent("doctor on Windows doesn't call a lock without execute bits not executable: Windows has none", async () => {

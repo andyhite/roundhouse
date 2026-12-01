@@ -319,7 +319,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// The startup check below starts omps (the judge's gateway, or without it a probe per model), each a few seconds of CPU alone. Loops
 	// started together (Start all, Restart all, Tern starting the kept ones) ran them all at once and timed out long
 	// before an answer (seven loops: 35 omps, the gateway up after about 95 s, past the judge's 30 s). So one loop on this
-	// machine checks at a time: flock(2) on a file in the state home, which the kernel frees if its holder dies, asked
+	// machine checks at a time: flock(2) on a file in the state home (on Windows a powershell-held byte-range lock: fileLock), which the kernel frees if its holder dies, asked
 	// again every 200 ms (lockf -t or flock -w would block where no signal or fake clock reaches it). The checks' deadlines start
 	// once it is this loop's.
 	const startupLock = join(stateDir(env), "startup.lock");
@@ -329,7 +329,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		await new Promise((r) => after(r, ms(200)));
 		startup = await flock(startupLock);
 	}
-	if (startup.code !== 0) fail(`Couldn't take the startup lock ${startupLock}: ${startup.error ?? `${lockTool()} exited ${startup.code}.`} Nothing was claimed.`);
+	if (startup.code !== 0) fail(`Couldn't take the startup lock ${startupLock}: ${startup.error ?? `${lockTool(Bun.which, platform)} exited ${startup.code}.`} Nothing was claimed.`);
 	let releaseStartup = startup.release;
 	const startupDone = () => { const r = releaseStartup; releaseStartup = null; r?.(); }; // once: its fd number may be reused after
 	handle.cleanups.push(startupDone);

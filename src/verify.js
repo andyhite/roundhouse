@@ -17,7 +17,9 @@
 // keeps the slot until the command has exited, so no extra check ever starts beside a live one. The kernel
 // drops the lock once both are gone, so a dead holder never wedges the next one, no lock file is ever
 // removed, and no other process can release it while its holder lives. The command runs in a process group
-// of its own; the signals that end this process are passed on to that group.
+// of its own; the signals that end this process are passed on to that group. On Windows the slot is a byte-range lock
+// on lock.<k> held by a powershell process (fileLock), which is the guard too: it stops the command's whole process
+// tree, orphans included, and holds the slot until it is gone (windowsLock).
 // ponytail: a SIGKILL in the instant between spawning the command and telling the guard its pid leaves
 // that command running outside the lock; spawn the command from the guard if that ever matters.
 //
@@ -67,7 +69,8 @@
 //   environment, which its commands get; run(cmd, opts): git, with runCommand's options and result;
 //   spawn(file, args, opts): the guard and the check, as node's child_process.spawn;
 //   flock(file): asks once for the lock on that file, without waiting: { code: 0, fd, release } once it is ours
-//     (release gives it up; fd is what the guard shares), { code: 75 } while another holds it, { code, error } otherwise;
+//     (release gives it up; fd is what the guard shares; on Windows pid and guard(pid) instead of fd: the holder
+//     process, which guards the check itself), { code: 75 } while another holds it, { code, error } otherwise;
 //   clock: { now, setTimeout, clearTimeout }; pid: the pid its ticket, holder file and result name;
 //   alive(pid): whether that process lives (the tickets and holders this verify counts); kill(pid, signal): stops its
 //   check's process tree (killTree: the process group on macOS and Linux, taskkill on Windows); exit(code): called once when it ends, after its cleanup;
@@ -83,7 +86,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { killTree, onExit, runCommand } from "./command.js";
-import { appendFeed, atomicWrite, committedChecks, findShell, inLine, LOCK_TOOL_NEXT, lockTool, MAIN_CHECK, NO_LOCK_TOOL, NO_SHELL, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, SHELL_NEXT, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { appendFeed, atomicWrite, committedChecks, findShell, inLine, lockTool, MAIN_CHECK, NO_SHELL, noLockTool, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, SHELL_NEXT, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -101,9 +104,11 @@ while kill -0 "$c" 2>/dev/null; do sleep 0.2 3>&-; n=$((n+1)); [ $n = 50 ] && ki
 // lock is the open file description's: it lasts until every descriptor on it is closed, this one and the guard's.
 // Its exit is read through onExit: a lost exit event would leave a waiter asking for good, its ticket holding its place.
 // With neither tool on PATH: { code: 127, error } naming both and the next step; nothing is opened.
-export function fileLock(file, which = Bun.which) {
-	const tool = lockTool(which);
-	if (!tool) return Promise.resolve({ code: 127, error: `${NO_LOCK_TOOL}. ${LOCK_TOOL_NEXT}` });
+// On Windows (platform win32), windowsLock below instead.
+export function fileLock(file, which = Bun.which, platform = process.platform) {
+	const tool = lockTool(which, platform);
+	if (!tool) return Promise.resolve({ code: 127, error: noLockTool(platform).join(". ") });
+	if (platform === "win32") return windowsLock(file, which(tool));
 	return new Promise((resolve) => {
 		const fd = openSync(file, "a");
 		let done = false;
@@ -117,6 +122,81 @@ export function fileLock(file, which = Bun.which) {
 		const p = nodeSpawn(which(tool), tool === "lockf" ? ["-s", "-t", "0", "3"] : ["-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
 		const stop = onExit(p, (code, signal) => end(code === 0 ? { code, fd, release: () => closeSync(fd) } : { code: code ?? exitFor(signal) }));
 		p.on("error", (e) => end({ code: 127, error: `can't run ${tool}: ${e.message}.` }));
+	});
+}
+
+// Windows has no flock(2) and no lockf or flock: the lock is LockFileEx's exclusive byte-range lock (.NET's
+// FileStream.Lock) on one byte at 2^62, far past anything written to the file, which is opened sharing read, write and
+// delete, so its own bytes stay usable (merge keeps its holder's line there). A powershell process (Windows ships it;
+// detached, so no job object of ours takes it down with us) takes it, asked once: 75 on a lock violation, else
+// it prints ok and holds it while it reads its stdin. release() tells it "release"; its stdin closing without that (this
+// process died, however) ends it too, and Windows drops the lock with it. Held: { code: 0, pid, guard, release }.
+// guard(pid) makes it verify's guard: if its stdin then closes without "release", it first stops every process
+// descended from pid (by Win32_Process's parent links, created since pid started, so the check's processes are found
+// even after its sh is gone, which taskkill /T misses) and waits until none is left; the slot stays held until then.
+// ponytail: a powershell start per ask (about 0.3 s): a waiter polls slower than with lockf; an in-process
+// LockFileEx (bun:ffi) would remove it, if that ever matters.
+// ponytail: a descendant whose own parent exited before the guard looked is missed, and pid's reuse once it exited isn't
+// checked; a Job Object would catch both, if bun ever offers one.
+const LOCK_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue' # its stderr is closed once it holds the lock: nothing may write there
+try {
+	$f = [IO.File]::Open($env:ROUNDHOUSE_LOCK_FILE, 'OpenOrCreate', 'ReadWrite', 'ReadWrite, Delete')
+	$f.Lock(4611686018427387904, 1)
+} catch {
+	$e = $_.Exception
+	while ($e.InnerException) { $e = $e.InnerException }
+	if (($e.HResult -band 0xFFFF) -in 32, 33) { exit 75 }
+	[Console]::Error.WriteLine($e.Message)
+	exit 1
+}
+[Console]::Out.WriteLine('ok')
+[Console]::Out.Flush()
+$c = 0
+while ($true) {
+	$l = [Console]::In.ReadLine()
+	if ($null -eq $l) { break }
+	if ($l -eq 'release') { exit 0 }
+	$c = [int]$l
+	$born = $null
+	try { $born = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $c)).CreationDate } catch {}
+	if (-not $born) { $born = (Get-Date).AddSeconds(-5) }
+}
+if (-not $c) { exit 0 }
+$tree = @{ $c = $true }
+while ($true) {
+	$all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction SilentlyContinue)
+	do {
+		$n = $tree.Count
+		foreach ($p in $all) { if ($tree.ContainsKey([int]$p.ParentProcessId) -and $p.CreationDate -ge $born -and [int]$p.ProcessId -ne $PID) { $tree[[int]$p.ProcessId] = $true } }
+	} while ($tree.Count -ne $n)
+	$live = @($all | Where-Object { $tree.ContainsKey([int]$_.ProcessId) })
+	if ($live.Count -eq 0) { exit 0 }
+	foreach ($p in $live) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+	Start-Sleep -Milliseconds 200
+}`;
+function windowsLock(file, powershell) {
+	return new Promise((resolve) => {
+		let done = false, said = "", err = "";
+		const end = (r) => {
+			if (done) return;
+			done = true;
+			stop();
+			resolve(r);
+		};
+		const p = nodeSpawn(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(LOCK_SCRIPT, "utf16le").toString("base64")], {
+			stdio: ["pipe", "pipe", "pipe"], detached: true, windowsHide: true, env: { ...process.env, ROUNDHOUSE_LOCK_FILE: file },
+		});
+		p.stdout.setEncoding("utf8").on("data", (t) => {
+			if (!/^ok\r?$/m.test(said += t)) return;
+			p.stdout.destroy();
+			p.stderr.destroy();
+			p.unref(); // a lock never keeps its owner running
+			end({ code: 0, pid: p.pid, guard: (pid) => p.stdin.write(`${pid}\n`), release: () => { try { p.stdin.end("release\n"); } catch {} } });
+		});
+		p.stderr.setEncoding("utf8").on("data", (t) => { err += t; });
+		const stop = onExit(p, (code) => end(code === 75 ? { code } : { code: code || 1, error: `powershell couldn't lock ${file}${err.trim() ? `: ${err.trim()}` : ""}.` }));
+		p.on("error", (e) => end({ code: 127, error: `can't run powershell: ${e.message}.` }));
 	});
 }
 
@@ -346,7 +426,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		time(since, clock.now() - since, null, "gave-up");
 		die(`roundhouse verify: ${text}`, 75);
 	}
-	if (got !== 0) die(`roundhouse verify: couldn't take a verification slot in ${slotDir} (${lockTool()} exited ${got}); nothing ran.`);
+	if (got !== 0) die(`roundhouse verify: couldn't take a verification slot in ${slotDir} (${lockTool(Bun.which, platform)} exited ${got}); nothing ran.`);
 	// Name the new holder before leaving the line, so the waits behind, told their new place, never see the slot unheld.
 	holderFile = join(slotDir, `holder.${slot}.json`);
 	atomicWrite(holderFile, me(clock.now(), { slot }));
@@ -373,13 +453,15 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	const runId = randomUUID();
 	// From here its end comes from the check's exit (or a signal once that has gone), never from this function returning.
 	const fail = (text, code) => { if (gone()) return; stderr(text); handle.end(code); };
-	const guard = spawn("sh", ["-c", GUARD], { stdio: ["pipe", "ignore", "ignore", hold.fd], detached: true });
-	guard.on("error", (e) => fail(`roundhouse verify: can't run its guard: ${e.message}`, 1));
-	handle.cleanups.push(() => { try { guard.kill("SIGKILL"); } catch {} }); // a normal exit: the command is done
+	// On Windows the lock's own holder is the guard (hold.guard: windowsLock); elsewhere a sh sharing its descriptor.
+	const guard = hold.guard ? null : spawn("sh", ["-c", GUARD], { stdio: ["pipe", "ignore", "ignore", hold.fd], detached: true });
+	guard?.on("error", (e) => fail(`roundhouse verify: can't run its guard: ${e.message}`, 1));
+	handle.cleanups.push(() => { try { guard?.kill("SIGKILL"); } catch {} }); // a normal exit: the command is done
 	child = spawn(sh, cmd.slice(1), { cwd, env, stdio: "inherit", detached: platform !== "win32" });
 	const started = clock.now();
-	guard.stdin.write(`${child.pid}\n`);
-	atomicWrite(holderFile, me(clock.now(), { slot, guard: guard.pid }));
+	if (guard) guard.stdin.write(`${child.pid}\n`);
+	else hold.guard(child.pid);
+	atomicWrite(holderFile, me(clock.now(), { slot, guard: guard?.pid ?? hold.pid }));
 	// checks.timeout: a check still running after it is TERMed, KILLed 10 s on, as its group, and counts as exit 124.
 	let timedOut = false;
 	if (checks.timeout) after(() => {
@@ -400,7 +482,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		child = null; // later signals must not target the exited command's process group while we record
 		// The hold is the run: end it now (the holder file, the guard's and our descriptor), then record.
 		dropHolder();
-		try { guard.kill("SIGKILL"); } catch {}
+		try { guard?.kill("SIGKILL"); } catch {}
 		hold.release();
 		hold = null;
 		try {

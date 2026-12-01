@@ -9,9 +9,11 @@ import { fakeClock } from "./loop-harness.js";
 import { git } from "./git.js";
 import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";
 import { mergeWorld } from "./merge-harness.js";
+import { bothPlatforms } from "./verify-harness.js";
 
 // 1. What merge decides: startMerge in-process on a fake git, lock, verify, push and clock (test/merge-harness.js).
-//    These start no process and wait on no real time.
+//    These start no process and wait on no real time. Each runs twice: as on macOS and Linux, and with the platform
+//    set to Windows (decision: bothPlatforms).
 // 2. What only a process shows, at the end: a signal reaching roundhouse merge during its check, the kernel freeing
 //    the publish lock of a merge that died, a hook's background process, the push's process group, and one real
 //    publish and push.
@@ -26,6 +28,7 @@ const rebase = (b) => `Rebase ${b} onto main, then recheck and re-walk affected 
 const quiet = () => mergeWorld({ config: { check: "scripts/check", push: false } });
 
 // ── 1. what merge decides ───────────────────────────────────────────────────────────────────
+const decision = bothPlatforms(test);
 
 test("usage: missing --verified, a sha that isn't full lowercase hex and main as the branch exit 2 on stderr; --help prints usage", async () => {
 	const w = mergeWorld();

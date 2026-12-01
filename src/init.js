@@ -16,11 +16,11 @@
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process
 // (symlink: fs.symlinkSync or a stand-in, as src/links.js takes it). flock(file)
 // takes the lanes.toml lock as verify's fileLock does (asked once, without waiting; { code: 75 } while another holds it).
-// With neither lockf nor flock on PATH it refuses before changing anything, as the loop's startup does.
+// With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, LOCK_TOOL_NEXT, NO_LOCK_TOOL, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, noLockTool, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { fileLock } from "./verify.js";
 import { ownCopy, place, refreshCopy } from "./links.js";
@@ -56,7 +56,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const which = (name) => Bun.which(name, { PATH: env.PATH ?? "" });
 		const tools = toolFindings({ version: Bun.version, path: process.execPath }, which);
 		if (tools.some((f) => f.data.name === "kata" && f.status === "fail")) fail("kata isn't on PATH: install it first.");
-		if (!lockTool(which)) fail(`${NO_LOCK_TOOL}. ${LOCK_TOOL_NEXT}`);
+		if (!lockTool(which, platform)) fail(noLockTool(platform).join(". "));
 		todo.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));
 		// A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
 		const kept = readJson(join(here, CONFIG), null);
@@ -123,7 +123,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				try { hold = await flock(lockFile); } catch (e) { fail(`can't open ${lockFile}: ${e.message}`); }
 				if (hold.code !== 75 || Date.now() >= deadline) break;
 			}
-			if (hold.code !== 0) fail(`couldn't lock ${lockFile}: ${hold.error ?? `${lockTool()} exited ${hold.code}.`} ${lanes} left untouched.`);
+			if (hold.code !== 0) fail(`couldn't lock ${lockFile}: ${hold.error ?? `${lockTool(which, platform)} exited ${hold.code}.`} ${lanes} left untouched.`);
 			try {
 				let text = "";
 				try { text = readFileSync(lanes, "utf8"); } catch (e) { if (e.code !== "ENOENT") fail(`can't read ${lanes}: ${e.message}`); }

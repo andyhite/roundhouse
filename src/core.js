@@ -13,14 +13,20 @@ export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
 
 // ── tools ───────────────────────────────────────────────────────────────────────────────────
 // What the loop runs besides bun, and the lock tool: roundhouse merge (src/merge.js), verify, init and the loop's startup
-// take their locks with lockf (BSD; macOS ships it) where it is on PATH, else flock (util-linux). MIN_BUN is
+// take their locks with lockf (BSD; macOS ships it) where it is on PATH, else flock (util-linux). Windows has neither:
+// there the lock is a byte-range lock held by powershell, which Windows ships (verify's fileLock). MIN_BUN is
 // the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069).
 export const TOOLS = ["git", "kata", "tern", "omp"];
 export const LOCK_TOOLS = ["lockf", "flock"];
 export const NO_LOCK_TOOL = "neither lockf nor flock is on PATH: the loop needs one";
 export const LOCK_TOOL_NEXT = "Install flock (util-linux) or lockf, or put one on PATH.";
-// The lock tool in use: the first of LOCK_TOOLS which finds, else null.
-export const lockTool = (which = Bun.which) => LOCK_TOOLS.find((n) => which(n)) ?? null;
+export const NO_POWERSHELL = "powershell isn't on PATH: the loop's locks on Windows need it";
+export const POWERSHELL_NEXT = "Put Windows PowerShell's folder (%SystemRoot%\\System32\\WindowsPowerShell\\v1.0) on PATH.";
+export const WINDOWS_LOCK = "a byte-range lock (LockFileEx) held by powershell";
+// The lock tool in use on platform: the first of LOCK_TOOLS which finds (powershell on Windows), else null.
+export const lockTool = (which = Bun.which, platform = process.platform) => (platform === "win32" ? ["powershell"] : LOCK_TOOLS).find((n) => which(n)) ?? null;
+// Why there is no lock tool on platform, and the next step: [why, next].
+export const noLockTool = (platform = process.platform) => (platform === "win32" ? [NO_POWERSHELL, POWERSHELL_NEXT] : [NO_LOCK_TOOL, LOCK_TOOL_NEXT]);
 export const MIN_BUN = "1.4.3";
 // The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.
 // Only bun reports a version: running tern or omp could start a daemon or a session.
@@ -97,9 +103,10 @@ export function platformFeatures({ platform = process.platform, which = Bun.whic
 		const why = state === "unavailable" ? `nothing implements it on ${OS_NAMES[platform] ?? platform}` : state === "off" ? `${tool} isn't on PATH` : null;
 		return { feature, required: false, state, tool, path, why: why && `${why}; ${effect}`, next: null };
 	};
-	const lock = lockTool(which), lanes = lanesFile(platform, env);
+	const lock = lockTool(which, platform), lanes = lanesFile(platform, env), [noLock, lockNext] = noLockTool(platform);
+	const lockName = platform === "win32" ? WINDOWS_LOCK : lock ?? LOCK_TOOLS.join(" or ");
 	return {
-		locks: { feature: "locks", required: true, state: lock ? "on" : "off", tool: lock ?? LOCK_TOOLS.join(" or "), path: lock && which(lock), why: lock ? null : NO_LOCK_TOOL, next: lock ? null : LOCK_TOOL_NEXT },
+		locks: { feature: "locks", required: true, state: lock ? "on" : "off", tool: lockName, path: lock && which(lock), why: lock ? null : noLock, next: lock ? null : lockNext },
 		keepAwake: byOs("keep-awake", { darwin: "caffeinate", linux: "systemd-inhibit" }, "the machine may sleep while sessions run"),
 		screenLock: screenLockFeature(platform, which, env, byOs),
 		lanes: { feature: "board lanes", required: false, state: lanes ? "on" : "off", tool: null, path: lanes, why: lanes ? null : "APPDATA isn't set; init can't seed tern-kata's board lanes", next: null },

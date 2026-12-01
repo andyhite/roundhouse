@@ -35,7 +35,7 @@
 // is published, and a real record is never replaced). After a publication's record, only the newest KEEP (200) records
 // by mtime stay, except failed or pending ones, kept until a push resolves them, and submitted ones (a pull request
 // still to follow).
-// The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) or flock(1) (verify's fileLock) on a descriptor only this
+// The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) or flock(1) (verify's fileLock; on Windows a byte-range lock held by powershell) on a descriptor only this
 // process keeps (the check and the push never inherit it), so the kernel frees it the moment this merge dies, however
 // it dies: no stale lock, nothing to remove by hand. The file holds the holder's line, which a waiting merge prints;
 // the holder empties it before letting the lock go, so a finished merge is never named.
@@ -71,7 +71,8 @@
 //   push(cmd, { cwd, env, file }): { exited (a promise of { code, out }), kill(signal) (its process group) };
 //   clock: { now, setTimeout, clearTimeout }; pid: the pid its holder line, queue and temp files name; alive(pid):
 //   whether a queued merge's process lives (a dead one's queue files are removed, never claimed); exit(code): called
-//   once when it ends, after its cleanup; stdout(text), stderr(text): what it prints.
+//   once when it ends, after its cleanup; stdout(text), stderr(text): what it prints; platform: process.platform's names,
+//   which the default lock, verify and push are told (on Windows: a powershell-held lock, no process groups).
 // The handle: exited (a promise of that code), code (once it ended), signal(name) and cleanup() (what an exit
 // releases: the publish lock, its timers, verify's files).
 import { spawn as nodeSpawn } from "node:child_process";
@@ -137,8 +138,10 @@ export async function runPush(push, cmd, { cwd, env, file, seconds, after, cance
 	return { ok: false, why: why || `git ${cmd[3]} failed`, text };
 }
 
-export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, verify, push = pushCommand, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = isAlive, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
-	verify ??= (args, opts) => startVerify({ argv: args, cwd: opts.cwd, env, exit: () => {}, stdout, stderr });
+export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock, verify, push, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = isAlive, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform }) {
+	flock ??= (file) => fileLock(file, Bun.which, platform);
+	verify ??= (args, opts) => startVerify({ argv: args, cwd: opts.cwd, env, exit: () => {}, stdout, stderr, platform });
+	push ??= (cmd, opts) => pushCommand(cmd, { ...opts, platform });
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before merge handles it meets its default action, as a process's would: it ends.
@@ -151,7 +154,7 @@ export function startMerge({ argv, cwd = process.cwd(), env = process.env, run =
 		resolveExit(code);
 		exit(code);
 	};
-	merge({ argv, cwd, env, run, flock, verify, push, clock, pid, alive, stdout, stderr }, handle).catch((e) => {
+	merge({ argv, cwd, env, run, flock, verify, push, clock, pid, alive, stdout, stderr, platform }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		stderr(`roundhouse merge: ${e?.stack ?? e}`);
 		handle.end(1);
@@ -175,7 +178,7 @@ const issueOf = (text, branch) => {
 	} catch { return null; }
 };
 
-async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, pid, alive, stdout, stderr }, handle) {
+async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, pid, alive, stdout, stderr, platform }, handle) {
 	// Once it has ended nothing more happens, as with a process that's gone: what a command in flight brings back is dropped.
 	const gone = () => handle.code !== undefined;
 	const up = (v) => { if (gone()) throw STOPPED; return v; };
@@ -423,7 +426,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			hold = await ask();
 		}
 	}
-	if (hold.code !== 0) fail(`couldn't take the publish lock ${lock}: ${hold.error ?? `${lockTool()} exited ${hold.code}.`} Main untouched.`);
+	if (hold.code !== 0) fail(`couldn't take the publish lock ${lock}: ${hold.error ?? `${lockTool(Bun.which, platform)} exited ${hold.code}.`} Main untouched.`);
 	// Emptied while still ours, so a finished merge is never named as holder; a SIGKILLed one's line stays until the next takes it.
 	handle.cleanups.push(() => { try { writeFileSync(lock, ""); } catch {} hold.release(); });
 	let told = null;
