@@ -33,6 +33,11 @@ const STEPS = { "ask.timeoutSeconds": 60 };
 const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) ? v.join(", ") || "none" : String(v));
 const hint = (k) => `${k.doc} (${k.key})`;
 const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join(", ") : String(v));
+// What an unset key falls back to past its schema default (core resolveModels): a role's model to the page's Default
+// model, and that to omp's own default role.
+const fallback = (keys, k, inherited) => inherited
+	?? (/^model\.(generator|evaluator)$/.test(k.key) ? keys.find((x) => x.key === "model.default")?.value : null)
+	?? (/^model\.(default|generator|evaluator)$/.test(k.key) ? "omp's default model" : null);
 
 // One key's control: set is what this scope's file sets (undefined when unset), inherited what applies without it.
 export function control(k, set, inherited) {
@@ -63,7 +68,7 @@ export function settingsView(user, projects) {
 	sections.push(...rows("global", user.keys, (k) => ({
 		id: `${k.key}@global`, label: k.label, hint: hint(k),
 		changed: k.userValue !== undefined, defaultLabel: `Default: ${shown(k.default)}`,
-		control: control(k, k.userValue, k.default),
+		control: control(k, k.userValue, fallback(user.keys, k, k.default)),
 	})));
 	for (const p of projects) {
 		if (p.error) {
@@ -80,7 +85,7 @@ export function settingsView(user, projects) {
 			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k),
 			changed: k.projectValue !== undefined,
 			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
-			control: control(k, k.projectValue, k.user && k.userValue !== undefined ? k.userValue : k.default),
+			control: control(k, k.projectValue, fallback(keys, k, k.user && k.userValue !== undefined ? k.userValue : k.default)),
 		})));
 	}
 	return { pages, leads, sections };
