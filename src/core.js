@@ -236,6 +236,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse waiting       JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff
        roundhouse reply <id> [--budget <usd>] [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse unblock <id>… | --all   open an omp tab (in the Tern session shown) whose agent walks you through those issues waiting on your reply (--all: each one, oldest first) and posts your answer with roundhouse reply
+       roundhouse plan <id>   open an omp tab (in the Tern session shown) running /roundhouse-plan on a tracker ticket's mirror (an open issue labelled source); its agent files the plan's issues under it
        roundhouse sync [--json]   mirror the tickets .roundhouse.json's source command lists into kata (label source), and withdraw the ones that left (--json: { created, updated, closed, reopened, held, unchanged })
        roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
        roundhouse config [--user] [--json]   every setting, per leaf: its schema, the user and project values, the effective value and its source (--user: the user config alone)

@@ -11,7 +11,8 @@
 //   stayed) it posts nothing and only takes the label off; its output says which. Before the label
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
 //   running loop (SIGUSR2; on Windows a file it reads, core signalLoop), which launches the issue again; with no loop running, the next one applies it. Outside the
-//   project's repo it posts nothing; a failure after posting says the reply was posted.
+//   project's repo it posts nothing; a failure after posting says the reply was posted. On a tracker ticket's mirror (label
+//   source, never built) it only posts and takes needs-human off: no counters, no wake, no --budget (exit 2).
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
@@ -84,6 +85,9 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const shown = normalizeShow(await kata("show", id));
 			const short = shown.issue.short_id ?? id;
 			if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
+			// a tracker ticket's mirror (src/sources.js) is never built: a reply to it posts and takes needs-human off, nothing else
+			const source = shown.labels.some((l) => l.label === "source");
+			if (source && budget !== null) fail(`${short} is a tracker ticket's mirror, which is never built: no budget to set, nothing posted.`, 2);
 			const text = (message ?? (budget === null ? await stdin.text() : `Budget for this issue raised to $${budget}.`)).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
 			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
 			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
@@ -103,15 +107,17 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 				await must(["kata", "comment", short, "-m", text]);
 			}
 			try {
-				requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
+				if (!source) requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
 				await must(["kata", "label", "rm", short, "needs-human"]);
 			} catch (e) {
 				fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but removing needs-human failed: ${e.message}\nRun the same command again to retry the removal; the reply isn't posted twice.`);
 			}
+			const done = `${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human.`;
+			if (source) { stdout(`${done} It's a tracker ticket's mirror, which is never built: it stays open${shown.children.length ? "" : `; plan it with roundhouse plan ${short}`}.`); return 0; }
 			const owner = lockOwner(join(dir, "loop.lock"));
 			let woke = false;
 			if (owner?.protocol === 2 && pidAlive(owner.pid)) try { signalLoop(dir, owner, "SIGUSR2", { platform, kill }); woke = true; } catch {} // gone since: the next loop applies it
-			stdout(`${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human.${budget === null ? "" : ` Its own budget is now $${budget}.`} It's back in the queue${woke ? ": the running loop picks it up now" : ": the next loop picks it up"}.`);
+			stdout(`${done}${budget === null ? "" : ` Its own budget is now $${budget}.`} It's back in the queue${woke ? ": the running loop picks it up now" : ": the next loop picks it up"}.`);
 		}
 		return 0;
 	} catch (e) {

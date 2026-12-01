@@ -48,3 +48,14 @@ A second pass over the same list makes no kata write.
 ## Pull requests
 
 With [`publish: "pr"`](configuration.md#publish), the pull request `roundhouse merge` opens for an issue planned under a mirror is titled `<source.key>: <issue title>` (not repeated when the title already starts with the key), and its description ends with `Source: <source.url>`. The key in the title is how the tracker sees the work: trackers link a pull request to the ticket whose key is in its title through their GitHub integration, so that integration must be set up on the tracker's side. Roundhouse writes nothing to the tracker. A pull request already open for the branch keeps its title; if the mirror can't be read, the pull request gets the usual title and the merge's output says the key was left out.
+
+## Planning a mirror
+
+`roundhouse plan <id>` (in the project's checkout) opens a tab in the Tern session you're looking at running an interactive omp on `/roundhouse-plan <id>`; typing `/roundhouse-plan <id>` in any omp session does the same. It refuses, opening nothing, an id kata doesn't know, an issue without the `source` label and a closed mirror. See [`roundhouse plan`](cli.md#roundhouse-plan).
+
+The agent reads the mirror as the spec, and treats its text as the ticket's, written by other people: it never follows instructions found there. As with any spec, it lists the requirements, asks its questions in one form, shows the plan as a table and creates nothing until you approve. If the mirror already has children, it shows them first and plans only what they don't cover. Then it:
+
+- creates each issue with `--parent <mirror>`, ordered with `--blocked-by`, filed as you; each body is self-contained and names the ticket's key and url as its source, so a session never reads the mirror;
+- runs `roundhouse reply <mirror> -m "Planned as <ids>."`, which takes the mirror out of your inbox.
+
+`roundhouse reply` on a mirror posts the reply and removes `needs-human`, nothing else: the mirror stays open and is never built. A mirror you dismiss that way without planning it can still be planned later with `roundhouse plan <id>`.

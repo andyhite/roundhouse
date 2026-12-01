@@ -27,6 +27,14 @@ function fixture(...issues) {
 	};
 }
 
+test("on a source mirror, --budget is refused with exit 2 and nothing posted: a mirror is never built", async () => {
+	const f = fixture(asked("m1", [], { labels: ["source", "needs-human"] }));
+	const r = await f.cli(["reply", "m1", "--budget", "5"]);
+	expect([r.code, r.err.trim()]).toEqual([2, "m1 is a tracker ticket's mirror, which is never built: no budget to set, nothing posted."]);
+	expect(f.issues().m1).toMatchObject({ labels: ["source", "needs-human"], comments: [] });
+	expect(existsSync(f.state)).toBe(false);
+});
+
 test("waiting lists every issue waiting on you, oldest first, with its question: the newest comment that isn't yours", async () => {
 	const f = fixture(
 		asked("h2", [c("roundhouse", "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply.", 4)], { created_at: "2026-01-03T00:00:00Z" }),

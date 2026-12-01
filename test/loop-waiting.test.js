@@ -345,6 +345,25 @@ describe("waiting and reply from another terminal", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a reply to a source mirror posts once and takes needs-human off, nothing else: it stays open, its counters aren't cleared, and the loop never picks it", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { delete s.issues.g1; s.issues.m1 = asked("m1", [c("roundhouse", "roundhouse sync: PROJ-1 is yours. Plan it into issues: roundhouse plan m1", 2)], { labels: ["source", "needs-human"], priority: null }); });
+		const r = await cli(fx, ["reply", "m1", "-m", "Not now."]);
+		expect([r.code, r.err]).toEqual([0, ""]);
+		expect(r.out).toContain("Posted your reply on m1; removed needs-human. It's a tracker ticket's mirror, which is never built: it stays open; plan it with roundhouse plan m1.");
+		const m1 = () => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.m1;
+		expect(m1().comments.filter((x) => x.author === "human")).toMatchObject([{ body: "Not now." }]);
+		expect([m1().labels, m1().status]).toEqual([["source"], "open"]);
+		expect(existsSync(join(fx.repo, ".git/roundhouse"))).toBe(false); // no request to clear counters: the mirror has none
+		const loop = startLoop(fx);
+		await fx.rounds("admit", 2, fx.mark());
+		expect(fx.count("kata.log", /\bclaim m1\b/)).toBe(0);
+		expect(existsSync(fx.f("omp-m1.started"))).toBe(false);
+		expect(m1().comments.filter((x) => x.author === "human")).toHaveLength(1);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	// roundhouse unblock: the block's Unblock with agent (src/unblock.js)
 	const unblockTab = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern new tab --cwd")).at(-1).split(" ");
 	test("unblock opens an omp tab outside the loop's session running /roundhouse-unblock on the issue; the loop's slots, counters and sessions don't change, and the tab's reply unblocks the issue as the block's does", async () => {

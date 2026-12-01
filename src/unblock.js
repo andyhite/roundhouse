@@ -33,18 +33,23 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const gone = picked.filter((e) => typeof e === "string");
 		if (gone.length) throw new Error(`${gone.join(", ")} ${gone.length === 1 ? "isn't" : "aren't"} waiting on your reply: no tab opened.`);
 		if (!picked.length) throw new Error("Nothing is waiting on your reply: no tab opened.");
-		// No --keep-open: quitting omp closes the tab. PATH: this tool's bin first, so the agent's `roundhouse reply` is this one.
-		// On Windows the launcher reads it from a file of its own (no run's .env here), in the temp folder.
-		// ponytail: one small file per unblock is left there for the OS to clear; remove it once omp exits if that ever matters.
-		const vars = { PATH: sessionPath(platform, tool, env.PATH) };
-		const envFile = platform === "win32" ? join(mkdtempSync(join(tmpdir(), "roundhouse-unblock-")), "env.json") : null;
-		if (envFile) writeFileSync(envFile, JSON.stringify(vars));
-		const out = await must(["tern", "new", "tab", "--cwd", root, "--json", "--", ...tabProgram(platform, vars, envFile,
-			["omp", "--tools", "read,bash,glob,grep,find", `/roundhouse-unblock ${picked.map((e) => e.id).join(" ")}`], tool)]);
-		stdout(JSON.stringify({ block: JSON.parse(out).block, issues: picked.map((e) => e.id) }));
+		const block = await openOmpTab({ must, root, env, platform, name: "unblock", omp: ["omp", "--tools", "read,bash,glob,grep,find", `/roundhouse-unblock ${picked.map((e) => e.id).join(" ")}`] });
+		stdout(JSON.stringify({ block, issues: picked.map((e) => e.id) }));
 		return 0;
 	} catch (e) {
 		stderr(e.message);
 		return 1;
 	}
+}
+
+// Opens a tab (`tern new tab`, in the Tern session shown) in root running omp (argv omp) and returns its block id; roundhouse
+// plan (src/plan.js) opens its tab the same way. No --keep-open: quitting omp closes the tab. PATH: this tool's bin first,
+// so the agent's `roundhouse …` is this one. On Windows the launcher reads it from a file of its own (no run's .env here),
+// in the temp folder.
+// ponytail: one small file per tab is left there for the OS to clear; remove it once omp exits if that ever matters.
+export async function openOmpTab({ must, root, env, platform, name, omp }) {
+	const vars = { PATH: sessionPath(platform, tool, env.PATH) };
+	const envFile = platform === "win32" ? join(mkdtempSync(join(tmpdir(), `roundhouse-${name}-`)), "env.json") : null;
+	if (envFile) writeFileSync(envFile, JSON.stringify(vars));
+	return JSON.parse(await must(["tern", "new", "tab", "--cwd", root, "--json", "--", ...tabProgram(platform, vars, envFile, omp, tool)])).block;
 }
