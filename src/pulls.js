@@ -1,15 +1,15 @@
 // Pull requests (publish "pr", src/loop.js): the merging issues the loop follows with gh each round. makePulls(deps) is
 // called once by the loop, which passes the state and effects it uses: env, statusDir, wtDir, running and pending (its
-// run records' maps), counters, landings (landings.json), the commands (run, must, kata, kataDo, escalate, showIssue),
+// run records' maps), counters, landings (landings.json), the commands (run, must, kata, kataDo, showIssue),
 // the feed (say, notify, clock, clip and its colours), round, saveBoard, finishIfDone, checkLandings (src/landings.js),
 // fetchMain and fastForward (src/main-check.js), and draining() and gone() as getters. It returns followPulls,
 // submittedHead and adoptMerging (an issue for review whose head was submitted goes to merging), merging() (board.json's
 // merging) and following() (a pass in flight, which the drain waits for).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWrite, issueStatus, PR_FIELDS, prState, statusUnderHold, submittedWork } from "./core.js";
+import { atomicWrite, issueStatus, moveStatus, PR_FIELDS, prState, statusUnderHold, submittedWork } from "./core.js";
 
-export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, escalate, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
+export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
 	// ── pull requests (publish "pr") ────────────────────────────────────────────────────────────
 	// An evaluator's roundhouse merge in a publish "pr" project submits a pull request (its record's push "submitted",
 	// src/merge.js) and leaves the issue open. The issue then waits labelled merging, which roundhouse next never picks:
@@ -34,8 +34,7 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		return sub && (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha ? sub : null;
 	}
 	async function adoptMerging(id, labels, pub) {
-		if (!labels.includes("merging")) await kataDo(["label", "add", id, "merging"], "roundhouse");
-		for (const lane of ["needs-review", "needs-work"]) if (labels.includes(lane)) await kataDo(["label", "rm", id, lane], "roundhouse");
+		await moveStatus(kataDo, id, { labels }, ["review", "rejected"], "approved", { as: "roundhouse" });
 		say(`${clock()}  ${blue("⇡")} ${bold(id)}  ${pub.branch} submitted as ${prWords(pub)}: merging, in no slot, until it merges`);
 	}
 	async function followPulls() {
@@ -72,7 +71,7 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		} finally { followingPulls = false; saveBoard(); round("merging done"); finishIfDone(); }
 	}
 	async function followPull(i, pub) {
-		const id = i.short_id, n = pub.pr.number, labels = i.labels ?? [];
+		const id = i.short_id, n = pub.pr.number;
 		const out = await must(["gh", "pr", "view", String(n), "--json", PR_FIELDS], { env: { ...env, GH_PROMPT_DISABLED: "1" } });
 		let st;
 		try { st = prState(JSON.parse(out)); } catch { throw new Error(`gh pr view ${n} printed no JSON: ${clip(out, 200)}`); }
@@ -86,23 +85,24 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			return saveRecord(pub, { notified: "review" });
 		}
 		if (st.kind === "merged") return landPull(i, pub);
-		// back to work: the lane first, so the issue is never in none; the record last, so a retry finds it again
-		const back = async (lane, why) => {
-			if (!labels.includes(lane)) lane === "needs-human" ? await escalate(id, why) : await kataDo(["label", "add", id, lane, "--comment", why], "roundhouse");
-			await kataDo(["label", "rm", id, "merging"], "roundhouse");
+		// back to work: the lane first, so the issue is never in none; the record last, so a retry finds it again. Closed
+		// unmerged puts a hold on (needs-human) over no lane.
+		const back = async (to, why) => {
+			await moveStatus(kataDo, id, i, "approved", to, { comment: why, as: "roundhouse" });
+			if (to === "blocked") await moveStatus(kataDo, id, i, "approved", "ready", { as: "roundhouse" });
 			saveRecord(pub, { push: "returned", outcome: st.kind });
 			merging.delete(id);
 		};
 		if (st.kind === "closed") {
-			await back("needs-human", `roundhouse: ${prWords(pub)} was closed without merging, so ${pub.branch} isn't on main: should it be reworked and submitted again, or should ${id} be closed?`);
+			await back("blocked", `roundhouse: ${prWords(pub)} was closed without merging, so ${pub.branch} isn't on main: should it be reworked and submitted again, or should ${id} be closed?`);
 			return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${prWords(pub)} was closed without merging: needs you`);
 		}
 		if (st.kind === "conflict") {
-			await back("needs-work", `roundhouse: ${prWords(pub)} can't merge: it ${st.text}. Rebase ${pub.branch} onto main, resolve what conflicts, check the work again and hand it off; the evaluator submits it again. This isn't a failed round.`);
+			await back("rejected", `roundhouse: ${prWords(pub)} can't merge: it ${st.text}. Rebase ${pub.branch} onto main, resolve what conflicts, check the work again and hand it off; the evaluator submits it again. This isn't a failed round.`);
 			return say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)} ${st.text}: back to rebase`);
 		}
 		counters.failedRound(`pr ${n} ${pub.sha}`, id);
-		await back("needs-work", `roundhouse: ${prWords(pub)} can't merge: its checks failed.\n${st.checks.map((c) => `- ${c.name}${c.url ? `: ${c.url}` : ""}`).join("\n")}\nFix them on ${pub.branch} and hand it off; the evaluator submits it again. This counts as a failed round (limits.rounds).`);
+		await back("rejected", `roundhouse: ${prWords(pub)} can't merge: its checks failed.\n${st.checks.map((c) => `- ${c.name}${c.url ? `: ${c.url}` : ""}`).join("\n")}\nFix them on ${pub.branch} and hand it off; the evaluator submits it again. This counts as a failed round (limits.rounds).`);
 		say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)}: ${st.checks.map((c) => c.name).join(", ")} failed: needs work`);
 	}
 	// A merged pull request lands as a local publish does: main fetched and fast-forwarded, the acceptance entries (the
@@ -117,7 +117,7 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		for (const c of shown.children.filter((c) => c.status !== "closed" && (c.labels ?? []).some((l) => labelOf(l) === "acceptance")))
 			await kataDo(["close", c.short_id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: the evaluator verified this at ${pub.sha}, and ${prWords(pub)} merged it into main.`], "roundhouse");
 		await kataDo(["close", id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), so it's closed.`], "roundhouse");
-		for (const l of ["merging", "needs-review", "needs-work"]) if (shown.labels.some((x) => x.label === l)) await kataDo(["label", "rm", id, l], "roundhouse"); // a closed issue is in no lane
+		if (shown.labels.some((x) => ["merging", "needs-review", "needs-work"].includes(x.label))) await moveStatus(kataDo, id, shown, ["approved", "review", "rejected"], null, { as: "roundhouse" }); // a closed issue is in no lane
 		saveRecord(pub, { push: "merged", merged: tip });
 		merging.delete(id);
 		const notes = [];

@@ -25,7 +25,7 @@
 // fake kata; nextRun is the same for the loop and --dry-run, with runCommand's result.
 import { randomUUID } from "node:crypto";
 import { runCommand } from "./command.js";
-import { issueStatus, sourceWhy, statusUnderHold } from "./core.js";
+import { issueStatus, sourceWhy, statusUnderHold, statusWrites } from "./core.js";
 
 export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]";
 
@@ -96,7 +96,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (r.code) throw new Error(r.err);
 		return JSON.parse(r.out);
 	};
-	let ready;
+	let ready, listed;
 	try {
 		ready = await json("ready", "--no-label", "needs-human", "--limit", "0", "--json");
 		if (listing) {
@@ -106,6 +106,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			stdout(JSON.stringify(queue(ready, open, { exclude, released, only, children, today: new Date().toISOString().slice(0, 10) })));
 			return 0;
 		}
+		listed = issues(ready);
 		ready = picks(ready, { exclude, released, only }).filter((p) => !role || p.role === role);
 	} catch (e) {
 		if (e.message) stderr(e.message);
@@ -117,21 +118,24 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	let failed = false; // a candidate's setup failed and was released: exit 1 only if no later one is claimed
 	for (const { role: r, id } of ready) {
 		const as = (...a) => kata("--as", r, ...a);
+		const shown = listed.find((i) => i.short_id === id), row = released.includes(id) ? { ...shown, labels: (shown.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : shown; // as picks saw it
+		const [from, to] = r === "evaluator" ? ["review", "reviewing"] : [["ready", "rejected"], "building"];
+		let claimed;
+		try { claimed = statusWrites(id, row, from, to); } catch (e) { if (e.lost) continue; throw e; } // moved since kata ready: as a lost claim
 		const c = await as("claim", id, "--if-unowned");
 		// kata exits 5 when the issue already has an owner: another session got there first.
 		if (c.code === 5) continue;
 		if (c.code) { stderr(`kata claim ${id} failed (${c.code}): ${[c.out, c.err].filter(Boolean).join("\n")}`); return 1; }
-		const lane = r === "evaluator" ? "evaluating" : "generating";
 		// work.run is this claim's token: a later claim by the same actor gets a different one. A failed step's
 		// stderr says why the setup failed, so it goes out before the release (label rm and unassign stay quiet).
 		let set = true;
-		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ["label", "add", id, lane], ["meta", "set", id, "work.attention", "ok"]]) {
+		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ...claimed, ["meta", "set", id, "work.attention", "ok"]]) {
 			const s = await as(...a);
 			if (s.code) { if (s.err?.trim()) stderr(s.err.trimEnd()); set = false; break; }
 		}
 		if (set) { stdout(`${r} ${id}`); return 0; }
 		// Claimed but not set up: hand the issue back so it isn't stranded.
-		await as("label", "rm", id, lane);
+		for (const a of statusWrites(id, { ...row, labels: [...(row.labels ?? []), to === "reviewing" ? "evaluating" : "generating"] }, to, undefined)) await as(...a);
 		if ((await as("unassign", id, "--expect-owner", r)).code) {
 			stderr(`Claimed ${id} as ${r} but could not finish setup or release it; run: kata --as ${r} unassign ${id} --expect-owner ${r}`);
 			return 1;

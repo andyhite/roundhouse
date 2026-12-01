@@ -3,7 +3,7 @@
 // gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
-import { intakeKind, intakeOutcome, intakeQuestions, judgeIntake, pruneBudgets } from "./core.js";
+import { intakeKind, intakeOutcome, intakeQuestions, judgeIntake, moveStatus, pruneBudgets } from "./core.js";
 
 export function makeIntake({ config, human, gateway, judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining, gone }) {
 	// ── intake ──────────────────────────────────────────────────────────────────────────────────
@@ -56,7 +56,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 					if (o.related) await kataDo(["edit", id, "--related", o.related], "roundhouse");
 					// A loop that ended between the comment and intake.done (a kill) finds its comment here: never post it twice.
 					if (o.notes.length && !(await showIssue(id)).comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
-					if (o.ask) await kataDo(["label", "add", id, "needs-human"], "roundhouse");
+					if (o.ask) await moveStatus(kataDo, id, i, undefined, "blocked", { as: "roundhouse" }); // a hold over whatever lane it shows
 					await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
 					intakeWarned.delete(id);
 					say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);

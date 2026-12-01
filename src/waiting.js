@@ -4,6 +4,8 @@
 // notify, clock and its colours), announceMirror(id, key) (a source mirror is announced as its ticket being yours, once
 // with the loop's sync pass) and round. It returns checkWaiting, listWaiting and waiting() (the list last read).
 
+import { moveStatus } from "./core.js";
+
 export function makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, announceMirror, clock, bold, dim, red, yellow, blue, round }) {
 	// ── waiting on you ──────────────────────────────────────────────────────────────────────────
 	// seen: what the last list held, null until one is read. The first list only learns it: a restarted loop doesn't
@@ -60,7 +62,7 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 	};
 	async function triage(issue) {
 		if (["spike", "source"].some((l) => (issue.labels ?? []).includes(l))) return false;
-		const { comments, labels } = await showIssue(issue.short_id);
+		const shown = await showIssue(issue.short_id), { comments, labels } = shown;
 		const by = labels.find((l) => l.label === "needs-human")?.author;
 		if (by !== "generator" && by !== "evaluator") return false;
 		const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
@@ -71,8 +73,8 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 		if (!a) return null; // the judge didn't answer: a failed triage, which checkWaiting runs again
 		const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
 		if (a.technical < 0.8 || yours >= 0.5) return false;
-		await must(["kata", "label", "rm", issue.short_id, "needs-human", "--comment",
-			`roundhouse: this looks like a decision /roundhouse-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.`], as("roundhouse"));
+		await moveStatus((w) => must(["kata", ...w], as("roundhouse")), issue.short_id, shown, "blocked", undefined, { comment:
+			`roundhouse: this looks like a decision /roundhouse-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.` });
 		say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
 		return true;
 	}

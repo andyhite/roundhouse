@@ -19,7 +19,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { bounded, commands, loggedSpend, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, storedQuestion } from "./core.js";
+import { bounded, commands, loggedSpend, lockOwner, moveStatus, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, storedQuestion } from "./core.js";
 import { dropsChild } from "./sources.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
@@ -116,7 +116,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 				.catch((e) => fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but closing it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`));
 			try {
 				if (!source && !drop) requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
-				await must(["kata", "label", "rm", short, "needs-human"]);
+				await moveStatus((a) => must(["kata", ...a]), short, shown, "blocked");
 			} catch (e) {
 				fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but removing needs-human failed: ${e.message}\nRun the same command again to retry the removal; the reply isn't posted twice.`);
 			}

@@ -62,7 +62,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -227,7 +227,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		return { env: e };
 	};
 	const kataDo = (args, who) => must(["kata", ...args], as(who));
-	const escalate = (id, message) => kataDo(["label", "add", id, "needs-human", "--comment", message], "roundhouse");
+	const escalate = (id, message) => moveStatus(kataDo, id, null, undefined, "blocked", { comment: message, as: "roundhouse" });
 
 	// ── state ───────────────────────────────────────────────────────────────────────────────────
 	const statusDir = join(common, "roundhouse");
@@ -447,7 +447,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	});
 	const { checkLandings, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
 	const { followPulls, submittedHead, adoptMerging, merging, following: followingPulls } = makePulls({
-		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, escalate, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
+		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
 	});
 	const { intake } = makeIntake({ config, human, gateway, judge: models.judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: isDraining, gone });
@@ -565,9 +565,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		clearWorking: async (id, role, token) => {
 			const s = await showIssue(id);
 			if (claimState(s, role, token) !== "ours") return;
-			for (const label of WORKING) {
+			for (const [label, status] of [["generating", "building"], ["evaluating", "reviewing"]]) {
 				if (!s.labels.some((l) => l.label === label)) continue;
-				try { await must(["kata", "label", "rm", id, label], as("roundhouse")); } catch (e) {
+				try { await moveStatus((a) => must(["kata", ...a], as("roundhouse")), id, s, status); } catch (e) {
 					const again = await showIssue(id);
 					if (claimState(again, role, token) === "ours" && again.labels.some((l) => l.label === label)) throw e;
 				}
@@ -940,7 +940,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		} else {
 			await kataDo(["close", id, "--done", "--commit", pub.sha, "-m", `roundhouse: ${was} and every acceptance entry is closed, so it's closed instead of launching another evaluator.`], "roundhouse");
 			if (landings.add(id, pub.sha)) void checkLandings();
-			for (const lane of ["needs-review", "needs-work"]) if (shown.labels.some((l) => l.label === lane)) await kataDo(["label", "rm", id, lane], "roundhouse"); // a closed issue is in no lane
+			if (shown.labels.some((l) => l.label === "needs-review" || l.label === "needs-work")) await moveStatus(kataDo, id, shown, ["review", "rejected"], null, { as: "roundhouse" }); // a closed issue is in no lane
 			say(`${clock()}  ${green("✓")} ${bold(id)}  ${was}: closed without another evaluator`);
 		}
 		return true;

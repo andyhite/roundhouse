@@ -21,6 +21,38 @@ function statusOf(row, hold) {
 	for (const [label, status] of STATUS_LABELS) if (labels.includes(label)) return status;
 	return (row?.metadata ?? i.metadata)?.["intake.done"] == null ? "triage" : "ready";
 }
+// The one way an issue moves between statuses: the kata label writes for issue id going from status `from` to `to`,
+// as argument lists in order. A status is shown by a label: blocked needs-human (a hold), building generating and
+// reviewing evaluating (a claim), approved merging, review needs-review, rejected needs-work; triage and ready by none.
+// A hold or a claim lies over a lane (statusesShown lists every layer row shows). to blocked, building or reviewing
+// puts that layer on; to omitted takes off the layer `from` names, so the issue is back in what it had under it. Any
+// other move is between lanes: to's label on (with comment), from's other lanes' labels off; a claimed issue loses its
+// old lane first, an unclaimed one gains its new lane first, so it is never in none. to null: closed, in no lane.
+// row is the issue as the caller read it (kata list's, show's or a snapshot): from, a status or an array of them, must
+// be one it shows, else nothing is written and this throws a lost race (status 5, kata's conflict exit, and lost), and
+// a label it shows is not added again nor one it lacks removed. row null (unread): every write goes, unchecked; from
+// undefined: no expected status (a hold put on whatever the issue is in).
+const STATUS_LABEL = { blocked: "needs-human", ...Object.fromEntries(STATUS_LABELS.map(([l, s]) => [s, l])) };
+const labelsOf = (row) => (row?.labels ?? row?.issue?.labels ?? []).map((l) => l?.label ?? l);
+export function statusesShown(row) {
+	const labels = labelsOf(row), shown = ["blocked", "building", "reviewing", "approved", "review", "rejected"].filter((s) => labels.includes(STATUS_LABEL[s]));
+	return shown.some((s) => ["approved", "review", "rejected"].includes(s)) ? shown : [...shown, (row?.metadata ?? row?.issue?.metadata)?.["intake.done"] == null ? "triage" : "ready"];
+}
+export function statusWrites(id, row, from, to, { comment = null } = {}) {
+	const froms = from === undefined ? [] : [from].flat(), labels = row && labelsOf(row);
+	if (row && from !== undefined && !froms.some((f) => statusesShown(row).includes(f)))
+		throw Object.assign(new Error(`${id} is ${statusesShown(row).join(" and ")}, not ${froms.join(" or ")}: it moved under this write, which wrote nothing`), { status: 5, lost: true });
+	const say = comment == null ? [] : ["--comment", comment];
+	const on = (s) => (STATUS_LABEL[s] && !labels?.includes(STATUS_LABEL[s]) ? [["label", "add", id, STATUS_LABEL[s], ...say]] : []);
+	if (to === "blocked" || to === "building" || to === "reviewing") return on(to);
+	if (to === undefined) return !labels || labels.includes(STATUS_LABEL[froms[0]]) ? [["label", "rm", id, STATUS_LABEL[froms[0]], ...say]] : [];
+	const off = froms.filter((f) => f !== to && STATUS_LABEL[f] && (!labels || labels.includes(STATUS_LABEL[f]))).map((f) => ["label", "rm", id, STATUS_LABEL[f]]);
+	return labels?.some((l) => l === "generating" || l === "evaluating") ? [...off, ...on(to)] : [...on(to), ...off];
+}
+// statusWrites, run in order through kata(args, as), as actor as.
+export async function moveStatus(kata, id, row, from, to, { comment = null, as } = {}) {
+	for (const w of statusWrites(id, row, from, to, { comment })) await kata(w, as);
+}
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
 // infrastructure failures in a row before the loop drains. .roundhouse.json `limits` overrides them.
 export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
@@ -1753,9 +1785,14 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	];
 	if (question) writes.push(...questionWrites(role, id, question, snap.labels, now));
 	// the generator hands over for review; a failing evaluator sends it back; a pass leaves the labels (it closes the issue; finalize then drops the lane labels)
-	const [off, on] = role === "generator" ? ["needs-work", "needs-review"] : verdict === "fail" ? ["needs-review", "needs-work"] : [];
-	if (off && snap.labels.includes(off)) writes.push(["label", "rm", id, off]);
-	if (on && !snap.labels.includes(on)) writes.push(["label", "add", id, on]);
+	const to = role === "generator" ? "review" : verdict === "fail" ? "rejected" : null;
+	try {
+		// the session holds its claim while it hands off, so the lane under it flips old-off-first
+		if (to) writes.push(...statusWrites(id, { labels: [...snap.labels, role === "generator" ? "generating" : "evaluating"] }, ["triage", "ready", "review", "rejected"], to));
+	} catch (e) {
+		if (!e.lost) throw e;
+		return { error: `handoff refused, nothing was written:\n- ${e.message}` };
+	}
 	return { writes };
 }
 // The kata writes that leave a question (questionProblems' shape, already checked) on issue id: work.question with by
@@ -1764,8 +1801,7 @@ export function questionWrites(role, id, question, labels, now) {
 	const { decision, options, recommended, why, context = null } = question;
 	const q = { decision, options: options.map(({ answer, consequence }) => ({ answer, consequence })), recommended, why, context, by: role, at: now };
 	// ponytail: a retry after the comment went out but the label didn't posts the comment again; kata has no idempotent comment
-	return [["meta", "set", id, "work.question", JSON.stringify(q), "--json-value"], ["comment", id, "-m", questionText(q)],
-		...(labels.includes("needs-human") ? [] : [["label", "add", id, "needs-human"]])];
+	return [["meta", "set", id, "work.question", JSON.stringify(q), "--json-value"], ["comment", id, "-m", questionText(q)], ...statusWrites(id, { labels }, undefined, "blocked")];
 }
 
 // ── commands ────────────────────────────────────────────────────────────────────────────────
@@ -2005,7 +2041,7 @@ export async function finalize(ctx, rec) {
 		// Closed work that can't be proven in main goes back to the evaluator, never silently accepted.
 		const reopen = async (why, note) => {
 			try { await M(() => ctx.kataDo(["reopen", rec.id], "roundhouse")); } catch (e) { if (e.ambiguous || (await ctx.show(rec.id)).issue.status !== "open") throw e; }
-			await M(() => ctx.kataDo(["label", "add", rec.id, "needs-review", "--comment", `roundhouse: ${why}`], "roundhouse"));
+			await M(() => moveStatus(ctx.kataDo, rec.id, null, null, "review", { comment: `roundhouse: ${why}`, as: "roundhouse" }));
 			after.status = "open";
 			after.labels = [...new Set([...after.labels, "needs-review"])].sort();
 			rec.notes.push(note);
@@ -2068,8 +2104,8 @@ export async function finalize(ctx, rec) {
 	// needs-review would stay on finished work for good. Last of the issue's steps (after the claim is released),
 	// so an open issue is never without its lane label.
 	await once("lanes", async () => {
-		if (after.status !== "closed") return;
-		for (const lane of ["needs-review", "needs-work"]) if (after.labels.includes(lane)) await M(() => ctx.kataDo(["label", "rm", rec.id, lane], "roundhouse"));
+		if (after.status !== "closed" || !after.labels.some((l) => l === "needs-review" || l === "needs-work")) return;
+		for (const w of statusWrites(rec.id, after, ["review", "rejected"], null)) await M(() => ctx.kataDo(w, "roundhouse"));
 		after.labels = after.labels.filter((l) => l !== "needs-review" && l !== "needs-work");
 	});
 
