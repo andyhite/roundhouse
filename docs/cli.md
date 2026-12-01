@@ -228,6 +228,7 @@ These print JSON for the plugin and aren't meant to be run by hand.
 - `--seen` is the previous answer's `seen`: the answer's `toast` is what's new since (one toast, at its most severe notice's level); without it the first answer only learns.
 - A dir flag without its DIR, or an unknown argument, prints the usage and exits 2; `--agents`, `--asked` or `--seen` JSON that isn't an object is ignored.
 - `--watch` keeps running: it prints an answer at once, then another whenever a listed project's `.git/roundhouse/` changes or a line of new inputs (`{ "at": N, "args": [the flags above] }`) arrives on stdin, until stdin ends, each answer's `seen` carried to the next.
+- Each set-up project's section carries `issues`, whether its loop runs or not: every open issue and those closed in the last 3 days, as a tree in display order (a child right after its parent, with its `depth`), each with its `work.status`, attention, owner, priority, labels, parent, child counts, open blockers, last update, close time and reason, and an open one's place in `roundhouse next --queue`'s picks (`queue`) or its not-ready reason (`why`). No body or comment is included. A failed kata read leaves `issues` null and says why in `issuesError`.
 
 The plugin runs one `--watch`, so the block follows a loop within a second of its state changing, with no process started per refresh.
 

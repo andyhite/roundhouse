@@ -68,6 +68,15 @@ export function queue(ready, open, { today, children = new Map(), ...opts }) {
 	return { ready: q, notReady };
 }
 
+// The kata calls --queue makes (json(...args): one call's parsed JSON, throwing on a failure) -> { open: kata list's open
+// issues, queue: --queue's answer }. roundhouse tower reads a project's issues through it, so its open issues cost no call more.
+export async function readQueue(json, { today = new Date().toISOString().slice(0, 10), ...opts } = {}) {
+	const ready = await json("ready", "--limit", "0", "--json"), open = issues(await json("list", "--limit", "0", "--json"));
+	const children = new Map();
+	for (const i of open.filter((i) => lab(i, "source"))) children.set(i.short_id, (await json("show", i.short_id, "--json")).children);
+	return { open, queue: queue(ready, open, { ...opts, children, today }) };
+}
+
 // argv as after `roundhouse` (next …); returns the exit code.
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
 	const exclude = [], released = [];
@@ -98,14 +107,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	};
 	let ready, listed;
 	try {
+		if (listing) { stdout(JSON.stringify((await readQueue(json, { exclude, released, only })).queue)); return 0; }
 		ready = await json("ready", "--limit", "0", "--json");
-		if (listing) {
-			const open = await json("list", "--limit", "0", "--json");
-			const children = new Map();
-			for (const i of issues(open).filter((i) => lab(i, "source"))) children.set(i.short_id, (await json("show", i.short_id, "--json")).children);
-			stdout(JSON.stringify(queue(ready, open, { exclude, released, only, children, today: new Date().toISOString().slice(0, 10) })));
-			return 0;
-		}
 		listed = issues(ready);
 		ready = picks(ready, { exclude, released, only }).filter((p) => !role || p.role === role);
 	} catch (e) {

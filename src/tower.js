@@ -9,7 +9,7 @@
 // listed folder that isn't a repo any more (its error says so). The project list is what finds loops: an
 // unlisted repo shows only while it is the repo of a --keep DIR (a loop the block stopped, shown as stopped).
 // Each repo's `waiting` list (what's waiting on you) comes with it, and so does the tail of its loop's
-// feed.jsonl (readFeed). Each repo's last clean status read is kept in $TERN_PLUGIN_DATA/tower.json (the plugin's data dir,
+// feed.jsonl (readFeed), and a set-up project's issues (issueTree: the queue's kata calls and one of closed issues). Each repo's last clean status read is kept in $TERN_PLUGIN_DATA/tower.json (the plugin's data dir,
 // set for every process Tern runs; nothing is kept without it) with the dirs its status line covers, so a repo
 // whose next read fails (git, status, or a partial read) shows that one, stale (towerView's `last`). The file is merged,
 // not replaced: a run keeps the entries of listed repos it didn't read, and the newer read of a repo wins; --forget DIR
@@ -31,7 +31,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { createInterface } from "node:readline";
 import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, loadConfig, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { atomicWrite, issueTree, loadConfig, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { readQueue } from "./next.js";
 import { main as reply } from "./reply.js";
 import { main as status } from "./status.js";
 
@@ -252,12 +253,29 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		// feed, then the board) then shows no later than the status does, and not an answer apart from it.
 		const feedOf = () => readFeed(join(common, "roundhouse/feed.jsonl"), 200);
 		const base = { dir, name, ...evidenceFor(dir), listed, setup, wanted: listed && cwds.some((c) => wanted.has(c)) };
-		if (!existsSync(join(common, "roundhouse"))) return { ...base, feed: feedOf(), status: null, error: null, waiting: [] }; // listed, never run
-		// Both reads are independent; don't add the waiting-list latency to every status refresh.
-		const [r, w] = await Promise.all([
+		// A set-up project's issues, whatever its loop's state: the queue's kata calls (whose open list is the issues'),
+		// and one bounded list of closed ones (newest first) for those closed lately. A failed read is the section's issuesError.
+		// ponytail: a closed issue past the 200 most recently updated closed ones is missed; page with --cursor if that bites.
+		const issuesRead = setup ? Promise.resolve({}) : (async () => {
+			const json = async (...a) => {
+				const k = await run(["kata", ...a], { cwd: dir, env, timeout: deadline(5_000) });
+				if (k.code) throw new Error(k.err || `kata ${a[0]} exited ${k.code}`);
+				return JSON.parse(k.out);
+			};
+			try {
+				const t = Number(env.ROUNDHOUSE_NOW) || Date.now();
+				const [{ open, queue }, closed] = await Promise.all([readQueue(json, { today: new Date(t).toISOString().slice(0, 10) }), json("list", "--status", "closed", "--limit", "200", "--json")]);
+				return { issues: issueTree(open, closed.issues ?? closed, queue, t), issuesError: null };
+			} catch (e) { return { issues: null, issuesError: e.message }; }
+		})();
+		if (!existsSync(join(common, "roundhouse"))) return { ...base, ...(await issuesRead), feed: feedOf(), status: null, error: null, waiting: [] }; // listed, never run
+		// The reads are independent; don't add the waiting-list or issues latency to every status refresh.
+		const [r, w, iss] = await Promise.all([
 			script(status, ["status", "--json"], cwd, deadline(3_000)),
 			waiting(cwd),
+			issuesRead,
 		]);
+		Object.assign(base, iss);
 		let s = null;
 		try { s = JSON.parse(r.out); } catch {}
 		const old = kept[dir];

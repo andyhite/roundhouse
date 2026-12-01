@@ -2614,12 +2614,46 @@ function problem(prefix, msg, dir, path = null) {
 // title that starts with `-` would parse as a flag; its leading dashes become U+2010 (the same glyph).
 export const tabName = (title, role, id, failed = false) => `${title || id} · ${failed ? "✗ " : ""}${role}`.replace(/^-+/, (d) => "\u2010".repeat(d.length));
 
+// How long a closed issue stays in a project's issues (issueTree), in days.
+export const CLOSED_SHOWN_DAYS = 3;
+// A project's issues for roundhouse tower (each section's `issues`): open (kata list's open issues), closed (kata list's
+// closed ones, of which those closed in the last CLOSED_SHOWN_DAYS are kept) and queue (roundhouse next --queue's answer)
+// -> rows in display order, each child right after its parent at depth + 1, to any depth; an issue whose parent isn't
+// among them (closed long ago, another project's) is top-level (depth 0). Siblings: open before closed, then the pick
+// order's priority (none last) and age. A row: { id, title, state (open or closed), status (work.status, null without
+// one), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, parent (its
+// id or null), children ({ open, closed } counts), blockedBy (the open blockers' ids), updated (updated_at), closed
+// ({ at, reason } for a closed issue, else null), queue (an open issue's place in the picks, 1 the next) and why (an
+// open issue the loop wouldn't pick: --queue's reason), both null otherwise }. Never a body or a comment.
+export function issueTree(open, closed, queue, now) {
+	const since = now - CLOSED_SHOWN_DAYS * 86_400_000;
+	const all = [...open, ...closed.filter((i) => i.status === "closed" && Date.parse(i.closed_at) >= since)];
+	const key = (i) => i.qualified_id ?? i.short_id, has = new Set(all.map(key));
+	const pos = new Map(queue.ready.map((p, n) => [p.id, n + 1])), why = new Map(queue.notReady.map((p) => [p.id, p.why]));
+	const order = (a, b) => (a.status === "closed") - (b.status === "closed") || (a.priority ?? 1e9) - (b.priority ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
+	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
+	const rows = [];
+	const add = (i, depth) => {
+		const m = i.metadata ?? {}, att = m["work.attention"], isOpen = i.status !== "closed", c = i.child_counts ?? { open: 0, total: 0 };
+		rows.push({ id: i.short_id, title: i.title ?? null, state: i.status, status: m["work.status"] ?? null,
+			attention: att && att !== "ok" ? { state: att, message: m["work.attention_msg"] ?? null } : null,
+			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, depth,
+			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id),
+			updated: i.updated_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, reason: i.closed_reason ?? null },
+			queue: isOpen ? pos.get(i.short_id) ?? null : null, why: isOpen && !pos.has(i.short_id) ? why.get(i.short_id) ?? null : null });
+		for (const k of kids.get(key(i)) ?? []) add(k, depth + 1);
+	};
+	for (const i of kids.get(null) ?? []) add(i, 0);
+	return rows;
+}
+
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
 // repos = [{ dir, name, dirs, status | null, error | null, last: { at, status } | null (the last clean status
 // that was read, kept for when this refresh's fails), worktrees (where its sessions' worktrees are; default <dir>/.worktrees),
 // evidence(id) -> bool (whether <worktrees>/<id>/.evidence/<id> is a folder), waiting: [roundhouse waiting
 // entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check, project, bound }, wanted
-// (the plugin keeps its loop running: stopped means starting), feed: readFeed's entries }], dirs
+// (the plugin keeps its loop running: stopped means starting), feed: readFeed's entries, issues: issueTree's rows | null,
+// issuesError | null }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
 // as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
 // asked = { [pane]: what a waiting agent asked } (window.luau); outage = why the whole refresh failed (tower
@@ -2653,7 +2687,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   `slower` in warning while checkTimes marks it; empty with no run recorded)), `dirs` (its repo's dirs, worktrees
 //   included), `source` (status's last sync pass, null without a configured source) and `sync` (its line on the
 //   project's page: { text: `Synced 2m ago`, `Not synced yet` or the failed pass's error, tone: muted or error }, null
-//   without a source), and its rows as Tern table rows ({id, cells})
+//   without a source), `issues` and `issuesError` (the project's issues, issueTree's rows, read by tower.js for a set-up
+//   project whatever its loop's state; null with the kata read's error, or for one not set up), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
 //   "retrying anthropic/claude-x (429 …) · 3 min", "idle"; its state cell "retrying" until the watch's provider alert),
@@ -2939,7 +2974,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		], agent, stage, lifecycle: lifecycleOf(stage), ...(tools && { tools, trace: traceOf(tools) }), history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
 	const sections = repos.map((repo) => {
-		const { dir, name, dirs = [dir], status: freshRead, last = null, error: readError, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed = [], update = false } = repo;
+		const { dir, name, dirs = [dir], status: freshRead, last = null, error: readError, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed = [], update = false, issues = null, issuesError = null } = repo;
 		// a status (fresh or kept) of the wrong shape is no read at all: the repo shows as an error section, as for `error`
 		const badFresh = freshRead ? statusShapeError(freshRead) : null, badLast = last?.status ? statusShapeError(last.status) : null;
 		const fresh = badFresh ? null : freshRead, error = readError ?? badFresh ?? (fresh ? null : badLast);
@@ -3056,7 +3091,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			loopOf(0, []);
 			// no read: its page says only the state it shows, and the rail the same
 			const tone = stateCell.dot;
-			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, source: null, sync: null, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null, card: cardOf(stateCell, [], null),
+			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, source: null, sync: null, issues, issuesError, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null, card: cardOf(stateCell, [], null),
 				page: { badge: { text: stateCell.text, tone }, stats: [{ label: "Slots", value: "?", sub: "not read" }, { label: "Main", value: "unknown", tone: "muted" }] }, rail: { detail: stateCell.text, tone } };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
@@ -3263,7 +3298,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const src = s.source ?? null;
 		const sync = !src ? null : src.ok === false ? { text: src.error || "the last sync failed", tone: "error" }
 			: { text: src.ok ? `Synced ${ago(now, src.at, { secs: true }) || "just now"}` : "Not synced yet", tone: "muted" };
-		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: src, sync,
+		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: src, sync, issues, issuesError,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued.length) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			// landed: issues that reached main per day (landedByDay); null when no read says (a status from before landings)
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByDay(s.landings, now) : null,

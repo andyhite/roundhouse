@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSy
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fitCell, homePath, inertMarkdown, localTime, mins, toolHash, towerView } from "../src/core.js";
+import { main as nextMain } from "../src/next.js";
 import { main as towerMain } from "../src/tower.js";
 import { concurrent } from "./loop-fixture.js";
 import { repoWorld } from "./repo-world.js";
@@ -2132,4 +2133,72 @@ test("an agent row's tool carries an intent only when the call has a target or t
 	expect(tool("r2")).toEqual({ name: "bash", intent: "bun test", age: 5000 });
 	expect(tool("r3")).toEqual({ name: "wait", age: 4000 });
 	expect(tool("r4")).toEqual({ name: "bash", intent: "bun test", age: 4000 });
+});
+
+// A kata issue as `kata list --json` gives it, in project p; a body to show it never reaches the answer.
+const kataIssue = (id, { parent, closedAgo, blockedBy, kids = [0, 0], ...rest } = {}) => ({
+	short_id: id, qualified_id: `p#${id}`, title: `Issue ${id}`, status: closedAgo === undefined ? "open" : "closed", labels: [], body: `body of ${id}`, comments: [],
+	owner: null, created_at: `2026-01-01T00:00:0${id.length}Z`, updated_at: new Date(NOW - 60_000).toISOString(), metadata: { "intake.done": "done", "work.status": "ready" },
+	child_counts: { open: kids[0], total: kids[1] },
+	...(parent ? { parent: { short_id: parent, qualified_id: `p#${parent}`, status: "open" } } : {}),
+	...(closedAgo !== undefined ? { closed_at: new Date(NOW - closedAgo).toISOString(), closed_reason: "done" } : {}),
+	...(blockedBy ? { blocked: true, blocked_by: [{ short_id: blockedBy, qualified_id: `p#${blockedBy}`, status: "open" }] } : {}),
+	...rest,
+});
+const setUp = async (r, name, issues) => {
+	const p = await repo(r, name);
+	writeFileSync(join(p.dir, ".roundhouse.json"), "{}");
+	writeFileSync(join(p.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
+	return p;
+};
+
+test("a stopped, set-up project's issues come as a tree with each open one's place in next --queue", async () => {
+	const r = root(), DAY = 86_400_000;
+	const a = await setUp(r, "alpha", [
+		kataIssue("par", { kids: [1, 2], priority: 1 }),
+		kataIssue("kid1", { parent: "par", kids: [1, 1] }),
+		kataIssue("kid2", { parent: "par", closedAgo: DAY / 4 }),
+		kataIssue("gk", { parent: "kid1", metadata: { "intake.done": "done", "work.status": "blocked", "work.attention": "needs-human", "work.attention_msg": "which name?" } }),
+		kataIssue("blk", { blockedBy: "bby" }),
+		kataIssue("bby", { priority: 0 }),
+		kataIssue("old", { closedAgo: 10 * DAY }),
+		kataIssue("far", { parent: "gone" }), // its parent closed long ago: top-level
+	]);
+	const v = await tower(a.dir), rows = v.sections[0].issues;
+	expect(v.sections[0].issuesError).toBeNull();
+	expect(rows.map((i) => [i.id, i.depth, i.state])).toEqual([
+		["bby", 0, "open"], ["par", 0, "open"], ["kid1", 1, "open"], ["gk", 2, "open"], ["kid2", 1, "closed"], ["blk", 0, "open"], ["far", 0, "open"],
+	]);
+	const row = (id) => rows.find((i) => i.id === id);
+	expect(row("blk").blockedBy).toEqual(["bby"]);
+	expect(row("par").children).toEqual({ open: 1, closed: 1 });
+	expect(row("kid2").closed).toEqual({ at: new Date(NOW - DAY / 4).toISOString(), reason: "done" });
+	expect(row("gk")).toMatchObject({ parent: "kid1", status: "blocked", attention: { state: "needs-human", message: "which name?" } });
+	expect(row("par").attention).toBeNull();
+	expect(rows.some((i) => "body" in i || "comments" in i)).toBe(false);
+	// each open row's place or reason is what `roundhouse next --queue` prints for the same kata
+	const q = JSON.parse((await current.getStore().w.main(nextMain, ["next", "--queue"], { cwd: a.dir })).out);
+	for (const i of rows.filter((i) => i.state === "open")) {
+		const at = q.ready.findIndex((p) => p.id === i.id);
+		expect([i.id, i.queue, i.why]).toEqual([i.id, at < 0 ? null : at + 1, at < 0 ? q.notReady.find((p) => p.id === i.id)?.why ?? null : null]);
+	}
+	expect(row("bby").queue).toBe(1);
+	expect(row("blk").why).toBe("blocked by bby");
+});
+
+test("200 issues with 5 kB bodies keep the answer under 200 kB", async () => {
+	const r = root(), body = "x".repeat(5_000);
+	const a = await setUp(r, "alpha", Array.from({ length: 200 }, (_, n) => kataIssue(`i${n}`, { body })));
+	const p = await towerRaw([a.dir]);
+	expect(JSON.parse(p.out).sections[0].issues).toHaveLength(200);
+	expect(p.out.length).toBeLessThan(200_000);
+});
+
+test("a project whose kata fails has an issues error; the others keep their issues", async () => {
+	const r = root();
+	const a = await setUp(r, "alpha", [kataIssue("a1")]), b = await setUp(r, "beta", [kataIssue("b1")]);
+	writeFileSync(join(a.dir, "fail-kata"), "");
+	const v = await tower(a.dir, b.dir), [alpha, beta] = v.sections;
+	expect([alpha.issues, alpha.issuesError]).toEqual([null, "kata: can't reach the kata daemon"]);
+	expect([beta.issues.map((i) => i.id), beta.issuesError]).toEqual([["b1"], null]);
 });
