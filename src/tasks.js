@@ -1,10 +1,18 @@
 // A project's tasks (docs/tasks.md): .roundhouse.json's tasks, each a command a running loop runs on a schedule (every N
 // seconds, or at HH:MM local time once a day), beside admission and in no session slot, or an issue it files for an agent.
-// set) and the command run with sh -c in the task's own pristine worktree detached at main's sha (<worktrees>/.task-<name>,
-// made and reset as .main-check is: src/worktrees.js pristine), never the main checkout, with ROUNDHOUSE_TASK and
-// ROUNDHOUSE_MAIN_SHA set. `if` exiting non-zero skips the run (not a failure). The command past its timeout is TERMed,
-// then KILLed 10 s on, as its process group (runCommand's grace). A command that exits 0 but changed the worktree (files,
-// or HEAD moved) fails, and the worktree is put back: only checked work reaches main. Refs it made are its own.
+// A command run is headless by default: `if` (when set) and the command run with sh -c in the task's own pristine
+// worktree detached at main's sha (<worktrees>/.task-<name>, made and reset as .main-check is: src/worktrees.js pristine),
+// never the main checkout, with ROUNDHOUSE_TASK and ROUNDHOUSE_MAIN_SHA set. `if` exiting non-zero skips the run (not a
+// failure). The command past its timeout is TERMed, then KILLed 10 s on, as its process group (runCommand's grace). A
+// headless command that exits 0 but changed the worktree (files, or HEAD moved) fails, and the worktree is put back: only
+// checked work reaches main. Refs it made are its own.
+// "worktree": true: the same folder is made fresh each run (as a session's: clone, shared) on branch
+// roundhouse/task-<name> from main, and the command may commit there. Exit 0 with nothing new passes (worktree and branch
+// removed); uncommitted or untracked files fail; commits that change a guarded path (core GUARDED) are refused; any other
+// commits are published by `roundhouse merge <branch> --verified <head>` (src/merge.js: main's check under the publish
+// lock, then fast-forward and push; publish "pr": a pull request titled "Task <name>", ROUNDHOUSE_TASK telling merge).
+// A landing is appended to log.jsonl (role task, id task:<name>). A failed run keeps its worktree and branch until the
+// task's next run starts, which removes them.
 // One run at a time per task, loop or `roundhouse task run`: each takes tasks/<name>.lock (verify's fileLock) first.
 // Each task's record is tasks/<name>.json in .git/roundhouse: { seen (when a loop first saw it), started, ended, ok,
 // skipped, code, reason, tail }. A task is due at the first occurrence after its last run's start that isn't inside that
@@ -13,15 +21,16 @@
 // a command, after its `if` (when set) passes, and files no other while an open issue with that task.name exists (the
 // occurrence is skipped, naming it): the loop's intake then admits it like any issue. Its record gets the issue's id.
 // makeTasks is the loop's part (src/loop.js); main is `roundhouse task run <name> [--force]`; taskRows is status's.
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { ago, atomicWrite, commands, readConfig, readJson } from "./core.js";
+import { ago, appendOnce, atomicWrite, commands, CONFIG, GUARDED, readConfig, readJson } from "./core.js";
 import { fileLock } from "./verify.js";
 import { makeWorktrees } from "./worktrees.js";
 
 export const usage = "usage: roundhouse task run <name> [--force]";
 const GRACE = 10_000;
+export const taskBranch = (name) => `roundhouse/task-${name}`;
 const dirOf = (statusDir) => join(statusDir, "tasks");
 export const taskRecord = (statusDir, name) => { try { return readJson(join(dirOf(statusDir), `${name}.json`), null); } catch { return null; } };
 function save(statusDir, name, rec) {
@@ -45,33 +54,47 @@ export function nextDue(task, rec, now) {
 	return due;
 }
 
+// A worktree's uncommitted and untracked files, as a failure says them (untrimmed: each line's status column matters).
+const filesOf = async (wt, run) => (await run(["git", "status", "--porcelain"], { cwd: wt, trim: false })).out.split("\n").filter(Boolean)
+	.map((l) => `${l.slice(3)} (${l.startsWith("??") ? "new" : l.slice(0, 2).includes("D") ? "deleted" : "changed"})`);
 // What changed in the worktree, as the failure says it: its files, then the commits HEAD moved by.
 async function changes(wt, sha, run) {
 	const git = (...a) => run(["git", ...a], { cwd: wt });
-	const files = (await git("status", "--porcelain")).out.split("\n").filter(Boolean)
-		.map((l) => `${l.slice(3)} (${l.startsWith("??") ? "new" : l.slice(0, 2).includes("D") ? "deleted" : "changed"})`);
+	const files = await filesOf(wt, run);
 	const head = (await git("rev-parse", "HEAD")).out;
 	const commits = head === sha ? [] : (await git("log", "--format=%h %s", `${sha}..${head}`)).out.split("\n").filter(Boolean);
 	if (head !== sha && !commits.length) commits.push(`HEAD moved to ${head.slice(0, 8) || "an unreadable commit"}`);
 	return [...(files.length ? [`files ${files.join(", ")}`] : []), ...(commits.length ? [`commits ${commits.join("; ")}`] : [])].join("; ");
 }
+// A worktree run's leftovers gone: its folder (a worktree of this repository) and its branch.
+async function clear(wt, branch, run, must) {
+	if (existsSync(wt)) await must(["git", "worktree", "remove", "--force", wt]);
+	if (!(await run(["git", "rev-parse", "--verify", "-q", `refs/heads/${branch}`])).code) await must(["git", "branch", "-D", branch]);
+}
 
-// One run of task name, by the rules above. Returns { outcome: "pass" | "skip" | "fail" | "busy", reason, output, rec }
-// (busy: another run of it holds its lock; nothing ran or was recorded). started() is called once it holds the lock.
-// deps: statusDir, wtDir, env, sh, run, must, kata(args) (one kata call as roundhouse, its stdout), pristine (src/worktrees.js),
-// flock, clock { now, setTimeout, clearTimeout }, signal (aborts what runs: the loop's detach).
-export async function runTask(name, task, { force = false, statusDir, wtDir, env, sh = "sh", run, must, kata, pristine, flock, clock, signal, started = () => {} }) {
+// One run of task name, by the rules above. Returns { outcome: "pass" | "skip" | "fail" | "busy", reason, output, rec,
+// landed (the sha a worktree run put on main), submitted (its pull request, publish "pr") } (busy: another run of it holds
+// its lock; nothing ran or was recorded). started() is called once it holds the lock.
+// deps: statusDir, wtDir, env, sh, run, must, kata(args) (one kata call as roundhouse, its stdout), pristine, add and
+// linkShared (src/worktrees.js), tool (this checkout of roundhouse, whose merge publishes), flock, clock { now, setTimeout,
+// clearTimeout }, signal (aborts what runs: the loop's detach).
+export async function runTask(name, task, { force = false, statusDir, wtDir, env, sh = "sh", run, must, kata, pristine, add, linkShared, tool, flock, clock, signal, started = () => {} }) {
 	mkdirSync(dirOf(statusDir), { recursive: true, mode: 0o700 });
 	const lock = await flock(join(dirOf(statusDir), `${name}.lock`));
 	if (lock.code === 75) return { outcome: "busy" };
 	const start = clock.now(), output = [], seen = taskRecord(statusDir, name)?.seen;
-	let outcome = "fail", reason = null, code = null, issue = null;
+	let outcome = "fail", reason = null, code = null, issue = null, landed = null, submitted = null;
 	started();
 	const attempt = async () => {
 		if (lock.code !== 0) throw new Error(`couldn't take its lock: ${lock.error ?? `exit ${lock.code}`}`);
 		const sha = await must(["git", "rev-parse", "main"]);
-		const wt = join(wtDir, `.task-${name}`);
-		await pristine(wt, sha);
+		const wt = join(wtDir, `.task-${name}`), branch = taskBranch(name);
+		if (task.worktree) {
+			await clear(wt, branch, run, must); // the last run's, kept if it failed
+			await add(wt, sha);
+			await linkShared(wt, true);
+			await must(["git", "switch", "-q", "-c", branch], { cwd: wt });
+		} else await pristine(wt, sha);
 		const tenv = { ...env, ROUNDHOUSE_TASK: name, ROUNDHOUSE_MAIN_SHA: sha };
 		const exec = async (cmd) => {
 			const stop = new AbortController(), cut = () => stop.abort();
@@ -115,6 +138,7 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 		if (r.timedOut) reason = `it outlived its timeout (${task.timeout} s) and was terminated`;
 		else if (signal?.aborted) reason = "the loop stopped it";
 		else if (r.code) reason = `it exited ${r.code}`;
+		else if (task.worktree) await publish(wt, sha, branch);
 		else {
 			const what = await changes(wt, sha, run);
 			if (!what) outcome = "pass";
@@ -124,19 +148,49 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 			}
 		}
 	};
-	try { await attempt(); } catch (e) { reason = e.message; } finally { lock.release?.(); }
+	// A worktree run's command exited 0: what it left decides (see the header). A failure keeps the worktree and branch.
+	const publish = async (wt, sha, branch) => {
+		const kept = `Nothing was published; ${branch} and its worktree ${wt} are kept until the task's next run`;
+		const files = await filesOf(wt, run);
+		if (files.length) return void (reason = `task ${name} left ${files.join(", ")} uncommitted: a task must commit what it means to keep. ${kept}`);
+		const head = await must(["git", "rev-parse", "HEAD"], { cwd: wt });
+		if (head === sha) { await clear(wt, branch, run, must); return void (outcome = "pass"); }
+		const guarded = (await must(["git", "diff", "--name-only", `${sha}...${head}`, "--", ...GUARDED], { cwd: wt })).split("\n").filter(Boolean);
+		if (guarded.length) return void (reason = `its commits change ${guarded.join(", ")}, which a task's branch may not, as a session's may not: a human changes those on main. ${kept}`);
+		// The real command, as an evaluator's: its check, lock, train and push are merge's own. No session runs it.
+		const { ROUNDHOUSE_SESSION: _, BUN_FEATURE_FLAG_NO_ORPHANS: __, ...menv } = env;
+		const m = await run([process.execPath, join(tool, "bin/roundhouse"), "merge", branch, "--verified", head], { cwd: wt, env: { ...menv, ROUNDHOUSE_TASK: name }, timeout: 0, signal });
+		output.push(...[m.out, m.err].filter(Boolean));
+		if (signal?.aborted) return void (reason = `the loop stopped it while roundhouse merge published ${branch}`);
+		if (m.code) {
+			const said = `${m.out}\n${m.err}`.split("\n").filter((l) => l.startsWith("Stopping: ")).map((l) => l.slice(10)).join(" ") || `roundhouse merge exited ${m.code}.`;
+			let check = null;
+			if (/the check failed/.test(said)) try { check = JSON.parse((await run(["git", "show", `main:${CONFIG}`])).out).check; } catch {}
+			return void (reason = `${check ? `the check (${check}) failed on ${head.slice(0, 8)}` : `roundhouse merge didn't publish ${branch}`}: ${said} ${kept}`);
+		}
+		landed = /^Published \S+ at ([0-9a-f]+) to main/m.exec(m.out)?.[1] ?? null;
+		submitted = /^SUBMITTED: [0-9a-f]+ as (pull request #\d+ \(\S+\))/m.exec(m.out)?.[1] ?? null;
+		await clear(wt, branch, run, must);
+		outcome = "pass";
+	};
+	try { await attempt(); } catch (e) { outcome = "fail"; reason = e.message; } finally { lock.release?.(); }
 	const tail = output.join("\n").split("\n").slice(-20).join("\n").slice(-2000);
 	const rec = { ...(seen != null && { seen }), started: start, ended: clock.now(), ok: outcome !== "fail", skipped: outcome === "skip", code, reason, tail, ...(issue && { issue }) };
 	try { save(statusDir, name, rec); } catch (e) { reason = `${reason ? `${reason}; ` : ""}its record couldn't be saved: ${e.message}`; }
-	return { outcome, reason, output: output.join("\n"), rec };
+	if (landed) try {
+		appendOnce(join(statusDir, "log.jsonl"), { runId: `task-${name}-${start}`, start: new Date(start).toISOString(), end: new Date(rec.ended).toISOString(), role: "task", id: `task:${name}`,
+			title: `Task ${name}`, exit: 0, status: "closed", work: null, landed: true, handoff: { commit: landed }, notes: [`${taskBranch(name)} is in main`] });
+	} catch (e) { output.push(`its landing couldn't be logged: ${e.message}`); }
+	return { outcome, reason, output: output.join("\n"), rec, landed, submitted };
 }
 
 // The loop's part: called once with the tasks configured. pass() starts every task due now and sets a timer for the next
 // due one; it starts none while draining (and sets no timer). running() says whether a run is in flight (a drain waits for
 // it); stop() aborts them (a detach). A task whose lock a hand-run holds is asked again a minute later.
-//   tasks: config.tasks; statusDir, wtDir, env, sh, run, must, kata, pristine, flock: as runTask's; time: the loop's clock;
-//   cleanups: the loop's exit cleanups; say, alert, clock, dim, green: the feed; draining(), gone(); finishIfDone().
-export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, kata, pristine, flock, time, cleanups, say, alert, clock, dim, green, draining, gone, finishIfDone }) {
+//   tasks: config.tasks; statusDir, wtDir, env, sh, run, must, kata, pristine, add, linkShared, tool, flock: as runTask's;
+//   time: the loop's clock; cleanups: the loop's exit cleanups; say, alert, clock, dim, green: the feed; landed(): a task
+//   put commits on main (the loop checks main); draining(), gone(); finishIfDone().
+export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, kata, pristine, add, linkShared, tool, flock, time, cleanups, say, alert, clock, dim, green, landed = () => {}, draining, gone, finishIfDone }) {
 	const names = Object.keys(tasks), busy = new Map(), retry = new Map(); // name -> its AbortController; name -> when to ask again
 	for (const n of names) if (!taskRecord(statusDir, n)) save(statusDir, n, { seen: time.now() }); // first due one every (or at) from now
 	let timer = null;
@@ -154,13 +208,14 @@ export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, kata, p
 		const stop = new AbortController();
 		busy.set(name, stop);
 		try {
-			const r = await runTask(name, tasks[name], { statusDir, wtDir, env, sh, run, must, kata, pristine, flock, clock: time, signal: stop.signal, started: () => say(dim(`${clock()}  task ${name}: started`)) });
+			const r = await runTask(name, tasks[name], { statusDir, wtDir, env, sh, run, must, kata, pristine, add, linkShared, tool, flock, clock: time, signal: stop.signal, started: () => say(dim(`${clock()}  task ${name}: started`)) });
 			if (gone()) return;
 			if (r.outcome === "busy") retry.set(name, time.now() + 60_000);
 			else retry.delete(name);
 			if (r.outcome === "skip") say(`${clock()}  task ${name}: skipped (${r.reason})`);
-			else if (r.outcome === "pass") say(`${clock()}  ${green("✓")} task ${name} passed${r.rec.issue ? `: filed ${r.rec.issue}` : ""}`);
+			else if (r.outcome === "pass") say(`${clock()}  ${green("✓")} ${passed(name, r)}${r.rec.issue ? `: filed ${r.rec.issue}` : ""}`);
 			else if (r.outcome === "fail") alert(`task ${name} failed: ${r.reason}`);
+			if (r.landed) landed();
 		} finally {
 			busy.delete(name);
 			if (!gone()) { pass(); finishIfDone(); }
@@ -168,6 +223,8 @@ export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, kata, p
 	}
 	return { pass, running: () => busy.size > 0, stop: () => { for (const c of busy.values()) c.abort(); } };
 }
+// A pass as the feed and `roundhouse task run` say it: with what a worktree run published.
+const passed = (name, r) => `task ${name} passed${r.landed ? `: landed ${r.landed.slice(0, 8)} on main` : r.submitted ? `: submitted ${r.submitted}` : ""}`;
 
 // status's rows: each configured task with its trigger, last run (its record, null if it never ran) and when it is next due.
 export function taskRows(tasks, statusDir, now) {
@@ -204,11 +261,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	delete author.KATA_TEAMMATE;
 	const kata = (a) => must(["kata", ...a], { env: author });
 	const wtDir = resolve(root, config.worktrees);
-	const { pristine } = makeWorktrees({ config, root, common, wtDir, tool: resolve(import.meta.dir, ".."), run: bound, must, syncMain: async () => {}, warn: stderr, env });
-	const r = await runTask(name, task, { force: argv.includes("--force"), statusDir: join(common, "roundhouse"), wtDir, env, run: bound, must, kata, pristine, flock, clock });
+	const tool = resolve(import.meta.dir, "..");
+	const { pristine, add, linkShared } = makeWorktrees({ config, root, common, wtDir, tool, run: bound, must, syncMain: async () => {}, warn: stderr, env });
+	const r = await runTask(name, task, { force: argv.includes("--force"), statusDir: join(common, "roundhouse"), wtDir, env, run: bound, must, kata, pristine, add, linkShared, tool, flock, clock });
 	if (r.outcome === "busy") { stderr(`roundhouse task: ${name} is running now (the loop's run, or another roundhouse task run); nothing ran.`); return 1; }
 	if (r.output) stdout(r.output);
 	if (r.outcome === "fail") { stderr(`task ${name} failed: ${r.reason}`); return 1; }
-	stdout(r.outcome === "skip" ? `task ${name}: skipped (${r.reason})` : `task ${name} passed`);
+	stdout(r.outcome === "skip" ? `task ${name}: skipped (${r.reason})` : passed(name, r));
 	return 0;
 }

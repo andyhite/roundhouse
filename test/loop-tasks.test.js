@@ -1,8 +1,9 @@
 // What the loop decides about a project's tasks (src/tasks.js), run in-process: when each runs (every, at, a missed
 // occurrence once at startup), its if, its headless rules (a changed worktree fails and is put back), its failures and
-// timeout in the feed and to notify, config refusals, and `roundhouse task run` with no loop. Run on
-// test/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts): a task's
-// commands (`sh -c <command>`) are answered here through fx.programs.
+// timeout in the feed and to notify, config refusals, `roundhouse task run` with no loop, and worktree tasks (what a
+// committing command's run publishes, refuses or keeps). Run on test/loop-harness.js (startLoop with the fixture's fake
+// commands and a fake clock; no process starts): a task's commands (`sh -c <command>`) are answered here through
+// fx.programs. A worktree task's publish is the real roundhouse merge on a realGit fixture (real git, a real check).
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,9 +16,9 @@ afterAll(() => cleanup());
 const ok = (out = "") => ({ code: 0, out, err: "", signal: null, timedOut: false });
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 // A fixture with these tasks and no issue: each sh -c <command> goes to fx.calls ({ cmd, at, cwd, task, sha }) and is
-// answered by fx.answers[cmd](opts), else ok("ran <cmd>").
-async function world(tasks) {
-	const fx = await fixture({ tasks, notify: NOTIFY_LOG });
+// answered by fx.answers[cmd](opts), else ok("ran <cmd>"). realGit: real git (fixture's realGit), the rest is config.
+async function world(tasks, { realGit = false, ...config } = {}) {
+	const fx = await fixture({ tasks, notify: NOTIFY_LOG, ...config }, { realGit });
 	setKata(fx, (s) => { delete s.issues.g1; });
 	fx.calls = [];
 	fx.answers = {};
@@ -26,7 +27,8 @@ async function world(tasks) {
 		fx.calls.push({ cmd: args[1], at: fx.clock.now(), cwd: opts.cwd, task: opts.env.ROUNDHOUSE_TASK, sha: opts.env.ROUNDHOUSE_MAIN_SHA, opts });
 		return fx.answers[args[1]]?.(opts) ?? ok(`ran ${args[1]}`);
 	});
-	fx.main = () => fx.model.git(["rev-parse", "main"], fx.repo).out.trim();
+	fx.git = (cwd, ...a) => (realGit ? Bun.spawnSync(["git", ...a], { cwd, env: fx.env }).stdout.toString() : fx.model.git(a, cwd).out).trim();
+	fx.main = () => fx.git(fx.repo, "rev-parse", "main");
 	fx.wt = (name) => join(fx.repo, ".worktrees", `.task-${name}`);
 	// a record as a loop leaves it: the last run started and ended at `at`
 	fx.ran = (name, at) => {
@@ -268,5 +270,131 @@ describe("tasks", () => {
 		expect(failed.err).toContain("task cut-release failed:");
 		expect(failed.err).toContain("kata is down");
 		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: false });
+	}, 60_000);
+});
+
+describe("worktree tasks", () => {
+	// On real git: the task's branch goes through the real roundhouse merge, whose check (main's) logs the HEAD it ran at.
+	const CHECK = `git rev-parse HEAD >> "$FAKE_DIR/checks.log"`;
+	const real = async (task = {}, check = CHECK) => {
+		const fx = await world({ bump: { every: 86400, worktree: true, command: "bump", ...task } }, { realGit: true, push: false, check });
+		writeFileSync(join(fx.repo, "VERSION"), "1.0.0\n");
+		fx.git(fx.repo, "add", "VERSION");
+		fx.git(fx.repo, "commit", "-qm", "version");
+		return fx;
+	};
+	const checked = (fx) => (existsSync(fx.f("checks.log")) ? fx.lines("checks.log") : []);
+	const branch = (fx) => fx.git(fx.repo, "branch", "--list", "roundhouse/task-bump");
+	// the command: writes VERSION in its worktree, then commits it (or what commit() says)
+	const bumps = (fx, commit = (cwd) => fx.git(cwd, "commit", "-qam", "chore(release): 1.1.0")) => (opts) => {
+		writeFileSync(join(opts.cwd, "VERSION"), "1.1.0\n");
+		commit(opts.cwd);
+		return ok();
+	};
+
+	test("a command that edits a tracked file and commits lands on main after the check ran once on it; its worktree and branch are gone; history names the task", async () => {
+		const fx = await real();
+		fx.answers.bump = bumps(fx);
+		const r = await cli(fx, ["task", "run", "bump"], 60_000);
+		const sha = fx.main();
+		expect(r.err).toBe("");
+		expect(r).toMatchObject({ code: 0, out: expect.stringContaining(`task bump passed: landed ${sha.slice(0, 8)} on main\n`) });
+		expect(fx.git(fx.repo, "show", "main:VERSION")).toBe("1.1.0");
+		expect(ran(fx, "bump")[0]).toMatchObject({ cwd: fx.wt("bump"), task: "bump" });
+		expect(checked(fx)).toEqual([sha]);
+		expect(existsSync(fx.wt("bump"))).toBe(false);
+		expect(branch(fx)).toBe("");
+		expect((await cli(fx, ["history"])).out).toContain("task task:bump  closed  on main, push disabled");
+	}, 90_000);
+
+	test("with a failing check main stays where it was and the run fails naming the check; the next run starts from main and removes the kept branch", async () => {
+		const check = `${CHECK}; exit 1`;
+		const fx = await real({}, check);
+		const before = fx.main();
+		fx.answers.bump = bumps(fx);
+		const r = await cli(fx, ["task", "run", "bump"], 60_000);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain(`task bump failed: the check (${check}) failed on `);
+		expect(r.err).toContain("roundhouse/task-bump and its worktree");
+		expect(fx.main()).toBe(before);
+		expect(checked(fx)).toHaveLength(1);
+		expect(branch(fx)).toContain("roundhouse/task-bump");
+		expect(existsSync(fx.wt("bump"))).toBe(true);
+		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: false, code: 0 });
+		delete fx.answers.bump;
+		expect(await cli(fx, ["task", "run", "bump"], 60_000)).toMatchObject({ code: 0, out: "ran bump\ntask bump passed\n" });
+		expect(ran(fx, "bump")[1].opts.env.ROUNDHOUSE_MAIN_SHA).toBe(before);
+		expect(branch(fx)).toBe("");
+		expect(existsSync(fx.wt("bump"))).toBe(false);
+	}, 90_000);
+
+	test("a command that leaves an uncommitted edit fails naming the task and the file, and publishes nothing", async () => {
+		const fx = await real();
+		const before = fx.main();
+		fx.answers.bump = bumps(fx, () => {});
+		const r = await cli(fx, ["task", "run", "bump"], 60_000);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("task bump failed: task bump left VERSION (changed) uncommitted: a task must commit what it means to keep. Nothing was published");
+		expect(fx.main()).toBe(before);
+		expect(checked(fx)).toEqual([]);
+	}, 90_000);
+
+	test("a command that changes nothing passes and runs no check", async () => {
+		const fx = await real();
+		const before = fx.main();
+		expect(await cli(fx, ["task", "run", "bump"], 60_000)).toMatchObject({ code: 0, out: "ran bump\ntask bump passed\n" });
+		expect(fx.main()).toBe(before);
+		expect(checked(fx)).toEqual([]);
+		expect(existsSync(fx.wt("bump"))).toBe(false);
+		expect(branch(fx)).toBe("");
+	}, 90_000);
+
+	test("a command that commits a change to .roundhouse.json is refused and publishes nothing", async () => {
+		const fx = await real();
+		const before = fx.main();
+		fx.answers.bump = (opts) => {
+			writeFileSync(join(opts.cwd, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+			fx.git(opts.cwd, "commit", "-qam", "weaker check");
+			return ok();
+		};
+		const r = await cli(fx, ["task", "run", "bump"], 60_000);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("task bump failed: its commits change .roundhouse.json, which a task's branch may not");
+		expect(fx.main()).toBe(before);
+		expect(checked(fx)).toEqual([]);
+	}, 90_000);
+
+	test("without worktree true the same committing command fails as a headless one does", async () => {
+		const fx = await real({ worktree: false });
+		const before = fx.main();
+		fx.answers.bump = bumps(fx);
+		const r = await cli(fx, ["task", "run", "bump"], 60_000);
+		expect(r.code).toBe(1);
+		expect(r.err).toMatch(/task bump failed: a headless task may not change its worktree, but it changed commits [0-9a-f]{7} chore\(release\): 1\.1\.0/);
+		expect(fx.main()).toBe(before);
+		expect(checked(fx)).toEqual([]);
+	}, 90_000);
+
+	test("in the loop a landing is in the feed, log.jsonl and history as the task's, and main is checked at it", async () => {
+		const fx = await world({ bump: { every: 3600, worktree: true, command: "bump" } });
+		fx.ran("bump", fx.clock.now() - 2 * DAY);
+		fx.answers.bump = (opts) => { writeFileSync(join(opts.cwd, "VERSION"), "2\n"); fx.model.git(["commit", "-q", "-a", "-m", "bump"], opts.cwd); return ok(); };
+		const merges = []; // roundhouse merge, answered as a local publish with push false
+		fx.programs.set(process.execPath, (args, opts) => {
+			merges.push({ args, task: opts.env.ROUNDHOUSE_TASK });
+			fx.model.git(["update-ref", "refs/heads/main", args[4]], fx.repo);
+			return ok(`Published ${args[2]} at ${args[4]} to main.\nNot pushed: .roundhouse.json says "push": false.`);
+		});
+		const loop = startLoop(fx);
+		await waitFor(fx, "the landing", () => loop.out.includes("task bump passed: landed"));
+		const sha = fx.main();
+		expect(merges).toEqual([{ args: [expect.stringMatching(/bin[/\\]roundhouse$/), "merge", "roundhouse/task-bump", "--verified", sha], task: "bump" }]);
+		expect(loop.out).toContain(`✓ task bump passed: landed ${sha.slice(0, 8)} on main`);
+		await waitFor(fx, "main checked at the landing", () => loop.out.includes(`main passes the check at ${sha.slice(0, 8)}`));
+		const log = readFileSync(join(fx.repo, ".git/roundhouse/log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		expect(log).toMatchObject([{ role: "task", id: "task:bump", title: "Task bump", landed: true, handoff: { commit: sha } }]);
+		expect((await cli(fx, ["history"])).out).toContain("task task:bump  closed");
+		expect(existsSync(fx.wt("bump"))).toBe(false);
+		await stopped(fx, loop);
 	}, 60_000);
 });

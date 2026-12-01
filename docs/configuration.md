@@ -35,7 +35,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `checks` | ✓ | `{ "concurrent": 1, "scope": "repo", "timeout": 1200 }` | How many checks `roundhouse verify` runs at once (`concurrent`, a positive integer) and over what (`scope`): `"repo"` shares the slots among this repo's checks, `"machine"` among every repo on this machine whose `checks` says `machine`. `timeout` (seconds, default 1200) bounds one run of the check. See [Notes on `route` and `checks`](#notes-on-route-and-checks). |
 | `board` | ✓ | `{ "columns": [one per status], "doneDays": 3 }` | The Board tab's columns (`{ "title", "statuses" }` each) and `doneDays` (0 to 30, 0 removes the Done column and the Issues tab's closed control). [Details](#board). |
 | `source` | no | `null` | The outside tracker whose tickets [`roundhouse sync`](cli.md#roundhouse-sync) mirrors into kata: `{ "command": "<sh>", "every": 300 }`. `null` turns it off. [Details](#source). |
-| `tasks` | no | none | Commands a running loop runs on a schedule, headless at `main`: `{ "<name>": { "every": 86400, "command": "<sh>" } }`. [Details](#tasks). |
+| `tasks` | no | none | Commands a running loop runs on a schedule, headless at `main` or (`"worktree": true`) on a branch whose commits land through the check: `{ "<name>": { "every": 86400, "command": "<sh>" } }`. [Details](#tasks). |
 
 ### `precheck`
 
@@ -143,13 +143,14 @@ An object of named tasks; a name is lowercase letters, digits and `-`. Each has:
 
 - exactly one trigger: `every` (whole seconds, 60 or more) or `at` (`"HH:MM"`, 24-hour local time, once a day);
 - exactly one action: `command` (a non-blank string, run with `sh -c`) or `issue` (an issue filed for an agent: `{ "title": "<text>", "body": "<text>", "priority": 0-4, "labels": ["<label>", …] }`; `title` is required, `body` defaults to none, `priority` to none, which intake fills as for any issue, and `labels` to none);
-- optionally `if` (a non-blank command: exit 0 runs this occurrence, any other exit skips it, which is not a failure) and `timeout` (positive seconds, default 600: past it the command gets TERM, then KILL 10 s later, to its process group, as a check does). `timeout` and `worktree` are refused beside `issue`; its `if` is bound by the default 600 s.
+- optionally `if` (a non-blank command: exit 0 runs this occurrence, any other exit skips it, which is not a failure) and `timeout` (positive seconds, default 600: past it the command gets TERM, then KILL 10 s later, to its process group, as a check does). `timeout` and `worktree` are refused beside `issue`; its `if` is bound by the default 600 s;
+- optionally, beside `command`, `worktree` (`true` or `false`, default `false`): `true` runs the command in a fresh worktree on a branch of its own, where it may commit; its commits are published as `roundhouse merge` publishes a session's branch ([Tasks](tasks.md#worktree-tasks-commit-on-a-branch)).
 
 ```json
 { "tasks": { "nightly-report": { "at": "03:00", "command": "scripts/report", "timeout": 120 } } }
 ```
 
-Any other key, both triggers or neither, neither or both of `command` and `issue`, an `issue` without a `title` or with an unknown key or a bad `priority`, `labels` or `body`, `timeout` or `worktree` beside `issue`, a missing or blank `command`, a bad name, a bad `at` or `every`, and `tasks` in the user config stop the loop at startup and are refused by `roundhouse config set`, naming the key and the file. [Tasks](tasks.md) says when each runs, what a headless command may do, what an `issue` task files, and `roundhouse task run`.
+Any other key, both triggers or neither, neither or both of `command` and `issue`, an `issue` without a `title` or with an unknown key or a bad `priority`, `labels` or `body`, `timeout` or `worktree` beside `issue`, a missing or blank `command`, a bad name, a bad `at` or `every`, a `worktree` that isn't `true` or `false`, and `tasks` in the user config stop the loop at startup and are refused by `roundhouse config set`, naming the key and the file. [Tasks](tasks.md) says when each runs, what a headless command may do, what a `worktree` task publishes, what an `issue` task files, and `roundhouse task run`.
 
 ### Notes on `route` and `checks`
 

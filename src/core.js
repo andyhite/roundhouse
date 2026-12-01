@@ -384,7 +384,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["config view [<dir>...]", "the block's settings page as JSON: the user config and each dir's project, pages, sections and rows"],
 	["config set|unset (--user | --project) [--text] <key> [<json-value>]", "change the user config, or main's committed .roundhouse.json as one commit, validated as the loop validates them first (--text: the value as a settings field holds it, read by the key's type; set only)"],
 	["sync [--json]", "mirror the tickets .roundhouse.json's source command lists into kata (label source), and withdraw the ones that left (--json: { created, updated, closed, reopened, held, unchanged })"],
-	["task run <name> [--force]", "run one of .roundhouse.json's tasks now, headless at main, as the loop runs it (--force skips its if), and record it; exits 0 on a pass or skip, 1 on a failure, 2 for an unknown task"],
+	["task run <name> [--force]", "run one of .roundhouse.json's tasks now, as the loop runs it (headless at main, or worktree: its commits published as roundhouse merge publishes; --force skips its if), and record it; exits 0 on a pass or skip, 1 on a failure, 2 for an unknown task"],
 	["init [--check <command>] [--project <name>] [--worktrees <path>]", "bind kata and write the loop's files in this repo"],
 	["--stop [--now]", "ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop"],
 	["--pause", "the running loop starts no new sessions or hand-offs; running ones finish and are finalized"],
@@ -713,10 +713,11 @@ export const dur = (ms) => {
 // board: { columns, doneDays } merged over BOARD one level (columns replace as a whole): the Board tab's columns, each
 // { title, statuses } holding the cards of those work.statuses (STATUSES; a status in one column at most, in none: not on
 // the board), and how many days back Done and the Issues tab's closed control reach (0 to 30; 0 removes both).
-// tasks: { <name>: { every | at, command | issue, if?, timeout? } } (name [a-z0-9-]+): what a running loop runs on a schedule,
-// headless at main (src/tasks.js, docs/tasks.md): every N seconds (60 or more) or at "HH:MM" local time once a day, the
-// command with sh -c, skipped when if exits non-zero, timeout seconds (default 600) before TERM then KILL; or issue:
-// { title, body?, priority? (0 to 4), labels? }, an issue filed for an agent (no timeout of its own: the default bounds if). Project-only.
+// tasks: { <name>: { every | at, command | issue, if?, timeout?, worktree? } } (name [a-z0-9-]+): what a running loop runs
+// on a schedule (src/tasks.js, docs/tasks.md): every N seconds (60 or more) or at "HH:MM" local time once a day, the command
+// with sh -c, skipped when if exits non-zero, timeout seconds (default 600) before TERM then KILL; headless at main, or
+// with worktree true on a branch of its own whose commits roundhouse merge publishes; or issue: { title, body?, priority?
+// (0 to 4), labels? }, an issue filed for an agent (no timeout of its own: the default bounds if). Project-only.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "board", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
@@ -894,7 +895,7 @@ function sourceProblem(s) {
 	return null;
 }
 // Why tasks (above) is refused, or null: every problem of every task, each naming its key.
-const TASK_NAME = /^[a-z0-9-]+$/, TASK_KEYS = ["every", "at", "command", "issue", "if", "timeout"], ISSUE_KEYS = ["title", "body", "priority", "labels"];
+const TASK_NAME = /^[a-z0-9-]+$/, TASK_KEYS = ["every", "at", "command", "issue", "if", "timeout", "worktree"], ISSUE_KEYS = ["title", "body", "priority", "labels"];
 function issueProblem(at, v) {
 	if (!isObject(v)) return `${at}.issue must be an object with a title, and optionally body, priority and labels`;
 	const out = [], extra = Object.keys(v).filter((k) => !ISSUE_KEYS.includes(k));
@@ -914,9 +915,8 @@ function tasksProblem(t) {
 		const at = `tasks.${name}`;
 		if (!TASK_NAME.test(name)) { out.push(`${at}: a task's name must be lowercase letters, digits and -`); continue; }
 		if (!isObject(x)) { out.push(`${at} must be an object with every or at, and command or issue`); continue; }
-		// worktree is no key yet (a command that commits needs it), so only beside issue is it named for what it is
-		const extra = Object.keys(x).filter((k) => !TASK_KEYS.includes(k) && !("issue" in x && k === "worktree"));
-		if (extra.length) out.push(`${at} has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only every, at, command, issue, if and timeout`);
+		const extra = Object.keys(x).filter((k) => !TASK_KEYS.includes(k));
+		if (extra.length) out.push(`${at} has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only every, at, command, issue, if, timeout and worktree`);
 		if (("every" in x) === ("at" in x)) out.push(`${at} needs exactly one trigger, every or at`);
 		if ("every" in x && !(Number.isInteger(x.every) && x.every >= 60)) out.push(`${at}.every ${JSON.stringify(x.every)} must be a whole number of seconds, 60 or more`);
 		if ("at" in x && !(typeof x.at === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.at))) out.push(`${at}.at ${JSON.stringify(x.at)} must be "HH:MM", 24-hour local time`);
@@ -930,6 +930,7 @@ function tasksProblem(t) {
 		}
 		if ("if" in x && !command(x.if)) out.push(`${at}.if must be a command (sh -c)`);
 		if ("timeout" in x && !("issue" in x) && !(Number.isFinite(x.timeout) && x.timeout > 0)) out.push(`${at}.timeout ${JSON.stringify(x.timeout)} must be a positive number of seconds`);
+		if ("worktree" in x && !("issue" in x) && typeof x.worktree !== "boolean") out.push(`${at}.worktree ${JSON.stringify(x.worktree)} must be true or false`);
 	}
 	return out.join("; ") || null;
 }

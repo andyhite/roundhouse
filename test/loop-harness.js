@@ -390,6 +390,8 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 	fx.loopRun = (cmd, opts = {}) => (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify" ? verify(cmd.slice(3), opts) : track((async () => {
 		const env = opts.env ?? fx.env;
 		if (fx.programs.has(cmd[0])) return fx.programs.get(cmd[0])(cmd.slice(1), opts);
+		// a worktree task's publish (src/tasks.js): the real roundhouse merge, as cli's merge is, on a realGit fixture only
+		if (realGit && cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "merge") return runCommand(cmd, opts);
 		switch (basename(cmd[0])) {
 			case "git": { // answered a turn later, as a spawned git's answer comes on an event of its own
 				if (realGit) return runCommand(cmd, opts);

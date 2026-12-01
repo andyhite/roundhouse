@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-A task is a command the running loop runs for a project on a schedule, or an issue it files for an agent: a nightly report, a cleanup, a release tag, a release's notes. You set it in `.roundhouse.json`'s [`tasks`](configuration.md#tasks):
+A task is a command the running loop runs for a project on a schedule, or an issue it files for an agent: a nightly report, a cleanup, a version bump, a release tag, a release's notes. You set it in `.roundhouse.json`'s [`tasks`](configuration.md#tasks):
 
 ```json
 {
@@ -51,13 +51,71 @@ Work that needs judgment each time (release notes, a dependency review) goes to 
 
 ## Headless: a task can't commit
 
-`if` and `command` run in the task's own worktree (`<worktrees>/.task-<name>`), a clean checkout detached at `main`'s sha, never in the main checkout. They get `ROUNDHOUSE_TASK` (the name) and `ROUNDHOUSE_MAIN_SHA` (that sha).
+By default `if` and `command` run in the task's own worktree (`<worktrees>/.task-<name>`), a clean checkout detached at `main`'s sha, never in the main checkout. They get `ROUNDHOUSE_TASK` (the name) and `ROUNDHOUSE_MAIN_SHA` (that sha).
 
 A headless command may not change that tree. If it exits 0 but left changed, new or deleted files, or moved HEAD (a commit), the run fails. The failure names the task and what changed, and the worktree is reset to `main`. Nothing of it reaches `main`.
 
-The reason: only checked work reaches `main`. Sessions land through `roundhouse merge` after an evaluator verified the branch with the project's check. A task's commit would land on `main` with nobody checking it. A task that needs to commit will need `"worktree": true`, which isn't available yet.
+The reason: only checked work reaches `main`. Sessions land through `roundhouse merge` after an evaluator verified the branch with the project's check. A headless task's commit would land on `main` with nobody checking it. A task that needs to commit takes `"worktree": true` (below).
 
 What a command does outside the tree is its own business: a tag or other ref it makes, a push of a tag, a file it writes elsewhere, an API it calls.
+
+## Worktree tasks: commit on a branch
+
+With `"worktree": true`, `if` and `command` run in a fresh worktree of their own (`<worktrees>/.task-<name>`, made as a session's is, by [`clone`](configuration.md#roundhousejson) and with the [`shared`](configuration.md#roundhousejson) paths linked) on a new branch `roundhouse/task-<name>` from `main`. The command may commit there. Once it exits 0:
+
+- **No new commits and a clean tree:** the run passes and nothing is published. The worktree and branch are removed, and no check runs.
+- **Uncommitted changes or untracked files:** the run fails, naming the task and the files: a task must commit what it means to keep. Nothing is published.
+- **Commits that change `AGENTS.md`, `.roundhouse.json` or `.omp`:** refused, as a session's branch is: the run fails saying so, and nothing is published. A human changes those on `main`.
+- **Other new commits:** published as [`roundhouse merge`](cli.md#roundhouse-merge) publishes, with no evaluator session. Under `publish` `"local"` the full check runs on the branch's head under the publish lock, then `main` fast-forwards and is pushed as [`push`](configuration.md#roundhousejson) says. Under `"pr"` a pull request titled `Task <name>` is opened with auto-merge, as for a session's branch, and CI is the check.
+
+A failed check, or a `main` that moved so the branch can't fast-forward, fails the run saying which; `main` is untouched. A failed run's worktree and branch are kept so you can read them, until the task's next run starts: that run removes them and starts again from the new `main`. [`roundhouse cleanup`](cli.md#roundhouse-cleanup) and `doctor` treat a task's worktree and branch as they treat a closed issue's.
+
+A landing from a task is in the feed (`✓ task <name> passed: landed <sha> on main`), in `roundhouse history` and `log.jsonl` (role `task`, id `task:<name>`), and counts as a landing: the loop checks `main` at it.
+
+## Example: releases
+
+Roundhouse builds no release step in. Two tasks make one from the conventional commits a session writes.
+
+```json
+{
+  "tasks": {
+    "bump-version": { "at": "02:00", "worktree": true, "command": "scripts/bump-version" },
+    "tag-release": { "every": 3600, "if": "scripts/release-due", "command": "scripts/tag-release" }
+  }
+}
+```
+
+`bump-version` asks a conventional-commits tool for the next version from the commits since the last tag, writes it, and commits. With [git-cliff](https://git-cliff.org):
+
+```sh
+#!/bin/sh
+# scripts/bump-version: in the task's worktree, on roundhouse/task-bump-version
+set -e
+next=$(git cliff --bumped-version)          # e.g. v1.4.0
+[ "v$(cat VERSION)" = "$next" ] && exit 0   # nothing to release: commit nothing, the run passes
+echo "${next#v}" > VERSION
+git commit -qam "chore(release): $next"
+```
+
+A Node project can use [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) instead: `npx commit-and-tag-version --skip.tag` bumps `package.json`, writes `CHANGELOG.md` and commits, without tagging. The commit then lands through the check like any other.
+
+`tag-release` is headless: it tags `main` when `VERSION` names a tag that doesn't exist yet, and pushes the tag. A tag is a ref, not a change to the tree, so a headless task may make it.
+
+```sh
+#!/bin/sh
+# scripts/release-due: exit 0 when main's version has no tag yet
+! git rev-parse -q --verify "refs/tags/v$(cat VERSION)" >/dev/null
+```
+
+```sh
+#!/bin/sh
+# scripts/tag-release: tag main's sha (the task's worktree is a checkout of it) and push the tag
+set -e
+v="v$(cat VERSION)"
+git tag -a "$v" -m "$v" && git push origin "$v"
+```
+
+The tag is a second task because the bump isn't on `main` until its check passes: `bump-version` ends with its commit checked and landed, or failed and kept off `main` (with `"pr"`, still waiting on its pull request). Tagging inside it would tag a commit that may never reach `main`. `tag-release` reads `main` itself, so it tags only a version that landed.
 
 ## What you see
 

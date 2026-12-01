@@ -46,7 +46,8 @@
 // that changes .roundhouse.json) it takes no publish lock and runs no check: it reads the branch's head on the remote (a
 // head this repository lacks is refused, exit 1), force-pushes the branch under a lease on that head (bounded like
 // the main push), finds the branch's open pull request into main or opens one (gh pr create, titled and described
-// from the kata issue whose work.branch is the branch), and turns on auto-merge with a merge commit pinned to the
+// from the kata issue whose work.branch is the branch, or "Task <name>" under ROUNDHOUSE_TASK, a worktree task's branch
+// that no issue owns: src/tasks.js), and turns on auto-merge with a merge commit pinned to the
 // verified sha (gh pr merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes.
 // Main is untouched. Its record is push "submitted" with pr {number, url, head}, the issue gets a comment, and it
 // prints "SUBMITTED: <sha> …" and exits 0. It never approves a pull request. A failed push or gh step exits 1. The loop
@@ -390,16 +391,17 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		let pr;
 		try { pr = listed.code ? undefined : JSON.parse(listed.out)[0] ?? null; } catch {}
 		if (pr === undefined) fail(`gh pr list failed: ${said(listed)}; main untouched. roundhouse doctor checks gh's setup.`);
-		const found = await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env });
-		const issue = up(found).code ? null : issueOf(found.out, branch);
+		const task = env.ROUNDHOUSE_TASK || null;
+		const found = task ? null : await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env });
+		const issue = task || up(found).code ? null : issueOf(found.out, branch);
 		if (pr) stdout(`Reusing pull request #${pr.number} for ${branch}: ${pr.url}`);
 		else {
 			let source = null;
 			if (issue) {
 				try { source = await sourceOf(async (cmd) => up(await run(cmd, { cwd: start, env })), issue.short_id); } catch (e) { if (e === STOPPED) throw e; stdout(`Warning: couldn't read the source of kata issue ${issue.short_id} (${e.message}), so its source key is left out of the pull request's title.`); }
 			}
-			const title = issue ? prTitle(issue, source) : branch;
-			const body = `${issue?.body ? `${issue.body}\n\n---\n` : ""}${issue ? `kata issue ${issue.short_id}, ` : ""}verified at ${sha}; opened by roundhouse merge.${source ? `\nSource: ${source.url || source.key}` : ""}`;
+			const title = task ? `Task ${task}` : issue ? prTitle(issue, source) : branch;
+			const body = `${issue?.body ? `${issue.body}\n\n---\n` : ""}${issue ? `kata issue ${issue.short_id}, ` : task ? `roundhouse task ${task}, ` : ""}verified at ${sha}; opened by roundhouse merge.${source ? `\nSource: ${source.url || source.key}` : ""}`;
 			const made = await gh("pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body);
 			const num = /\/pull\/(\d+)\s*$/.exec(made.out);
 			if (made.code || !num) fail(`gh pr create failed: ${said(made)}; main untouched.`);

@@ -1,5 +1,5 @@
-// roundhouse cleanup [--dry-run] [--remote] [--json]: removes the leftovers of closed issues that `roundhouse doctor`
-// reports as safe (src/leftovers.js is the one reading): a worktree whose folder is gone or whose HEAD is in main with
+// roundhouse cleanup [--dry-run] [--remote] [--json]: removes the leftovers of closed issues and worktree tasks that
+// `roundhouse doctor` reports as safe (src/leftovers.js is the one reading): a worktree whose folder is gone or whose HEAD is in main with
 // nothing uncommitted, then local branches in main, and with --remote the publish remote's branches in main (the one
 // thing that touches a remote; without it they are skipped, with the hint). Everything else (unsafe, unknown, a folder
 // git doesn't know, a stash) is listed as left alone with doctor's reason and never touched.
@@ -45,11 +45,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		else if (data.kind === "worktree") worktrees.push({ what: `worktree ${data.path}`, cmd: ["git", "worktree", "remove", data.path] });
 		else if (data.remote) {
 			const what = `remote branch ${data.remote}/${data.name}`, cmd = ["git", "push", data.remote, "--delete", data.name];
-			if (remote) remotes.push({ what, cmd }); else skipped.push(`${what} of closed issue ${data.issue} is in main: pass --remote to delete it.`);
+			if (remote) remotes.push({ what, cmd }); else skipped.push(`${what} of ${data.owner} is in main: pass --remote to delete it.`);
 		} else {
 			// git refuses to delete a branch some worktree has checked out: when that worktree stays, so does the branch
 			const held = leftWorktrees.find((i) => i.data.branch === data.name);
-			if (held) leftAlone.push(`branch ${data.name} of closed issue ${data.issue} is in main, but it is checked out in ${held.data.path}, which is left alone.`);
+			if (held) leftAlone.push(`branch ${data.name} of ${data.owner} is in main, but it is checked out in ${held.data.path}, which is left alone.`);
 			// -D: doctor proved it is in main; -d would judge by the checked-out branch instead and could refuse
 			else branches.push({ what: `branch ${data.name}`, cmd: ["git", "branch", "-D", data.name] });
 		}

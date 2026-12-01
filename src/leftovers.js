@@ -1,9 +1,11 @@
-// What closed issues left behind in a repo: worktrees, branches and stashes. The one reading `roundhouse doctor`
-// reports and `roundhouse cleanup` acts on, so the two never disagree on what is safe.
+// What closed issues and worktree tasks left behind in a repo: worktrees, branches and stashes. The one reading
+// `roundhouse doctor` reports and `roundhouse cleanup` acts on, so the two never disagree on what is safe. A worktree
+// task's (src/tasks.js) are its branch roundhouse/task-<name> and the worktree <worktrees>/.task-<name> holding it (a
+// failed run's, kept for reading until the task's next run), judged as a closed issue's are.
 // listLeftovers({ root, worktrees, git, run, env, which }) -> { unknown } (why they can't be listed) or { items }, each
 // { text, next, data }; data.safe is true (in main, nothing uncommitted), false (commits main lacks, uncommitted
-// changes) or null (couldn't tell); folders and stashes carry no safe. Read-only: git (through `git`) and `kata list
-// --status closed` (through `run`).
+// changes) or null (couldn't tell); folders and stashes carry no safe. data.owner says whose ("closed issue <id>", or
+// "task <name>" with data.issue null). Read-only: git (through `git`) and `kata list --status closed` (through `run`).
 import { existsSync, readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -33,11 +35,14 @@ export async function listLeftovers({ root, worktrees, git, run, env, which }) {
 		const l = b.split("\n");
 		return { path: l[0].replace(/^worktree /, ""), head: l.find((x) => x.startsWith("HEAD "))?.slice(5) ?? null, branch: l.find((x) => x.startsWith("branch refs/heads/"))?.slice(18) ?? null };
 	});
+	const taskOf = (branch) => /^roundhouse\/task-([a-z0-9-]+)$/.exec(branch ?? "")?.[1] ?? null; // tasks.js taskBranch
 	for (const w of listed) {
 		const id = dirname(w.path) === wtDir ? basename(w.path) : null;
-		if (!id || !ids.has(id)) continue; // not a session's worktree, or its issue is open: the next session reuses it
-		const data = { kind: "worktree", issue: id, path: w.path, branch: w.branch, head: w.head };
-		const gone = `${w.path} is the worktree of closed issue ${id}`;
+		const task = id === `.task-${taskOf(w.branch)}` ? taskOf(w.branch) : null; // a headless task's (detached) is no leftover
+		if (!task && (!id || !ids.has(id))) continue; // not a session's worktree, or its issue is open: the next session reuses it
+		const owner = task ? `task ${task}` : `closed issue ${id}`;
+		const data = { kind: "worktree", issue: task ? null : id, owner, path: w.path, branch: w.branch, head: w.head };
+		const gone = `${w.path} is the worktree of ${owner}`;
 		if (!existsSync(w.path)) { leftover(`${gone}, but its folder is gone and git still lists it.`, `git worktree prune\n${CLEANUP_HINT}`, { ...data, safe: true }); continue; }
 		const anc = await inMain(w.head), dirty = (await git(w.path, "status", "--porcelain")).out;
 		if (anc === 0 && !dirty) leftover(`${gone}: safe to remove, its HEAD ${w.head.slice(0, 12)} is in main and nothing is uncommitted.`, `git worktree remove ${q(w.path)}\n${CLEANUP_HINT}`, { ...data, safe: true });
@@ -59,10 +64,11 @@ export async function listLeftovers({ root, worktrees, git, run, env, which }) {
 	if (refs.code) leftover(`couldn't list branches: ${refs.err || refs.code}`, null, null);
 	for (const line of refs.code ? [] : refs.out.split("\n").filter(Boolean)) {
 		const [sha, ref] = line.split(" ");
-		const isRemote = ref.startsWith(prefix), name = ref.slice(isRemote ? prefix.length : "refs/heads/".length), id = byBranch.get(name);
-		if (!id) continue;
-		const shown = isRemote ? `${remote}/${name}` : name, data = { kind: "branch", issue: id, name, remote: isRemote ? remote : null, sha };
-		const had = `${isRemote ? "remote branch" : "branch"} ${shown} belongs to closed issue ${id}`, anc = await inMain(sha);
+		const isRemote = ref.startsWith(prefix), name = ref.slice(isRemote ? prefix.length : "refs/heads/".length), id = byBranch.get(name), task = taskOf(name);
+		if (!id && !task) continue;
+		const owner = id ? `closed issue ${id}` : `task ${task}`;
+		const shown = isRemote ? `${remote}/${name}` : name, data = { kind: "branch", issue: id ?? null, owner, name, remote: isRemote ? remote : null, sha };
+		const had = `${isRemote ? "remote branch" : "branch"} ${shown} belongs to ${owner}`, anc = await inMain(sha);
 		if (anc === 0) leftover(`${had}: safe to delete, it is in main.`, `${isRemote ? `git push ${q(remote)} --delete ${q(name)}` : `git branch -d ${q(name)}`}\n${isRemote ? CLEANUP_REMOTE_HINT : CLEANUP_HINT}`, { ...data, safe: true });
 		else if (anc === 1) leftover(`${had}: not safe to delete, it has commits main lacks.`, `See them: git log --oneline main..${q(shown)}`, { ...data, safe: false });
 		else leftover(`${had}: couldn't tell whether it is in main.`, null, { ...data, safe: null });

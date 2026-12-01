@@ -827,6 +827,15 @@ decision("publish \"pr\": a title that already starts with the key isn't given i
 	}
 });
 
+decision('publish "pr": a worktree task\'s branch (ROUNDHOUSE_TASK) opens a pull request titled "Task <name>", reading no kata issue', async () => {
+	const { w, g, kata } = prWorld();
+	w.kata = () => answer(2, "", "unexpected");
+	const m = await w.publish(mergeOf(w), { env: { ROUNDHOUSE_TASK: "bump" } });
+	expect(m.code).toBe(0);
+	expect([g.prs[0].title, g.prs[0].body, g.prs[0].auto]).toEqual(["Task bump", `roundhouse task bump, verified at ${w.sha}; opened by roundhouse merge.`, "merge"]);
+	expect(kata.comments).toEqual([]);
+});
+
 decision('publish "pr": a failed read of the parent opens the pull request with the plain title, exits as a normal publish, and says the key was left out', async () => {
 	const { w, g, kata } = prWorld();
 	kata.parent = mirror;

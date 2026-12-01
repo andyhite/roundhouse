@@ -457,7 +457,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// each gets the state and effects it uses (the loop's changing state as getters) and keeps its own.
 	const isDraining = () => draining, isInitializing = () => initializing;
 	const mainCheck = join(wtDir, ".main-check");
-	const { worktree, pristine, drift } = makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)), platform, env, symlink });
+	const { worktree, add, linkShared, pristine, drift } = makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)), platform, env, symlink });
 	const { checkMain, syncMain, fetchMain, fastForward, checking: mainChecking, checkingSha: mainCheckingSha, stop: stopMainCheck } = makeMainCheck({
 		config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
 		after, ms, round, tick, finishIfDone, draining: isDraining, pristine, drift,
@@ -482,9 +482,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// With source configured: a reconcile of its tickets at startup and every source.every seconds (src/sources.js).
 	const sourcePass = config.source && makeSourcePass({ source: config.source, root, env, statusDir, run, kata: (a) => kataDo(a, "roundhouse"), flock, now: time.now, cleanups: handle.cleanups,
 		announceMirror, say, clock, yellow, red, draining: isDraining, gone, round }).pass;
-	// With tasks configured: each runs when due, the ones missed while no loop ran once at startup (src/tasks.js).
-	const tasks = config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, kata: (a) => kataDo(a, "roundhouse"), pristine, flock, time, cleanups: handle.cleanups,
-		say, alert, clock, dim, green, draining: isDraining, gone, finishIfDone }) : null;
+	// With tasks configured: each runs when due, the ones missed while no loop ran once at startup (src/tasks.js). A
+	// worktree task's landing is a landing for the main check.
+	const tasks = config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, kata: (a) => kataDo(a, "roundhouse"), pristine, add, linkShared, tool, flock, time, cleanups: handle.cleanups,
+		say, alert, clock, dim, green, landed: () => void checkMain(), draining: isDraining, gone, finishIfDone }) : null;
 
 	// ── tabs ────────────────────────────────────────────────────────────────────────────────────
 	// The session named by --session.

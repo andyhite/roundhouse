@@ -71,6 +71,25 @@ concurrent("cleanup removes what doctor calls safe, never the worktrees holding 
 	expect(safe.map((f) => [f.data.kind, f.data.remote, f.data.name])).toEqual([["branch", null, "roundhouse/cccc"], ["branch", "origin", "roundhouse/aaaa"]]); // cccc: its worktree stays; the remote one needs --remote
 });
 
+concurrent("cleanup treats a worktree task's kept worktree and branch as a session's, and leaves a headless task's worktree and the main check's alone", async () => {
+	const { repo, wt, run } = await world([]);
+	await git(repo, "worktree", "add", "-q", "-b", "roundhouse/task-bump", wt(".task-bump"), "main"); // a run that committed nothing yet
+	await git(repo, "worktree", "add", "-q", "-b", "roundhouse/task-tag", wt(".task-tag"), "main"); // a failed run's, holding a commit
+	writeFileSync(join(wt(".task-tag"), "v.txt"), "1\n");
+	await git(wt(".task-tag"), "add", "."); await git(wt(".task-tag"), "commit", "-q", "-m", "bump");
+	await git(repo, "worktree", "add", "-q", "--detach", wt(".task-report"), "main");
+	await git(repo, "worktree", "add", "-q", "--detach", wt(".main-check"), "main");
+	const r = await run([]);
+	expect(r.code).toBe(0);
+	expect(r.out).toContain(`removed worktree ${wt(".task-bump")}`);
+	expect(r.out).toContain("deleted branch roundhouse/task-bump");
+	expect(r.out).toContain(`left alone: ${wt(".task-tag")} is the worktree of task tag: not safe to remove, its HEAD`);
+	expect(r.out).toContain("left alone: branch roundhouse/task-tag belongs to task tag: not safe to delete, it has commits main lacks.");
+	expect(r.out).not.toContain(".task-report");
+	expect(r.out).not.toContain(".main-check");
+	expect([existsSync(wt(".task-bump")), existsSync(wt(".task-tag")), existsSync(wt(".task-report"))]).toEqual([false, true, true]);
+});
+
 concurrent("cleanup --dry-run lists the same actions as the real run and changes nothing", async () => {
 	const { run, state } = await world();
 	const before = await state();
