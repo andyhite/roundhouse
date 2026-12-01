@@ -7,7 +7,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, run, running, setProjects, shot, shown, showView, start, stop, test, until, within } from "./tern-harness.js";
+import { activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, repo, run, running, setProjects, shot, shown, showView, start, stop, test, until, within } from "./tern-harness.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -295,3 +295,41 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 	expect(segs().some((x) => x.text.endsWith("today") || x.text === "spend unknown")).toBe(true);
 	expect(seen).toEqual([]);
 }, 120_000);
+
+// Set up's overlay over the block, for a listed project with no .roundhouse.json, at each width: a shot, its two fields
+// (the check, then the Project) and its buttons each whole inside its card; Esc closes it.
+test("Set up's overlay draws its check and Project fields and its buttons whole at an ordinary and a narrow width", async () => {
+	const d = await repo("delta");
+	setProjects(d.dir);
+	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	ctl("plugins", "fixtures");
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("delta listed", () => shown().includes("delta"), 20000);
+	const card = () => within(ctl("tree").tree, "sf-ov-card").find((c) => textOf(c).includes("Set up delta")) ?? null;
+	const seen = [];
+	for (const [width, size] of Object.entries(WIDTHS)) {
+		ctl("resize", ...size);
+		await until(`Set up's overlay at the ${width} width`, () => {
+			if (card()) return true;
+			const hit = within(ctl("tree").tree, "sf-btn-label").find((n) => n.text === "Set up");
+			if (hit) ctl("click", String(hit.rect[0] + hit.rect[2] / 2), String(hit.rect[1] + hit.rect[3] / 2));
+			ctl("wait", "300");
+			return false;
+		}, 10_000);
+		ctl("wait", "400"); // it fades in
+		shot(`${width}-setup`);
+		const box = card();
+		const fields = within(box, "sf-input");
+		expect(fields.length).toBe(2);
+		for (const f of fields) if (!inside(f.rect, box.rect)) seen.push(`${width}-setup: a field at ${f.rect} outside the overlay ${box.rect}`);
+		for (const b of within(box, "sf-button")) {
+			const label = within(b, "sf-btn-label")[0];
+			if (!inside(b.rect, box.rect)) seen.push(`${width}-setup: ${label?.text ?? "?"} at ${b.rect} outside the overlay ${box.rect}`);
+			else if (label && !inside(label.rect, b.rect)) seen.push(`${width}-setup: ${label.text}'s label at ${label.rect} outside its button at ${b.rect}`);
+		}
+		expect(within(box, "sf-btn-label").map((n) => n.text)).toEqual(["Cancel", "Set up"]);
+		ctl("key", "Escape");
+		await until("the overlay closed", () => !card(), 5_000);
+	}
+	expect(seen).toEqual([]);
+}, 60_000);

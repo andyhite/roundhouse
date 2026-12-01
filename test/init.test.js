@@ -12,23 +12,30 @@ import { runCommand } from "../src/command.js";
 // Runs roundhouse init in-process on a repoWorld: git comes from the world's model, kata is answered here (project
 // uid UID1, metadata from a test) and every kata call is logged. Nothing touches the real tracker. platform: the OS init
 // is told it runs on (macOS unless a test says; on Windows the world's PATH has powershell, the lock's tool there),
-// env: additions to the world's.
-function fixture({ commit = false, platform = "darwin", env = {}, symlink } = {}) {
+// env: additions to the world's, name: the checkout's folder. f.kata({ [project]: aliases | null }): what `kata projects
+// show` says of those names: the checkouts (a path, local://) or remotes (git) that use it, or null for kata's not_found;
+// other names exist, used by nobody.
+function fixture({ commit = false, platform = "darwin", env = {}, symlink, name = "Repo" } = {}) {
 	const w = repoWorld({ prefix: "init-" });
 	if (platform === "win32") w.onPath("powershell");
-	const r = w.repo(join(w.base, "Repo"), { commit }), repo = r.dir, home = w.home, log = [];
-	let metadata = "{}";
+	const r = w.repo(join(w.base, name), { commit }), repo = r.dir, home = w.home, log = [];
+	let metadata = "{}", projects = {};
 	w.override((cmd) => {
 		if (cmd[0] !== "kata") return undefined;
 		log.push(cmd.slice(1).join(" "));
-		if (cmd[1] === "projects") return answer(0, `{"kata_api_version":1,"project":{"uid":"UID1","name":"${cmd[3]}","metadata":${metadata}},"aliases":[]}`);
+		if (cmd[1] === "projects") {
+			const known = projects[cmd[3]];
+			if (known === null) return answer(4, "", JSON.stringify({ error: { kind: "not_found", message: `project selector "${cmd[3]}" did not match any project`, exit_code: 4 } }));
+			const aliases = (known ?? []).map((a) => (a.startsWith("/") ? { alias_identity: `local://${a}`, alias_kind: "local" } : { alias_identity: a, alias_kind: "git" }));
+			return answer(0, JSON.stringify({ kata_api_version: 1, project: { uid: "UID1", name: cmd[3], metadata: JSON.parse(metadata) }, aliases }));
+		}
 		return undefined; // init: the world's fake kata writes .kata.toml
 	});
 	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo, platform, env, ...(symlink && { symlink }) }); return { code: o.code, out: o.out + o.err }; };
 	// tern-kata's lanes file as src/init.js finds it on that platform, under the world's HOME: the test reads no host file, so it runs anywhere.
 	const lanes = { darwin: join(home, "Library/Application Support/tern-kata/lanes.toml"), linux: join(home, ".config/tern-kata/lanes.toml") }[platform];
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
-	return { w, r, repo, init, lanes, seed, bin: w.bin, metadata: (json) => { metadata = json; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };
+	return { w, r, repo, init, lanes, seed, bin: w.bin, kata: (p) => { projects = p; }, metadata: (json) => { metadata = json; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };
 }
 
 test("without a check it changes nothing and asks for one", async () => {
@@ -112,26 +119,21 @@ test("without kata on PATH it exits 1 and writes nothing", async () => {
 	expect(readdirSync(f.repo)).toEqual([".git"]);
 });
 
-test("an unreadable .kata.toml exits 1 saying what was left: nothing before the config is written, the config after", async () => {
+test("an unreadable .kata.toml exits 1 before anything is written, with or without --project, and a fixed one reruns", async () => {
 	const f = (await fixture());
 	writeFileSync(join(f.repo, ".kata.toml"), "[project\n");
-	const early = (await f.init("--check", "true", "--project", "repo"));
-	expect(early.code).toBe(1);
-	expect(early.out).toContain("can't read .kata.toml: ");
-	expect(early.out).toEndWith(" Nothing changed.\n");
-	expect(readdirSync(f.repo).sort()).toEqual([".git", ".kata.toml"]);
-
-	const late = (await f.init("--check", "true"));
-	expect(late.code).toBe(1);
-	expect(late.out).toContain("can't read .kata.toml: ");
-	expect(late.out).toEndWith(" Left on disk: .roundhouse.json.\n");
-	expect(readdirSync(f.repo).sort()).toEqual([".git", ".kata.toml", ".roundhouse.json"]);
+	for (const args of [["--check", "true", "--project", "repo"], ["--check", "true"]]) {
+		const r = (await f.init(...args));
+		expect(r.code).toBe(1);
+		expect(r.out).toContain("can't read .kata.toml: ");
+		expect(r.out).toEndWith(" Nothing changed.\n");
+		expect(readdirSync(f.repo).sort()).toEqual([".git", ".kata.toml"]);
+	}
 	expect(f.kataLog()).toBe("");
-	// what it left doesn't block the rerun once .kata.toml is fixed
 	writeFileSync(join(f.repo, ".kata.toml"), `[project]\nname = "repo"\n`);
 	const again = (await f.init("--check", "true"));
 	expect(again.code).toBe(0);
-	expect(again.out).toContain("kept .roundhouse.json");
+	expect(again.out).toContain("wrote .roundhouse.json");
 });
 
 test("an invalid check in the kept config exits 1 after kata init, saying it left .kata.toml", async () => {
@@ -376,6 +378,48 @@ test("a malformed lanes file is reported and left untouched", async () => {
 	const r = (await f.init("--check", "make test"));
 	expect(r.code).toBe(1);
 	expect(readFileSync(f.lanes, "utf8")).toBe("[broken");
+});
+
+test("a kata project of the folder's name another checkout uses is refused with nothing written; --project picks another; a bound checkout reruns", async () => {
+	const f = fixture({ name: "api" });
+	f.kata({ api: ["/elsewhere/api", "github.com/o/api"] });
+	const r = await f.init("--check", "true");
+	expect(r.code).toBe(1);
+	expect(r.out).toBe("kata already has a project named api, used by /elsewhere/api, github.com/o/api. Sharing a name shares one issue queue. Run again with --project <another name>. Nothing changed.\n");
+	expect(readdirSync(f.repo)).toEqual([".git"]);
+	expect(f.kataInits()).toEqual([]);
+
+	expect((await f.init("--check", "true", "--project", "api-two")).code).toBe(0);
+	expect(Bun.TOML.parse(readFileSync(join(f.repo, ".kata.toml"), "utf8")).project.name).toBe("api-two");
+	expect(f.kataInits()).toEqual(["init --project api-two"]);
+
+	// bound to api by its .kata.toml (a teammate's clone): kept, though kata lists other checkouts of it
+	const g = fixture({ name: "api" });
+	g.kata({ api: ["/elsewhere/api"] });
+	writeFileSync(join(g.repo, ".kata.toml"), '[project]\nname = "api"\n');
+	expect((await g.init("--check", "true")).code).toBe(0);
+	expect((await g.init()).code).toBe(0);
+	expect(g.kataInits()).toEqual([]);
+});
+
+test("a kata project of the folder's name is bound when nobody uses it, or one of its checkouts or remotes is this repo", async () => {
+	for (const uses of [[], (f) => [f.repo], () => ["/elsewhere/api", "github.com/o/api"]]) {
+		const f = fixture({ name: "api" });
+		f.r.remote("origin", "git@github.com:o/api.git");
+		f.kata({ api: typeof uses === "function" ? uses(f) : uses });
+		expect((await f.init("--check", "true")).code).toBe(0);
+		expect(f.kataInits()).toEqual(["init --project api"]);
+	}
+});
+
+test("a .kata.toml naming a project kata lacks is refused before anything is written, with how to create it", async () => {
+	const f = fixture();
+	f.kata({ gone: null });
+	writeFileSync(join(f.repo, ".kata.toml"), '[project]\nname = "gone"\n');
+	const r = await f.init("--check", "true");
+	expect(r.code).toBe(1);
+	expect(r.out).toBe(".kata.toml names the kata project gone, which this machine's kata doesn't have. Create it: kata projects create gone, then Set up again. Nothing changed.\n");
+	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
 });
 
 // Real processes: the race is between inits in separate processes, and the lock is the kernel's. Each repo is its own

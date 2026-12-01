@@ -152,7 +152,9 @@ Changes nothing.
 
 A `.roundhouse.json` it creates holds the check, `"budget": { "issue": 10, "run": 50 }` and, in a repo with no git remote, `"push": false`; its report says each (`budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)`, `push: off (this repo has no remote)`), and the block's Set up notes show those lines. An existing `.roundhouse.json` is never changed.
 
-A refusal (not a git repo, kata not on PATH, an unreadable `.kata.toml`, a blank or invalid check) exits 1 and ends with what this run left on disk: `Nothing changed.` or `Left on disk: …`.
+Without `.kata.toml` it binds the kata project `--project` names, else the folder's name in lower case (`kata init --project <name>`). In kata one name is one project, and the loop's queue is that project's ready list, so before binding it asks kata about the name: when kata has a project of that name that other checkouts use and this repo isn't one of them, it writes nothing and exits 1 with `kata already has a project named <name>, used by <its checkouts>. Sharing a name shares one issue queue. Run again with --project <another name>.` A checkout `.kata.toml` already binds keeps that project (a `--project` naming another is refused). When `.kata.toml` names a project this machine's kata doesn't have (a fresh clone of someone else's repo), it exits 1 with `.kata.toml names the kata project <name>, which this machine's kata doesn't have. Create it: kata projects create <name>, then Set up again.`; `doctor` says the same.
+
+A refusal (not a git repo, kata not on PATH, an unreadable `.kata.toml`, a blank or invalid check, a kata project name in use, a missing kata project) exits 1 and ends with what this run left on disk: `Nothing changed.` or `Left on disk: …`.
 
 For a `publish: "pr"` project it also lists the GitHub setup problems `doctor` reports as next steps.
 

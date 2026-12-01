@@ -107,6 +107,7 @@ export function fixtures() {
 	// ---- Set up: lambda has scripts/check, mu doesn't; neither has .roundhouse.json
 	out["mainb-setup"] = view([repo("lambda", { setup: { check: "scripts/check" }, status: idle() }), repo("mu", { setup: { check: null }, status: idle() })]);
 	out["mainb-setup-lambda-done"] = view([repo("lambda", { status: idle() }), repo("mu", { setup: { check: null }, status: idle() })]);
+	out["mainb-setup-project"] = view([repo("nu", { setup: { check: "scripts/check", project: "nu", bound: false }, status: idle() }), repo("xi", { setup: { check: "make check", project: "shared", bound: true }, status: idle() })]);
 
 	// ---- Remove: kappa runs a loop, sigma is stopped
 	out["mainb-remove-two"] = view([repo("kappa", { status: status({ slots: 2 }) }), repo("sigma", { status: idle() })]);

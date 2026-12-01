@@ -2,7 +2,7 @@
 // temp HOME and TMPDIR, and the fake kata (fakeKata in test/fake-loop-kata.js), all in-process on test/repo-world.js; only the usage
 // refusals run bin/roundhouse, which they reach before any command.
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main, tempFolders } from "../src/project.js";
 import { answer, repoWorld, TOOL_DIR } from "./repo-world.js";
@@ -125,8 +125,22 @@ test("setup: runs roundhouse init with the check in the checkout and lists the f
 	expect(r.code).toBe(1);
 	expect(r.json.ok).toBe(false);
 	expect(r.json.error).toContain("kata init failed: kata: init refused: no daemon");
+	expect(r.json.field).toBe(null); // not the name's fault: the block shows it in the section
 	expect(r.json.wrote).toEqual([]);
 	expect(existsSync(join(zeta, ".roundhouse.json"))).toBe(false);
+});
+
+test("setup: --project names the kata project; init's refusal of a name another checkout uses comes back with field project", async () => {
+	const { home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ api: ["/elsewhere/api"] }));
+	const api = repo(join(code, "api")).dir;
+	let r = await project("setup", api, "--check", "true");
+	expect(r.code).toBe(1);
+	expect(r.json).toMatchObject({ ok: false, field: "project", wrote: [] });
+	expect(r.json.error).toStartWith("kata already has a project named api, used by /elsewhere/api. Sharing a name shares one issue queue.");
+	r = await project("setup", api, "--check", "true", "--project", "api-two");
+	expect(r.json).toMatchObject({ ok: true, field: null, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
+	expect(Bun.TOML.parse(readFileSync(join(api, ".kata.toml"), "utf8")).project.name).toBe("api-two");
 });
 
 test("setup: lists a tracked .gitignore init changes by its exact path, already dirty or not; an untouched dirty file isn't listed", async () => {
@@ -158,18 +172,18 @@ test("setup: the git status deadline stretches with ROUNDHOUSE_DEADLINE_SCALE, s
 });
 
 // process: through bin/roundhouse, as the plugin calls it. Each refusal comes before any command runs.
-test("usage: setup without a check or with a blank one, and an unknown subcommand, exit 2 with the usage", async () => {
+test("usage: setup without a check or with a blank one, a --project without a name, and an unknown subcommand, exit 2 with the usage", async () => {
 	const { w, code } = fixture();
 	const cli = async (...args) => {
 		const p = Bun.spawn([process.execPath, join(TOOL_DIR, "bin/roundhouse"), "project", ...args], { cwd: w.base, env: { HOME: w.home, PATH: w.bin }, stdout: "pipe", stderr: "pipe" });
 		const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
 		return { code: await p.exited, out, err };
 	};
-	const setupUsage = { ok: false, error: "usage: roundhouse project setup <dir> --check <command>" };
-	for (const args of [["setup", code], ["setup", code, "--check"], ["setup", code, "--check", ""], ["setup", code, "--check", "   "]]) {
+	const setupUsage = { ok: false, error: "usage: roundhouse project setup <dir> --check <command> [--project <name>]" };
+	for (const args of [["setup", code], ["setup", code, "--check"], ["setup", code, "--check", ""], ["setup", code, "--check", "   "], ["setup", code, "--check", "true", "--project"], ["setup", code, "--check", "true", "--project", " "], ["setup", code, "--check", "true", "--nope", "x"]]) {
 		const r = await cli(...args);
 		expect([args, r.code, JSON.parse(r.out), r.err]).toEqual([args, 2, setupUsage, ""]);
 	}
 	const r = await cli("bogus");
-	expect([r.code, r.out, r.err]).toEqual([2, "", "usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command>\n"]);
+	expect([r.code, r.out, r.err]).toEqual([2, "", "usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command> [--project <name>]\n"]);
 });

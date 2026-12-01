@@ -15,7 +15,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, kataNotFound, loadConfig, loadRecords, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -158,7 +158,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			const r = await run(["kata", "projects", "show", name, "--json"], { cwd: root, env, timeout: 10_000 });
 			let info = null;
 			try { info = JSON.parse(r.out).project; } catch {}
-			if (r.code) add("kata", "fail", `kata projects show ${name} failed: ${r.err || r.out || r.code}`, `Check the name in ${file} against kata projects list.`, { project: name });
+			if (r.code && kataNotFound(r)) { const m = missingProject(name); add("kata", "fail", m.text, m.next, { project: name }); }
+			else if (r.code) add("kata", "fail", `kata projects show ${name} failed: ${r.err || r.out || r.code}`, `Check the name in ${file} against kata projects list.`, { project: name });
 			else if (!info?.uid) add("kata", "unknown", `bound to ${name}; kata projects show gave no project back.`, null, { project: name });
 			else add("kata", "ok", `bound to kata project ${name}`, null, { project: name, uid: info.uid });
 		});

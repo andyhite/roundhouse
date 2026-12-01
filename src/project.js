@@ -10,22 +10,22 @@
 //   or any one project's `show`, couldn't be read (the rest are still offered).
 // - resolve PATH: JSON { path, name } for the main checkout of the repo PATH sits in (~ expands);
 //   exit 1 with why not.
-// - setup DIR --check CMD: runs `roundhouse init --check CMD` (in-process) in DIR and prints JSON { ok, wrote, notes, output,
-//   error }: wrote lists the files init added or changed in the checkout (git status before and after), notes the
-//   defaults init's report says it chose (budget, push), output is init's report, error its failure (exit 1).
+// - setup DIR --check CMD [--project NAME]: runs `roundhouse init --check CMD [--project NAME]` (in-process) in DIR and
+//   prints JSON { ok, wrote, notes, output, error, field }: wrote lists the files init added or changed in the checkout
+//   (git status before and after), notes the defaults init's report says it chose (budget, push), output is init's
+//   report, error its failure (exit 1); field is "project" when init refused the project name (another checkout's kata
+//   project), so the block asks for another, else null.
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { runCommand } from "./command.js";
-import { homePath, pathWithin } from "./core.js";
-import { main as init } from "./init.js";
+import { homePath, pathWithin, remoteId } from "./core.js";
+import { main as init, NAME_TAKEN } from "./init.js";
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 // The temp folders the picker skips (scratch checkouts, not projects): the OS's, as env names it, and /tmp off Windows.
 export const tempFolders = (env, platform = process.platform) => (platform === "win32" ? [env.TEMP || env.TMP || tmpdir()] : [env.TMPDIR || tmpdir(), "/tmp"]);
 
-// A remote URL as kata names a repo: github.com/owner/repo for git@github.com:owner/repo.git, https://… or ssh://….
-const remoteId = (url) => url.trim().toLowerCase().replace(/^[a-z+]+:\/\//, "").replace(/^[^@/]+@/, "").replace(/^([^/:]+):/, "$1/").replace(/\.git$/, "").replace(/\/+$/, "");
 
 // main({ argv }) (argv as after `roundhouse`) returns the exit code. Commands run through `run`, in `cwd` with `env`;
 // platform is the OS (process.platform's names). flock: init's lanes.toml lock (src/init.js), passed on.
@@ -117,8 +117,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		return out({ path, name: basename(path) });
 	}
 	if (sub === "setup") {
-		const [dir, flag, check] = args;
-		if (!dir || flag !== "--check" || !check?.trim()) return out({ ok: false, error: "usage: roundhouse project setup <dir> --check <command>" }, 2);
+		const [dir, flag, check, pflag, name] = args;
+		const usage = "usage: roundhouse project setup <dir> --check <command> [--project <name>]";
+		if (!dir || flag !== "--check" || !check?.trim() || (pflag !== undefined && (pflag !== "--project" || !name?.trim())) || args.length > 5) return out({ ok: false, error: usage }, 2);
 		// Each changed path's status and content, so a file init changes again while already dirty still counts.
 		// -z keeps the first entry's leading space (a trimmed ` M .gitignore` read as `gitignore`) and leaves paths unquoted.
 		const status = async () => {
@@ -140,14 +141,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (!before) return out({ ok: false, wrote: [], output: "", error: `${dir} isn't a git checkout.` }, 1);
 		const so = [], se = [];
 		let code;
-		try { code = await init({ argv: ["init", "--check", check.trim()], cwd: dir, env, run, flock, stdout: (t) => so.push(t), stderr: (t) => se.push(t) }); } catch (e) { code = 1; se.push(e?.message ?? String(e)); }
+		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, flock, stdout: (t) => so.push(t), stderr: (t) => se.push(t) }); } catch (e) { code = 1; se.push(e?.message ?? String(e)); }
 		const o = so.join("\n").trim(), er = se.join("\n").trim();
 		const after = (await status()) ?? new Map();
 		const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();
 		// The defaults init chose for a new .roundhouse.json (its budget, push off), which the block's Set up notes show.
 		const notes = o.split("\n").filter((l) => /^✓ (budget|push): /.test(l)).map((l) => l.slice(2));
-		return out({ ok: !code, wrote, notes, output: o, error: code ? er || o || `roundhouse init exited ${code}` : null }, code ? 1 : 0);
+		return out({ ok: !code, wrote, notes, output: o, error: code ? er || o || `roundhouse init exited ${code}` : null, field: code && er.startsWith(NAME_TAKEN) ? "project" : null }, code ? 1 : 0);
 	}
-	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command>");
+	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command> [--project <name>]");
 	return 2;
 }

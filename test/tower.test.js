@@ -1306,7 +1306,7 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	const by = Object.fromEntries(v.sections.map((s) => [s.name, s]));
 	expect(Object.keys(by)).toEqual(["fresh", "ready", "ran", "gone", "loose"]); // the listed in --project's order, the kept unlisted one after
 	const acts = (s) => s.buttons.map((b) => `${b.label}${b.variant === "primary" ? " (primary)" : ""}`);
-	expect([projectRow(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["fresh not set up 0", true, { check: "scripts/check" }, ["Set up (primary)"]]);
+	expect([projectRow(by.fresh), by.fresh.listed, by.fresh.setup, acts(by.fresh)]).toEqual(["fresh not set up 0", true, { check: "scripts/check", project: "fresh", bound: false }, ["Set up (primary)"]]);
 	expect(unpad(by.fresh.row.cells[1])).toEqual({ dot: "warning", text: "not set up" });
 	expect([projectRow(by.ready), by.ready.setup, acts(by.ready), by.ready.rows, by.ready.facts]).toEqual(["ready stopped 0", null, ["Start (primary)"], [], []]);
 	expect(unpadRow(by.ready.row)).toEqual({ id: `project ${ready.dir}`, cells: ["ready", { dot: "muted", text: "stopped" }, "", "", "", "0", ""] });
@@ -1318,6 +1318,10 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	for (const s of v.sections) expect(v.ids[s.row.id]).toBe(true);
 	expect(by.loose.setup).toBe(null); // a loop it didn't list runs as it is
 	expect((await current.getStore().w.main(towerMain, ["tower", loose.dir], { alive })).code).toBe(2);
+	// a .kata.toml binding a project: Set up shows its name, bound (read-only in the block)
+	writeFileSync(join(fresh.dir, ".kata.toml"), '[project]\nname = "shared"\n');
+	const bound = (await tower("--project", fresh.dir)).sections[0].setup;
+	expect(bound).toEqual({ check: "scripts/check", project: "shared", bound: true });
 });
 
 test("sections list the projects in --project's order, whatever their names, and a lost one in its place; unlisted kept repos follow by name", async () => {

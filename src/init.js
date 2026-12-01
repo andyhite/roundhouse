@@ -12,15 +12,17 @@
 // On Windows a link is placed as src/links.js does (a copy where the system refuses a symlink), and a copy of its own
 // whose source changed is refreshed. For a publish "pr" project it also
 // reports gh's setup (prFindings), each problem as a step. Run it on a branch, then commit
-// what it wrote.
+// what it wrote. Before kata init it asks kata about the name: one kata project is one issue queue, shared by every
+// checkout bound to it, so a name another checkout already uses is refused (NAME_TAKEN, nothing written; --project picks
+// another), and a .kata.toml naming a project this machine's kata lacks is refused with how to create it.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process
 // (symlink: fs.symlinkSync or a stand-in, as src/links.js takes it). flock(file)
 // takes the lanes.toml lock as verify's fileLock does (asked once, without waiting; { code: 75 } while another holds it).
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, atomicWrite, excludeFromGit, kataNotFound, lanesFile, loadConfig, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, sameContent, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { fileLock } from "./verify.js";
 import { ownCopy, place, refreshCopy } from "./links.js";
@@ -30,6 +32,9 @@ const tool = resolve(import.meta.dir, "..");
 const FAILED = Symbol("failed");
 // The budget a .roundhouse.json init creates starts with (the built-in default stays no limit).
 const NEW_BUDGET = { issue: 10, run: 50 };
+// How init's refusal of a name another checkout uses starts: src/project.js tells the block by it which field to ask again.
+export const NAME_TAKEN = "kata already has a project named";
+const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync }) {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
@@ -85,14 +90,38 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (!hasConfig && !check) fail(`Pass --check '<command>': the command that passes (exit 0) when the project builds and its tests pass. ${usage}`, 2);
 
 		// kata: the project this repo's issues live in.
+		const show = (name) => run(["kata", "projects", "show", name, "--json"], { cwd: here, env });
 		if (existsSync(join(here, ".kata.toml"))) done.push("kept .kata.toml");
 		else {
 			const project = opts.project ?? basename(main).toLowerCase();
+			// kata init on a name kata has joins that project: refuse it when other checkouts use it (its aliases: a folder,
+			// or a git remote for a repo with one), unless one of them is this repo. A project nobody is bound to is free.
+			const known = await show(project);
+			if (!known.code) {
+				let aliases;
+				try { aliases = JSON.parse(known.out).aliases ?? []; } catch { fail(`kata projects show ${project} returned unreadable JSON.`); }
+				const remotes = (await run(["git", "config", "--get-regexp", "^remote\\..*\\.url$"], { cwd: here, env })).out.split("\n").map((l) => l.split(" ")[1]).filter(Boolean).map(remoteId);
+				const users = aliases.map((a) => {
+					const id = a.alias_identity ?? "", path = /^local:\/\/(\/.*)$/.exec(id)?.[1];
+					return path ? { name: path, mine: [here, main].some((d) => real(d) === real(path)) } : { name: id, mine: remotes.includes(remoteId(id)) };
+				});
+				if (users.length && !users.some((u) => u.mine))
+					fail(`${NAME_TAKEN} ${project}, used by ${users.map((u) => u.name).join(", ")}. Sharing a name shares one issue queue. Run again with --project <another name>.`);
+			} else if (!kataNotFound(known)) fail(`kata projects show ${project} failed: ${known.err || known.out}`);
 			const r = await run(["kata", "init", "--project", project], { cwd: here, env });
 			if (r.code) fail(`kata init failed: ${r.err || r.out}`);
 			wrote.push(".kata.toml (kata init)");
 			done.push(`bound kata project ${project} (.kata.toml)`);
 		}
+		let proj;
+		try { proj = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
+		if (!proj) fail(".kata.toml names no [project] name: can't seed the board lanes.");
+		const shown = await show(proj);
+		if (shown.code && kataNotFound(shown)) { const m = missingProject(proj); fail(`${m.text} ${m.next}`); }
+		if (shown.code) fail(`kata projects show ${proj} failed: ${shown.err || shown.out}`);
+		let info;
+		try { info = JSON.parse(shown.out).project; } catch { fail(`kata projects show ${proj} returned unreadable JSON.`); }
+		if (!info?.uid) fail(`kata projects show ${proj} returned no uid.`);
 
 		if (hasConfig) done.push(`kept ${CONFIG}`);
 		else {
@@ -112,14 +141,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 		// Board lanes: tern-kata reads project.metadata['tern.lanes'], then the machine lanes.toml table keyed by
 		// the project's uid. Seed the loop's lanes only where neither exists; never touch a table that's there.
-		let proj;
-		try { proj = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
-		if (!proj) fail(".kata.toml names no [project] name: can't seed the board lanes.");
-		const shown = await run(["kata", "projects", "show", proj, "--json"], { cwd: here, env });
-		if (shown.code) fail(`kata projects show ${proj} failed: ${shown.err || shown.out}`);
-		let info;
-		try { info = JSON.parse(shown.out).project; } catch { fail(`kata projects show ${proj} returned unreadable JSON.`); }
-		if (!info?.uid) fail(`kata projects show ${proj} returned no uid.`);
+
 		if (info.metadata?.["tern.lanes"]) done.push(`kept the shared board lanes of ${proj}`);
 		else {
 			const lanes = lanesFile(platform, env);

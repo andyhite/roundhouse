@@ -78,6 +78,14 @@ export function pathWithin(path, dir, platform = process.platform) {
 	const p = pathKey(path, platform), d = pathKey(dir, platform);
 	return p === d || p.startsWith(`${d}/`);
 }
+// A remote URL as kata names a repo: github.com/owner/repo for git@github.com:owner/repo.git, https://… or ssh://….
+export const remoteId = (url) => url.trim().toLowerCase().replace(/^[a-z+]+:\/\//, "").replace(/^[^@/]+@/, "").replace(/^([^/:]+):/, "$1/").replace(/\.git$/, "").replace(/\/+$/, "");
+// `kata projects show <name> --json`'s answer when kata has no such project (kata 0.24: exit 4, error.kind not_found).
+export function kataNotFound(r) {
+	try { return JSON.parse(r.err || r.out).error?.kind === "not_found"; } catch { return false; }
+}
+// What init and doctor say when .kata.toml names a project this machine's kata lacks (a fresh clone of someone's repo).
+export const missingProject = (name) => ({ text: `.kata.toml names the kata project ${name}, which this machine's kata doesn't have.`, next: `Create it: kata projects create ${name}, then Set up again.` });
 // The user config's and machine-scope state's folders (each ending in roundhouse). macOS and Linux: $XDG_CONFIG_HOME when
 // it is an absolute path, else ~/.config; $XDG_STATE_HOME, else ~/.local/state. Windows: an XDG_* value that is an
 // absolute Windows path (C:\…, \\server\…), else %APPDATA% and %LOCALAPPDATA%.
@@ -2415,7 +2423,7 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 // repos = [{ dir, name, dirs, status | null, error | null, last: { at, status } | null (the last clean status
 // that was read, kept for when this refresh's fails), worktrees (where its sessions' worktrees are; default <dir>/.worktrees),
 // evidence(id) -> bool (whether <worktrees>/<id>/.evidence/<id> is a folder), waiting: [roundhouse waiting
-// entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check }, wanted
+// entries] | null, waitingError | null, listed (the block lists it), setup: null (set up) | { check, project, bound }, wanted
 // (the plugin keeps its loop running: stopped means starting), feed: readFeed's entries }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
 // as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
@@ -2462,8 +2470,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   over CHECK_WARNING use warning tones. The idle row is a placeholder: `disabled` (its reason, the row's tooltip),
 //   so nothing selects it. Issues the loop holds back (status `waits`) have no rows of their own: free slots they leave
 //   empty say so in the idle row's reason. Title and reason cells carry their whole text as `title` (hover
-//   shows it). `listed` and `setup` (the check to suggest, "" for none, while it has
-//   no .roundhouse.json) come through; a listed project's card offers Remove. `buttons` are its card head's
+//   shows it). `listed` and `setup` (the check to suggest, "" for none, and the kata project: .kata.toml's, bound, or
+//   the name roundhouse init would give it, while it has no .roundhouse.json) come through; a listed project's card offers Remove. `buttons` are its card head's
 //   ({act, label, variant, control?}): Start (primary) for a listed, set-up project whose loop is stopped and not
 //   wanted (Retry, act "retry-start", in its place while its last start failed), else Set up (primary) while a listed one isn't set up; then its loop controls (control: true; Stop
 //   danger); then Cancel start for a wanted one whose loop isn't up, and Add for a repo the block doesn't list.

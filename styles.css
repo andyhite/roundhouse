@@ -153,3 +153,8 @@
 .sf-layer[data-surface='plugin.roundhouse.loops'] {
 	z-index: 10;
 }
+/* Set up's two fields: Tern draws a caret in every input, so the one without the focus would show one too; only the
+   focused field's caret shows where typing goes */
+.sf-layer[data-surface='plugin.roundhouse.loops'] .sf-input:not(.focused) .sf-caret {
+	visibility: hidden;
+}

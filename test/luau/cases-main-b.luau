@@ -947,6 +947,83 @@ case("main-b: Set up asks for the check, runs roundhouse init with it, lists wha
 	same((actions(b, "project /r/mu")), { "Set up" }, "mu still offers Set up")
 end)
 
+case("main-b: Set up's Project field starts at init's name and goes as --project; init's refusal of the name opens the overlay again with it, Project focused; a bound one is read-only", function(w)
+	local b = scene(w, { "/r/nu", "/r/xi" }, "mainb-setup-project")
+	local function overlay(): string
+		return b.text("layer")
+	end
+	-- the last field the block asked Tern to focus
+	local function focused(): string?
+		local last = nil
+		for _, f in w.frames do
+			for _, op in f.ops do
+				if op[1] == "focus" then
+					last = op[2]
+				end
+			end
+		end
+		return last
+	end
+	pick(b, "project /r/nu")
+	b.press("main", "setup")
+	local field = find(b.view().layer, "input", "project")
+	yes(field, "the Project field")
+	eq(field.p.text, "nu", "prefilled with the name init would use")
+	eq(field.p.disabled, nil, "editable")
+	has(overlay(), "Project: the kata project whose issues this loop builds.", "its label")
+	eq(focused(), "layer.ask.field", "the check field has the focus first")
+	-- Tab moves to Project, typing edits it there; the check keeps its text
+	b.key("tab")
+	eq(focused(), "layer.ask.project", "Tab focuses Project")
+	eq(find(b.view().layer, "input", "field").p.cursor, nil, "the caret leaves the check")
+	eq(find(b.view().layer, "input", "project").p.cursor, 2, "and shows at Project's end")
+	typeText(b, "-x")
+	eq(find(b.view().layer, "input", "project").p.text, "nu-x", "typed into Project")
+	eq(find(b.view().layer, "input", "field").p.text, "scripts/check", "the check untouched")
+	b.key("enter")
+	local runs = w.callsWith("setup")
+	eq(#runs, 1, "init runs")
+	same(args(runs[1]), { "project", "setup", "/r/nu", "--check", "scripts/check", "--project", "nu-x" }, "the Project goes as --project")
+	-- the refusal: the overlay again, as it was, with the refusal and Project focused; nothing in the section
+	local refusal = "kata already has a project named nu-x, used by /r/other. Sharing a name shares one issue queue. Run again with --project <another name>. Nothing changed."
+	w.reply(runs[1], { status = 1, stdout = encode({ ok = false, wrote = {}, output = "", error = refusal, field = "project" }) })
+	w.flush()
+	has(overlay(), refusal, "the refusal in the overlay")
+	eq(find(b.view().layer, "input", "project").p.text, "nu-x", "Project as it was")
+	eq(find(b.view().layer, "input", "field").p.text, "scripts/check", "the check as it was")
+	eq(focused(), "layer.ask.project", "Project focused")
+	lacks(main(b), "roundhouse init failed", "not shown in the section")
+	-- typing goes to Project now: a new name, sent
+	for _ = 1, 2 do
+		b.key("backspace")
+	end
+	typeText(b, "-two")
+	b.press("layer", "ok")
+	runs = w.callsWith("setup")
+	eq(#runs, 2, "init runs again")
+	same(args(runs[2]), { "project", "setup", "/r/nu", "--check", "scripts/check", "--project", "nu-two" }, "the new name")
+	w.reply(runs[2], { status = 0, stdout = '{"ok":true,"wrote":[".roundhouse.json",".kata.toml"],"field":null}' })
+	w.flush()
+	eq(b.view().layer, nil, "no overlay on success")
+	has(main(b), "roundhouse init wrote:", "what init wrote")
+
+	-- xi: .kata.toml binds "shared": Project shows it read-only, Tab and edits leave it, and no --project is sent
+	b.event({ ev = "action", act = "setup", value = "/r/xi" }) -- xi's Set up (nu's still shows until a poll)
+	field = find(b.view().layer, "input", "project")
+	eq(field.p.text, "shared", "the bound name")
+	eq(field.p.disabled, "Bound by .kata.toml", "read-only")
+	b.key("tab")
+	typeText(b, "!")
+	b.event({ ev = "edit", id = "layer.ask.project", from = 0, to = 6, text = "other", cursor = 5, len = 6 })
+	eq(find(b.view().layer, "input", "project").p.text, "shared", "Project unchanged")
+	eq(find(b.view().layer, "input", "field").p.text, "make check!", "the keys went to the check")
+	b.key("enter")
+	runs = w.callsWith("setup")
+	same(args(runs[3]), { "project", "setup", "/r/xi", "--check", "make check!" }, "no --project for a bound checkout")
+	w.reply(runs[3], { status = 0, stdout = '{"ok":true,"wrote":[".roundhouse.json"],"field":null}' })
+	w.flush()
+end)
+
 -- ---- A press on an overlay's backdrop does what Esc does there
 
 case("main-b: a press on the backdrop of the Add project overlay (its list, then its path field) and of Set up's overlay closes it and runs nothing, as Esc does", function(w)

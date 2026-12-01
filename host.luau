@@ -51,9 +51,11 @@
 -- whether or not their loop runs. Add project opens an overlay in the block's layer: a filter over
 -- `roundhouse project candidates`, grouped, with Other folder… last, which swaps the filter for a path
 -- field; Add on a loop it doesn't list adds that repo, and either goes through `project resolve`. Set up
--- opens one with the check (towerView's suggestion filled in) and runs `project setup` (roundhouse init),
--- then lists what it wrote and says to commit it; Remove only drops the entry. An overlay never takes the
--- keyboard: while one is open (state.dialog) every key goes to it, as typing goes to the drafts. Its field edits at
+-- opens one with the check and the kata Project (towerView's suggestions filled in; Project read-only when .kata.toml
+-- binds one, Tab moves between them) and runs `project setup` (roundhouse init, --project the Project), then lists what
+-- it wrote and says to commit it; init's refusal of a name another checkout uses opens the overlay again with the
+-- refusal, Project focused. Remove only drops the entry. An overlay never takes the
+-- keyboard: while one is open (state.dialog) every key goes to it, as typing goes to the drafts. Its fields edit at
 -- a caret that ←/→, Home, End and a click move.
 --
 -- Start (a listed, set-up, stopped project) opens a panel in its card: the slot count (the project's
@@ -982,18 +984,30 @@ local function dropAsk(state: any, key: string)
 	end
 end
 
--- The overlay's one text field; the caret shows in it once it's the surface's focus.
+-- The overlay's text fields: its one (Set up's check), and Set up's kata project under it; the caret shows in the one
+-- that is the surface's focus.
 local FIELD = "layer.ask.field"
-local function openDialog(state: any, cx: BlockCx, d: any)
+local PROJECT_FIELD = "layer.ask.project"
+local function openDialog(state: any, cx: BlockCx, d: any, focus: string?)
 	d.carets = {} -- the field's caret, UTF-16 like the drafts' (none: at its end)
 	state.dialog = d
 	cx:render()
-	cx:frame({ { "focus", FIELD } })
+	cx:frame({ { "focus", focus or FIELD } })
 end
 
--- Set up's overlay for section s, its check filled in with towerView's suggestion.
+-- Set up's overlay for section s: its check filled in with towerView's suggestion, its Project with the kata project
+-- init would bind (read-only when .kata.toml binds one already).
 local function openSetup(state: any, cx: BlockCx, s: any)
-	openDialog(state, cx, { kind = "setup", dir = s.dir, name = s.name, text = if type(s.setup.check) == "string" then s.setup.check else "" })
+	local su = s.setup
+	openDialog(state, cx, {
+		kind = "setup",
+		dir = s.dir,
+		name = s.name,
+		text = if type(su.check) == "string" then su.check else "",
+		project = if type(su.project) == "string" then su.project else "",
+		bound = su.bound == true,
+		focus = "text",
+	})
 end
 
 local function addProject(state: any, cx: BlockCx)
@@ -1123,13 +1137,28 @@ local function remove(cx: BlockCx, dir: string)
 	end
 end
 
-local function setup(state: any, cx: BlockCx, dir: string, check: string)
-	if (state.setups[dir] and state.setups[dir].busy) or trim(check) == "" then
+-- Runs roundhouse init for Set up's overlay d: its check, and its Project as --project (unless .kata.toml binds one).
+-- init's refusal of the name (another checkout's kata project) opens the overlay again as it was, the refusal in it and
+-- the Project field focused; any other outcome shows in the project's section.
+local function setup(state: any, cx: BlockCx, d: any)
+	local dir = d.dir
+	if (state.setups[dir] and state.setups[dir].busy) or trim(d.text) == "" then
 		return
 	end
 	state.setups[dir] = { busy = true }
 	cx:render()
-	project({ "setup", dir, "--check", trim(check) }, 90000, function(data, err)
+	local args = { "setup", dir, "--check", trim(d.text) }
+	if not d.bound and trim(d.project) ~= "" then
+		table.insert(args, "--project")
+		table.insert(args, trim(d.project))
+	end
+	project(args, 90000, function(data, err)
+		if data and data.field == "project" and blocks[cx] and not state.dialog then
+			state.setups[dir] = nil
+			d.error, d.focus = err, "project"
+			openDialog(state, cx, d, PROJECT_FIELD)
+			return
+		end
 		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, notes = if data and type(data.notes) == "table" then data.notes else {}, error = err }
 		pollNow()
 		if blocks[cx] then
@@ -1178,7 +1207,7 @@ local function submit(state: any, cx: BlockCx)
 	elseif d.kind == "setup" then
 		if trim(d.text) ~= "" then
 			state.dialog = nil
-			setup(state, cx, d.dir, d.text)
+			setup(state, cx, d)
 		end
 	elseif d.path then
 		if trim(d.path) ~= "" then
@@ -1190,9 +1219,12 @@ local function submit(state: any, cx: BlockCx)
 	end
 end
 
--- The overlay's field: Set up's check, Other folder…'s path, else the add list's filter.
+-- The overlay's field: Set up's check or (focused, not bound) its Project, Other folder…'s path, else the add list's filter.
 local function dialogField(d: any): string
-	return if d.kind == "setup" then "text" elseif d.path then "path" else "query"
+	if d.kind == "setup" then
+		return if d.focus == "project" and not d.bound then "project" else "text"
+	end
+	return if d.path then "path" else "query"
 end
 
 -- Puts text over UTF-16 range from..to of the overlay's field, the caret after it (or at caret); newlines become
@@ -1206,8 +1238,9 @@ local function dialogEdit(d: any, from: number, to: number, text: string, caret:
 	end
 end
 
--- Keys while an overlay is open: Esc closes it, ↵ submits, ↑/↓ move the add list's selection, ←/→, Home and End
--- move the field's caret, and typing, paste and ⌫ edit the field at it.
+-- Keys while an overlay is open: Esc closes it, ↵ submits, ↑/↓ move the add list's selection, Tab and ⇧Tab move between
+-- Set up's check and its Project (unless bound), ←/→, Home and End move the field's caret, and typing, paste and ⌫ edit the
+-- field at it.
 local function dialogKey(state: any, key: Key, cx: BlockCx): boolean
 	local d = state.dialog
 	local f = dialogField(d)
@@ -1217,6 +1250,12 @@ local function dialogKey(state: any, key: Key, cx: BlockCx): boolean
 		state.dialog = nil
 	elseif key.name == "enter" then
 		submit(state, cx)
+	elseif key.name == "tab" then
+		if d.kind ~= "setup" or d.bound then
+			return false
+		end
+		d.focus = if f == "project" then "text" else "project"
+		cx:frame({ { "focus", if d.focus == "project" then PROJECT_FIELD else FIELD } })
 	elseif key.name == "up" or key.name == "down" then
 		if f ~= "query" then
 			return false
@@ -1265,14 +1304,21 @@ end
 -- The overlay state.dialog asks with, in the block's layer.
 local function dialogOverlay(d: any): any
 	local body, head, icon, primary = {}, "Add project", "plus", nil
-	local function field(placeholder: string, fieldIcon: string?)
-		local f = dialogField(d)
-		table.insert(body, tern.ui.node("input", { key = "field", text = d[f], cursor = d.carets[f] or u16(d[f]), placeholder = placeholder, icon = fieldIcon }))
+	-- f: which of d's texts the field shows (default the one the keys edit); only that one draws the caret
+	local function field(placeholder: string, fieldIcon: string?, key: string?, f: string?, disabled: string?)
+		f = f or dialogField(d)
+		local cursor = if f == dialogField(d) then d.carets[f] or u16(d[f]) else nil
+		table.insert(body, tern.ui.node("input", { key = key or "field", text = d[f], cursor = cursor, placeholder = placeholder, icon = fieldIcon, disabled = disabled }))
 	end
 	if d.kind == "setup" then
 		head, icon = `Set up {d.name}`, "check"
 		table.insert(body, keyed(tern.ui.text(tern.ui.span(`Check command for {d.name}: exits 0 when it builds and its tests pass.`, "muted")), "about"))
-		field("Check command")
+		field("Check command", nil, "field", "text")
+		table.insert(body, keyed(tern.ui.text(tern.ui.span(if d.bound then "Project: the kata project .kata.toml binds." else "Project: the kata project whose issues this loop builds.", "muted")), "project-about"))
+		field("Project", nil, "project", "project", if d.bound then "Bound by .kata.toml" else nil)
+		if d.error then
+			table.insert(body, keyed(tern.ui.text(tern.ui.span(d.error, "error")), "error"))
+		end
 		primary = tern.ui.button("Set up", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.text) == "" then "Type a check command first" else nil, actions = { click = "ask-ok" } })
 	elseif d.path then
 		field("Full path of the project's checkout", "folder")
@@ -3576,9 +3622,12 @@ tern.block.define("loops", {
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(state.drafts[state.sel] or "") then
 				splice(state.drafts, state.cursors, state.sel, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
 			end
-		elseif ev.ev == "edit" and ev.id == FIELD and state.dialog then
-			-- the overlay's field, edited the same way
+		elseif ev.ev == "edit" and (ev.id == FIELD or ev.id == PROJECT_FIELD) and state.dialog and not (ev.id == PROJECT_FIELD and (state.dialog.kind ~= "setup" or state.dialog.bound)) then
+			-- the overlay's fields, edited the same way (Set up's Project: unless .kata.toml binds it)
 			local d = state.dialog
+			if d.kind == "setup" then
+				d.focus = if ev.id == PROJECT_FIELD then "project" else "text"
+			end
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(d[dialogField(d)]) then
 				dialogEdit(d, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
 				cx:render()
@@ -3596,6 +3645,11 @@ tern.block.define("loops", {
 			if ev.id == FEED_FILTER and state.view == "feed" and not state.filter then
 				state.filter, state.railFocus = { text = "", carets = {} }, false
 				cx:render()
+			end
+			-- a click in one of Set up's fields makes it the one the keys edit (a bound Project takes none)
+			local d = state.dialog
+			if d and d.kind == "setup" and (ev.id == FIELD or (ev.id == PROJECT_FIELD and not d.bound)) then
+				d.focus = if ev.id == PROJECT_FIELD then "project" else "text"
 			end
 			cx:frame({ { "focus", ev.id } })
 		elseif (ev.ev == "select" or ev.ev == "activate") and ev.id == INBOX and type(ev.item) == "string" then

@@ -581,6 +581,19 @@ concurrent("doctor fails when kata projects show fails, and only that", async ()
 	expect(fails[0].next).toContain("kata projects list");
 });
 
+concurrent("doctor names a kata project .kata.toml binds that this machine's kata lacks, with how to create it, and no raw JSON", async () => {
+	const { w } = healthy();
+	const notFound = JSON.stringify({ error: { kind: "not_found", message: 'project selector "proj" did not match any project', exit_code: 4 } });
+	w.override((cmd) => cmd.join(" ") === "kata projects show proj --json" ? answer(4, "", notFound) : undefined);
+	const { code, report, human } = await doctor(w);
+	const fails = report.findings.filter((f) => f.status === "fail");
+	expect(code).toBe(1);
+	expect(fails).toEqual([expect.objectContaining({ area: "kata", text: ".kata.toml names the kata project proj, which this machine's kata doesn't have.", next: "Create it: kata projects create proj, then Set up again.", data: { project: "proj" } })]);
+	expect(human).toContain("Create it: kata projects create proj, then Set up again.");
+	expect(human).not.toContain("not_found");
+	expect(human).not.toContain('"kind"');
+});
+
 concurrent("doctor reports an unparseable config once and still shows a worktree's own check; a plain prompt file in HOME isn't git rm'd", async () => {
 	const { w, r, sha } = healthy();
 	const wt = w.side();

@@ -289,6 +289,6 @@ const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: n
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, run, running, setProjects, shot, shown,
+	activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, repo, run, running, setProjects, shot, shown,
 	showView, start, stop, test, until, within,
 };

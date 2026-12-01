@@ -242,7 +242,12 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		const cwd = cwds[0];
 		// a bare or separate-git-dir repo's common dir isn't `<checkout>/.git`: its main worktree is the first one git lists
 		const dir = basename(common) === ".git" ? dirname(common) : ((await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) })).out.match(/^worktree (.+)$/m)?.[1] ?? dirname(common)), name = basename(dir);
-		const setup = !listed || existsSync(join(dir, ".roundhouse.json")) ? null : { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "" };
+		// Set up's suggestions: the check (scripts/check when there is one) and the kata project, .kata.toml's when it binds
+		// one (bound: Set up keeps it), else the name roundhouse init would give it.
+		const kataName = () => { try { return Bun.TOML.parse(readFileSync(join(dir, ".kata.toml"), "utf8")).project?.name ?? null; } catch { return null; } };
+		const bound = !listed || existsSync(join(dir, ".roundhouse.json")) ? undefined : kataName();
+		const setup = bound === undefined ? null
+			: { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "", project: bound ?? name.toLowerCase(), bound: bound !== null };
 		// The feed is read after the status, never before: a notice in the feed that a status change goes with (a caller writing the
 		// feed, then the board) then shows no later than the status does, and not an answer apart from it.
 		const feedOf = () => readFeed(join(common, "roundhouse/feed.jsonl"), 200);
