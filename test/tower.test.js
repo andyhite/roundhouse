@@ -828,9 +828,9 @@ test("the rail lists Overview, Needs you and each project with busy/slots, state
 	// a session waiting on you: its state as a badge, a hollow glyph
 	expect(agent("run r2")).toMatchObject({ name: "a2", status: "pending", badges: [{ text: "evaluator", tone: "accent" }, { text: "needs you", tone: "warning" }] });
 	expect(agent("run r3")).toMatchObject({ name: "a3", task: "Third · tab vanished", status: "failed", badges: [{ text: "generator", tone: "info" }, { text: "blocked", tone: "error" }] });
-	expect(agent(`idle ${a.dir}`)).toEqual({ name: "1 idle", task: "Waiting for a ready issue", status: "idle" });
+	expect(agent(`idle ${a.dir} 1`)).toEqual({ name: "idle", task: "Waiting for a ready issue", status: "idle" });
 	// the scoped rows a project's Sessions draws keep them
-	expect(v.scoped[a.dir].rows.map((x) => x.agent.name)).toEqual(["a2", "a1", "1 idle", "a3"]);
+	expect(v.scoped[a.dir].rows.map((x) => x.agent.name)).toEqual(["a2", "a1", "idle", "a3"]);
 	// Esc on the page goes to the rail; the rail's keys: move, page, then the project's own loop keys
 	expect(v.keys.back).toEqual({ key: "Esc", what: "rail" });
 	expect(v.keys.rail[a.dir].map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s", "⇥"]);
