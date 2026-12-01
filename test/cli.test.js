@@ -478,18 +478,36 @@ describe("updates", () => {
 
 // ── bare roundhouse: loops are the Tern plugin's to start ───────────────────────────────────
 // process: bin/roundhouse itself refuses a bare invocation (and the pane-era flags) with exit 2 before it starts any loop code
-test("bare roundhouse and its pane-era flags start no loop: they point at the Roundhouse block and the headless command, and exit 2", async () => {
+test("bare roundhouse and its pane-era flags start no loop: they point at the Roundhouse block and list the everyday commands, and exit 2", async () => {
 	const fx = await fixture();
 	for (const args of [[], ["--model", "a/b"]]) { // bare --slots N is a control of the running loop now (y2vh)
 		const r = await cli(fx, args);
 		expect(r.code).toBe(2);
 		expect(r.out).toBe("");
-		expect(r.err).toContain("Loops are started from the Roundhouse block in Tern");
-		expect(r.err).toContain("roundhouse run --session <name>");
+		expect(r.err).toStartWith("Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\nEveryday:\n  roundhouse doctor");
+		expect(r.err).not.toContain("no longer");
+		expect(r.err).not.toContain("Less often:");
 	}
 	expect(fx.count("tern.log", /./)).toBe(0);
 	expect(fx.count("kata.log", /./)).toBe(0);
 	expect(existsSync(join(fx.repo, ".git/roundhouse"))).toBe(false);
+}, 30_000);
+
+// process: bin/roundhouse prints the same text, exit 0, for help, --help and -h
+test("roundhouse help, --help and -h print the usage and the installed version, exit 0", async () => {
+	const fx = await fixture();
+	const outs = [];
+	for (const args of [["help"], ["--help"], ["-h"]]) {
+		const r = await cli(fx, args);
+		expect([args[0], r.code, r.err]).toEqual([args[0], 0, ""]);
+		outs.push(r.out);
+	}
+	expect(new Set(outs).size).toBe(1);
+	const version = (await cli(fx, ["--version"])).out.trim();
+	expect(outs[0].split("\n").slice(0, 3).join("\n")).toContain("roundhouse doctor");
+	expect(outs[0].split("\n").slice(0, 3).join("\n")).not.toContain("roundhouse run");
+	expect(outs[0]).toEndWith(`Every command in full: docs/cli.md\nroundhouse ${version}\n`);
+	expect(fx.count("tern.log", /./)).toBe(0);
 }, 30_000);
 
 // process: bin/roundhouse names a command it doesn't know (exit 2, usage) and prints doctor's version for --version

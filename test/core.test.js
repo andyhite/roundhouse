@@ -55,16 +55,33 @@ describe("help text and the command-line docs", () => {
 	const doc = (name) => readFileSync(join(import.meta.dir, "../docs", name), "utf8");
 	const cli = doc("cli.md");
 	const files = doc("files.md");
-	const line = (form) => usage.split("\n").find((l) => l.includes(`roundhouse ${form} `));
+	// an entry: its "  roundhouse <form>" line and the deeper-indented lines that wrap it
+	const line = (form) => {
+		const all = usage.split("\n");
+		const at = all.findIndex((l) => l.startsWith(`  roundhouse ${form}`));
+		let end = at + 1;
+		while (end < all.length && all[end].startsWith("      ")) end++;
+		return all.slice(at, end).join("\n");
+	};
 	const row = (cmd) => cli.split("\n").find((l) => l.startsWith(`| \`roundhouse ${cmd}`));
-	test("usage lists each form's flags, the model flags' scope, and indents every continuation line alike", () => {
+	test("usage lists each form's flags, the model flags' scope, three groups in order, and wraps every line at 100 columns", () => {
 		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(line("next")).toContain(flag);
 		expect(line("status")).toContain("--watch [--interval SECONDS]");
-		for (const flag of ["--watch", "--outage WHY"]) expect(line("tower")).toContain(flag);
+		for (const flag of ["--watch", "--outage WHY", "--forget DIR"]) expect(line("tower")).toContain(flag);
 		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"]) expect(line("run")).toContain(flag);
-		expect(usage).toMatch(/--model, --generator-model, --evaluator-model, --judge-model <selector> .*any of the forms above/);
-		const indents = usage.split("\n").slice(1).map((l) => l.match(/^ */)[0].length);
-		expect(new Set(indents).size).toBe(1);
+		expect(line("run")).toMatch(/only run takes them/);
+		expect(line("history")).toContain("--sent-back");
+		expect(line("config view")).toContain("config view [<dir>...]");
+		expect(line("config set")).toContain("--text");
+		const at = (s) => usage.indexOf(s);
+		expect(at("Everyday:")).toBeLessThan(at("Less often:"));
+		expect(at("Less often:")).toBeLessThan(at("Used by the plugin and sessions:"));
+		expect(at("roundhouse doctor")).toBeLessThan(at("roundhouse run "));
+		expect(Math.max(...usage.split("\n").map((l) => l.length))).toBeLessThanOrEqual(100);
+		expect(usage).toEndWith("Every command in full: docs/cli.md");
+		// wrapped lines all sit at one indent
+		const wrapped = usage.split("\n").filter((l) => l.startsWith(" ") && !l.startsWith("  roundhouse ")).map((l) => l.match(/^ */)[0].length);
+		expect(new Set(wrapped).size).toBe(1);
 	});
 	test("docs/cli.md's run, next and status rows name the same flags", () => {
 		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(row("next")).toContain(flag);
