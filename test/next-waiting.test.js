@@ -1,20 +1,8 @@
-// Which waiting loop session Next waiting agent goes to: nextWaiting's pick, and towerView's list and lookup the window
-// (window.luau) reads it from.
+// The waiting loop sessions Next waiting agent goes through: towerView's list, which the window (window.luau) picks from.
 import { expect, test } from "bun:test";
-import { nextWaiting, towerView } from "../src/core.js";
+import { towerView } from "../src/core.js";
 
-const panes = (...ps) => ps.map((pane) => ({ pane }));
 const NOW = 1_800_000_000_000;
-
-test("nextWaiting: none waiting, one, and several with the focused pane before, between and after them (wrapping to the first)", () => {
-	expect(nextWaiting([], 5)).toBeNull();
-	expect(nextWaiting([], -1)).toBeNull();
-	const one = panes(21);
-	expect([-1, 5, 21, 30].map((at) => nextWaiting(one, at).pane)).toEqual([21, 21, 21, 21]);
-	const three = panes(21, 22, 30);
-	// before all, on the first, between, on the middle, on the last (wraps), after all (wraps), none focused
-	expect([5, 21, 25, 22, 30, 99, -1].map((at) => nextWaiting(three, at).pane)).toEqual([21, 22, 30, 30, 21, 21, 21]);
-});
 
 // A repo whose loop runs a session in each of `tabs`.
 const repo = (...tabs) => ({
@@ -30,13 +18,8 @@ test("towerView: waiting lists the loop sessions whose agent waits, by pane, lea
 	]);
 });
 
-test("towerView: next answers every focused pane as nextWaiting does, and says nothing with none waiting", () => {
-	const v = towerView([repo("21", "22", "30")], NOW, { 21: "waiting_input", 22: "waiting_input", 30: "waiting_input" }, {});
-	const pick = (at) => v.next.after[at] ?? v.next.first; // the window's lookup (Luau's after[at + 1]: arrays are 1-based there)
-	for (let at = -1; at < 40; at++) expect([at, pick(at)]).toEqual([at, nextWaiting(v.waiting, at).pane]);
-	expect(v.next.first).toBe(21);
-	for (const agents of [{}, { 99: "waiting_input" }, { 21: "working" }]) {
-		const none = towerView([repo("21")], NOW, agents, {});
-		expect([none.waiting, none.next]).toEqual([[], null]);
-	}
+test("towerView: panes with ids the size of Tern's (1e13 and more) are listed like any other, and none waiting is an empty list", () => {
+	const v = towerView([repo("75041668595713", "8160437862465")], NOW, { 75041668595713: "waiting_input", 8160437862465: "waiting_input" }, {});
+	expect(v.waiting.map((w) => w.pane)).toEqual([8160437862465, 75041668595713]);
+	for (const agents of [{}, { 99: "waiting_input" }, { 21: "working" }]) expect(towerView([repo("21")], NOW, agents, {}).waiting).toEqual([]);
 });

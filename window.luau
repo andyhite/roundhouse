@@ -5,7 +5,7 @@
 --   for Add project; Settings opens its settings over it; Go to project opens the focused pane's project's page; Start all, Stop all and Restart all
 --   run the block's head action; Answer waiting agent… and Next waiting agent
 --   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input (kv `tower`'s waiting, towerView's),
---   answer it from a pick and prompt, or show its tab (kv `tower`'s next says which), cycling through the waiting ones;
+--   answer it from a pick and prompt, or show its tab (the one after the focused pane in kv `tower`'s waiting), cycling through the waiting ones;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written as the
@@ -261,8 +261,8 @@ local function anyWaiting(): boolean
 	return #waiting() > 0
 end
 
--- The first waiting session after the focused pane, else the first: each press shows the next in turn. Which that is, is
--- the tower's (towerView's next, nextWaiting in src/core.js); this only looks it up.
+-- The first waiting session after the focused pane, else the first: each press shows the next in turn. waiting() is in
+-- pane order (towerView's).
 tern.command({
 	id = "next",
 	title = "Roundhouse: Next waiting agent",
@@ -270,10 +270,17 @@ tern.command({
 	keys = { "ctrl+alt+shift+n" },
 	available = anyWaiting,
 	run = function(cx)
-		local pick = (get("tower") or {}).next
+		local list, at = waiting(), cx.session:focused() or -1
+		local pick = list[1]
+		for _, w in list do
+			if w.pane > at then
+				pick = w
+				break
+			end
+		end
 		if not pick then
 			cx:toast("info", "No loop session's agent is waiting")
-		elseif not focus(cx, pick.after[(cx.session:focused() or -1) + 1] or pick.first) then
+		elseif not focus(cx, pick.pane) then
 			cx:toast("error", "That session's tab is gone")
 		end
 	end,

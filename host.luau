@@ -34,7 +34,7 @@
 --   the keys: ↑/↓ show the entry before or after, ↵, → or Esc give them back to the page. A status bar pinned under
 --   the view (the view's dock, towerView's bar) shows the loops' live status, and its ? the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title), `waiting` (the loop
---   sessions whose agent waits, by pane, and `next`, the lookup Next waiting agent picks by: towerView's own),
+--   sessions whose agent waits, in pane order, which Next waiting agent picks from: towerView's own),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
 -- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
@@ -338,7 +338,7 @@ local seen: any = nil
 -- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
 local function writeTower(data: any)
-	local tower = { sessions = data.sessions, waiting = data.waiting, next = data.next, status = data.status, carly = data.carly }
+	local tower = { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly }
 	local text = tern.json.encode(tower)
 	local ok, held = pcall(tern.kv.get, "tower")
 	if not ok or tern.json.encode(held) ~= text then

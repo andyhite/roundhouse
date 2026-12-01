@@ -107,7 +107,7 @@ end)
 
 case("the window writes agents and asked to kv as it loads, and Answer waiting agent is there", function(w)
 	local data = decode(FIXTURES["host-waiting"])
-	w.kv.set("tower", { sessions = data.sessions, waiting = data.waiting, next = data.next, status = data.status, carly = data.carly })
+	w.kv.set("tower", { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly })
 	w.kv.set("agents", {})
 	w.kv.set("asked", {})
 	w.agents = { { pane = 7, state = "waiting_input", last_message = "Proceed?" } }
@@ -129,7 +129,7 @@ case("the window writes agents and asked to kv as it loads, and Answer waiting a
 	w.agents[1].state = "working"
 	w.fire("agent_state", { pane = 7, state = "working" })
 	local working = decode(FIXTURES["host-working"])
-	w.kv.set("tower", { sessions = working.sessions, waiting = working.waiting, next = working.next, status = working.status, carly = working.carly })
+	w.kv.set("tower", { sessions = working.sessions, waiting = working.waiting, status = working.status, carly = working.carly })
 	yes(not answer.available(), "Answer waiting agent while nothing waits")
 end)
 
