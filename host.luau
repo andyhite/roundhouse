@@ -2777,7 +2777,17 @@ local function evidence(state: any, cx: BlockCx): boolean
 		return false
 	end
 	if t.hasEvidence then
-		cx:open(t.evidence)
+		-- cx:open takes a file and shows an error for a folder: the OS's own opener shows a folder in its file manager.
+		local os = tern.runtime.os
+		local argv = if os == "macos" then { "open", t.evidence } elseif os == "windows" then { "cmd", "/c", "start", "", t.evidence } else { "xdg-open", t.evidence }
+		local ok, err = pcall(tern.process.run, argv, { env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any)
+			if r.status ~= 0 then
+				cx:toast("error", `Can't open {t.id}'s evidence folder`, failureText(r, argv[1], 15000))
+			end
+		end)
+		if not ok then
+			cx:toast("error", `Can't open {t.id}'s evidence folder`, tostring(err))
+		end
 	else
 		cx:toast("info", `{t.id} has no evidence folder`, t.evidenceShown)
 	end

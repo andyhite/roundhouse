@@ -1029,6 +1029,9 @@ end)
 
 case("Sessions' Recent section lists the finished sessions newest first as agent rows with their model, outcome, run time and cost, with no sheet until a row is selected; selecting one shows its sheet, its issue's history, its worktree with ~ (removed once gone, not recorded for an old record); e opens its evidence folder, o does nothing, Open issue opens its issue", function(w)
 	kataOpens(w)
+	w.respond(function(call)
+		return if call.argv[1] == "open" then { status = 0 } else nil
+	end)
 	local b, watcher = zeta(w)
 	local rows = recentOf(b)
 	same({ #rows, rows[1].p.name, rows[2].p.name, rows[3].p.name }, { 3, "z0", "z8", "z0" }, "the finished sessions, newest first")
@@ -1082,13 +1085,36 @@ case("Sessions' Recent section lists the finished sessions newest first as agent
 	eq(b.key("o", "o"), false, "o is no key")
 	eq(#w.toasts, 0, "o toasts nothing")
 	b.key("e", "e")
-	same(opened(w), { ZETA .. "/.worktrees/z0/.evidence/z0" }, "e opens z0's evidence folder")
+	eq(#opened(w), 0, "no cx:open: Tern's open takes a file, not a folder")
+	local shown = w.callsWith("open")
+	eq(#shown, 1, "e runs the OS opener once")
+	same(shown[1].argv, { "open", ZETA .. "/.worktrees/z0/.evidence/z0" }, "macOS's open, on z0's evidence folder")
+	eq(shown[1].env.PATH, "/usr/bin:/bin", "its PATH: the host's")
+	w.flush()
+	eq(#w.toasts, 0, "no toast once it opened")
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
 	same({ #runs, runs[1].argv[3], runs[1].cwd }, { 1, "z0", ZETA }, "Open issue runs kata ui z0 in zeta's checkout")
 	eq(runs[1].env.PATH, "/usr/bin:/bin", "kata ui's PATH: the host's")
 	w.flush()
 	same(toastTexts(w), { "success: Opened z0 in kata's web UI" }, "its toast")
+end)
+
+case("Evidence runs each OS's folder opener and toasts when it fails", function(w)
+	w.respond(function(call)
+		return if call.argv[1] == "xdg-open" then { status = 3, stderr = "no handler" } else { status = 0 }
+	end)
+	local b = zeta(w)
+	b.event({ ev = "action", act = "row", value = "done f1" })
+	local folder = ZETA .. "/.worktrees/z0/.evidence/z0"
+	for _, case in { { "macos", { "open", folder } }, { "windows", { "cmd", "/c", "start", "", folder } }, { "linux", { "xdg-open", folder } } } do
+		w.os = case[1]
+		b.key("e", "e")
+		same(w.calls[#w.calls].argv, case[2], case[1])
+	end
+	w.flush()
+	eq(#w.toasts, 1, "only the failed opener toasted")
+	yes(string.find(w.toasts[1].text, "Can't open z0's evidence folder", 1, true), "its toast")
 end)
 
 case("Sessions draws the running rows, then a Recent head with its count, then a row per finished session: the outcome toned (landed success, sent back warning, crashed error), how long it ran, what it cost and how long ago it ended", function(w)
