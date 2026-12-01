@@ -1,8 +1,8 @@
 // roundhouse next: prints the role and kata issue the next build session takes, such as "evaluator 4xr6", or
 // nothing when no issue is ready. /roundhouse-next and the loop both pick through it.
 // Highest priority first; within a priority, issues awaiting review come first. Owned issues, ones
-// labelled generating/evaluating, merging ones (a submitted pull request the loop follows) and ones intake hasn't
-// passed yet (no intake.done meta) are skipped.
+// labelled generating/evaluating, merging ones (a submitted pull request the loop follows), ones intake hasn't
+// passed yet (no intake.done meta) and source ones (a tracker ticket's mirror: planned into child issues, never built) are skipped.
 // kata's project is the one bound at the cwd.
 // --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
 // --only <id> asks what comes next for that one issue (the loop, between sessions);
@@ -18,13 +18,14 @@
 // --queue prints every pick in order instead, as JSON, for the loop's status (the block's Queue tab):
 // {"ready": [{role, id, title, priority}], "notReady": [{id, title, priority, why}]}. ready is the order the picks
 // above come from (picks); notReady, in the same order, is the open issues no role would pick yet and why
-// (queue): blocked by open issues, scheduled for later, someday, or waiting for intake. It claims nothing, so it
+// (queue): blocked by open issues, scheduled for later, someday, waiting for intake, or a source issue (sourceWhy). It claims nothing, so it
 // takes no --claim, --role or --run; nor do --role and --run come without --claim. Both are usage errors (exit 2).
 //
 // main(deps) runs it in this process, its kata calls through run (src/status.js's deps), so the tests give it a
 // fake kata; nextRun is the same for the loop and --dry-run, with runCommand's result.
 import { randomUUID } from "node:crypto";
 import { runCommand } from "./command.js";
+import { sourceWhy } from "./core.js";
 
 export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]";
 
@@ -40,7 +41,7 @@ export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
 	return issues(ready)
 		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only))
 		.map((i) => (released.includes(i.short_id) ? { ...i, owner: null, labels: (i.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : i))
-		.filter((i) => i.owner == null && !lab(i, "generating") && !lab(i, "evaluating") && !lab(i, "merging") && i.metadata?.["intake.done"] != null)
+		.filter((i) => i.owner == null && !lab(i, "generating") && !lab(i, "evaluating") && !lab(i, "merging") && !lab(i, "source") && i.metadata?.["intake.done"] != null)
 		.sort(rank)
 		.flatMap((i) => {
 			const role = lab(i, "needs-review") ? "evaluator" : lab(i, "acceptance") ? null : "generator";
@@ -48,10 +49,12 @@ export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
 		});
 }
 
-// kata ready's and kata list's issues -> --queue's {ready, notReady}; today is YYYY-MM-DD (UTC).
-export function queue(ready, open, { today, ...opts }) {
+// kata ready's and kata list's issues -> --queue's {ready, notReady}; today is YYYY-MM-DD (UTC); children: Map of a
+// source issue's id -> its children (kata show's, closed ones too).
+export function queue(ready, open, { today, children = new Map(), ...opts }) {
 	const q = picks(ready, opts), picked = new Set(q.map((p) => p.id)), readyIds = new Set(issues(ready).map((i) => i.short_id));
 	const why = (i) => {
+		if (lab(i, "source")) return sourceWhy(children.get(i.short_id));
 		if (readyIds.has(i.short_id)) return "waits for intake";
 		if ((i.scheduled_on ?? "").slice(0, 10) > today) return `scheduled for ${i.scheduled_on.slice(0, 10)}`;
 		if (i.metadata?.someday === true) return "someday";
@@ -98,7 +101,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		ready = await json("ready", "--no-label", "needs-human", "--limit", "0", "--json");
 		if (listing) {
 			const open = await json("list", "--limit", "0", "--json");
-			stdout(JSON.stringify(queue(ready, open, { exclude, released, only, today: new Date().toISOString().slice(0, 10) })));
+			const children = new Map();
+			for (const i of issues(open).filter((i) => lab(i, "source"))) children.set(i.short_id, (await json("show", i.short_id, "--json")).children);
+			stdout(JSON.stringify(queue(ready, open, { exclude, released, only, children, today: new Date().toISOString().slice(0, 10) })));
 			return 0;
 		}
 		ready = picks(ready, { exclude, released, only }).filter((p) => !role || p.role === role);

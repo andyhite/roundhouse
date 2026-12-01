@@ -117,7 +117,9 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 
 	const ready = new Set(list(await kata("ready", "--limit", "0")).map((i) => i.short_id));
 	const title = new Map(open.map((i) => [i.short_id, i.title]));
-	const ctx = { open, ready, gate: checks.gate(), limit, slots, inUse: active.length, paused, merging };
+	const children = new Map();
+	for (const i of open.filter((i) => i.labels?.includes("source"))) children.set(i.short_id, (await kata("show", i.short_id)).children);
+	const ctx = { open, ready, gate: checks.gate(), limit, slots, inUse: active.length, paused, merging, children };
 	const picked = new Set(launches.map((l) => l.id));
 	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, title: i.title ?? "", why: skipReason(i, ctx) }));
 	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)"

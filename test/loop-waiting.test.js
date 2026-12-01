@@ -230,6 +230,22 @@ describe("waiting and reply from another terminal", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a needs-human on a source issue stays: triage never judges or removes it, even one a session added", async () => {
+		const fx = await fixture();
+		technical(fx);
+		setKata(fx, (s) => { delete s.issues.g1; });
+		const loop = startLoop(fx);
+		await fx.rounds("waiting", 1, await arrives(fx, (s) => { s.issues.h1 = asked("h1", [c("generator", "Should the cache use lru-cache or a Map?", 2)], { labels: ["source", "needs-human"], labelBy: { "needs-human": "generator" } }); }));
+		expect(loop.out).toContain("h1  Issue h1"); // listed as waiting on you
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.lines("judge.models")).toEqual([]);
+		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
+		expect(h1.labels).toEqual(["source", "needs-human"]);
+		expect(h1.comments.map((x) => x.author)).toEqual(["generator"]);
+		expect(loop.out).not.toContain("question sent back to the agent");
+	}, 60_000);
+
 	// g0xz: what waited before a (re)start is the human's already; a triage that failed is tried again, said once.
 	test("a restarted loop announces and judges nothing already waiting, a later arrival is both, and a failed triage runs again", async () => {
 		const fx = await fixture({ notify: NOTIFY_LOG });

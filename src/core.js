@@ -1045,13 +1045,19 @@ export function makeRouter(route, gateway, warn, opts) {
 
 // ── intake ──────────────────────────────────────────────────────────────────────────────────
 // Every open issue passes intake once before roundhouse next may pick it (its intake.done meta: done, asked or exempt).
-// What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: acceptance
+// What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: source issues, acceptance
 // children, the main-check repair issue, and work already in flight), "wait" (needs-human: until it leaves it), or "check".
 export const IN_FLIGHT = [...WORKING, "needs-review", "needs-work"];
 export function intakeKind(issue, repairId) {
 	const labels = issue.labels ?? [];
-	if (labels.includes("acceptance") || issue.short_id === repairId || issue.owner || labels.some((l) => IN_FLIGHT.includes(l))) return "exempt";
+	if (labels.includes("source") || labels.includes("acceptance") || issue.short_id === repairId || issue.owner || labels.some((l) => IN_FLIGHT.includes(l))) return "exempt";
 	return labels.includes("needs-human") ? "wait" : "check";
+}
+// A source issue (label source) mirrors an outside tracker's ticket: it is planned into child issues and never built.
+// Why it isn't picked, from its children (kata show's, closed ones too), for --queue and --dry-run alike.
+export function sourceWhy(children = []) {
+	const open = children.filter((c) => c.status !== "closed").length;
+	return !children.length ? "source: needs planning" : open ? `source: ${open} open` : "source: all work closed";
 }
 // SystemOne levels are positions from 0: a priority level's position is the kata priority (0 = highest).
 const PRIORITY_LEVELS = [
@@ -3450,7 +3456,7 @@ export function makeFill(d) {
 
 // roundhouse --dry-run: why an open issue (a kata list entry) wouldn't launch now, first reason wins.
 // c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, paused, slots, inUse,
-//   merging?: Map id -> what its pull request is (the loop follows it: no slot, no session) }
+//   merging?: Map id -> what its pull request is (the loop follows it: no slot, no session), children?: Map of a source issue's id -> its children }
 // A not-ready issue with no open blocker and no someday flag says "blocked", the word roundhouse next --queue uses (src/next.js).
 export function skipReason(issue, c) {
 	const id = issue.short_id, labels = issue.labels ?? [], has = (l) => labels.includes(l);
@@ -3458,6 +3464,7 @@ export function skipReason(issue, c) {
 	if (issue.owner) return `owned by ${issue.owner}${working.length ? ` (${working.join(", ")})` : ""}`;
 	if (working.length) return `labelled ${working.join(", ")} with no owner`;
 	if (has("needs-human")) return "needs-human: waiting on you";
+	if (has("source")) return sourceWhy(c.children?.get(id));
 	if (has("merging")) return `merging: ${c.merging?.get(id) ?? "its pull request has no submitted record"}; the loop follows it each round, in no slot`;
 	if (has("acceptance") && !has("needs-review")) return "acceptance criterion: its parent's evaluator checks it";
 	if (issue.metadata?.["intake.done"] == null) return "waiting for intake";

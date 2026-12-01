@@ -512,6 +512,30 @@ describe("intake", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
+	test("a source issue filed by a stranger passes intake exempt, untouched and unjudged; its child filed by you is admitted; --dry-run names the source reason", async () => {
+		const fx = await fixture({ route: judged });
+		seed(fx, [fresh("m1", { author: "stranger", labels: ["source"] }), fresh("k1", { author: "human", parent: "m1", priority: 2 })]);
+		const seen = intakeServer(fx, answers());
+		try {
+			const dry = await cli(fx, ["--dry-run", "--slots", "2"], 30_000);
+			expect(dry.out).toContain("  m1  source: 1 open\n");
+			expect(dry.out).not.toMatch(/Would launch:[^]*m1/);
+			const before = issues(fx);
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "k1's session", () => launched(fx, "k1"));
+			await waitFor(fx, "intake to mark m1", () => done(fx, "m1") === "exempt");
+			await fx.rounds("admit", 2, fx.mark());
+			const m1 = issues(fx).m1;
+			expect([m1.labels, m1.comments, m1.priority]).toEqual([["source"], undefined, undefined]);
+			expect(fx.count("kata.log", /\bclaim m1\b/)).toBe(0);
+			expect(launched(fx, "m1")).toBe(false);
+			expect(fx.lines("kata.log").filter((l) => /^(--as \S+ )?(label|comment|edit) m1\b/.test(l))).toEqual([]);
+			expect(seen.map((b) => b.state.title)).toEqual(["Issue k1"]);
+			unchanged(fx, before);
+			await finish(fx, loop, ["k1"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
 	test("authors naming the author lets their issue through intake", async () => {
 		const fx = await fixture({ authors: ["stranger"] });
 		seed(fx, [fresh("s1", { author: "stranger", priority: 1 })]);

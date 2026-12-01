@@ -46,7 +46,8 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 	// A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model
 	// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question. Only a
 	// needs-human a loop session (generator or evaluator) added is judged, on that session's own comment: one anyone
-	// else added (you, to park an issue, or another person on a shared kata) is a hold no model argues away.
+	// else added (you, to park an issue, or another person on a shared kata) is a hold no model argues away. So is any
+	// on a spike or a source issue (a tracker ticket's mirror, which no session builds).
 	const humanKinds = {
 		product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
 		money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
@@ -55,7 +56,7 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 		review: "Is it asking the owner to read a finished result and sign it off?",
 	};
 	async function triage(issue) {
-		if ((issue.labels ?? []).includes("spike")) return false;
+		if (["spike", "source"].some((l) => (issue.labels ?? []).includes(l))) return false;
 		const { comments, labels } = await showIssue(issue.short_id);
 		const by = labels.find((l) => l.label === "needs-human")?.author;
 		if (by !== "generator" && by !== "evaluator") return false;

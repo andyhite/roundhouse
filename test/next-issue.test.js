@@ -8,7 +8,7 @@ const result = (code = 0, out = "", err = "") => ({ code, out, err, signal: null
 
 // fail: what fails: "claim <id>" (a kata error other than a conflict), "meta", "label" or "label <id>" (label add), or "unassign".
 function fixture() {
-  const f = { ready: [], list: [], owner: new Map(), labels: {}, meta: {}, fail: new Set(), calls: [] };
+  const f = { ready: [], list: [], shown: {}, owner: new Map(), labels: {}, meta: {}, fail: new Set(), calls: [] };
   f.run = async (cmd) => {
     if (cmd[0] !== "kata") throw new Error(`unexpected command: ${cmd.join(" ")}`);
     let a = cmd.slice(1), role = null;
@@ -17,6 +17,7 @@ function fixture() {
     switch (a[0]) {
       case "ready": return result(0, JSON.stringify(f.ready));
       case "list": return result(0, JSON.stringify(f.list));
+      case "show": return result(0, JSON.stringify({ issue: { short_id: a[1] }, children: f.shown[a[1]] ?? [] }));
       case "claim":
         if (f.fail.has(`claim ${a[1]}`)) return result(1, "", "kata: daemon unavailable");
         if (f.owner.has(a[1])) return result(5, "", "kata: issue is already assigned to someone");
@@ -375,4 +376,42 @@ test("a schedule that has come is no reason: today is the queue's to say", () =>
   const ready = [], open = [issue("s", { title: "S", scheduled_on: "2026-11-17T09:00:00Z" })];
   expect(listing(ready, open, { today: "2026-11-16" }).notReady[0].why).toBe("scheduled for 2026-11-17");
   expect(listing(ready, open, { today: "2026-11-17" }).notReady[0].why).toBe("blocked");
+});
+
+// --- source issues (a tracker ticket's mirror) ---
+
+test("an issue labelled source is never picked, for either role, with or without --only", async () => {
+  const f = fixture();
+  f.ready = [issue("src", { priority: 0, labels: ["source"] }), issue("rsrc", { priority: 0, labels: ["source", "needs-review"] })];
+  expect((await f.next()).out).toBe("");
+  for (const id of ["src", "rsrc"]) {
+    expect((await f.next("--only", id)).out).toBe("");
+    expect((await f.next("--claim", "--only", id)).out).toBe("");
+  }
+  expect(f.owner.size).toBe(0);
+});
+
+test("a child of a source issue, filed by the human, is a generator pick", async () => {
+  const f = fixture();
+  f.ready = [issue("src", { priority: 0, labels: ["source"] }), issue("kid", { author: "andy", n: 2 })];
+  f.shown.src = [{ short_id: "kid", status: "open" }];
+  expect((await f.next()).out).toBe("generator kid\n");
+  expect((await queue(f)).ready).toEqual([{ role: "generator", id: "kid", title: null, priority: 1 }]);
+});
+
+test("--queue lists a source issue in notReady with why its children say", async () => {
+  const f = fixture();
+  f.ready = [issue("bare", { title: "Bare", labels: ["source"] }), issue("busy", { title: "Busy", labels: ["source", "needs-review"], n: 2 }), issue("done", { title: "Done", labels: ["source"], n: 3 })];
+  f.list = f.ready;
+  f.shown = {
+    busy: [{ short_id: "a", status: "open" }, { short_id: "b", status: "closed" }, { short_id: "c", status: "open" }],
+    done: [{ short_id: "d", status: "closed" }],
+  };
+  const q = await queue(f);
+  expect(q.ready).toEqual([]);
+  expect(q.notReady).toEqual([
+    { id: "busy", title: "Busy", priority: 1, why: "source: 2 open" },
+    { id: "bare", title: "Bare", priority: 1, why: "source: needs planning" },
+    { id: "done", title: "Done", priority: 1, why: "source: all work closed" },
+  ]);
 });
