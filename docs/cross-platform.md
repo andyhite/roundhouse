@@ -47,7 +47,7 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | Process groups (`detached`, `kill(-pid)`) | `src/command.js:13-19`, `src/merge.js:110-128`, `src/verify.js:271-272`, `:371` | Deadlines and stopping a check with its children |
 | `SIGUSR1`, `SIGUSR2` | `src/loop.js:237`, `:273`, `:280`, `src/reply.js:112` | `--stop --now`, waking the loop for a reply |
 | `ps -o command= -p`, `pgrep -f` | `src/main-check.js:113`, `src/worktrees.js:35` | A killed loop's leftover verify; `busy` |
-| `symlinkSync` | `src/init.js:146`, `src/worktrees.js:61`, `:81` | Prompts, the kata extension, `shared` |
+| `symlinkSync` | `src/links.js` (`place`), used by `src/init.js` and `src/worktrees.js` | Prompts, the kata extension, `shared`: on Windows a folder is a junction and a file a copy the tool records where symlinks are refused |
 | `env K=V … omp` as a tab's program | `tabProgram` in `src/core.js`, used by `src/loop.js` and `src/unblock.js` | Launching a session; on Windows the tab's program is `bun src/launch.js <env file> omp …` instead, which sets the variables from the run's `.env` file (unblock's: a file of its own in the temp folder) and runs omp as its child |
 | `:` as the PATH separator | `sessionPath` in `src/core.js` | Sessions' PATH; `;` on Windows |
 | `/usr/bin/env` | `bin/roundhouse:1` | The tool's shebang (the plugin runs `bun <plugin dir>/bin/roundhouse` itself); cmd and PowerShell run `bin/roundhouse.cmd` beside it instead |

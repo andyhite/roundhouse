@@ -14,10 +14,11 @@
 // cwd with env through run, HOME and PATH are env's and platform is the OS (process.platform's names), so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
 import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
+import { ownCopies, ownCopy } from "./links.js";
 
 const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
@@ -160,11 +161,16 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			else add("kata", "ok", `bound to kata project ${name}`, null, { project: name, uid: info.uid });
 		});
 
-		// A link init makes: ok when it resolves to this tool's file (or a copy with the same content), fail when missing, dangling, a plain file or another content.
+		// A link init makes: ok when it resolves to this tool's file (or a copy with the same content; on Windows a junction,
+		// or roundhouse's own copy while it is up to date), fail when missing, dangling, a plain file, a stale copy or another content.
 		const link = (area, dest, want, fix, aside) => {
 			let st = null;
 			try { st = lstatSync(dest); } catch {}
 			if (!st) return add(area, "fail", `${dest} is missing.`, fix, { path: dest, target: null });
+			if (!st.isSymbolicLink() && ownCopy(dest, env)) {
+				if (!sameContent(dest, want)) return add(area, "fail", `${dest} is roundhouse's copy of ${want} (this system refuses symlinks), and that file has changed since: it serves the old content.`, fix, { path: dest, target: null, copy: true, thisTool: false });
+				return add(area, "ok", `${dest} is a copy of this tool's ${want} (this system refuses symlinks)`, null, { path: dest, target: null, copy: true, thisTool: true });
+			}
 			if (!st.isSymbolicLink()) return add(area, "fail", `${dest} is a file, not roundhouse's link: it doesn't follow tool updates.`, `${aside}, then ${fix[0].toLowerCase()}${fix.slice(1)}`, { path: dest, target: null });
 			const target = readlinkSync(dest);
 			if (!existsSync(dest)) return add(area, "fail", `${dest} points to ${target}, which doesn't exist.`, fix, { path: dest, target });
@@ -173,13 +179,17 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			add(area, "ok", `${dest} → ${target}${same ? "" : ` (a copy of this tool's ${want})`}`, null, { path: dest, target, thisTool: true });
 		};
 		await check("links", () => {
-			const relink = `Run roundhouse init in ${root}: it relinks a link that points nowhere or to other content and never overwrites a file.`;
+			const relink = `Run roundhouse init in ${root}: it relinks a link that points nowhere or to other content, refreshes a copy of its own and never overwrites a file.`;
 			link("links", join(root, KATA_EXT), join(tool, "omp/kata.js"), relink, "git rm it (or move it aside)");
 			for (const name of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
 				const own = join(root, ".omp/commands", name);
 				if (existsSync(own)) add("links", "ok", `${own} overrides /${name.slice(0, -3)} for this project`, null, { path: own, override: true });
 				else link("links", join(env.HOME || homedir(), ".omp/agent/prompts", name), join(tool, "prompts", name), relink, "Move it aside");
 			}
+			// A shared file a worktree holds as a copy goes one way: from the main checkout, at each launch.
+			const copies = ownCopies(env).filter((c) => c.kind === "shared" && c.source.startsWith(`${root}${sep}`));
+			const files = [...new Set(copies.map((c) => relative(root, c.source)))];
+			if (files.length) add("links", "note", `${files.length === 1 ? "a shared file is a copy" : `${files.length} shared files are copies`} in worktrees (this system refuses symlinks): ${files.join(", ")}. Edits to one in a worktree don't reach the main checkout; the main checkout's reach each worktree at its next launch.`, null, { files, copies: copies.map((c) => c.path) });
 		});
 
 		await check("publish", async () => {

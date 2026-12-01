@@ -5,9 +5,10 @@ import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { towerView } from "../src/core.js";
+import { main as doctorMain } from "../src/doctor.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { arrives, JUDGE, probedOnce, until } from "./loop-helpers.js";
-import { checksFile, cleanup, exited, concurrent as test, onCleanup, setKata, waitFor } from "./loop-fixture.js";
+import { checksFile, cleanup, exited, concurrent as test, onCleanup, refuseFileLinks, setKata, waitFor } from "./loop-fixture.js";
 
 afterAll(() => cleanup());
 
@@ -1053,6 +1054,36 @@ describe("config", () => {
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("on Windows with symlinks refused: a shared folder is a junction, a shared file in a new worktree is a copy with the main checkout's content, refreshed from it at the next launch, and doctor notes it", async () => {
+		const fx = await fixture({ shared: ["fixtures", ".env"] });
+		mkdirSync(join(fx.repo, "fixtures"));
+		writeFileSync(join(fx.repo, "fixtures/a.json"), "{}");
+		writeFileSync(join(fx.repo, ".env"), "KEY=1\n");
+		const symlink = refuseFileLinks();
+		const run = async () => {
+			const loop = startLoop(fx, undefined, { platform: "win32", symlink });
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		};
+		await run();
+		const wt = join(fx.repo, ".worktrees/g1");
+		expect(symlink.calls).toContainEqual([join(fx.repo, "fixtures"), join(wt, "fixtures"), "junction"]);
+		expect(readFileSync(join(wt, "fixtures/a.json"), "utf8")).toBe("{}");
+		expect(lstatSync(join(wt, ".env")).isSymbolicLink()).toBe(false);
+		expect(readFileSync(join(wt, ".env"), "utf8")).toBe("KEY=1\n");
+		expect(readFileSync(join(wt, ".omp/extensions/kata.js"))).toEqual(readFileSync(join(import.meta.dir, "../omp/kata.js"))); // the kata link, a copy too
+		let report = "";
+		await doctorMain({ argv: ["doctor", "--json"], cwd: fx.repo, env: fx.env, run: fx.loopRun, platform: "win32", stdout: (t) => { report += t; }, stderr: () => {} });
+		expect(JSON.parse(report).findings.find((f) => f.area === "links" && f.status === "note")?.text).toStartWith("a shared file is a copy in worktrees (this system refuses symlinks): .env. Edits to one in a worktree don't reach the main checkout");
+
+		writeFileSync(join(fx.repo, ".env"), "KEY=2\n"); // the main checkout's changes reach the worktree at its next launch
+		rmSync(fx.f("omp-g1.env"));
+		await run();
+		expect(readFileSync(join(wt, ".env"), "utf8")).toBe("KEY=2\n");
 	}, 60_000);
 
 	test("omp falling back to a plain checkout is said once for that worktree, and the session launches", async () => {

@@ -4,7 +4,7 @@
 // others (each fixture is its own temp repo) and cleans up only the fixtures that test made.
 import { test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withKata } from "./fake-loop-kata.js";
@@ -259,6 +259,17 @@ export function isolatedEnv(extra = {}) {
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...extra,
 	};
+}
+// fs.symlinkSync as Windows without symlink rights (no Developer Mode, not admin) answers: a link to a file is refused
+// with EPERM; a junction is made (here a symlink: this OS ignores the type). calls: each [target, path, type] asked.
+export function refuseFileLinks() {
+	const calls = [];
+	const symlink = (target, path, type) => {
+		calls.push([target, path, type]);
+		if (type !== "junction") throw Object.assign(new Error(`EPERM: operation not permitted, symlink '${target}' -> '${path}'`), { code: "EPERM" });
+		symlinkSync(target, path);
+	};
+	return Object.assign(symlink, { calls });
 }
 // ownTool: run a private copy of the tool, so a test can change its source under a running loop.
 // name: the repo's folder name (the Tern block shows sections by it).

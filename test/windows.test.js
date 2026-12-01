@@ -1,12 +1,16 @@
 // What only a real Windows shows, run for real in the CI Windows job and skipped elsewhere (each name says so):
-// bin\roundhouse.cmd reached from cmd and PowerShell, and doctor on a lock file Windows can't mark executable. Its own temp
-// folder, not test/loop-fixture.js's /tmp one. What the code decides for Windows is tested everywhere with the platform
-// passed in (test/core.test.js, test/doctor.test.js, test/supervise.test.js, test/project.test.js, test/approve.test.js).
+// bin\roundhouse.cmd reached from cmd and PowerShell, doctor on a lock file Windows can't mark executable, and the
+// system's own symlinks, junctions and git, none faked. Its own temp folder, not test/loop-fixture.js's /tmp one. What the
+// code decides for Windows is tested everywhere with the platform passed in (test/core.test.js, test/doctor.test.js,
+// test/supervise.test.js, test/project.test.js, test/approve.test.js, test/init.test.js, test/loop-config.test.js).
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { runCommand } from "../src/command.js";
 import { toolVersion } from "../src/core.js";
+import { main as doctorMain } from "../src/doctor.js";
+import { main as initMain } from "../src/init.js";
 
 const tool = join(import.meta.dir, "..");
 const bin = join(tool, "bin");
@@ -37,4 +41,33 @@ test.skipIf(process.platform !== "win32")("roundhouse doctor in a repo whose con
 	const findings = JSON.parse(r.out).findings;
 	expect(findings.filter((f) => /isn't executable/.test(f.text))).toEqual([]);
 	expect(findings.filter((f) => f.area === "lock").map((f) => f.status)).toEqual(["ok"]);
+}, 60_000);
+
+test.skipIf(process.platform !== "win32")("Windows only, for real: init in a temp repo with a temp home exits 0, and doctor reports the prompts and the kata link ok", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "roundhouse-win-")), repo = join(dir, "repo"), home = join(dir, "home"), bin = join(dir, "bin");
+	try {
+		for (const d of [repo, home, bin]) mkdirSync(d, { recursive: true });
+		// Only looked for on PATH: kata is answered in-process below, and the lanes lock is the stand-in flock.
+		for (const t of ["kata", "flock"]) writeFileSync(join(bin, `${t}.cmd`), "@exit /b 1\r\n");
+		const env = {
+			...process.env, HOME: home, USERPROFILE: home, XDG_STATE_HOME: join(home, ".state"), XDG_CONFIG_HOME: join(home, ".config"), APPDATA: join(home, "AppData"),
+			PATH: `${bin};${process.env.PATH}`, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
+		};
+		for (const a of [["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "first"]]) expect((await runCommand(["git", ...a], { cwd: repo, env })).code).toBe(0);
+		const run = async (cmd, opts) => {
+			if (cmd[0] !== "kata") return runCommand(cmd, opts);
+			if (cmd[1] === "init") { writeFileSync(join(repo, ".kata.toml"), `[project]\nname = "${cmd[3]}"\n`); return { code: 0, out: "", err: "" }; }
+			if (cmd[1] === "projects") return { code: 0, out: JSON.stringify({ project: { uid: "UID1", name: cmd[3], metadata: {} } }), err: "" };
+			return { code: 1, out: "", err: `no kata ${cmd[1]} here` };
+		};
+		const out = [];
+		const deps = { cwd: repo, env, run, flock: async () => ({ code: 0, release() {} }), stdout: (t) => out.push(t), stderr: (t) => out.push(t) };
+		const code = await initMain({ ...deps, argv: ["init", "--check", "exit 0"] });
+		expect({ code, out }).toMatchObject({ code: 0 });
+		out.length = 0;
+		await doctorMain({ ...deps, argv: ["doctor", "--json"] });
+		const links = JSON.parse(out.join("\n")).findings.filter((f) => f.area === "links").map((f) => [basename(f.data?.path ?? ""), f.status, f.text]);
+		const prompts = readdirSync(join(import.meta.dir, "../prompts")).filter((n) => n.endsWith(".md")).sort();
+		expect(links.map(([name, status]) => [name, status])).toEqual(["kata.js", ...prompts].map((name) => [name, "ok"]));
+	} finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);

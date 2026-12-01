@@ -1,13 +1,16 @@
 // The loop's worktrees (src/loop.js): how each session's worktree and the main check's folder are made and the shared
 // paths linked into them. makeWorktrees(deps) is called once by the loop, which passes the state and effects it uses:
 // config, root (the main checkout), common (its git dir), wtDir, tool (this checkout of roundhouse), run and must
-// (src/loop.js's commands), syncMain() (src/main-check.js) and warn(text) (a feed warning). It returns worktree(id),
-// add(wt, commit) and linkShared(wt, fresh).
+// (src/loop.js's commands), syncMain() (src/main-check.js), warn(text) (a feed warning), and platform, env and symlink,
+// with which links are placed (src/links.js: on Windows a junction, or a copy where the system refuses a symlink). It
+// returns worktree(id), add(wt, commit) and linkShared(wt, fresh).
 import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { commandOut, excludeFromGit, KATA_EXT } from "./core.js";
+import { commandOut, excludeFromGit, KATA_EXT, sameContent } from "./core.js";
+import { ownCopy, place, refreshCopy } from "./links.js";
 
-export function makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain, warn }) {
+export function makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain, warn, platform = process.platform, env = process.env, symlink = symlinkSync }) {
+	const put = (src, dest, kind) => place(src, dest, { platform, env, symlink, kind });
 	// ── worktrees ───────────────────────────────────────────────────────────────────────────────
 	// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
 	// worktree. They, .evidence, the kata extension link and a worktrees folder inside the repo stay out of git
@@ -38,7 +41,8 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 		for (const p of [".evidence", ...(wtInRepo ? [wtInRepo] : [])]) rmSync(join(wt, p), { recursive: true, force: true });
 	}
 	// fresh: wt was just made. A clone carries the main checkout's shared files and folders as copies: each one main
-	// doesn't track becomes the link. Otherwise only a missing (or dangling) link is made.
+	// doesn't track becomes the link. Otherwise only a missing (or dangling) link is made, and a shared file that is the
+	// tool's copy is refreshed from the main checkout's: a copy goes one way, so edits to it in a worktree stay there.
 	async function linkShared(wt, fresh = false) {
 		const paths = shared();
 		const tracked = fresh && paths.length ? (await must(["git", "ls-files", "-z", "--", ...paths], { cwd: wt })).split("\0").filter(Boolean) : [];
@@ -46,10 +50,10 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 			const link = join(wt, path);
 			const st = lstatSync(link, { throwIfNoEntry: false });
 			const copy = fresh && st && !st.isSymbolicLink() && !tracked.some((t) => t === path || t.startsWith(`${path}/`));
-			if (existsSync(link) && !copy) continue;
+			if (existsSync(link) && !copy) { refreshCopy(join(root, path), link, env); continue; }
 			rmSync(link, { recursive: true, force: true });
 			mkdirSync(dirname(link), { recursive: true }); // its parent may be untracked
-			symlinkSync(join(root, path), link);
+			put(join(root, path), link, "shared");
 		}
 	}
 	async function worktree(id) {
@@ -60,13 +64,15 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 			await add(wt, "main");
 		}
 		await linkShared(wt, fresh);
-		// Anything but the expected link is relinked, unless main tracks the path (a project's own copy wins; a change to
-		// it on the branch or in the worktree is what guardEvaluator refuses): a regular file or foreign link there is
-		// code the generator left for the evaluator to load.
+		// Anything but the expected link (or the tool's up-to-date copy) is relinked, unless main tracks the path (a project's
+		// own copy wins; a change to it on the branch or in the worktree is what guardEvaluator refuses): a regular file or
+		// foreign link there, or the tool's copy edited since, is code the generator left for the evaluator to load.
 		const ext = join(wt, KATA_EXT), want = join(tool, "omp/kata.js");
-		const linked = (() => { try { return lstatSync(ext).isSymbolicLink() && readlinkSync(ext) === want; } catch { return false; } })();
-		if (!linked && (await run(["git", "cat-file", "-e", `main:${KATA_EXT}`])).code !== 0) {
-			rmSync(ext, { recursive: true, force: true }); mkdirSync(dirname(ext), { recursive: true }); symlinkSync(want, ext);
+		const placed = (() => {
+			try { return lstatSync(ext).isSymbolicLink() ? readlinkSync(ext) === want : !!ownCopy(ext, env) && sameContent(ext, want); } catch { return false; }
+		})();
+		if (!placed && (await run(["git", "cat-file", "-e", `main:${KATA_EXT}`])).code !== 0) {
+			rmSync(ext, { recursive: true, force: true }); mkdirSync(dirname(ext), { recursive: true }); put(want, ext, "kata");
 		}
 		return wt;
 	}

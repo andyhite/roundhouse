@@ -7,11 +7,14 @@
 // lanes for the project to tern-kata's lanes.toml (lanesFile in src/core.js: macOS ~/Library/Application Support/tern-kata/,
 // Linux $XDG_CONFIG_HOME or ~/.config/tern-kata/, Windows %APPDATA%\tern-kata\) when neither kata
 // nor that file has them, under flock(2) on lanes.toml.lock beside it, so concurrent inits keep each other's entries.
-// Never overwrites a file; a link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked. For a publish "pr" project it also
+// Never overwrites a file; a link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked.
+// On Windows a link is placed as src/links.js does (a copy where the system refuses a symlink), and a copy of its own
+// whose source changed is refreshed. For a publish "pr" project it also
 // reports gh's setup (prFindings), each problem as a step. Run it on a branch, then commit
 // what it wrote.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
-// cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process. flock(file)
+// cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process
+// (symlink: fs.symlinkSync or a stand-in, as src/links.js takes it). flock(file)
 // takes the lanes.toml lock as verify's fileLock does (asked once, without waiting; { code: 75 } while another holds it).
 // With neither lockf nor flock on PATH it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -20,12 +23,13 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CONFIG, DEFAULTS, KATA_EXT, LOCK_TOOL_NEXT, NO_LOCK_TOOL, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { fileLock } from "./verify.js";
+import { ownCopy, place, refreshCopy } from "./links.js";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
 const FAILED = Symbol("failed");
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error, platform = process.platform }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync }) {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
 	const wrote = [];
 	let code = 0;
@@ -143,7 +147,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			try { st = lstatSync(dest); } catch {}
 			let old = null;
 			if (st) {
-				if (!st.isSymbolicLink()) return done.push(`kept ${dest}`);
+				if (!st.isSymbolicLink()) {
+					if (!ownCopy(dest, env) || sameContent(dest, src)) return done.push(`kept ${dest}`);
+					refreshCopy(src, dest, env);
+					return done.push(`refreshed ${dest} from ${src} (roundhouse's copy: this system refuses symlinks)`);
+				}
 				old = readlinkSync(dest);
 				if (sameContent(dest, src)) return done.push(`kept ${dest}`);
 			}
@@ -151,12 +159,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			mkdirSync(dirname(dest), { recursive: true });
 			// The prompts are links under HOME, shared by every repo's init: a concurrent init can make one between the
 			// lstat and here. Its link is to this same tool, so it is kept.
-			try { symlinkSync(src, dest); } catch (e) { if (e.code === "EEXIST") return done.push(`kept ${dest}`); throw e; }
-			done.push(old === null ? `linked ${dest} → ${src}` : `relinked ${dest} → ${src} (was ${old})`);
+			let how;
+			try { how = place(src, dest, { platform, env, symlink }); } catch (e) { if (e.code === "EEXIST") return done.push(`kept ${dest}`); throw e; }
+			done.push(how === "copy" ? `copied ${src} to ${dest} (this system refuses symlinks; init refreshes the copy when the tool's file changes)`
+				: old === null ? `linked ${dest} → ${src}` : `relinked ${dest} → ${src} (was ${old})`);
 		};
 		link(join(tool, "omp/kata.js"), join(here, KATA_EXT));
 		excludeFromGit(common, [KATA_EXT]);
-		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink()) todo.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
+		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink() && !ownCopy(join(here, KATA_EXT), env)) todo.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
 		const agentDir = join(home, ".omp/agent");
 		for (const name of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
 			if (existsSync(join(here, ".omp/commands", name))) done.push(`kept .omp/commands/${name} (this project's own /${name.slice(0, -3)})`);

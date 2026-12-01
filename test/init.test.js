@@ -1,16 +1,18 @@
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LOCK_TOOL_NEXT, NO_LOCK_TOOL, lanesFile } from "../src/core.js";
+import { main as doctorMain } from "../src/doctor.js";
 import { main as initMain } from "../src/init.js";
+import { writeCopy } from "../src/links.js";
 import { answer, repoWorld } from "./repo-world.js";
-import { backstop, concurrent as test, isolatedEnv, patient, scratchDir } from "./loop-fixture.js";
+import { backstop, concurrent as test, isolatedEnv, patient, refuseFileLinks, scratchDir } from "./loop-fixture.js";
 import { runCommand } from "../src/command.js";
 
 // Runs roundhouse init in-process on a repoWorld: git comes from the world's model, kata is answered here (project
 // uid UID1, metadata from a test) and every kata call is logged. Nothing touches the real tracker. platform: the OS init
 // is told it runs on (macOS unless a test says), env: additions to the world's.
-function fixture({ commit = false, platform = "darwin", env = {} } = {}) {
+function fixture({ commit = false, platform = "darwin", env = {}, symlink } = {}) {
 	const w = repoWorld({ prefix: "init-" });
 	const r = w.repo(join(w.base, "Repo"), { commit }), repo = r.dir, home = w.home, log = [];
 	let metadata = "{}";
@@ -20,7 +22,7 @@ function fixture({ commit = false, platform = "darwin", env = {} } = {}) {
 		if (cmd[1] === "projects") return answer(0, `{"kata_api_version":1,"project":{"uid":"UID1","name":"${cmd[3]}","metadata":${metadata}},"aliases":[]}`);
 		return undefined; // init: the world's fake kata writes .kata.toml
 	});
-	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo, platform, env }); return { code: o.code, out: o.out + o.err }; };
+	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo, platform, env, ...(symlink && { symlink }) }); return { code: o.code, out: o.out + o.err }; };
 	// tern-kata's lanes file as src/init.js finds it on that platform, under the world's HOME: the test reads no host file, so it runs anywhere.
 	const lanes = { darwin: join(home, "Library/Application Support/tern-kata/lanes.toml"), linux: join(home, ".config/tern-kata/lanes.toml") }[platform];
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
@@ -221,6 +223,47 @@ test("a project's own /roundhouse-next is left to override the shared one", asyn
 	writeFileSync(join(f.repo, ".omp/commands/roundhouse-next.md"), "project prompt");
 	expect((await f.init("--check", "make test")).code).toBe(0);
 	expect(existsSync(f.userNext)).toBe(false);
+});
+
+test("on Windows with symlinks refused: init copies kata.js and every prompt with the tool's bytes; doctor fails a copy of an older prompt, naming it, until init refreshes it; a prompt of the user's own is kept and doctor says so", async () => {
+	const symlink = refuseFileLinks();
+	const f = await fixture({ platform: "win32", symlink });
+	f.metadata('{"tern.lanes":"[]"}'); // no lanes file to place: APPDATA is the next issue's
+	const prompts = join(import.meta.dir, "../prompts"), names = readdirSync(prompts).filter((n) => n.endsWith(".md"));
+	const doctor = async () => JSON.parse((await f.w.main(doctorMain, ["doctor", "--json"], { cwd: f.repo, platform: "win32" })).out).findings.filter((x) => x.area === "links");
+	const r = await f.init("--check", "make test");
+	expect(r.code).toBe(0);
+	expect(r.out).not.toContain("Replace .omp/extensions/kata.js");
+	expect(lstatSync(f.projectKata).isSymbolicLink()).toBe(false);
+	expect(readFileSync(f.projectKata)).toEqual(readFileSync(join(import.meta.dir, "../omp/kata.js")));
+	for (const name of names) {
+		expect(lstatSync(join(f.userNext, "..", name)).isSymbolicLink()).toBe(false);
+		expect(readFileSync(join(f.userNext, "..", name))).toEqual(readFileSync(join(prompts, name)));
+	}
+	expect(symlink.calls.every(([, , type]) => type === "file")).toBe(true);
+	expect((await doctor()).map((x) => x.status)).toEqual(Array(names.length + 1).fill("ok"));
+
+	// What an init of an older tool copied: the tool's prompt has changed since.
+	const old = join(f.w.base, "old-roundhouse-next.md");
+	writeFileSync(old, "an older prompt\n");
+	unlinkSync(f.userNext);
+	writeCopy(old, f.userNext, f.w.env, null);
+	const stale = (await doctor()).find((x) => x.data?.path === f.userNext);
+	expect(stale.status).toBe("fail");
+	expect(stale.text).toContain(f.userNext);
+	expect(stale.next).toContain("Run roundhouse init");
+	const again = await f.init();
+	expect(again.out).toContain(`refreshed ${f.userNext}`);
+	expect(readFileSync(f.userNext)).toEqual(readFileSync(join(prompts, "roundhouse-next.md")));
+	expect((await doctor()).find((x) => x.data?.path === f.userNext).status).toBe("ok");
+
+	// A file of the user's own: never the tool's, so never overwritten.
+	writeFileSync(f.userNext, "my own prompt\n");
+	expect((await f.init()).out).toContain(`kept ${f.userNext}`);
+	expect(readFileSync(f.userNext, "utf8")).toBe("my own prompt\n");
+	const own = (await doctor()).find((x) => x.data?.path === f.userNext);
+	expect(own.status).toBe("fail");
+	expect(own.text).toBe(`${f.userNext} is a file, not roundhouse's link: it doesn't follow tool updates.`);
 });
 
 const lanesOf = (f) => Bun.TOML.parse(readFileSync(f.lanes, "utf8"));

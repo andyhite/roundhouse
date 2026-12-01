@@ -10,7 +10,8 @@ import { fileLock } from "../src/verify.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { feed, JUDGE, probedOnce, until } from "./loop-helpers.js";
-import { claimRecord, cleanup, exited, concurrent as test, onCleanup, owned, readRecord, runsDir, scratchDir, setKata, until as poll, waitFor } from "./loop-fixture.js";
+import { claimRecord, cleanup, exited, concurrent as test, onCleanup, owned, readRecord, refuseFileLinks, runsDir, scratchDir, setKata, until as poll, waitFor } from "./loop-fixture.js";
+import { writeCopy } from "../src/links.js";
 
 afterAll(() => cleanup());
 
@@ -782,8 +783,8 @@ describe("evaluator guard", () => {
 		plant(ext);
 		return ext;
 	};
-	const launches = async (fx) => {
-		const loop = startLoop(fx);
+	const launches = async (fx, opts) => {
+		const loop = startLoop(fx, undefined, opts);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		loop.stop();
 		fx.release();
@@ -802,6 +803,16 @@ describe("evaluator guard", () => {
 			expect(readlinkSync(ext)).toBe(tool);
 		}, 60_000);
 	}
+
+	test("on Windows with symlinks refused, the kata extension is the tool's copy: one the generator edited is put back before the evaluator launches", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-review"]; });
+		const ext = await worktreeWith(fx, (ext) => writeCopy(tool, ext, fx.env, "kata"));
+		writeFileSync(ext, "throw new Error('planted')\n"); // the generator's edit: no longer the copy the tool recorded
+		await launches(fx, { platform: "win32", symlink: refuseFileLinks() });
+		expect(lstatSync(ext).isSymbolicLink()).toBe(false);
+		expect(readFileSync(ext)).toEqual(readFileSync(tool));
+	}, 60_000);
 
 	test("a copy main tracks is left alone", async () => {
 		const fx = await fixture();
