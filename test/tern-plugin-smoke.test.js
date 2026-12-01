@@ -96,9 +96,10 @@ const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 // One project with a loop running a session and its main failing (its Overview card toned error, the Main tile naming
 // it), and one stopped (its card folded to its head with Start), so the head row holds Restart all (its menu Start all
 // and Stop all) and Add project on the Overview's page and the project's own buttons on its page, and with a structured
-// question and a proposal waiting on you, so Needs you's inbox has items. Each page, at each width, reached through the
+// question, a proposal and a tracker ticket's mirror waiting on you, so Needs you's inbox has items; the running one
+// syncs a source, so its page's head row has Sync now and its last sync. Each page, at each width, reached through the
 // rail (ordinary) or the dropdown (narrow), never both: a shot, and what its head row and rail show clipped; on Needs
-// you's pages, a shot more with the question and with the proposal selected beside the list; then the session sheet
+// you's pages, a shot more with the question, the proposal and the mirror selected beside the list; then the session sheet
 // (its buttons whole inside it) and Stop's confirm modal over the block, the same. Every clipped control, at every width
 // and view, is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
 test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-modal control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
@@ -116,7 +117,11 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		{ time: ago(26 * 60), level: "info", issue: null, text: "roundhouse loop  2 slots · tabs in Tern session Roundhouse" },
 	].reverse().map((e) => JSON.stringify(e)).join("\n") + "\n");
 	for (const [n, min] of [[1, 2], [2, 26 * 60], [3, 9 * 24 * 60]]) a.put(`published/${String(n).padStart(40, "0")}.json`, { sha: String(n).padStart(40, "0"), branch: `roundhouse/a${n}`, at: ago(min), remote: "origin", push: "pushed" });
+	// its source: configured (committed), its last pass two minutes ago
+	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", source: { command: "true" } }));
+	run(["git", "-C", a.dir, "commit", "-qam", "source"]);
 	a.put("checks.json", { results: { [run(["git", "-C", a.dir, "rev-parse", "HEAD"]).out.trim()]: { status: "fail", at: 1 } } });
+	a.put("source.json", { at: Date.now() - 2 * 60_000, ok: true, error: null, mirrors: 1, since: null });
 	const at = ago(4);
 	const question = { decision: "Should the new command be called sync or pull?", options: [{ answer: "sync", consequence: "matches the other tools' verb" }, { answer: "pull", consequence: "matches git's verb" }],
 		recommended: "sync", why: "the README already says sync", by: "generator", at };
@@ -124,6 +129,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
 		q1: waiting("q1", "Name the command", { "work.question": question }, [{ author: "generator", body: "Decision: Should the new command be called **sync** or `pull`?", created_at: at }]),
 		p1: waiting("p1", "Fix the check wording", {}, []),
+		m1: { ...waiting("m1", "PROJ-1: Add login", { "source.key": "PROJ-1" }, [{ author: "roundhouse", body: "roundhouse sync: PROJ-1 is yours. Plan it into issues: roundhouse plan m1", created_at: at }]), labels: ["source", "needs-human"] },
 	} }));
 	a.put("proposals/p1.json", { id: "p1", files: ["AGENTS.md"], patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-`bun test` must pass.\n+`bun test` must pass before handoff.\n", branch: "roundhouse/p1", by: "generator", at });
 	setProjects(a.dir, g.dir);
@@ -159,16 +165,16 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			}, 10_000);
 			// a project's page: its name in the head (with its state badge and path), no breadcrumb anywhere; Needs you's
 			// head is the inbox's, its filter at its right
-			if (project) expect(textOf(regions().head)).toContain(project);
+			if (project) expect([textOf(regions().head).includes(project), textOf(regions().head).includes("Synced 2m ago"), buttons("head").includes("Sync now")]).toEqual([true, true, true]);
 			else if (view === "Needs you") expect(textOf(regions().head)).toContain("Questions");
 			else expect(buttons("head")).toContain("Add project");
 			expect(within(regions().main, "bc-crumb")).toEqual([]);
 			const name = `${width}-${project ? "project-" : ""}${view.replace(" ", "-").toLowerCase()}`;
 			shot(name);
 			seen.push(...clipped().map((c) => `${name}: ${c}`), ...barFaults().map((c) => `${name} bar: ${c}`));
-			// the inbox: the question, then the proposal, selected beside the list, each shot
+			// the inbox: the question, the proposal, then the mirror, selected beside the list, each shot
 			if (view === "Needs you") {
-				for (const [item, shown] of [["Name the command", "Reply"], ["Fix the check wording", "Approve"]]) {
+				for (const [item, shown] of [["Name the command", "Reply"], ["Fix the check wording", "Approve"], ["PROJ-1: Add login", "Plan with agent"]]) {
 					await until(`${item} selected at the ${width} width`, () => {
 						if (textOf(regions().answer ?? {}).includes(shown)) return true;
 						const hit = within(regions().main, "sf-item-label").find((n) => n.text?.trim() === item);
@@ -176,7 +182,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 						ctl("wait", "300");
 						return false;
 					}, 10_000);
-					const what = `${name}-${item === "Name the command" ? "question" : "proposal"}`;
+					const what = `${name}-${{ "Name the command": "question", "Fix the check wording": "proposal" }[item] ?? "mirror"}`;
 					shot(what);
 					seen.push(...clipped().map((c) => `${what}: ${c}`));
 				}

@@ -2402,7 +2402,9 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   no read, Queue while its loop isn't running), Main (its state word, ok, failing, checking or not verified, in its
 //   tone), Check (the full check's typical run time, the median of its last 20 runs, and its average wait in line, with
 //   `slower` in warning while checkTimes marks it; empty with no run recorded)), `dirs` (its repo's dirs, worktrees
-//   included), and its rows as Tern table rows ({id, cells})
+//   included), `source` (status's last sync pass, null without a configured source) and `sync` (its line on the
+//   project's page: { text: `Synced 2m ago`, `Not synced yet` or the failed pass's error, tone: muted or error }, null
+//   without a source), and its rows as Tern table rows ({id, cells})
 //   under the columns state, role, model, issue, title, activity, time, cost (model: see modelCell). A session's activity (the block heads
 //   it "Activity") is the state its omp reports (reportedText: "running bun test · 4 min", "waiting for approval",
 //   "retrying anthropic/claude-x (429 …) · 3 min", "idle"; its state cell "retrying" until the watch's provider alert),
@@ -2484,8 +2486,9 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 // - dock and feed rows carry `find`: their issue id, title and text, lower case, which the block's `/` filter searches.
 // - rows, needs and dock rows that aren't disabled carry `menu` while any of their right-click actions can run, as
 //   Tern action names: Sessions: show-tab (↵), open-evidence (e), open-issue (i: kata's web UI for it), pause-loop or
-//   resume-loop (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field), show-tab,
-//   open-issue; Recent: open-evidence, open-issue. An action its key can't run on that row (no tab, no evidence folder,
+//   resume-loop (p), stop-loop (s: opens Stop's confirm); Needs you: reply (selects it, showing its field),
+//   unblock-with-agent (a question's) or plan-with-agent (a mirror's), show-tab, open-issue; Recent: open-evidence,
+//   open-issue. An action its key can't run on that row (no tab, no evidence folder,
 //   no running loop, a draining one) is left out. menuKeys: { [action]: the key it runs, or reply }.
 // - targets: per selectable row id (unique across rows, needs and dock), what its row actions act on:
 //   { name, dir (its repo's main checkout, where `kata ui <id>` runs), id, pane (its Tern pane while it runs), evidence (path: the
@@ -2497,7 +2500,9 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 //   structured form (roundhouse waiting's ask: decision, options, recommended, why, context; the row's reason is its
 //   decision) else null; said: roundhouse's comment after it (a loop escalation's why) else null,
 //   proposal: { files, diff, branch, by, when (how long ago, bare) } for an issue with a pending proposal (the inbox shows
-//   the files and the diff, with Approve and Reject; absent otherwise),
+//   the files and the diff, with Approve and Reject; absent otherwise), plan: a tracker ticket's mirror's key (roundhouse
+//   waiting's `source`: Plan with agent runs `roundhouse plan <id>`; absent otherwise), unblock: on a question there is
+//   to reply to (not a proposal alone, not a mirror), how many its project has (Unblock with agent, Walk me through all N),
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
 //   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree (with ~); "unknown"
 //   where not recorded, but a finished session's worktree is its path with ~, "· removed" after it once the
@@ -2733,6 +2738,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			// a pending proposed change to the guarded files (roundhouse waiting's `proposal`): its row, like a question's, carries
 			// the files and the diff, which the card shows beside its Approve and Reject
 			const p = Array.isArray(i.proposal?.files) && typeof i.proposal.diff === "string" ? i.proposal : null;
+			// a tracker ticket's mirror (roundhouse waiting's `source`, its key): Plan with agent, not Unblock with agent
+			const mirror = typeof i.source === "string" ? i.source : null;
 			const key = `${p ? "proposal" : "question"} ${i.id} ${i.title} ${question}`;
 			// the same issue (two clones of one kata project) is one question, replied to from the first
 			if (!unreadAll && !needed.has(key)) {
@@ -2740,13 +2747,14 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 				const at = Date.parse(i.question?.at ?? p?.at), who = i.question?.author ?? p?.by ?? null;
 				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, name, { id: i.id, title: i.title }, ask?.decision ?? question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), at,
 					{ meta: [name, who, ago(now, at) && `${p && !question ? "proposed" : "asked"} ${ago(now, at)}`].filter(Boolean).join(" · "), author: who, body: question });
-				targets[id] = { dir, id: i.id, pane: null, evidence: evidenceAt(repo, i.id), evidenceShown: homePath(evidenceAt(repo, i.id)), hasEvidence: Boolean(repo.evidence?.(i.id)),
+				targets[id] = { dir, id: i.id, pane: null, evidence: evidenceAt(repo, i.id), evidenceShown: homePath(evidenceAt(repo, i.id)), hasEvidence: Boolean(repo.evidence?.(i.id)), ...(mirror ? { plan: mirror } : {}),
 					asked: null, alert: null, reason: null, clear: null, question, ask, said, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null, when: ago(now, Date.parse(p.at), { bare: true }) } } : {}),
 					detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
-						facts: [["Project", [{ t: name }]], ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
+						facts: [["Project", [{ t: name }]], ...(mirror ? [["Ticket", [{ t: mirror, s: "mono" }]]] : []), ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
 							...(p ? [["Proposes", [{ t: p.files.join(", "), s: "mono" }]], ...(p.branch ? [["Branch", [{ t: p.branch, s: "mono" }]]] : [])] : [])], agent: null,
 						history: issueHistory(s?.issues?.[i.id] ?? [], null, now) } };
-				if (question || !p) replyable.push(targets[id]); // a proposal alone is approved, not replied to (src/unblock.js takes the same ones)
+				// a proposal alone is approved, not replied to, and a mirror is planned (src/unblock.js takes the same ones)
+				if (!mirror && (question || !p)) replyable.push(targets[id]);
 			}
 		}
 		for (const t of replyable) t.unblock = replyable.length;
@@ -2796,7 +2804,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			loopOf(0, []);
 			// no read: its page says only the state it shows, and the rail the same
 			const tone = stateCell.dot;
-			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, source: null, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null, card: cardOf(stateCell, [], null),
+			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, source: null, sync: null, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null, card: cardOf(stateCell, [], null),
 				page: { badge: { text: stateCell.text, tone }, stats: [{ label: "Slots", value: "?", sub: "not read" }, { label: "Main", value: "unknown", tone: "muted" }] }, rail: { detail: stateCell.text, tone } };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
@@ -2998,8 +3006,12 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			...(run && run.limit != null ? [{ label: "Run budget", value: usd(spent), sub: `of ${usd(run.limit)} · ${Math.round((spent / run.limit) * 100)}%`, ...(BUDGET_TONE[run.state] !== "muted" ? { tone: BUDGET_TONE[run.state] } : {}) }] : []),
 		];
 		const railTone = stale || partialRepo ? "muted" : mainWord === "failing" ? "error" : stateShown.dot;
-		// source: status's last sync pass of the project's source ({ at, ok, error, mirrors, since }), null without one
-		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: s.source ?? null,
+		// source: status's last sync pass of the project's source ({ at, ok, error, mirrors, since }), null without one;
+		// sync: what the block's source line says of it ({ text, tone }: `Synced 2m ago` muted, or the failed pass's error)
+		const src = s.source ?? null;
+		const sync = !src ? null : src.ok === false ? { text: src.error || "the last sync failed", tone: "error" }
+			: { text: src.ok ? `Synced ${ago(now, src.at, { secs: true }) || "just now"}` : "Not synced yet", tone: "muted" };
+		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: src, sync,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued.length) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			// landed: issues that reached main per day (landedByDay); null when no read says (a status from before landings)
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByDay(s.landings, now) : null,
@@ -3102,10 +3114,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// for a question or an agent waiting for input (its answer field).
 	const needList = byProject([...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => row)).map((row) => {
 		const t = targets[row.id];
-		return withMenu(row, [...(row.id.startsWith("ask ") || t?.asked != null ? ["reply"] : []), ...(t?.unblock ? ["unblock-with-agent"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
+		return withMenu(row, [...(row.id.startsWith("ask ") || t?.asked != null ? ["reply"] : []), ...(t?.unblock ? ["unblock-with-agent"] : []), ...(t?.plan ? ["plan-with-agent"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
 	});
 	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
-	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply", "unblock-with-agent": "unblock" };
+	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply", "unblock-with-agent": "unblock", "plan-with-agent": "plan" };
 	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row)].filter((r) => !r.disabled).map((r) => [r.id, true]));
 	// the Feed view: newest first (an entry with a bad date last)
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));

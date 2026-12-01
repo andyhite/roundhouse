@@ -1,8 +1,8 @@
 --!strict
 -- The views cases on the fake SDK (test/luau/fake-tern.luau): what the block shows for a tower answer and what its
 -- dialogs, buttons and keys run: Add project and Set up, the two modes, same-named projects, a kv the plugin can't
--- use, a proposal's Approve and Reject, a question's options and replies, Unblock with agent. Their fixtures are
--- cases-views.fixtures.js (towerView answers). Every case name starts with "views:".
+-- use, a proposal's Approve and Reject, a question's options and replies, Unblock with agent, a source's Sync now and a
+-- mirror's Plan with agent. Their fixtures are cases-views.fixtures.js (towerView answers). Every case name starts with "views:".
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 local find, decode, encode = fake.find, fake.jsonDecode, fake.jsonEncode
@@ -971,4 +971,130 @@ case("views: a failed unblock toasts why and shows no tab", function(w)
 	answer(w, lastCall(w), 1, "", "h1 isn't waiting on your reply: no tab opened.")
 	same(lastToast(w), { level = "error", text = "Can't open an agent for h1", sub = "h1 isn't waiting on your reply: no tab opened." }, "the toast")
 	same(w.events, {}, "tabs the block showed")
+end)
+
+-- ---------------------------------------------------------------- a tracker source: Sync now and Plan with agent
+
+local TAU = "/r/tau"
+local function page(b: any, dir: string)
+	b.event({ ev = "select", id = "main.frame.rail.projects", item = "main.frame.rail.projects." .. dir })
+end
+-- The span under v whose text is t: { t, s }, nil for none.
+local function spanOf(v: any, t: string): any?
+	if type(v) ~= "table" then
+		return nil
+	elseif v.t == t then
+		return v
+	end
+	for _, c in v do
+		local hit = spanOf(c, t)
+		if hit then
+			return hit
+		end
+	end
+	return nil
+end
+
+case("views: a project with a source shows its last sync, muted, under its name and Sync now in its head; one without shows neither", function(w)
+	local b = scene(w, { { path = SIGMA }, { path = TAU } }, "views_source")
+	page(b, SIGMA)
+	eq((spanOf(b.view().main, "Synced 2m ago") or {}).s, "muted", "the last sync, muted")
+	eq(act(b, "sync").text, "Sync now", "the button")
+	page(b, TAU)
+	lacks(b.text("main"), "Synced", "tau's sync state")
+	eq(act(b, "sync"), nil, "tau's Sync now")
+end)
+
+case("views: Sync now runs roundhouse sync in the project, disabled and reading Syncing… until it ends, then the new state shows", function(w)
+	local b, watcher = scene(w, { { path = SIGMA }, { path = TAU } }, "views_source")
+	page(b, SIGMA)
+	local before = #watcher.writes
+	b.press("main", "sync")
+	ran(lastCall(w), { "sync" }, SIGMA, "sync", 120000)
+	local busy = act(b, "sync")
+	eq(busy.text, "Syncing…", "the button while it runs")
+	eq(busy.disabled, true, "disabled while it runs")
+	b.click("sync=" .. SIGMA)
+	eq(#w.callsWith("sync"), 1, "a second press while it runs")
+	answer(w, lastCall(w), 0, "")
+	eq(act(b, "sync").text, "Sync now", "the button once it ends")
+	yes(not act(b, "sync").disabled, "enabled once it ends")
+	yes(#watcher.writes > before, "the watcher asked again after it")
+	eq(#w.toasts, 0, "toasts of a sync that passed")
+	w.say(watcher, FIXTURES.views_source_synced)
+	eq((spanOf(b.view().main, "Synced 1s ago") or {}).s, "muted", "the new state")
+end)
+
+case("views: a failed Sync now toasts its error; a failing source shows the error in its place", function(w)
+	local b, watcher = scene(w, { { path = SIGMA }, { path = TAU } }, "views_source")
+	page(b, SIGMA)
+	b.press("main", "sync")
+	answer(w, lastCall(w), 1, "", "the source command exited 1: tracker: 401 unauthorized")
+	same(lastToast(w), { level = "error", text = "Sync failed", sub = "the source command exited 1: tracker: 401 unauthorized" }, "the toast")
+	eq(act(b, "sync").text, "Sync now", "the button once it ends")
+	w.say(watcher, FIXTURES.views_source_failed)
+	eq((spanOf(b.view().main, "the source command exited 1: tracker: 401 unauthorized") or {}).s, "error", "the error, in its tone")
+	lacks(b.text("main"), "Synced", "the old state")
+end)
+
+case("views: a mirror offers Plan with agent, not Unblock with agent, and a question beside it is unchanged; Walk me through counts only the questions", function(w)
+	local b = scene(w, { { path = SIGMA }, { path = TAU } }, "views_source")
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.needs" })
+	selectItem(b, ask(SIGMA, "m1"))
+	has(b.text("main"), "PROJ-1 was assigned to you", "m1's message")
+	eq(act(b, "plan").text, "Plan with agent", "the button")
+	eq(act(b, "unblock"), nil, "Unblock with agent on a mirror")
+	eq(act(b, "unblock-all"), nil, "Walk me through on a mirror")
+	yes(editor(b), "m1's reply field")
+	selectItem(b, ask(SIGMA, "h1"))
+	eq(act(b, "plan"), nil, "Plan with agent on a question")
+	eq(act(b, "unblock").text, "Unblock with agent", "h1's button")
+	eq(act(b, "unblock-all").text, "Walk me through all 2", "one mirror and two questions")
+end)
+
+case("views: Plan with agent, or its right-click entry, runs roundhouse plan <id> in the mirror's project and the block shows the tab it opened; a failure toasts", function(w)
+	local b = scene(w, { { path = SIGMA }, { path = TAU } }, "views_source")
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.needs" })
+	selectItem(b, ask(SIGMA, "m1"))
+	b.press("main", "plan")
+	ran(lastCall(w), { "plan", "m1" }, SIGMA, "plan", 30000)
+	same(w.events, {}, "the block shows a tab before the command has opened one")
+	answer(w, lastCall(w), 0, '{"block":9,"issue":"m1"}')
+	same(w.events, { { pane = 5, open = "roundhouse://focus/9" } }, "the block's open")
+	same(lastToast(w), { level = "success", text = "Opened an agent for m1" }, "the toast")
+	-- the right-click menu's Plan with agent on m1's row, with h1 selected
+	selectItem(b, ask(SIGMA, "h1"))
+	local row = nil
+	for _, r in b.state.data.needs do
+		if r.id == ask(SIGMA, "m1") then
+			row = r
+		end
+	end
+	yes(row and table.find(row.menu, "plan-with-agent"), "m1's menu")
+	b.event({ ev = "action", id = INBOX, item = ask(SIGMA, "m1"), act = "plan-with-agent" })
+	ran(lastCall(w), { "plan", "m1" }, SIGMA, "the menu's plan", 30000)
+	answer(w, lastCall(w), 1, "", "m1 is closed: no tab opened.")
+	same(lastToast(w), { level = "error", text = "Can't open an agent for m1", sub = "m1 is closed: no tab opened." }, "the failure's toast")
+	eq(#w.events, 1, "tabs the block showed")
+end)
+
+case("views: replying to a mirror sends it through roundhouse reply and dismisses it from the inbox", function(w)
+	local b = scene(w, { { path = SIGMA }, { path = TAU } }, "views_source")
+	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.needs" })
+	selectItem(b, ask(SIGMA, "m1"))
+	typeText(b, "Not mine")
+	eq(b.key("enter", nil, { meta = true }), true, "⌘↵ taken")
+	ran(lastCall(w), { "reply", "m1", "-m", "Not mine" }, SIGMA, "the reply", 30000)
+	answer(w, lastCall(w), 0, "Posted your reply on m1; removed needs-human.\n")
+	same(needIds(b, SIGMA), { ask(SIGMA, "h1"), ask(SIGMA, "h2") }, "the items once m1 is answered")
+end)
+
+case("views: the Queue shows a mirror's source: reason under Not ready", function(w)
+	local b = scene(w, { { path = SIGMA }, { path = TAU } }, "views_source")
+	page(b, SIGMA)
+	tab(b, "queue")
+	local main = b.text("main")
+	has(main, "Not ready", "the rule")
+	has(main, "PROJ-1 Add login", "the mirror's row")
+	has(main, "source: needs planning", "its reason")
 end)

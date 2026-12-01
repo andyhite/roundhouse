@@ -4,7 +4,8 @@
 //   why being work.attention_msg (for an issue waiting only on its proposal, what to run), question the comment that asks
 //   and reason roundhouse's newer comment beside it, a loop escalation's (core questionOf); ask, the question's structured
 //   form when it has one (work.question, core storedQuestion): { decision, options: [{ answer, consequence }],
-//   recommended, why, context }, else null; proposal, only when one is pending: { files, diff, branch, by, at }.
+//   recommended, why, context }, else null; proposal, only when one is pending: { files, diff, branch, by, at }; source,
+//   only on a tracker ticket's mirror (labels source, src/sources.js): its source.key.
 // roundhouse reply <id> [--budget <usd>] [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required; with --budget
 //   the text defaults to "Budget for this issue raised to $<usd>.") as your comment, then takes
 //   needs-human off. When your comment with this same text is already the newest (an earlier reply went out but the label
@@ -69,9 +70,10 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const withProposal = (e) => (proposals.has(e.id) ? { ...e, proposal: proposals.get(e.id) } : e);
 			const asked = issues.map(async (i) => {
 				const shown = await show(i.short_id), q = questionOf(shown.comments, human);
+				const key = i.metadata?.["source.key"], mirror = (i.labels ?? []).includes("source") && typeof key === "string";
 				return [i.created_at, withProposal({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null,
 					question: q && { author: q.author, at: q.created_at, body: q.body }, reason: q?.reason ? { at: q.reason.created_at, body: q.reason.body } : null,
-					ask: storedQuestion(shown.issue, q) })];
+					ask: storedQuestion(shown.issue, q), ...(mirror ? { source: key } : {}) })];
 			});
 			// An issue waiting only on its proposal (its session handed off; it may be closed, landed): no question to answer.
 			const proposed = [...proposals.keys()].filter((id) => !issues.some((i) => i.short_id === id)).map(async (id) => {

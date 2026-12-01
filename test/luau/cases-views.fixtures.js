@@ -98,6 +98,20 @@ const inbox = view([{
 	waiting: [{ id: "h1", title: "Decide h1", question: { author: "evaluator", at: iso(5 * MIN), body: "Which name should the parser use?" }, ask: null, reason: null }],
 }]);
 
+// ── Source: sigma syncs a tracker; m1 mirrors PROJ-1 (in its inbox and under its Queue's Not ready) beside two questions.
+// tau has no source. Each answer is sigma's last sync: 2m ago, a second ago (after Sync now), or failing.
+const sigma = (source) => ({
+	dir: "/r/sigma", name: "sigma", listed: true, last: null, error: null, feed: [],
+	status: status({ slots: 1, source, queue: { ready: [], notReady: [{ id: "m1", title: "PROJ-1 Add login", priority: 2, why: "source: needs planning" }] } }),
+	waiting: [
+		{ id: "m1", title: "PROJ-1 Add login", question: { author: "roundhouse", at: iso(9 * MIN), body: "PROJ-1 was assigned to you: plan it." }, ask: null, reason: null, source: "PROJ-1" },
+		{ id: "h1", title: "Decide h1", question: { author: "evaluator", at: iso(5 * MIN), body: "Which name should the parser use?" }, ask: null, reason: null },
+		{ id: "h2", title: "Decide h2", question: { author: "evaluator", at: iso(4 * MIN), body: "Keep the old flag?" }, ask: null, reason: null },
+	],
+});
+const tau = { dir: "/r/tau", name: "tau", listed: true, last: null, error: null, waiting: [], feed: [], status: stopped() };
+const synced = (agoMs) => ({ at: NOW - agoMs, ok: true, error: null, mirrors: 1, since: null });
+
 export function fixtures() {
 	return {
 		views_modes: json(view(modes)),
@@ -113,6 +127,9 @@ export function fixtures() {
 		views_questions: json(questions),
 		views_inbox: json(inbox),
 		views_unblock: json(unblock),
+		views_source: json(view([sigma(synced(2 * MIN)), tau])),
+		views_source_synced: json(view([sigma(synced(1000)), tau])),
+		views_source_failed: json(view([sigma({ at: NOW - MIN, ok: false, error: "the source command exited 1: tracker: 401 unauthorized", mirrors: null, since: NOW - 5 * MIN }), tau])),
 		views_alarm_kvt: json(view([alarm([a1]), kvs, kvt], al1.seen)),
 	};
 }

@@ -86,7 +86,13 @@
 -- one, Something else… takes a typed answer instead, and its Reply sends the answer picked or typed the same way.
 -- A question (towerView's target `unblock`, its project's count of questions) also has Unblock with agent and, from two,
 -- Walk me through all N: `roundhouse unblock <id>` (or `--all`) in the repo opens an omp tab that walks you through them
--- (src/unblock.js), which the block then shows (roundhouse://focus/<block>); a failure toasts why.
+-- (src/unblock.js), which the block then shows (roundhouse://focus/<block>); a failure toasts why. A tracker ticket's
+-- mirror (towerView's target `plan`) has Plan with agent in their place: `roundhouse plan <id>` (src/plan.js) the same way.
+--
+-- A project with a source (towerView's section `sync`) shows in its page's head the last sync's state (under its name)
+-- and Sync now (first of its buttons), which runs `roundhouse sync` in its checkout (loop running or not): disabled,
+-- reading Syncing…, until it ends, then a poll draws the new state; a failure toasts its error. One run per project at
+-- a time in a block (its state.syncing).
 -- An issue with a pending proposed change to the guarded files (276f) is an item of kind proposal: it shows its files,
 -- branch and author, its diff, a reason field, Approve (`roundhouse approve <id>`, ⌘↵ while no question comes with it)
 -- and Reject (`roundhouse approve <id> --reject -m <draft>`, the draft being the reason; disabled while it's empty). An
@@ -2275,22 +2281,26 @@ local function openIssue(state: any, cx: BlockCx): boolean
 	return true
 end
 
--- Unblock with agent (all = Walk me through all N): `roundhouse unblock <id>` (or `--all`) in the question's project opens an
--- omp tab that walks you through it (src/unblock.js), then the block shows that tab; a failure says why. Only on a
--- question there is to reply to (towerView's target `unblock`: that project's count of them).
-local function unblock(state: any, cx: BlockCx, all: boolean): boolean
+-- Unblock with agent ("unblock"; "unblock-all" = Walk me through all N): `roundhouse unblock <id>` (or `--all`) in the
+-- question's project opens an omp tab that walks you through it (src/unblock.js); only on a question there is to reply
+-- to (towerView's target `unblock`: that project's count of them). Plan with agent ("plan"): `roundhouse plan <id>` in a
+-- tracker ticket's mirror's project (towerView's target `plan`) opens an omp tab that plans it into issues (src/plan.js).
+-- Either prints { block }: the block then shows that tab, and a failure says why.
+local function agent(state: any, cx: BlockCx, kind: string): boolean
 	local t = target(state)
-	if not (t and t.unblock) then
+	if not (t and (if kind == "plan" then t.plan else t.unblock)) then
 		return false
 	end
+	local all = kind == "unblock-all"
+	local args = if kind == "plan" then { "plan", t.id } else { "unblock", if all then "--all" else t.id }
 	local what = if all then `{t.unblock} issues waiting on you` else t.id
-	local ok, err = pcall(roundhouse, { "unblock", if all then "--all" else t.id }, t.dir, 30000, function(r: any)
+	local ok, err = pcall(roundhouse, args, t.dir, 30000, function(r: any)
 		local okJson, v = pcall(tern.json.decode, r.stdout or "")
 		if r.status == 0 and okJson and type(v) == "table" and v.block ~= nil then
 			cx:open(`roundhouse://focus/{v.block}`)
 			cx:toast("success", `Opened an agent for {what}`)
 		else
-			cx:toast("error", `Can't open an agent for {what}`, failureText(r, "roundhouse unblock", 30000))
+			cx:toast("error", `Can't open an agent for {what}`, failureText(r, "roundhouse " .. args[1], 30000))
 		end
 	end)
 	if not ok then
@@ -2327,8 +2337,8 @@ local function rowKey(state: any, cx: BlockCx, k: string): boolean
 		return evidence(state, cx)
 	elseif k == "i" then
 		return openIssue(state, cx)
-	elseif k == "unblock" then -- the right-click menu's Unblock with agent (no key of its own)
-		return unblock(state, cx, false)
+	elseif k == "unblock" or k == "plan" then -- the right-click menu's Unblock or Plan with agent (no key of their own)
+		return agent(state, cx, k)
 	elseif k ~= "p" and k ~= "s" then
 		return false
 	end
@@ -2480,6 +2490,8 @@ local function detailCard(state: any, asking: any): any
 			table.insert(agentButtons, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", icon = "list-checks", size = "sm", actions = { click = "unblock-all" } }))
 		end
 		table.insert(body, tern.ui.node("row", { key = "unblock", gap = "sm" }, agentButtons))
+	elseif t.plan then -- a tracker ticket's mirror: an agent to plan it into issues
+		table.insert(body, tern.ui.node("row", { key = "plan", gap = "sm" }, { tern.ui.button("Plan with agent", { key = "plan", icon = "app-omp", size = "sm", actions = { click = "plan" } }) }))
 	end
 	table.insert(body, tern.ui.kv(d.facts))
 	if d.agent then
@@ -2683,6 +2695,8 @@ local function inboxDetail(state: any, row: any): any
 		if t.unblock > 1 then
 			table.insert(headActs, tern.ui.button(`Walk me through all {t.unblock}`, { key = "unblock-all", icon = "list-checks", variant = "quiet", actions = { click = "unblock-all" } }))
 		end
+	elseif t.plan then
+		table.insert(headActs, tern.ui.button("Plan with agent", { key = "plan", icon = "app-omp", variant = "quiet", actions = { click = "plan" } }))
 	end
 	local kind = string.upper(string.sub(it.kind, 1, 1)) .. string.sub(it.kind, 2)
 	local nodes = {
@@ -3286,7 +3300,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the watcher's latest answer until the next
-		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the mode, its view and its selection (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -3360,7 +3374,12 @@ tern.block.define("loops", {
 		local inboxPage = overview and state.view == "needs" and data ~= nil and #data.sections > 0
 		local headEnd = {}
 		if proj then
-			-- a project's page: its own buttons (its Overview card's), the head's size, as the Overview's
+			-- a project's page: its own buttons (its Overview card's), the head's size, as the Overview's; Sync now first while
+			-- it has a source (towerView's sync; Syncing…, disabled, while roundhouse sync runs)
+			if proj.sync then
+				local busy = state.syncing[proj.dir] == true
+				table.insert(headEnd, tern.ui.button(if busy then "Syncing…" else "Sync now", { key = "sync", icon = "repeat", size = "md", disabled = busy, busy = busy, actions = { click = "sync=" .. proj.dir } }))
+			end
 			for _, b in projectButtons(state, proj, primary(state), nil, "md") do
 				table.insert(headEnd, b)
 			end
@@ -3395,10 +3414,11 @@ tern.block.define("loops", {
 		local head
 		if proj then
 			-- a project's page: its name and its state's badge (towerView's page), the tile toned as that state; under them
-			-- its path (cut in the middle, keeping the checkout's own name) and freshness while stale
+			-- its path (cut in the middle, keeping the checkout's own name), its source's last sync (muted, or its error)
+			-- and freshness while stale
 			local badge = proj.page and proj.page.badge
 			head = pageHead("head", "repeat", badge and badge.tone, proj.name, badge and tern.ui.node("badge", { key = "state", text = badge.text, tone = badge.tone }),
-				{ tern.ui.span(proj.path, "path muted"), tern.ui.span(updated, tone) }, headEnd)
+				{ tern.ui.span(proj.path, "path muted"), tern.ui.span(if proj.sync then " · " else "", "muted"), tern.ui.span(if proj.sync then proj.sync.text else "", if proj.sync then proj.sync.tone else "muted"), tern.ui.span(updated, tone) }, headEnd)
 		elseif inboxPage then
 			head = pageHead("head", "inbox", "warning", "Needs you", nil, { tern.ui.span(data.inbox.all.meta, "muted"), tern.ui.span(updated, tone) }, headEnd)
 		else
@@ -3766,8 +3786,34 @@ tern.block.define("loops", {
 			evidence(state, cx)
 		elseif ev.ev == "action" and ev.act == "issue" then
 			openIssue(state, cx)
-		elseif ev.ev == "action" and (ev.act == "unblock" or ev.act == "unblock-all") then
-			unblock(state, cx, ev.act == "unblock-all")
+		elseif ev.ev == "action" and (ev.act == "unblock" or ev.act == "unblock-all" or ev.act == "plan") then
+			agent(state, cx, ev.act)
+		elseif ev.ev == "action" and ev.act == "sync" and type(ev.value) == "string" then
+			-- Sync now: `roundhouse sync` in that project (120 s: the source command may be a slow tracker query), one at a
+			-- time per project in this block; once it ends a poll brings the state it recorded, and a failure toasts
+			local dir = ev.value
+			if not state.syncing[dir] then
+				local function settle()
+					state.syncing[dir] = nil
+					pollNow()
+					if blocks[cx] then
+						cx:render()
+					end
+				end
+				state.syncing[dir] = true
+				local ok, err = pcall(roundhouse, { "sync" }, dir, 120000, function(r: any)
+					if r.status ~= 0 and blocks[cx] then
+						cx:toast("error", "Sync failed", failureText(r, "roundhouse sync", 120000))
+					end
+					settle()
+				end)
+				if not ok then
+					cx:toast("error", "Sync failed", tostring(err))
+					settle()
+				else
+					cx:render()
+				end
+			end
 		elseif ev.ev == "action" and type(ev.item) == "string" and state.data and state.data.menuKeys and state.data.menuKeys[ev.act] then
 			-- a row's right-click choice (towerView's menu): the row becomes the selection, then its key runs on it
 			if state.data.ids[ev.item] then

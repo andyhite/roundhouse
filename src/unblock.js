@@ -1,7 +1,7 @@
 // roundhouse unblock <id>… | --all: opens an interactive omp tab that walks you through issues waiting on your reply (the
 // Roundhouse block's Unblock with agent and Walk me through all N). It reads `roundhouse waiting` (src/reply.js) in-process
 // and takes the named issues, or with --all every issue there with a question to answer (not one waiting only on its proposed
-// change), oldest first. Then `tern new tab` (in the Tern session shown) in the project's checkout runs omp on
+// change, nor a tracker ticket's mirror: roundhouse plan plans those), oldest first. Then `tern new tab` (in the Tern session shown) in the project's checkout runs omp on
 // `/roundhouse-unblock <id>…` (prompts/roundhouse-unblock.md, the same command you can type in any omp session) with only
 // read-only tools; the agent reads each question from `roundhouse waiting`, explains the decision and, once you decide, posts
 // your answer with `roundhouse reply` (this tool's, first on its PATH), which unblocks the issue as a reply from the block does.
@@ -29,7 +29,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const code = await replyMain({ argv: ["waiting"], cwd: root, env, run, stdout: (t) => { listed += t; }, stderr: (t) => { why += `${t}\n`; } });
 		if (code) throw new Error(`roundhouse waiting: ${why.trim() || `exited ${code}`}`);
 		const waiting = JSON.parse(listed).filter((e) => e.question || !e.proposal); // a proposal alone is approved, not replied to
-		const picked = all ? waiting : ids.map((id) => waiting.find((e) => e.id === id) ?? id);
+		const picked = all ? waiting.filter((e) => !e.source) : ids.map((id) => waiting.find((e) => e.id === id) ?? id);
 		const gone = picked.filter((e) => typeof e === "string");
 		if (gone.length) throw new Error(`${gone.join(", ")} ${gone.length === 1 ? "isn't" : "aren't"} waiting on your reply: no tab opened.`);
 		if (!picked.length) throw new Error("Nothing is waiting on your reply: no tab opened.");

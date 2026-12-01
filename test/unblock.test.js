@@ -59,8 +59,9 @@ test("the tab is opened in the repository's top folder even from a folder inside
 	expect(f.tabs()[0][4]).toBe(f.r.dir);
 });
 
-test("--all takes every issue waiting on your reply, oldest first, in one tab; one waiting only on its proposal is left out", async () => {
-	const f = fixture(asked("h2", "red or blue?\nBlue costs a day.", 3), asked("h1", "which one?", 2), { ...asked("g1", "", 4), labels: [] });
+test("--all takes every issue waiting on your reply, oldest first, in one tab; one waiting only on its proposal and a tracker ticket's mirror are left out", async () => {
+	const mirror = { ...asked("m1", "PROJ-1 was assigned to you: plan it.", 1), labels: ["needs-human", "source"], metadata: { "source.key": "PROJ-1" } };
+	const f = fixture(asked("h2", "red or blue?\nBlue costs a day.", 3), asked("h1", "which one?", 2), { ...asked("g1", "", 4), labels: [] }, mirror);
 	// p1 waits only on its proposal to AGENTS.md: it is approved, not replied to
 	const proposals = join(f.r.common, "roundhouse/proposals");
 	mkdirSync(proposals, { recursive: true });

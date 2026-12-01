@@ -1251,18 +1251,22 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	mkdirSync(join(a.dir, ".worktrees/a1/.evidence/a1"), { recursive: true });
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
-	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [] } } }));
+	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [] },
+		m1: { short_id: "m1", title: "PROJ-1: Add login", status: "open", labels: ["source", "needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: { "source.key": "PROJ-1" }, comments: [] } } }));
 	mkdirSync(join(b.dir, ".worktrees/b1/.evidence/b1"), { recursive: true });
 	const menu = (rows, id) => rows.find((x) => x.id === id).menu;
 	let v = await tower(a.dir, b.dir);
 	// every action names the key it runs on the row
-	expect(v.menuKeys).toEqual({ "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply", "unblock-with-agent": "unblock" });
+	expect(v.menuKeys).toEqual({ "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply", "unblock-with-agent": "unblock", "plan-with-agent": "plan" });
 	expect(menu(v.rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue", "pause-loop", "stop-loop"]);
 	// what can't run is left out: a blocked run has no tab or evidence folder
 	expect(menu(v.rows, "run r3")).toEqual(["open-issue", "pause-loop", "stop-loop"]);
 	expect(menu(v.dock, "done f1")).toEqual(["open-evidence", "open-issue"]);
 	// Needs you: reply for a question or an agent waiting for input, unblock-with-agent for a question, show-tab with a tab, open-issue for any issue
 	expect(menu(v.needs, `ask ${b.dir}#q1`)).toEqual(["reply", "unblock-with-agent", "open-issue"]);
+	// a tracker ticket's mirror: plan-with-agent in unblock-with-agent's place; q1 alone counts toward Walk me through
+	expect(menu(v.needs, `ask ${b.dir}#m1`)).toEqual(["reply", "plan-with-agent", "open-issue"]);
+	expect([v.targets[`ask ${b.dir}#m1`].plan, v.targets[`ask ${b.dir}#m1`].unblock, v.targets[`ask ${b.dir}#q1`].unblock]).toEqual(["PROJ-1", undefined, 1]);
 	expect(menu(v.needs, "run r2")).toEqual(["show-tab", "open-issue"]); // an alert: nothing to reply to
 	expect(menu(v.needs, "run r3")).toEqual(["open-issue"]); // blocked: no tab, nothing to reply to
 	// open-issue runs `kata ui <id>` in the issue's repo: its target names both

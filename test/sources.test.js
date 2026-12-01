@@ -78,6 +78,10 @@ describe("roundhouse sync", () => {
 		expect(w.writes().length).toBe(writes);
 		const text = await w.sync();
 		expect(text.out).toBe("0 created, 0 updated, 0 closed, 0 reopened, 0 held, 2 unchanged");
+		// roundhouse waiting marks each as a mirror with its key: the block plans it rather than unblocking it
+		const out = [];
+		expect(await replyMain({ argv: ["waiting"], cwd: w.root, env: { HOME: w.dir }, run: w.run, stdout: (t) => out.push(t), stderr: () => {} })).toBe(0);
+		expect(JSON.parse(out.join("")).map((e) => [e.id, e.source])).toEqual([["s1", "A-1"], ["s2", "B-2"]]);
 	});
 
 	test("a changed ticket rewrites its mirror only; with a child the changed-after-planning comment appears once and the child stays byte-identical", async () => {
