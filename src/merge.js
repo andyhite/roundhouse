@@ -78,7 +78,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
-import { onExit, runCommand } from "./command.js";
+import { killTree, onExit, runCommand } from "./command.js";
 import { lockTool, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
 import { fileLock, startVerify } from "./verify.js";
 
@@ -93,10 +93,10 @@ const KEEP = 200; // publish records kept, newest by mtime (plus every unresolve
 export const clean = (s) => s.replace(/:\/\/[^/@\s]*@/g, "://");
 const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
-// The push: git in a process group of its own, stdin /dev/null and its output in a file, so a hook or ssh the push
-// started can't keep a pipe open past its exit or its kill; exited follows git's own exit (onExit: the event can go
-// missing, src/command.js).
-export function pushCommand(cmd, { cwd, env, file }) {
+// The push: git in a process group of its own (on Windows, where there are none, killTree stops its tree), stdin
+// /dev/null and its output in a file, so a hook or ssh the push started can't keep a pipe open past its exit or its
+// kill; exited follows git's own exit (onExit: the event can go missing, src/command.js).
+export function pushCommand(cmd, { cwd, env, file, platform = process.platform }) {
 	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 	const fd = openSync(file, "w");
 	let p;
@@ -107,12 +107,12 @@ export function pushCommand(cmd, { cwd, env, file }) {
 			rmSync(file, { force: true });
 			resolve({ code, out });
 		};
-		p = nodeSpawn(cmd[0], cmd.slice(1), { cwd, env, detached: true, stdio: ["ignore", fd, fd] });
+		p = nodeSpawn(cmd[0], cmd.slice(1), { cwd, env, detached: platform !== "win32", windowsHide: true, stdio: ["ignore", fd, fd] });
 		const stop = onExit(p, (code, signal) => done(code ?? exitFor(signal)));
 		p.on("error", (e) => { stop(); writeFileSync(file, e.message); done(127); });
 	});
 	closeSync(fd);
-	return { exited, kill: (signal) => { try { process.kill(-p.pid, signal); } catch {} } };
+	return { exited, kill: (signal) => { try { killTree(p.pid, signal, { platform }); } catch {} } };
 }
 
 // A push, bounded and never interactive: GIT_TERMINAL_PROMPT=0 makes git fail where it would ask for credentials;

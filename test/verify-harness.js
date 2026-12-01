@@ -71,7 +71,9 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel() } = {}) {
 
 	// roundhouse verify <args> in repo r (at cwd, its root by default), named name on its order. stall(args): a promise a
 	// git call of this verify waits for. out and err: what it printed, then its check's output. pid: its own, else a new one.
-	world.verify = (r, name, { args = ["--for", name], env: extra = {}, stubborn = false, cwd = r.dir, effect = null, pid = ++pids } = {}) => {
+	// platform: the OS verify is told it runs on; POSIX's by default, whatever runs the test: the world's checks are its
+	// effects, so no sh is looked for on its PATH (it has none).
+	world.verify = (r, name, { args = ["--for", name], env: extra = {}, stubborn = false, cwd = r.dir, effect = null, pid = ++pids, platform = "linux" } = {}) => {
 		const v = { name, pid, out: "", err: "", signals: [], check: null, command: null, code: undefined, stall: null };
 		live.add(pid);
 		const run = async (cmd, opts = {}) => {
@@ -110,7 +112,7 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel() } = {}) {
 			return child;
 		};
 		const kill = (target, signal) => {
-			const c = running.get(-target);
+			const c = running.get(target);
 			if (!c) throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
 			c.v.signals.push(signal);
 			if (signal === "SIGKILL" || !c.stubborn) end(null, signal, signal === "SIGKILL" ? "kill" : "term");
@@ -118,7 +120,7 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel() } = {}) {
 		v.exit = (code = 0) => end(code, null, "exit");
 		v.running = () => !!v.check && live.has(v.check.pid);
 		v.handle = startVerify({
-			argv: ["verify", ...args], cwd, env: { ...env, ...extra }, run, spawn, flock, clock, pid, alive, kill, exit: () => {},
+			argv: ["verify", ...args], cwd, env: { ...env, ...extra }, run, spawn, flock, clock, pid, alive, kill, platform, exit: () => {},
 			stdout: (text) => { v.out += `${text}\n`; }, stderr: (text) => { v.err += `${text}\n`; },
 		});
 		v.signal = (name) => v.handle.signal(name);

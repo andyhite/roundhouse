@@ -44,7 +44,8 @@ export function toolFindings({ version, path }, which = Bun.which) {
 // tool isn't on PATH: why) or "unavailable" (nothing implements it on this OS: why). Locks are required (lockTool);
 // keep-awake's inhibitor is caffeinate on macOS and systemd-inhibit on Linux (none on Windows); screen-lock detection
 // (ioreg on macOS, loginctl on Linux, for holdWhenLocked and the locked-screen alert; none on Windows); board lanes are tern-kata's machine lanes.toml,
-// path being lanesFile's. doctor reports them (platformFindings), init seeds the lanes there and the loop's startup acts on them.
+// path being lanesFile's; on Windows only, shell: the sh check, precheck and notify run with (findShell), required.
+// doctor reports them (platformFindings), init seeds the lanes there and the loop's startup acts on them.
 const OS_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
 // tern-kata's lanes.toml on platform, or null (Windows without APPDATA).
 export function lanesFile(platform, env = process.env) {
@@ -73,6 +74,20 @@ export const stateDir = (env = process.env, platform = process.platform) => plat
 	? win32.join(winAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : env.LOCALAPPDATA || winProfile(env, "Local"), "roundhouse")
 	: posix.join(env.XDG_STATE_HOME || posix.join(env.HOME || homedir(), ".local/state"), "roundhouse");
 const pathsOf = (platform) => (platform === "win32" ? win32 : posix);
+// The sh that runs check, precheck and notify (`sh -c`, on every OS): { path, git }. On macOS and Linux, PATH's sh, as
+// spawn finds it ("sh"). On Windows, PATH's sh, else the one in the Git for Windows install PATH's git belongs to (git
+// at <Git>\cmd, <Git>\bin or <Git>\mingw64\bin; sh at <Git>\usr\bin or <Git>\bin), git true then; path null when neither.
+export function findShell(platform, which = Bun.which) {
+	if (platform !== "win32") return { path: "sh", git: false };
+	const onPath = which("sh");
+	if (onPath) return { path: onPath, git: false };
+	const git = which("git");
+	for (let dir = git && dirname(dirname(git)), n = 0; dir && n < 2; dir = dirname(dir), n++)
+		for (const sh of [join(dir, "usr", "bin", "sh.exe"), join(dir, "bin", "sh.exe")]) if (existsSync(sh)) return { path: sh, git: true };
+	return { path: null, git: false };
+}
+export const NO_SHELL = "sh isn't on PATH, nor in the Git for Windows install of PATH's git: check, precheck and notify run with sh -c";
+export const SHELL_NEXT = "Install Git for Windows (https://gitforwindows.org), which ships sh, or put an sh on PATH.";
 export function platformFeatures({ platform = process.platform, which = Bun.which, env = process.env } = {}) {
 	// tools: the tool implementing the feature on each OS that has one.
 	const byOs = (feature, tools, effect) => {
@@ -88,7 +103,13 @@ export function platformFeatures({ platform = process.platform, which = Bun.whic
 		keepAwake: byOs("keep-awake", { darwin: "caffeinate", linux: "systemd-inhibit" }, "the machine may sleep while sessions run"),
 		screenLock: screenLockFeature(platform, which, env, byOs),
 		lanes: { feature: "board lanes", required: false, state: lanes ? "on" : "off", tool: null, path: lanes, why: lanes ? null : "APPDATA isn't set; init can't seed tern-kata's board lanes", next: null },
+		...(platform === "win32" && { shell: shellFeature(which) }), // macOS and Linux always have one
 	};
+}
+// Windows' sh (findShell), required: without it no check runs.
+function shellFeature(which) {
+	const { path, git } = findShell("win32", which);
+	return { feature: "shell", required: true, state: path ? "on" : "off", tool: git ? "Git for Windows' sh" : "sh", path, why: path ? null : NO_SHELL, next: path ? null : SHELL_NEXT };
 }
 // Screen-lock detection: ioreg on macOS; on Linux loginctl, reading systemd-logind's LockedHint for the loop's login
 // session (XDG_SESSION_ID), so a machine or service with no login session has none (an ssh session has one, which

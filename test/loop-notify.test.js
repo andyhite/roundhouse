@@ -46,6 +46,21 @@ describe("notify hook", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(loop.out.split("The notify command failed (exit 3)").length - 1).toBe(1);
 	}, 30_000);
+
+	test("a notify command that can't be started (on Windows, through the sh found there) is reported once and the loop carries on", async () => {
+		const hook = "a hook its sh can't start";
+		const fx = await fixture({ notify: hook });
+		let tries = 0;
+		fx.hooks.set(hook, () => { tries++; throw Object.assign(new Error("spawn sh ENOENT"), { code: "ENOENT" }); }); // as spawn throws for a program it can't start
+		nothing(fx);
+		const loop = startLoop(fx, undefined, { platform: "win32" });
+		await waitingOnYou(fx);
+		await waitFor(fx, "two attempts", () => tries >= 2);
+		await fx.rounds("pause", 3);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(loop.out.split("The notify command failed (spawn sh ENOENT)").length - 1).toBe(1);
+	}, 30_000);
 });
 
 

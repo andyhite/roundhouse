@@ -430,7 +430,7 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 		if (cmd.join(" ") === "omp auth-gateway stdio") return gateway(fx, opts.env ?? fx.env, track);
 		if (cmd[0] === "tern" && cmd[1] === "events") return ternEvents(fx, cmd);
 		if (cmd[0] === "tern" && cmd[1] === "wait") return ternWait(fx, cmd);
-		if (cmd[0] === "sh" && cmd[1] === "-c" && cmd[3] === "roundhouse-notify" && fx.hooks.has(cmd[2])) return { exited: Promise.resolve(fx.hooks.get(cmd[2])(cmd[4])) };
+		if (/^sh(\.exe)?$/.test(basename(cmd[0])) && cmd[1] === "-c" && cmd[3] === "roundhouse-notify" && fx.hooks.has(cmd[2])) return { exited: Promise.resolve(fx.hooks.get(cmd[2])(cmd[4])) }; // Windows' sh is a path (findShell)
 		throw unknown(cmd.join(" "));
 	};
 	// A loop's lock names this process: nothing of it is killed, the in-process loops just end (cleanup() calls this

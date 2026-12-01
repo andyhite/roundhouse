@@ -1,22 +1,34 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 
+// Stops pid's whole process tree. On macOS and Linux that is its process group (pid leads one: it was spawned
+// detached), sent signal; throws as process.kill does when the group is gone. Windows has neither groups nor signals:
+// `taskkill /T /F` ends pid and every process it started, forcibly, whatever the signal (started, not awaited).
+// ponytail: taskkill /T walks parent pids, so a grandchild whose parent already exited is missed; a Job Object
+// would catch it, if bun ever offers one.
+export function killTree(pid, signal, { platform = process.platform, kill = (p, s) => process.kill(p, s), spawn: start = spawn } = {}) {
+	if (platform !== "win32") return void kill(-pid, signal);
+	start("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+}
+
 // Short control operations have a deadline; project builds opt out with timeout: 0.
-// Kill the owned process group, not just a shell that might leave children holding its pipes.
+// Kill the owned process tree (killTree), not just a shell that might leave children holding its pipes.
 // An aborted `signal` stops the command the same way (a draining loop stops its main check); once the command has
 // finished, an abort signals nothing: its process group is reaped and the pid may already be someone else's.
-// spawn: node's child_process.spawn, or a test's stand-in. trim: false keeps the output as printed (a leading
-// space can be data: the first entry of `git status --porcelain -z`).
-export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, signal, spawn: start = spawn, trim = true } = {}) {
+// spawn: node's child_process.spawn, or a test's stand-in (Windows' taskkill goes through it too). trim: false keeps
+// the output as printed (a leading space can be data: the first entry of `git status --porcelain -z`). platform:
+// process.platform's names; on Windows the command isn't detached (no groups there; it would get a console of its own).
+export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, signal, spawn: start = spawn, trim = true, platform = process.platform } = {}) {
 	return new Promise((resolve) => {
 		let out = "", err = "", error = null, timedOut = false, killed = false, done = false, gone = 0;
-		const p = start(cmd[0], cmd.slice(1), { cwd, env, detached: timeout > 0 || !!signal, stdio: ["ignore", "pipe", "pipe"] });
+		const p = start(cmd[0], cmd.slice(1), { cwd, env, detached: platform !== "win32" && (timeout > 0 || !!signal), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 		p.stdout.setEncoding("utf8").on("data", (text) => { out += text; });
 		p.stderr.setEncoding("utf8").on("data", (text) => { err += text; });
 		p.on("error", (e) => { error = e; });
 		const kill = () => {
 			killed = true;
-			try { process.kill(-p.pid, "SIGKILL"); } catch { p.kill("SIGKILL"); }
+			if (p.pid) try { killTree(p.pid, "SIGKILL", { platform, spawn: start }); } catch { p.kill("SIGKILL"); }
+			else p.kill("SIGKILL");
 			p.stdout.destroy();
 			p.stderr.destroy();
 		};

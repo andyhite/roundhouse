@@ -183,7 +183,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		};
 		// The message is $1, an argument of its own: it never becomes shell text.
 		try {
-			spawn(["sh", "-c", config.notify, "roundhouse-notify", clip(text, 2000)], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" }) // an argv too long throws E2BIG
+			spawn([sh, "-c", config.notify, "roundhouse-notify", clip(text, 2000)], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" }) // an argv too long throws E2BIG
 				.exited.then((code) => code && failed(`exit ${code}`), (e) => failed(e.message));
 		} catch (e) {
 			failed(e.message);
@@ -259,9 +259,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 
 	const { config, sources } = (() => { try { return readConfig(root, env); } catch (e) { return fail(e.message); } })();
 	// What this OS and PATH offer: holdWhenLocked needs screen-lock detection, so without it the loop doesn't start
-	// (it would never hold); keep-awake is said once below and otherwise skipped.
+	// (it would never hold); keep-awake is said once below and otherwise skipped. Windows needs an sh (findShell) for
+	// notify and for the checks its roundhouse verify runs: without one the loop doesn't start.
 	const features = platformFeatures({ platform, env, which: (n) => Bun.which(n, { PATH: env.PATH ?? "" }) });
 	if (config.holdWhenLocked && features.screenLock.state !== "on") fail(`holdWhenLocked is true in ${sources.holdWhenLocked === "user" ? userConfigFile(env) : join(root, CONFIG)}, but screen-lock detection is ${features.screenLock.state}: ${features.screenLock.why}. Set holdWhenLocked to false there, then start again. Nothing was claimed.`);
+	const sh = features.shell ? features.shell.path : "sh";
+	if (!sh) fail(`${featureLine(features.shell)} ${features.shell.next} Then start again. Nothing was claimed.`);
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
 	// Without route.judge, the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
@@ -422,7 +425,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const mainCheck = join(wtDir, ".main-check");
 	const { worktree, add, linkShared } = makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)), platform, env, symlink });
 	const { checkMain, syncMain, fetchMain, fastForward, checking: mainChecking, checkingSha: mainCheckingSha, stop: stopMainCheck } = makeMainCheck({
-		config, env, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
+		config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
 		after, ms, round, tick, finishIfDone, draining: isDraining, add, linkShared,
 	});
 	const { checkLandings, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });

@@ -69,9 +69,11 @@
 //   flock(file): asks once for the lock on that file, without waiting: { code: 0, fd, release } once it is ours
 //     (release gives it up; fd is what the guard shares), { code: 75 } while another holds it, { code, error } otherwise;
 //   clock: { now, setTimeout, clearTimeout }; pid: the pid its ticket, holder file and result name;
-//   alive(pid): whether that process lives (the tickets and holders this verify counts); kill(pid, signal): the
-//   signals it sends its check's process group; exit(code): called once when it ends, after its cleanup;
-//   stdout(text), stderr(text): what it prints (the check's own output is the spawned command's).
+//   alive(pid): whether that process lives (the tickets and holders this verify counts); kill(pid, signal): stops its
+//   check's process tree (killTree: the process group on macOS and Linux, taskkill on Windows); exit(code): called once when it ends, after its cleanup;
+//   stdout(text), stderr(text): what it prints (the check's own output is the spawned command's); platform:
+//   process.platform's names, which pick the sh the check runs with (findShell: on Windows PATH's, else Git for
+//   Windows' own) and whether it gets a process group.
 // The handle: exited (a promise of that code), code (once it ended), signal(name) (SIGINT, SIGTERM and SIGHUP as
 // above; before it handles them, and for any other, it ends with 128+n) and cleanup() (what an exit releases: its
 // ticket and holder file, its guard, a slot it still holds).
@@ -80,8 +82,8 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, r
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
-import { onExit, runCommand } from "./command.js";
-import { appendFeed, atomicWrite, committedChecks, inLine, LOCK_TOOL_NEXT, lockTool, MAIN_CHECK, NO_LOCK_TOOL, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { killTree, onExit, runCommand } from "./command.js";
+import { appendFeed, atomicWrite, committedChecks, findShell, inLine, LOCK_TOOL_NEXT, lockTool, MAIN_CHECK, NO_LOCK_TOOL, NO_SHELL, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, SHELL_NEXT, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -118,7 +120,7 @@ export function fileLock(file, which = Bun.which) {
 	});
 }
 
-export function startVerify({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = nodeSpawn, flock = fileLock, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = pidAlive, kill = (p, signal) => process.kill(p, signal), exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
+export function startVerify({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = nodeSpawn, flock = fileLock, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = pidAlive, platform = process.platform, kill = (p, signal) => killTree(p, signal, { platform }), exit = (code) => process.exit(code), stdout = console.log, stderr = console.error }) {
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before verify handles it meets its default action, as a process's would: it ends.
@@ -131,7 +133,7 @@ export function startVerify({ argv, cwd = process.cwd(), env = process.env, run 
 		resolveExit(code);
 		exit(code);
 	};
-	verify({ argv, cwd, env, run, spawn, flock, clock, pid, alive, kill, stdout, stderr }, handle).catch((e) => {
+	verify({ argv, cwd, env, run, spawn, flock, clock, pid, alive, kill, platform, stdout, stderr }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		stderr(`roundhouse verify: ${e?.stack ?? e}`);
 		handle.end(1);
@@ -139,7 +141,7 @@ export function startVerify({ argv, cwd = process.cwd(), env = process.env, run 
 	return handle;
 }
 
-async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, alive, kill, stdout, stderr }, handle) {
+async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, alive, kill, platform, stdout, stderr }, handle) {
 	// Once it has ended nothing more happens, as with a process that's gone: what a command in flight brings back is dropped.
 	const gone = () => handle.code !== undefined;
 	const up = (v) => { if (gone()) throw STOPPED; return v; };
@@ -238,6 +240,8 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	const kind = pre ? "precheck" : fromMain || /^merge /.test(label) ? "merge" : label === MAIN_CHECK ? "main" : "check";
 	const time = (at, wait, run, outcome) => { try { appendFeed(timesFile(common), { kind, at: new Date(at).toISOString(), wait, run, outcome }, TIMES_CAP); } catch {} };
 	if (reuse(before, readKey())) { time(clock.now(), null, null, "reused"); quit(0); }
+	const sh = findShell(platform, (n) => Bun.which(n, { PATH: env.PATH ?? "" })).path;
+	if (!sh) die(`roundhouse verify: can't run sh: ${NO_SHELL}. ${SHELL_NEXT} Nothing ran.`);
 	// The slots: main's committed checks (HEAD's when main has no .roundhouse.json) over the user config's, read once, before the wait.
 	const policy = (await committed("refs/heads/main", "main")).config ?? (await committed(before.sha, "HEAD")).config;
 	const merged = committedChecks(policy?.checks, env);
@@ -273,7 +277,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 
 	let child = null, asking = false, said = null, stopped = false; // said: the place in line this wait last reported, null before it waited
 	for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) handle.handlers[sig] = () => {
-		if (child) { stopped = true; try { kill(-child.pid, sig); } catch {} return; } // the command decides when it's done; the slot stays ours until then
+		if (child) { stopped = true; try { kill(child.pid, sig); } catch {} return; } // the command decides when it's done; the slot stays ours until then
 		if (asking || said !== null) feed("warn", `${label}: verification cancelled (${sig}) while waiting; nothing ran`);
 		time(since, clock.now() - since, null, "interrupted");
 		handle.end(exitFor(sig));
@@ -372,7 +376,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	const guard = spawn("sh", ["-c", GUARD], { stdio: ["pipe", "ignore", "ignore", hold.fd], detached: true });
 	guard.on("error", (e) => fail(`roundhouse verify: can't run its guard: ${e.message}`, 1));
 	handle.cleanups.push(() => { try { guard.kill("SIGKILL"); } catch {} }); // a normal exit: the command is done
-	child = spawn(cmd[0], cmd.slice(1), { cwd, env, stdio: "inherit", detached: true });
+	child = spawn(sh, cmd.slice(1), { cwd, env, stdio: "inherit", detached: platform !== "win32" });
 	const started = clock.now();
 	guard.stdin.write(`${child.pid}\n`);
 	atomicWrite(holderFile, me(clock.now(), { slot, guard: guard.pid }));
@@ -384,8 +388,8 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		stderr(`roundhouse verify: the check outlived checks.timeout (${checks.timeout}s); terminating it.`);
 		feed("warn", `${label}: the check outlived checks.timeout (${checks.timeout}s) and was terminated`);
 		const group = child.pid;
-		try { kill(-group, "SIGTERM"); } catch {}
-		after(() => { try { kill(-group, "SIGKILL"); } catch {} }, 10_000);
+		try { kill(group, "SIGTERM"); } catch {}
+		after(() => { try { kill(group, "SIGKILL"); } catch {} }, 10_000);
 	}, Math.min(checks.timeout * 1000, 2 ** 31 - 1)); // setTimeout fires at once past 2^31-1 ms (~24 days)
 	child.on("error", (e) => fail(`roundhouse verify: can't run ${cmd[0]}: ${e.message}; nothing ran.`, 127));
 	// onExit, not close: a background process of the check's own may keep our stdio open; nor only the exit event,

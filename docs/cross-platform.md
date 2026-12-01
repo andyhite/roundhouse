@@ -42,11 +42,11 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 
 | What | Where | Needed for |
 |---|---|---|
-| `sh -c` | `src/verify.js:197` (check, precheck), `src/loop.js:180` (notify) | Running the project's commands |
+| `sh -c` | `src/verify.js` (check, precheck), `src/loop.js` (notify) | Running the project's commands; on Windows the `sh` is PATH's, else the one in the Git for Windows install of PATH's `git` (`findShell` in `src/core.js`); without one `doctor` fails, the loop refuses to start and `roundhouse verify` exits 1 |
 | The verify guard, a `sh` script holding descriptor 3 | `src/verify.js:91-95`, `:368` | Keeping a slot held, and stopping the check, when verify is killed |
-| Process groups (`detached`, `kill(-pid)`) | `src/command.js:13-19`, `src/merge.js:110-128`, `src/verify.js:271-272`, `:371` | Deadlines and stopping a check with its children |
+| Process groups (`detached`, `kill(-pid)`) | `killTree` in `src/command.js`, used by `runCommand`, `src/merge.js`'s push and `src/verify.js`'s check | Deadlines and stopping a check with its children; on Windows `taskkill /T /F` instead, and nothing is detached |
 | `SIGUSR1`, `SIGUSR2` | `src/loop.js:237`, `:273`, `:280`, `src/reply.js:112` | `--stop --now`, waking the loop for a reply |
-| `ps -o command= -p`, `pgrep -f` | `src/main-check.js:113`, `src/worktrees.js:35` | A killed loop's leftover verify; `busy` |
+| `ps -o command= -p`, `pgrep -f` | `src/main-check.js` (on Windows PowerShell's `Win32_Process`; an unreadable command line is left alone, the feed says so), `src/worktrees.js:35` | A killed loop's leftover verify; `busy` |
 | `symlinkSync` | `src/links.js` (`place`), used by `src/init.js` and `src/worktrees.js` | Prompts, the kata extension, `shared`: on Windows a folder is a junction and a file a copy the tool records where symlinks are refused |
 | `env K=V … omp` as a tab's program | `tabProgram` in `src/core.js`, used by `src/loop.js` and `src/unblock.js` | Launching a session; on Windows the tab's program is `bun src/launch.js <env file> omp …` instead, which sets the variables from the run's `.env` file (unblock's: a file of its own in the temp folder) and runs omp as its child |
 | `:` as the PATH separator | `sessionPath` in `src/core.js` | Sessions' PATH; `;` on Windows |

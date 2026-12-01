@@ -4,7 +4,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { towerView } from "../src/core.js";
+import { NO_SHELL, SHELL_NEXT, towerView } from "../src/core.js";
 import { main as doctorMain } from "../src/doctor.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { arrives, JUDGE, probedOnce, until } from "./loop-helpers.js";
@@ -803,6 +803,16 @@ describe("status --json", () => {
 		expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is unavailable: nothing implements it on Windows`);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		expect(fx.lines("ioreg.log")).toEqual([]);
+	}, 30_000);
+
+	test("on Windows with no sh on PATH nor in Git for Windows' folder the loop refuses to start, naming Git for Windows; nothing is claimed", async () => {
+		const fx = await fixture();
+		fx.env.PATH = join(fx.dir, "bin"); // the fakes only: no sh, and no git whose folder has one
+		const loop = startLoop(fx, undefined, { platform: "win32" });
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain(`${NO_SHELL}. ${SHELL_NEXT} Then start again. Nothing was claimed.`);
+		expect(loop.err).toContain("Git for Windows");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
 
 	test("holdWhenLocked on Linux with no login session (no XDG_SESSION_ID: a headless machine) stops the loop at startup naming the key; nothing is claimed", async () => {

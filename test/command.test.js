@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { onExit, runCommand } from "../src/command.js";
+import { killTree, onExit, runCommand } from "../src/command.js";
 import { until } from "./loop-fixture.js";
 // The kill's own 2 s, not the harness's patience: the test's 5 s timeout bounds it.
 const gone = (child) => until(`pid ${child} killed`, () => { try { process.kill(child, 0); return false; } catch { return true; } }, 2000, { every: 20, scale: (t) => t });
@@ -136,3 +136,46 @@ test("an abort after the command finished signals nothing; one aborted before th
 		expect(killed).toEqual([`-${pid} SIGKILL`]);
 	} finally { process.kill = real; }
 });
+
+// Windows has no process groups: a command isn't detached there, and its deadline's kill is taskkill /T /F of its pid,
+// spawned like the command, which ends it and everything it started.
+test("past its deadline a command's whole tree is stopped: its process group on macOS and Linux, taskkill /T /F on Windows", async () => {
+	const pid = 4_000_005;
+	const real = process.kill;
+	const killed = [];
+	process.kill = (target, sig) => (Math.abs(target) === pid ? void killed.push(`${target} ${sig}`) : real.call(process, target, sig));
+	try {
+		for (const platform of ["darwin", "linux", "win32"]) {
+			const spawned = [];
+			killed.length = 0;
+			const spawn = (file, args, opts) => {
+				spawned.push([file, args, opts.detached]);
+				return Object.assign(new EventEmitter(), { pid: file === "taskkill" ? pid + 1 : pid, exitCode: null, signalCode: null, stdout: lateStream(), stderr: lateStream(), kill: (s) => killed.push(`child ${s}`) });
+			};
+			const r = await runCommand(["sh", "-c", "sleep 30 & wait"], { timeout: 100, spawn, platform });
+			expect(r).toMatchObject({ code: 124, timedOut: true });
+			if (platform === "win32") {
+				expect(spawned).toEqual([["sh", ["-c", "sleep 30 & wait"], false], ["taskkill", ["/pid", String(pid), "/T", "/F"], undefined]]);
+				expect(killed).toEqual([]); // no signal: taskkill alone, so the tree it walks from pid is still whole
+			} else {
+				expect(spawned).toEqual([["sh", ["-c", "sleep 30 & wait"], true]]);
+				expect(killed).toEqual([`-${pid} SIGKILL`]);
+			}
+		}
+		killed.length = 0;
+		killTree(pid, "SIGTERM", { platform: "linux" }); // merge's push and verify's check: the signal they ask for, to the group
+		expect(killed).toEqual([`-${pid} SIGTERM`]);
+	} finally { process.kill = real; }
+}, 10_000);
+
+// For real, in the CI Windows job: three bun processes, each writing its own (Windows) pid as it starts.
+test.skipIf(process.platform !== "win32")("on Windows a command past its deadline is stopped with the child it started and that child's sleeping grandchild: none of the three is alive 5 s later (Windows only, skipped elsewhere: taskkill runs only there)", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "roundhouse-tree-")), f = (n) => join(dir, n);
+	try {
+		const level = (name, next) => `require("fs").writeFileSync(${JSON.stringify(f(name))}, String(process.pid));${next ? ` Bun.spawn([process.execPath, "-e", ${JSON.stringify(next)}], { stdio: ["ignore", "ignore", "ignore"] });` : ""} setTimeout(() => {}, 60_000);`;
+		const r = await runCommand([process.execPath, "-e", level("command", level("child", level("grandchild")))], { timeout: 8_000 });
+		expect(r).toMatchObject({ code: 124, timedOut: true });
+		const pids = ["command", "child", "grandchild"].map((n) => Number(readFileSync(f(n), "utf8")));
+		await until("all three to be gone", () => pids.every((p) => { try { process.kill(p, 0); return false; } catch { return true; } }), 5_000, { every: 100, scale: (t) => t });
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30_000);

@@ -14,8 +14,8 @@
 import { expect } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, pidAlive, readTimes, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
-import { fileLock } from "../src/verify.js";
+import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, NO_SHELL, pidAlive, readTimes, SHELL_NEXT, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
+import { fileLock, startVerify } from "../src/verify.js";
 import { runCommand } from "../src/command.js";
 import { git as realGit } from "./git.js";
 import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "./loop-fixture.js";
@@ -470,6 +470,15 @@ test("a check that ignores TERM is KILLed 10 s on, and a check inside checks.tim
 	expect(stubborn.signals).toEqual(["SIGTERM", "SIGKILL"]);
 	expect(w.clock.now() - started).toBe(70_000);
 	expect(r.order).toEqual([...bothWays(["fast"]), "enter-s", "kill-s"]);
+});
+
+test("on Windows with no sh on PATH or in Git for Windows' folder, verify exits 1 saying it can't run sh and naming Git for Windows; nothing ran", async () => {
+	const w = verifyWorld(), r = w.repo(); // the world's PATH is empty
+	const q = await w.invoke(r, [], { platform: "win32" });
+	expect(q.code).toBe(1);
+	expect(q.err).toBe(`roundhouse verify: can't run sh: ${NO_SHELL}. ${SHELL_NEXT} Nothing ran.`);
+	expect(q.err).toContain("Git for Windows");
+	expect(r.order).toEqual([]);
 });
 
 // ── the check-times record: <git common dir>/roundhouse/times.jsonl ──────────────────────────
@@ -1121,3 +1130,30 @@ test("recording a result keeps only the newest 200 in results/ by mtime", async 
 	expect(readdirSync(dir).sort()).toEqual([...old.slice(6), `${r.head}.json`, "notes.txt"].sort());
 	expect(r.result().exit).toBe(0);
 });
+
+// ── on Windows, for real (the CI Windows job) ───────────────────────────────────────────────
+// roundhouse verify's own code on real git, sh and processes, in this process. Locks don't work on Windows yet (a later
+// issue), so its slot is a stand-in that is always free, and the guard gets no descriptor of it. The checks write their
+// processes' Windows pids (Git for Windows' /proc/<pid>/winpid), which no `$$` gives.
+const windowsVerify = async (config) => {
+	const dir = scratchDir("roundhouse-win-verify-");
+	writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config));
+	await realGit(dir, "init", "-q", "-b", "main");
+	await realGit(dir, "add", "-A");
+	await realGit(dir, "commit", "-q", "-m", "the check");
+	let err = "";
+	const h = startVerify({ argv: ["verify", "--for", "windows"], cwd: dir, env: isolatedEnv(), flock: async () => ({ code: 0, fd: "ignore", release() {} }), exit: () => {}, stdout: () => {}, stderr: (t) => { err += `${t}\n`; } });
+	return { dir, code: await h.exited, err };
+};
+test.skipIf(process.platform !== "win32")("on Windows roundhouse verify runs the check through sh and exits with its status, 3 for `exit 3` (Windows only, skipped elsewhere: it proves Windows' sh lookup and spawn)", async () => {
+	const { code, err } = await windowsVerify({ check: "exit 3" });
+	expect([code, err]).toEqual([3, ""]);
+}, 60_000);
+test.skipIf(process.platform !== "win32")("on Windows a check of sleep 60 past checks.timeout 1 makes roundhouse verify exit 124 and leaves no process: its sh and its sleep are gone within 5 s (Windows only, skipped elsewhere: taskkill runs only there)", async () => {
+	const { dir, code, err } = await windowsVerify({ check: 'cat /proc/$$/winpid > sh.pid; sleep 60 & cat /proc/$!/winpid > sleep.pid; wait', checks: { timeout: 1 } });
+	expect(code).toBe(124);
+	expect(err).toContain("outlived checks.timeout (1s)");
+	const pids = ["sh.pid", "sleep.pid"].map((n) => Number(readFileSync(join(dir, n), "utf8")));
+	expect(pids.every((p) => p > 0)).toBe(true);
+	await poll("the check's sh and sleep to be gone", () => pids.every((p) => !pidAlive(p)), 5_000, { every: 100, scale: (t) => t });
+}, 60_000);

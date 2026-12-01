@@ -2,7 +2,7 @@
 // roundhouse verify --fresh (src/verify.js), or with publish "pr" reads the CI status of the remote's main; a failing main
 // files one repair issue (and admission narrows to it, checks.gate) until a later SHA passes. Local main follows the
 // remote's for publish "pr" (syncMain). makeMainCheck(deps) is called once by the loop, which passes the state and
-// effects it uses: config, env, root, common, tool, statusDir, mainCheck, records, checks (checks.json), the commands
+// effects it uses: config, env, platform (process.platform's names), root, common, tool, statusDir, mainCheck, records, checks (checks.json), the commands
 // (run, must, as, kataDo, showIssue), the feed (say, alert, clock, clip and its colours), its timers (after, ms, round),
 // tick and finishIfDone, and its state as getters: draining(), with add and linkShared (src/worktrees.js). It returns
 // checkMain, syncMain, fetchMain and fastForward (src/pulls.js lands a merged pull request with
@@ -11,7 +11,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, CONFIG, MAIN_CHECK, pidAlive, readCi, verifyDir, verifyState } from "./core.js";
 
-export function makeMainCheck({ config, env, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, add, linkShared }) {
+export function makeMainCheck({ config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, add, linkShared }) {
 	let checking = false, checkingSha = null, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
 	// ── main stays green ────────────────────────────────────────────────────────────────────────
 	// Checked by SHA, saved in checks.json. Failing: a harness issue, and admission narrows to it.
@@ -100,18 +100,35 @@ export function makeMainCheck({ config, env, root, common, tool, statusDir, main
 	// A main check this loop didn't start can still be building in .main-check: roundhouse verify runs in a process group
 	// of its own, so a loop killed outright (SIGKILL) leaves its check running, and resetting .main-check under it would
 	// make it pass or fail spuriously. The live verifies for the main check at .main-check (verifyState: a holder whose
-	// pid or guard lives, or a waiting ticket), their pids. Each one ps confirms is a roundhouse verify is sent SIGTERM
-	// once, which verify passes on to its check's process group, keeping its slot until that exits. A record whose pid
-	// is alive but no longer a roundhouse verify (reused) is stale: skipped.
+	// pid or guard lives, or a waiting ticket), their pids. Each one whose command line (ps; on Windows, PowerShell's
+	// Win32_Process) shows a roundhouse verify is stopped once: SIGTERM on macOS and Linux, which verify passes on to its
+	// check's process group, keeping its slot until that exits; on Windows, which has no signals, taskkill /T /F ends it
+	// and its check's tree. A record whose pid is alive but no longer a roundhouse verify (reused) is stale: skipped. One
+	// whose command can't be read is never stopped and not waited on: the feed says so, once per pid.
 	const termed = new Set();
+	const commandOf = async (pid) => {
+		const r = await run(platform === "win32"
+			? ["powershell", "-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]
+			: ["ps", "-o", "command=", "-p", String(pid)]);
+		return r.code || !r.out ? null : r.out;
+	};
 	async function earlierChecks() {
 		const real = (dir) => { try { return realpathSync(dir); } catch { return dir; } };
 		const v = verifyState(verifyDir(common, config.checks, env), config.checks), here = real(mainCheck), live = [];
 		for (const r of [...v.holders, ...v.waiting]) {
 			if (r.for !== MAIN_CHECK || !r.cwd || real(r.cwd) !== here) continue;
 			if (pidAlive(r.pid)) {
-				if (!/\broundhouse verify\b/.test((await run(["ps", "-o", "command=", "-p", String(r.pid)])).out)) continue;
-				if (!termed.has(r.pid)) { termed.add(r.pid); try { process.kill(r.pid, "SIGTERM"); } catch {} }
+				const command = await commandOf(r.pid);
+				if (command === null) {
+					if (pidAlive(r.pid)) once(`unread-${r.pid}`, `pid ${r.pid}, recorded as an earlier main check in ${mainCheck}, is alive but its command can't be read: left alone, and checking main doesn't wait for it`);
+					continue; // else it ended meanwhile
+				}
+				if (!/\broundhouse"? verify\b/.test(command)) continue; // a quoted path on Windows: "C:\…\bin\roundhouse" verify
+				if (!termed.has(r.pid)) {
+					termed.add(r.pid);
+					if (platform === "win32") void run(["taskkill", "/pid", String(r.pid), "/T", "/F"]);
+					else try { process.kill(r.pid, "SIGTERM"); } catch {}
+				}
 			}
 			live.push(r.pid);
 		}

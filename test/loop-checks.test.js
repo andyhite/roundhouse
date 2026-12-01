@@ -111,6 +111,37 @@ describe("main check", () => {
 		go();
 	}, 60_000);
 
+	// A killed loop's verify, as its holder file names it: this test process's pid, alive, so only its command line says what it is.
+	const leftover = (fx) => {
+		const vdir = join(fx.repo, ".git/roundhouse/verify"), mc = join(fx.repo, ".worktrees/.main-check");
+		mkdirSync(vdir, { recursive: true });
+		writeFileSync(join(vdir, "holder.0.json"), JSON.stringify({ pid: process.pid, for: "main check", cwd: mc, slot: 0, since: Date.now() }));
+		return { holder: join(vdir, "holder.0.json"), mc };
+	};
+	const ran = (out = "") => ({ code: 0, out, err: "", signal: null, timedOut: false });
+
+	test("on Windows a killed loop's leftover main check is recognised by its command line (PowerShell) and stopped with taskkill /T /F before main is checked", async () => {
+		const fx = await fixture({ check: "exit 0" });
+		const sha = await gitIn(fx, "rev-parse", "main"), { holder } = leftover(fx), asked = [], killed = [];
+		fx.programs.set("powershell", (args) => { asked.push(args.at(-1)); return ran(`"C:\\Program Files\\bun\\bun.exe" "C:\\Users\\a\\roundhouse\\bin\\roundhouse" verify --fresh --for "main check"`); });
+		fx.programs.set("taskkill", (args) => { killed.push(args.join(" ")); rmSync(holder); return ran(); }); // it and its check are gone
+		const loop = startLoop(fx, undefined, { platform: "win32" });
+		expect((await verdict(fx, sha)).results[sha].status).toBe("ok");
+		expect(asked[0]).toContain(`ProcessId=${process.pid}`);
+		expect(killed).toEqual([`/pid ${process.pid} /T /F`]); // once
+		expect(loop.out).toContain(`an earlier main check (roundhouse verify pid ${process.pid}) still runs`);
+	}, 60_000);
+
+	test("a leftover main check whose command can't be read is left alone, the feed says so once, and main is checked", async () => {
+		const fx = await fixture({ check: "exit 0" });
+		const sha = await gitIn(fx, "rev-parse", "main"), { mc } = leftover(fx); // the harness's ps exits 1
+		const loop = startLoop(fx, undefined, { platform: "linux" });
+		expect((await verdict(fx, sha)).results[sha].status).toBe("ok");
+		const said = `pid ${process.pid}, recorded as an earlier main check in ${mc}, is alive but its command can't be read: left alone, and checking main doesn't wait for it`;
+		expect(loop.out.split(said).length - 1).toBe(1);
+		expect(loop.out).not.toContain("an earlier main check (roundhouse verify");
+	}, 60_000);
+
 	test("a .main-check deleted while still registered is added again and the check recorded, not unknown", async () => {
 		const fx = await fixture();
 		const loop = startLoop(fx);

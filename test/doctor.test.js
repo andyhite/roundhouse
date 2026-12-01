@@ -3,8 +3,8 @@
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { LOCK_TOOL_NEXT, MIN_BUN, NO_LOCK_TOOL, clearSteps, loadConfig, makeChecks, stepLines, toolFindings } from "../src/core.js";
+import { delimiter, dirname, join } from "node:path";
+import { LOCK_TOOL_NEXT, MIN_BUN, NO_LOCK_TOOL, NO_SHELL, SHELL_NEXT, clearSteps, loadConfig, makeChecks, stepLines, toolFindings } from "../src/core.js";
 import { main } from "../src/doctor.js";
 import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
@@ -343,6 +343,23 @@ concurrent("doctor on Windows doesn't call a lock without execute bits not execu
 	const win = await doctor(w, undefined, { platform: "win32" });
 	expect(win.find("lock", /./)).toEqual([expect.objectContaining({ status: "ok", text: expect.stringContaining("holder isn't asked") })]);
 	expect((await doctor(w, undefined, { platform: "linux" })).find("lock", /isn't executable/)).toHaveLength(1); // elsewhere it still is
+});
+
+concurrent("doctor on Windows: sh is required; with none on PATH nor in Git for Windows' folder the platform finding fails naming Git for Windows; with sh only in the folder of PATH's git it's ok, naming where", async () => {
+	const { w } = healthy(); // PATH: the world's bin, which has no sh
+	const none = await doctor(w, undefined, { platform: "win32" });
+	expect(none.code).toBe(1);
+	expect(none.find("platform", /^sh isn't/)).toEqual([expect.objectContaining({ status: "fail", text: `${NO_SHELL}.`, next: SHELL_NEXT, data: { feature: "shell", state: "off", tool: "sh", path: null, why: NO_SHELL } })]);
+	expect(SHELL_NEXT).toContain("Git for Windows");
+	// Git for Windows' layout: git at <Git>\cmd, its sh at <Git>\usr\bin, which isn't on PATH
+	const git = join(w.base, "Program Files", "Git"), sh = join(git, "usr", "bin", "sh.exe");
+	for (const d of [join(git, "cmd"), dirname(sh)]) mkdirSync(d, { recursive: true });
+	const exe = join(git, "cmd", process.platform === "win32" ? "git.exe" : "git");
+	writeFileSync(exe, "");
+	chmodSync(exe, 0o755);
+	writeFileSync(sh, "");
+	const found = await doctor(w, undefined, { platform: "win32", env: { PATH: `${join(git, "cmd")}${delimiter}${w.bin}` } });
+	expect(found.find("platform", /^shell/)).toEqual([expect.objectContaining({ status: "ok", text: `shell on: Git for Windows' sh at ${sh}`, next: null, data: { feature: "shell", state: "on", tool: "Git for Windows' sh", path: sh, why: null } })]);
 });
 
 concurrent("a Bun older than the README's minimum is a failing tools finding naming it", () => {

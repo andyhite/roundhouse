@@ -13,7 +13,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 
 | Key | User config | Default | Meaning |
 |---|---|---|---|
-| `check` | no | required | Command run with `sh -c` at the checkout root; exit 0 means pass. Verify uses the version committed at HEAD; the loop and merge use the version committed on the `main` commit being checked, never your working copy. |
+| `check` | no | required | Command run with `sh -c` at the checkout root; exit 0 means pass. On Windows that `sh` is the one on PATH, else Git for Windows' own. Verify uses the version committed at HEAD; the loop and merge use the version committed on the `main` commit being checked, never your working copy. |
 | `precheck` | no | none | Optional command, run like `check`, meant to be the check's fast part (types, lint, the tests that need no slow fixture). [Details](#precheck). |
 | `worktrees` | ✓ | `.worktrees` | Where session worktrees go, relative to the repo root (a user config value too, for each project). A folder inside the repo is kept out of `git status`. |
 | `shared` | no | `[]` | Paths in the main checkout, files or folders, globs allowed, that are symlinked into every worktree. [Details](#shared). |
@@ -112,7 +112,7 @@ Other keys, or a value that isn't a whole number 0 or more, stop the loop at sta
 
 `subagents` (optional) is a tier name: every subagent a routed session spawns (`task`, eval `agent()`) runs on that tier's selector, whatever tier the session itself runs on; left out, subagents resolve their models from omp's roles as before. A value that is no tier stops the loop at startup naming the key and file. When `judge` is set it also answers the clash and question checks, in place of `pi/smol`. With both roles pinned, `judge` may be left out: no judge is asked for tiers, and those checks stay on `pi/smol`. A set `judge` also answers [intake](loop.md)'s questions, so the loop starts the gateway and checks the judge at startup even with both roles pinned.
 
-`timeout` (a positive number of seconds; default 1200, 20 minutes, with no way to switch it off) bounds one run of the check: one still running after it gets TERM, then KILL 10 s later, to its whole process group, `roundhouse verify` exits 124, its slot goes to the next waiter and the failed run is recorded, so no pass stands for that commit and `roundhouse merge` stops. A project whose check takes longer than 1200 s raises `checks.timeout` (a value set here replaces the default, shorter or longer). It doesn't bound the wait for a slot (`--timeout`). Read from `main`'s committed copy, over the [user config](#user-config)'s `checks`. See [A fixed number of checks at a time](loop.md).
+`timeout` (a positive number of seconds; default 1200, 20 minutes, with no way to switch it off) bounds one run of the check: one still running after it gets TERM, then KILL 10 s later, to its whole process group (on Windows, which has no process groups, `taskkill /T /F` ends it and every process it started), `roundhouse verify` exits 124, its slot goes to the next waiter and the failed run is recorded, so no pass stands for that commit and `roundhouse merge` stops. A project whose check takes longer than 1200 s raises `checks.timeout` (a value set here replaces the default, shorter or longer). It doesn't bound the wait for a slot (`--timeout`). Read from `main`'s committed copy, over the [user config](#user-config)'s `checks`. See [A fixed number of checks at a time](loop.md).
 
 ### User config
 
