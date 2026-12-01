@@ -13,10 +13,9 @@
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
 // cwd with env through run, HOME and PATH are env's and platform is the OS (process.platform's names), so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -185,7 +184,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			for (const name of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
 				const own = join(root, ".omp/commands", name);
 				if (existsSync(own)) add("links", "ok", `${own} overrides /${name.slice(0, -3)} for this project`, null, { path: own, override: true });
-				else link("links", join(env.HOME || homedir(), ".omp/agent/prompts", name), join(tool, "prompts", name), relink, "Move it aside");
+				else link("links", join(ompAgentDir(env), "prompts", name), join(tool, "prompts", name), relink, "Move it aside");
 			}
 			// A shared file a worktree holds as a copy goes one way: from the main checkout, at each launch.
 			const copies = ownCopies(env).filter((c) => c.kind === "shared" && c.source.startsWith(`${root}${sep}`));

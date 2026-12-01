@@ -238,7 +238,7 @@ The plugin runs one `--watch`, so the block follows a loop within a second of it
 | `ROUNDHOUSE_TIME_SCALE`, `ROUNDHOUSE_DEADLINE_SCALE`, `ROUNDHOUSE_ROUNDS`, `ROUNDHOUSE_TEST_PARALLEL` | tests | the loop, the plugin, `roundhouse tower`, `test/check.js` | Test harness knobs: see [Development](development.md). |
 | `XDG_CONFIG_HOME` | you | the loop, `roundhouse doctor` | Where [user config](configuration.md#user-config) lives: `$XDG_CONFIG_HOME/roundhouse/config.json`. It must be an absolute path (on Windows an absolute Windows path, `C:\…` or `\\server\…`): otherwise it is ignored and `~/.config` is used, `%APPDATA%` on Windows. |
 | `XDG_STATE_HOME` | you | `roundhouse verify`, the loop | Where machine-scope state lives (verification slots, the loop's startup lock): `$XDG_STATE_HOME/roundhouse/`, else `~/.local/state/roundhouse/`; on Windows `%LOCALAPPDATA%\roundhouse\` unless it is an absolute Windows path. |
-| `PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR` | you (omp's own) | the loop, `roundhouse status` | omp's session directory (the first, else the second's `sessions/`, else `~/.omp/agent/sessions/`): the only place a session's cost is read from. |
+| `PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR` | you (omp's own) | the loop, `roundhouse status`, `roundhouse init`, `roundhouse doctor` | omp's session directory (the first, else the second's `sessions/`, else `~/.omp/agent/sessions/`): the only place a session's cost is read from. `PI_CODING_AGENT_DIR` (when an absolute path, else `~/.omp/agent`) is also omp's user-level folder: `init` links the prompts into its `prompts/` and `doctor` checks them there. |
 
 ## What `doctor` checks
 

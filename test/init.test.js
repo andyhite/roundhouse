@@ -63,6 +63,21 @@ test("a blank --check exits 1 naming the check and writes nothing, and a rerun w
 	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).check).toBe("true");
 });
 
+test("with PI_CODING_AGENT_DIR set init links the prompts there, nothing under HOME/.omp, and doctor checks and names that folder", async () => {
+	const agent = join(scratchDir("agent-"), "x/agent");
+	const f = (await fixture({ env: { PI_CODING_AGENT_DIR: agent } }));
+	const r = (await f.init("--check", "true"));
+	expect(r.code).toBe(0);
+	const next = join(agent, "prompts/roundhouse-next.md");
+	expect(existsSync(next)).toBe(true);
+	expect(r.out).toContain(next);
+	expect(existsSync(join(f.w.home, ".omp/agent"))).toBe(false);
+	const d = await f.w.main(doctorMain, ["doctor", "--json"], { cwd: f.repo, env: { PI_CODING_AGENT_DIR: agent } });
+	const links = JSON.parse(d.out).findings.filter((x) => x.area === "links");
+	expect(links.some((x) => x.status === "ok" && x.text.includes(next))).toBe(true);
+	expect(links.some((x) => x.status === "fail")).toBe(false);
+});
+
 test("outside a git repository it exits 1 and writes nothing", async () => {
 	const f = (await fixture());
 	const outside = join(f.w.base, "Outside");

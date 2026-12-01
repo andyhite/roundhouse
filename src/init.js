@@ -18,9 +18,8 @@
 // takes the lanes.toml lock as verify's fileLock does (asked once, without waiting; { code: 75 } while another holds it).
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, noLockTool, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, noLockTool, ompAgentDir, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { fileLock } from "./verify.js";
 import { ownCopy, place, refreshCopy } from "./links.js";
@@ -109,7 +108,6 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		let info;
 		try { info = JSON.parse(shown.out).project; } catch { fail(`kata projects show ${proj} returned unreadable JSON.`); }
 		if (!info?.uid) fail(`kata projects show ${proj} returned no uid.`);
-		const home = env.HOME || homedir();
 		if (info.metadata?.["tern.lanes"]) done.push(`kept the shared board lanes of ${proj}`);
 		else {
 			const lanes = lanesFile(platform, env);
@@ -167,7 +165,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		link(join(tool, "omp/kata.js"), join(here, KATA_EXT));
 		excludeFromGit(common, [KATA_EXT]);
 		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink() && !ownCopy(join(here, KATA_EXT), env)) todo.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
-		const agentDir = join(home, ".omp/agent");
+		const agentDir = ompAgentDir(env);
 		for (const name of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
 			if (existsSync(join(here, ".omp/commands", name))) done.push(`kept .omp/commands/${name} (this project's own /${name.slice(0, -3)})`);
 			else link(join(tool, "prompts", name), join(agentDir, "prompts", name));

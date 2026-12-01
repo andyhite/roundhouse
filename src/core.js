@@ -3,7 +3,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { runCommand } from "./command.js";
 
 export const WORKING = ["generating", "evaluating"];
@@ -1964,7 +1964,9 @@ export async function finalize(ctx, rec) {
 // whose transcripts live under <file minus .jsonl>/; turns are the main agent's. A transcript that
 // can't be read leaves only the session id: an unknown cost, never a low one. Any session writes the sidecar,
 // so a file outside omp's session directory (ompSessionsDir) isn't read or scanned: an unknown cost too.
-export const ompSessionsDir = (env = process.env) => resolve(env.PI_CODING_AGENT_SESSION_DIR || join(env.PI_CODING_AGENT_DIR || join(env.HOME || homedir(), ".omp/agent"), "sessions"));
+// omp's agent folder (user-level prompts, sessions): $PI_CODING_AGENT_DIR when absolute (omp ignores a relative one), else ~/.omp/agent.
+export const ompAgentDir = (env = process.env) => isAbsolute(env.PI_CODING_AGENT_DIR ?? "") ? env.PI_CODING_AGENT_DIR : join(env.HOME || homedir(), ".omp/agent");
+export const ompSessionsDir = (env = process.env) => resolve(env.PI_CODING_AGENT_SESSION_DIR || join(ompAgentDir(env), "sessions"));
 export function ompUsage(statsFile, sessions = ompSessionsDir()) {
 	const s = readJsonSafe(statsFile, null);
 	if (!s?.id) return null;
