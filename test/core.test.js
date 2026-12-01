@@ -6,7 +6,7 @@ import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSumm
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyState } from "../src/core.js";
 import { checkTimes, dur, inhibitorCommand, selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
-import { git } from "./git.js";
+import { git, gitEnv } from "./git.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
 import { CHAT } from "./fake-gateway.js";
@@ -1012,16 +1012,26 @@ describe("finalize", () => {
 			expect(escalations(ctx)).toHaveLength(1);
 			expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
 		});
+		// Real git only for what git's own behaviour is the point of: the stash push and the list its subject is read from.
+		// status and branch answer in-process: a git child whose exit bun never reports sat out runCommand's 60 s deadline
+		// here under the check's load (main at ebc724b4), which read as a worktree it couldn't check.
 		test("real git: a replay after the push (clean worktree, record lost the result) finds git's own 'On <branch>: <label>' stash and escalates it", async () => {
 			const repo = tmp();
-			const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 			await git(repo, "init", "-q", "-b", "main");
 			writeFileSync(join(repo, "a.txt"), "1");
 			await git(repo, "add", "-A");
 			await git(repo, "commit", "-q", "-m", "init");
 			writeFileSync(join(repo, "a.txt"), "2");
 			writeFileSync(join(repo, "new.txt"), "x");
-			const run = (cmd, o) => (cmd[0] !== "git" || !["status", "branch", "stash"].includes(cmd[1])) ? ranGit(cmd) : runCommand(cmd, { cwd: o?.cwd ?? repo, env });
+			let pushed = false; // the worktree is clean once git's own stash push has run
+			const run = async (cmd, o) => {
+				if (cmd[0] !== "git") return ranGit(cmd);
+				if (cmd[1] === "status") return { code: 0, out: pushed ? "" : " M a.txt\n?? new.txt", err: "" };
+				if (cmd[1] === "branch") return { code: 0, out: "main", err: "" };
+				if (cmd[1] !== "stash") return ranGit(cmd);
+				if (cmd[2] === "push") pushed = true;
+				return runCommand(cmd, { cwd: o?.cwd ?? repo, env: gitEnv() });
+			};
 			const first = await finalize(harness({ run }), record({ wt: repo }));
 			expect(first.stashed.label).toBe(label.replace("b1", "main"));
 			expect(await git(repo, "stash", "list", "--format=%gs")).toBe(`On main: ${first.stashed.label}`);
