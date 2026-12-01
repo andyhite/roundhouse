@@ -225,9 +225,10 @@ Exits with the check's status, 2 when given a command or a bad argument, 75 when
 
 These print JSON for the plugin and aren't meant to be run by hand.
 
-`tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...` is read-only but for its snapshot:
+`tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...` is read-only but for its snapshot:
 
 - `--outage WHY` is why the plugin's whole refresh failed, shown as the block's error.
+- `--names` is `{ "<project dir>": "<name>" }`, the display names the block keeps for its listed projects. A project shown under one has it for its `name` everywhere the answer names it (section, rows, status-line segment, toasts); a blank name, one for a dir that isn't listed, or JSON that isn't an object is ignored, and the kept snapshot always holds the folder's name. It is display only: no kata project, path or session name changes.
 - `--seen` is the previous answer's `seen`: the answer's `toast` is what's new since (one toast, at its most severe notice's level); without it the first answer only learns.
 - A dir flag without its DIR, or an unknown argument, prints the usage and exits 2; `--agents`, `--asked` or `--seen` JSON that isn't an object is ignored.
 - `--watch` keeps running: it prints an answer at once, then another whenever a listed project's `.git/roundhouse/` changes or a line of new inputs (`{ "at": N, "args": [the flags above] }`) arrives on stdin, until stdin ends, each answer's `seen` carried to the next.

@@ -88,6 +88,7 @@ A status bar pinned to the block's bottom, on every page, shows the loops runnin
 | Unblock with agent, Walk me through all N | On a question in Needs you, beside Reply: open an agent tab for that issue, or for every question of its project but the tracker tickets' mirrors (N of them, shown once there are two), and show it (see below) |
 | Plan with agent | On a tracker ticket's mirror in Needs you, in Unblock with agent's place: open an agent tab that plans it into issues (`roundhouse plan <id>`) and show it (see below) |
 | Sync now | In the head of a project with a [`source`](sources.md): run `roundhouse sync` there; Syncing… until it ends, then the head shows the new last sync, or a toast the error |
+| Rename | In a listed project's page head (the pencil) and its card's "…" menu (Rename…): a name for the project in the block, the status line and toasts; clearing it goes back to the folder's name. It changes nothing but the label: the kata project, the checkout and the sessions keep their names. The name is kept in the plugin's project list, so it survives a reload and a Tern restart |
 | Remove | In the project's action row, last: drop the project from the block; nothing else changes |
 | `r`, Retry | While a refresh has failed: refresh again at once |
 

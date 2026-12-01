@@ -223,11 +223,19 @@ end
 -- buttons that take keys (Reply, Show tab, Evidence, Open tab, Retry, the dialogs' ↵ and Esc, a modal's default) have
 -- none. LOOP_ICONS: a project's own buttons and its card menu's rows, by act (towerView's buttons and card.menu ids).
 local LOOP_ICONS = { start = "play", ["retry-start"] = "repeat", setup = "wrench", add = "plus", pause = "pause", resume = "play",
-	restart = "repeat", stop = "stop", slots = "sliders", open = "open", remove = "trash" }
+	restart = "repeat", stop = "stop", slots = "sliders", open = "open", rename = "pencil", remove = "trash" }
 
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
 end
+
+-- The projects' display names (a kv entry's `name`), in one table: the main chunk's locals are nearly spent. folder: what
+-- a project is called until it has a name of its own (src/project.js's basename); FIELD: the name field's id in the overlay.
+local Names: any = {}
+function Names.folder(dir: string): string
+	return string.match(dir, "([^/\\]+)[/\\]*$") or dir
+end
+
 -- Why process result r (what, run with a timeout of ms) failed: killed at its timeout, else its stderr, else its exit
 -- status. A killed process has no status: "exited nil" would say nothing.
 local function failureText(r: any, what: string, ms: number): string
@@ -426,6 +434,17 @@ local function setEntry(dir: string, fields: { [string]: any })
 		end
 	end
 	tern.kv.set(PROJECTS, list)
+end
+
+-- The listed projects' display names (kv entries' `name`) as tower's --names JSON; nil while none has one.
+function Names.arg(): string?
+	local names, any = {}, false
+	for _, p in entries() do
+		if type(p) == "table" and type(p.path) == "string" and type(p.name) == "string" and p.name ~= "" then
+			names[p.path], any = p.name, true
+		end
+	end
+	return if any then tern.json.encode(names) else nil
 end
 
 local function wanted(): { any }
@@ -765,6 +784,11 @@ local function towerArgs(): { string }
 	local agents, asked = tern.json.encode(livePanes("agents")), tern.json.encode(livePanes("asked"))
 	sent = agents .. "\n" .. asked
 	local args = { "--agents", agents, "--asked", asked }
+	local names = Names.arg()
+	if names then
+		table.insert(args, "--names")
+		table.insert(args, names)
+	end
 	for _, path in listed() do
 		table.insert(args, "--project")
 		table.insert(args, path)
@@ -830,7 +854,13 @@ local function failed(why: string, missing: boolean?)
 	if missing then
 		return keep(nil)
 	end
-	local asked, _ = pcall(roundhouse, { "tower", "--outage", string.sub(why, 1, 2000) }, tern.plugin.dir, 10000, function(r)
+	local outageArgs = { "tower", "--outage", string.sub(why, 1, 2000) }
+	local names = Names.arg()
+	if names then
+		table.insert(outageArgs, "--names")
+		table.insert(outageArgs, names)
+	end
+	local asked, _ = pcall(roundhouse, outageArgs, tern.plugin.dir, 10000, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		keep(if r.status == 0 and ok and type(data) == "table" then data else nil)
 	end)
@@ -999,6 +1029,7 @@ end
 -- that is the surface's focus.
 local FIELD = "layer.ask.field"
 local PROJECT_FIELD = "layer.ask.project"
+Names.FIELD = "layer.ask.label"
 local function openDialog(state: any, cx: BlockCx, d: any, focus: string?)
 	d.carets = {} -- the field's caret, UTF-16 like the drafts' (none: at its end)
 	state.dialog = d
@@ -1041,13 +1072,13 @@ local function addProject(state: any, cx: BlockCx)
 		state.adding = false
 		if blocks[cx] then
 			local e = err or (data and data.error)
-			openDialog(state, cx, { kind = "add", items = if data and type(data.items) == "table" then data.items else {}, error = if type(e) == "string" and e ~= "" then e else nil, query = "", sel = 1 })
+			openDialog(state, cx, { kind = "add", items = if data and type(data.items) == "table" then data.items else {}, error = if type(e) == "string" and e ~= "" then e else nil, query = "", label = "", sel = 1 })
 		end
 	end)
 end
 
--- path: picked or typed; its repo's main checkout is what's listed.
-local function add(state: any, cx: BlockCx, path: string)
+-- path: picked or typed; its repo's main checkout is what's listed. label: its display name, "" for the folder's.
+local function add(state: any, cx: BlockCx, path: string, label: string)
 	project({ "resolve", path }, 10000, function(data, err)
 		if err or not data then
 			cx:toast("error", "Can't add that project", err)
@@ -1062,7 +1093,7 @@ local function add(state: any, cx: BlockCx, path: string)
 				return
 			end
 		end
-		table.insert(list, { path = data.path })
+		table.insert(list, { path = data.path, name = if label ~= "" then label else nil })
 		local wrote, why = false, held
 		if read then
 			wrote, why = pcall(tern.kv.set, PROJECTS, list)
@@ -1072,8 +1103,30 @@ local function add(state: any, cx: BlockCx, path: string)
 			return
 		end
 		pollNow()
-		cx:toast("success", `Added {data.name}`, data.path)
+		cx:toast("success", `Added {if label ~= "" then label else data.name}`, data.path)
 	end)
+end
+
+-- Rename: the project's kv entry takes the name (a blank one clears it: the folder's name again). Display only: the
+-- kata project, the checkout and the sessions' names are untouched.
+function Names.rename(cx: BlockCx, dir: string, label: string)
+	local ok, why = pcall(setEntry, dir, { name = if label == "" then false else label })
+	if not ok then
+		cx:toast("error", "Can't rename that project", errorLine(why))
+		return
+	end
+	pollNow()
+end
+
+-- Rename's overlay for section s: its own name (none: the field is empty and shows the folder's name as its hint).
+function Names.open(state: any, cx: BlockCx, s: any)
+	local label = ""
+	for _, p in entries() do
+		if type(p) == "table" and p.path == s.dir and type(p.name) == "string" then
+			label = p.name
+		end
+	end
+	openDialog(state, cx, { kind = "rename", dir = s.dir, name = s.name, folder = Names.folder(s.dir), label = label, focus = "label" }, Names.FIELD)
 end
 
 local OTHER = { name = "Other folder…", detail = "Type the path of a checkout", group = "Other", other = true }
@@ -1097,10 +1150,11 @@ local function choose(state: any, cx: BlockCx, i: number)
 	if not it then
 		return
 	elseif it.other then
-		d.path = ""
+		d.path, d.focus = "", nil
+		cx:frame({ { "focus", FIELD } })
 	else
 		state.dialog = nil
-		add(state, cx, it.path)
+		add(state, cx, it.path, trim(d.label))
 	end
 end
 
@@ -1229,20 +1283,26 @@ local function submit(state: any, cx: BlockCx)
 			state.dialog = nil
 			setup(state, cx, d)
 		end
+	elseif d.kind == "rename" then
+		state.dialog = nil
+		Names.rename(cx, d.dir, trim(d.label))
 	elseif d.path then
 		if trim(d.path) ~= "" then
 			state.dialog = nil
-			add(state, cx, trim(d.path))
+			add(state, cx, trim(d.path), trim(d.label))
 		end
 	else
 		choose(state, cx, d.sel)
 	end
 end
 
--- The overlay's field: Set up's check or (focused, not bound) its Project, Other folder…'s path, else the add list's filter.
+-- The overlay's field: Set up's check or (focused, not bound) its Project, Rename's name or (focused) Add's, Other
+-- folder…'s path, else the add list's filter.
 local function dialogField(d: any): string
 	if d.kind == "setup" then
 		return if d.focus == "project" and not d.bound then "project" else "text"
+	elseif d.kind == "rename" or d.focus == "label" then
+		return "label"
 	end
 	return if d.path then "path" else "query"
 end
@@ -1271,11 +1331,15 @@ local function dialogKey(state: any, key: Key, cx: BlockCx): boolean
 	elseif key.name == "enter" then
 		submit(state, cx)
 	elseif key.name == "tab" then
-		if d.kind ~= "setup" or d.bound then
+		if d.kind == "setup" and not d.bound then
+			d.focus = if f == "project" then "text" else "project"
+			cx:frame({ { "focus", if d.focus == "project" then PROJECT_FIELD else FIELD } })
+		elseif d.kind == "add" then
+			d.focus = if f == "label" then nil else "label"
+			cx:frame({ { "focus", if d.focus == "label" then Names.FIELD else FIELD } })
+		else
 			return false
 		end
-		d.focus = if f == "project" then "text" else "project"
-		cx:frame({ { "focus", if d.focus == "project" then PROJECT_FIELD else FIELD } })
 	elseif key.name == "up" or key.name == "down" then
 		if f ~= "query" then
 			return false
@@ -1341,11 +1405,18 @@ local function dialogOverlay(d: any): any
 			table.insert(body, keyed(tern.ui.text(tern.ui.span(d.error, "error")), "error"))
 		end
 		primary = tern.ui.button("Set up", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.text) == "" then "Type a check command first" else nil, actions = { click = "ask-ok" } })
+	elseif d.kind == "rename" then
+		head, icon = `Rename {d.name}`, "pencil"
+		table.insert(body, keyed(tern.ui.text(tern.ui.span("Shown in the block, the status line and toasts. Clear it to show the folder's name. The kata project, the checkout and the sessions keep theirs.", "muted")), "about"))
+		field(`Name (the folder's: {d.folder})`, nil, "label", "label")
+		primary = tern.ui.button("Rename", { key = "ok", variant = "primary", keys = { "↵" }, actions = { click = "ask-ok" } })
 	elseif d.path then
-		field("Full path of the project's checkout", "folder")
+		field("Full path of the project's checkout", "folder", nil, "path")
+		field("Name (optional: the folder's by default)", nil, "label", "label")
 		primary = tern.ui.button("Add", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.path) == "" then "Type a path first" else nil, actions = { click = "ask-ok" } })
 	else
-		field("Filter projects", "search")
+		field("Filter projects", "search", nil, "query")
+		field("Name (optional: the folder's by default)", nil, "label", "label")
 		if d.error then
 			table.insert(body, keyed(tern.ui.text({ tern.ui.span("kata's projects aren't listed: ", "error"), tern.ui.span(d.error, "error") }), "error"))
 		end
@@ -4256,6 +4327,9 @@ tern.block.define("loops", {
 			for _, b in projectButtons(state, proj, primary(state), nil, "md") do
 				table.insert(headEnd, b)
 			end
+			if proj.listed then
+				table.insert(headEnd, tern.ui.button("", { key = "rename", icon = "pencil", size = "md", variant = "quiet", title = `Rename {proj.name}`, actions = { click = "rename=" .. proj.dir } }))
+			end
 		elseif inboxPage then
 			table.insert(headEnd, inboxFilter(state))
 		else
@@ -4480,11 +4554,13 @@ tern.block.define("loops", {
 			-- the issue sheet's comment draft or Add label field, edited the same way
 			Issues.edit(state, ev)
 			cx:render()
-		elseif ev.ev == "edit" and (ev.id == FIELD or ev.id == PROJECT_FIELD) and state.dialog and not (ev.id == PROJECT_FIELD and (state.dialog.kind ~= "setup" or state.dialog.bound)) then
-			-- the overlay's fields, edited the same way (Set up's Project: unless .kata.toml binds it)
+		elseif ev.ev == "edit" and (ev.id == FIELD or ev.id == PROJECT_FIELD or ev.id == Names.FIELD) and state.dialog and not (ev.id == PROJECT_FIELD and (state.dialog.kind ~= "setup" or state.dialog.bound)) and not (ev.id == Names.FIELD and state.dialog.kind == "setup") then
+			-- the overlay's fields, edited the same way (Set up's Project: unless .kata.toml binds it; the name: Add's and Rename's)
 			local d = state.dialog
 			if d.kind == "setup" then
 				d.focus = if ev.id == PROJECT_FIELD then "project" else "text"
+			elseif d.kind == "add" then
+				d.focus = if ev.id == Names.FIELD then "label" else nil
 			end
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(d[dialogField(d)]) then
 				dialogEdit(d, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
@@ -4516,6 +4592,9 @@ tern.block.define("loops", {
 			local d = state.dialog
 			if d and d.kind == "setup" and (ev.id == FIELD or (ev.id == PROJECT_FIELD and not d.bound)) then
 				d.focus = if ev.id == PROJECT_FIELD then "project" else "text"
+			end
+			if d and d.kind == "add" and (ev.id == FIELD or ev.id == Names.FIELD) then
+				d.focus = if ev.id == Names.FIELD then "label" else nil
 			end
 			cx:frame({ { "focus", ev.id } })
 		elseif (ev.ev == "select" or ev.ev == "activate") and ev.id == INBOX and type(ev.item) == "string" then
@@ -4635,6 +4714,8 @@ tern.block.define("loops", {
 				state.railFocus = false
 			elseif ev.act == "slots" then
 				state.slotsOpen[s.dir] = true
+			elseif ev.act == "rename" then
+				Names.open(state, cx, s)
 			elseif ev.act == "remove" then
 				remove(cx, s.dir)
 			else
@@ -4756,6 +4837,12 @@ tern.block.define("loops", {
 			addProject(state, cx)
 		elseif ev.ev == "action" and ev.act == "remove" and type(ev.value) == "string" then
 			remove(cx, ev.value)
+		elseif ev.ev == "action" and ev.act == "rename" and type(ev.value) == "string" then
+			for _, s in (if state.data then state.data.sections else {}) do
+				if s.dir == ev.value and s.listed then
+					Names.open(state, cx, s)
+				end
+			end
 		elseif ev.ev == "action" and ev.act == "setup" and type(ev.value) == "string" then
 			for _, s in (if state.data then state.data.sections else {}) do
 				if s.dir == ev.value and s.setup then

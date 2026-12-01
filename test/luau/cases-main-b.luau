@@ -453,6 +453,72 @@ case("main-b: a typed path that's listed already says so, one the CLI refuses sa
 	eq(#w.kv.get("projects"), 2, "nothing added")
 end)
 
+-- ---- a project's display name
+
+-- The display names the watcher was handed (tower's --names), nil when none.
+local function namesOf(argv: { string }): any
+	local i = table.find(argv, "--names")
+	return if i then decode(argv[i + 1]) else nil
+end
+
+local function backspaces(b: any, n: number)
+	for _ = 1, n do
+		b.key("backspace")
+	end
+end
+
+case("main-b: Add project takes an optional name; Rename changes it, clearing it goes back to the folder's, and the name survives a reload", function(w)
+	local b, watcher = scene(w, {}, "mainb-empty")
+	-- named: ↓ to sigma, Tab to the name field, type it, ↵
+	b.press("main", "add")
+	w.reply(w.calls[#w.calls], { status = 0, stdout = ITEMS })
+	w.flush()
+	has(b.text("layer"), "Name (optional", "the name field")
+	b.key("down")
+	b.key("tab")
+	typeText(b, "Roundhouse app")
+	b.key("enter")
+	w.reply(resolve(w, 1, "/r/sigma"), { status = 0, stdout = '{"path":"/r/sigma","name":"sigma"}' })
+	w.flush()
+	same(w.kv.get("projects"), { { path = "/r/sigma", name = "Roundhouse app" } }, "sigma listed under its name")
+	same(lastToast(w), { level = "success", text = "Added Roundhouse app", sub = "/r/sigma" }, "the toast names it")
+	same(namesOf(decode(watcher.writes[#watcher.writes]).args), { ["/r/sigma"] = "Roundhouse app" }, "the watcher is handed the name")
+	-- unnamed: omega, ↵ at once: the entry has no name
+	b.press("main", "add-project")
+	w.reply(w.calls[#w.calls], { status = 0, stdout = encode({ items = { { path = "/r/omega", name = "omega", group = "kata projects", detail = "omega · /r/omega" } } }) })
+	w.flush()
+	b.key("enter")
+	w.reply(resolve(w, 2, "/r/omega"), { status = 0, stdout = '{"path":"/r/omega","name":"omega"}' })
+	w.flush()
+	same(w.kv.get("projects"), { { path = "/r/sigma", name = "Roundhouse app" }, { path = "/r/omega" } }, "omega listed with no name")
+	same(lastToast(w), { level = "success", text = "Added omega", sub = "/r/omega" }, "the toast names the folder")
+	answer(w, watcher, "mainb-added")
+
+	-- Rename, from sigma's page: the field holds its name; ↵ keeps the new one
+	open(b, "/r/sigma")
+	b.press("main", "rename")
+	has(b.text("layer"), "Rename sigma", "Rename's overlay")
+	backspaces(b, #"Roundhouse app")
+	typeText(b, "Sigma two")
+	b.key("enter")
+	eq(b.view().layer, nil, "Rename closes the overlay")
+	same(w.kv.get("projects"), { { path = "/r/sigma", name = "Sigma two" }, { path = "/r/omega" } }, "sigma renamed, omega's entry untouched")
+	same(namesOf(decode(watcher.writes[#watcher.writes]).args), { ["/r/sigma"] = "Sigma two" }, "the watcher is handed the new name")
+
+	-- a reload keeps it: the plugin loads afresh from kv and hands its new watcher the name
+	local nb, nw = reload(w, b)
+	same(namesOf(nw.argv), { ["/r/sigma"] = "Sigma two" }, "the new watcher's names")
+	answer(w, nw, "mainb-added")
+
+	-- cleared: the entry has no name any more, and the watcher is handed none
+	open(nb, "/r/sigma")
+	nb.press("main", "rename")
+	backspaces(nb, #"Sigma two")
+	nb.key("enter")
+	same(w.kv.get("projects"), { { path = "/r/sigma" }, { path = "/r/omega" } }, "the name cleared")
+	eq(namesOf(decode(nw.writes[#nw.writes]).args), nil, "no names handed")
+end)
+
 -- ---- a check waiting for the verification lock
 
 case("main-b: a check waiting for the verification lock shows in the block with its holder, and the wait clears when its check starts or is cancelled", function(w)
@@ -602,7 +668,7 @@ case("main-b: the Overview is one card per project, none selected at first; the 
 	local labels, variants, items = actions(b, key)
 	same(labels, { "Set up" }, "the card's buttons: Set up")
 	same(variants, { "primary" }, "Set up the only primary")
-	same(items, { "pause", "stop", "slots", "open", "remove" }, "the card's menu")
+	same(items, { "pause", "stop", "slots", "open", "rename", "remove" }, "the card's menu")
 	rawset(b.cx, "cols", 100)
 	yes(card(b, key).p.selected, "selected in a narrow block too")
 	rawset(b.cx, "cols", 140)

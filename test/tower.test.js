@@ -756,11 +756,11 @@ test("each project's Overview card: its state as the chip or a badge, error tone
 	], now, { 7: "working" });
 	const [alpha, beta, gamma, delta] = v.sections.map((s) => s.card);
 	expect(alpha).toEqual({ status: "running", badge: null, tone: "error", needs: "1 needs you", collapsed: false,
-		menu: [{ id: "pause", label: "Pause" }, { id: "stop", label: "Stop…", danger: true }, { id: "slots", label: "Slots…" }, "-", { id: "open", label: "Open" }, { id: "remove", label: "Remove", danger: true }],
+		menu: [{ id: "pause", label: "Pause" }, { id: "stop", label: "Stop…", danger: true }, { id: "slots", label: "Slots…" }, "-", { id: "open", label: "Open" }, { id: "rename", label: "Rename…" }, { id: "remove", label: "Remove", danger: true }],
 		meter: { busy: 1, slots: 3, text: "1/3 busy" }, main: { text: "failing", tone: "error" }, queue: 2,
 		check: { text: "1m42s", tone: "success", series: [90_000, 102_000, 110_000] }, sessions: ["run r1"] });
 	// stopped: no chip or badge (its Start says it), folded, no queue while its loop doesn't run
-	expect([beta.status, beta.badge, beta.tone, beta.collapsed, beta.queue, beta.menu, v.sections[1].buttons[0].act]).toEqual([null, null, null, true, null, [{ id: "open", label: "Open" }, { id: "remove", label: "Remove", danger: true }], "start"]);
+	expect([beta.status, beta.badge, beta.tone, beta.collapsed, beta.queue, beta.menu, v.sections[1].buttons[0].act]).toEqual([null, null, null, true, null, [{ id: "open", label: "Open" }, { id: "rename", label: "Rename…" }, { id: "remove", label: "Remove", danger: true }], "start"]);
 	// a state no chip says is a badge in its tone
 	expect([gamma.status, gamma.badge, gamma.collapsed]).toEqual([null, { text: "paused", tone: "warning" }, false]);
 	// no read: Failed, folded, no figures
@@ -2182,4 +2182,27 @@ test("a project whose kata fails has an issues error; the others keep their issu
 	const v = await tower(a.dir, b.dir), [alpha, beta] = v.sections;
 	expect([alpha.issues, alpha.issuesError]).toEqual([null, "kata: can't reach the kata daemon"]);
 	expect([beta.issues.map((i) => i.id), beta.issuesError]).toEqual([["b1"], null]);
+});
+
+// --names: a listed project's display name replaces its folder's wherever the answer names the project, on a live read
+// and on an outage's kept snapshot; a blank one, or one for another dir, changes nothing.
+test("--names shows a project under its display name: its section, row, status-line segment, a needs-you row's project and the outage's snapshot", async () => {
+	const r = root(), data = { TERN_PLUGIN_DATA: join(r, "plugin-data") };
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r1: "stuck" } });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: NOW - 5 * 60_000 });
+	const names = JSON.stringify({ [a.dir]: "Roundhouse app", [b.dir]: "   ", "/nowhere": "Nobody" });
+	const v = await towerIn(data, a.dir, b.dir, "--names", names);
+	expect(v.sections.map((s) => s.name)).toEqual(["Roundhouse app", "beta"]);
+	expect(projectRow(v.sections[0]).startsWith("Roundhouse app ")).toBe(true);
+	expect(v.status.flatMap((s) => s.segments.map((x) => x.text))).toContain("Roundhouse app 1/2 busy");
+	expect(grouped(v, v.needs)[0].startsWith("Roundhouse app: ")).toBe(true);
+	// nothing but the label changes: the section is the same checkout
+	expect(v.sections[0].dir).toBe(a.dir);
+	// an outage draws the kept snapshot (the folder's name inside it) under the name it is handed now, and under the folder's without
+	const o = JSON.parse((await towerRaw(["--outage", "down", "--project", a.dir, "--names", JSON.stringify({ [a.dir]: "Renamed" })], data)).out);
+	expect(o.sections.map((s) => s.name)).toEqual(["Renamed"]);
+	const folder = JSON.parse((await towerRaw(["--outage", "down", "--project", a.dir], data)).out);
+	expect(folder.sections.map((s) => s.name)).toEqual(["alpha"]);
 });

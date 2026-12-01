@@ -1,8 +1,9 @@
-// roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
+// roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
 // the Tern plugin shows (the roundhouse.loops block, the status line, the toasts for its notices);
 // host.luau runs it as one long-lived --watch (below), with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
-// up shows as starting) and, as --agents and --asked, the window's { [pane]: agent state } and { [pane]: what
+// up shows as starting), the projects' display names (--names, { [dir]: name }: shown in place of the folder's name, here
+// and in every toast and status-line segment drawn from it; a blank one is the folder's name) and, as --agents and --asked, the window's { [pane]: agent state } and { [pane]: what
 // a waiting agent asked }. Read-only but for its snapshot (below). Dirs are grouped by repo (git common dir); each repo with roundhouse
 // state runs `status --json` on its own deadline, so a slow or broken repo costs only its own section. A
 // listed project always gets a section, stopped or not set up (no .roundhouse.json) included, and so does a
@@ -136,7 +137,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	const dirFlags = new Map([["--project", listed], ["--keep", keep], ["--wanted", wanted], ["--forget", forget]]);
 	// a torn kv value (bad JSON, or not an { [pane]: … } object) only costs the live states
 	const paneMap = (s) => { try { const v = JSON.parse(s); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } };
-	let agents = {}, asked = {}, outage = null, seen = null;
+	let agents = {}, asked = {}, outage = null, seen = null, names = {};
 	for (let a = args, i = 0; i < a.length; i++) {
 		const dirs = dirFlags.get(a[i]);
 		// a dir flag with no dir is the host's bug: a usage error, not the cwd (norm(undefined))
@@ -144,8 +145,9 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 		else if (a[i] === "--outage") outage = a[++i] || "roundhouse tower failed";
 		else if (a[i] === "--agents") agents = paneMap(a[++i]);
 		else if (a[i] === "--asked") asked = paneMap(a[++i]);
+		else if (a[i] === "--names") names = paneMap(a[++i]); // unreadable: the folders' names
 		else if (a[i] === "--seen") seen = paneMap(a[++i]); // unreadable: this answer only learns, as the first does
-		else { stderr("usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR..."); return { code: 2, watch: [] }; }
+		else { stderr("usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR..."); return { code: 2, watch: [] }; }
 	}
 	if (carried !== undefined) seen = carried;
 	if (forget.size) { save({}, forget); return { code: 0, watch: [] }; }
@@ -168,7 +170,9 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	const deadline = (ms) => ms * (Number(env.ROUNDHOUSE_DEADLINE_SCALE) || 1);
 	// Listed projects in --project's order (the block's kv order: the user's, by drag or ⌥↑/⌥↓), then the rest by name.
 	// `rank` maps a row to its place among the listed.
-	const print = (rs, rank = new Map()) => { const place = (r) => rank.get(r) ?? Infinity; const view = towerView(rs.sort((a, b) => (place(a) === place(b) ? 0 : place(a) < place(b) ? -1 : 1) || a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage, outage === null ? seen : null); stdout(JSON.stringify(at === undefined ? view : { ...view, at })); return view.seen; };
+	// A listed project's display name replaces its folder's on its row (a row is built afresh each answer; the kept snapshot holds the folder's).
+	const named = new Map(Object.entries(names).filter(([, n]) => typeof n === "string" && n.trim()).map(([p, n]) => [norm(p), n.trim()]));
+	const print = (rs, rank = new Map()) => { for (const r of rs) if (named.has(norm(r.dir))) r.name = named.get(norm(r.dir)); const place = (r) => rank.get(r) ?? Infinity; const view = towerView(rs.sort((a, b) => (place(a) === place(b) ? 0 : place(a) < place(b) ? -1 : 1) || a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir)), Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage, outage === null ? seen : null); stdout(JSON.stringify(at === undefined ? view : { ...view, at })); return view.seen; };
 	// a kept entry as a repo whose read failed: its last clean status, stale, with the error
 	const fromSnapshot = (e, error) => ({
 		dir: e.dir, name: e.name, ...evidenceFor(e.dir), listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),

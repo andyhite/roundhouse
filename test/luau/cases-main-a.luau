@@ -697,7 +697,7 @@ case("selecting the blocked run shows, in its sheet, its reason and the steps to
 	end
 	lacks(text, "Issue limit", "no issue limit configured")
 	lacks(text, "limit configured", "no limit configured")
-	same(buttonLabels(b), { "Stop", "", "Evidence", "Stop session", "Open tab" }, "the head's and the sheet's buttons (a draining loop has no Pause), the sheet's close first")
+	same(buttonLabels(b), { "Stop", "", "", "Evidence", "Stop session", "Open tab" }, "the head's (Stop, then Rename's icon) and the sheet's buttons (a draining loop has no Pause), the sheet's close first")
 	same({ keyed(b, "button", "stop-session").p.disabled, keyed(b, "button", "reveal").p.disabled }, { "Its tab isn't open", "Its tab isn't open" }, "a blocked run has no tab to stop or show")
 end)
 
