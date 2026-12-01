@@ -148,3 +148,8 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-select[data-role='roundhouse.rail-focused'] > .sf-select-btn {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
 }
+/* the block's layer (the settings, the sheet, the dialogs): Tern positions it with no z-index, so the splits' handles
+   (z-index 2) drew their lines over it; its own stacking context keeps everything in it above the page */
+.sf-layer[data-surface='plugin.roundhouse.loops'] {
+	z-index: 10;
+}
