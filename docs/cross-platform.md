@@ -50,10 +50,10 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | `symlinkSync` | `src/init.js:146`, `src/worktrees.js:61`, `:81` | Prompts, the kata extension, `shared` |
 | `env K=V … omp` as a tab's program | `tabProgram` in `src/core.js`, used by `src/loop.js` and `src/unblock.js` | Launching a session; on Windows the tab's program is `bun src/launch.js <env file> omp …` instead, which sets the variables from the run's `.env` file (unblock's: a file of its own in the temp folder) and runs omp as its child |
 | `:` as the PATH separator | `sessionPath` in `src/core.js` | Sessions' PATH; `;` on Windows |
-| `/usr/bin/env` | `bin/roundhouse:1` | The tool's shebang (the plugin runs `bun <plugin dir>/bin/roundhouse` itself) |
-| Paths compared as text with `/` | `src/supervise.js:24`, `src/tower.js:160`, `src/project.js:69-70`, `src/approve.js:40`, `src/core.js:407`, `:954`, `:1033` | Matching projects, guarded files |
-| `mode & 0o111` | `src/doctor.js:207` | Doctor's "lock isn't executable" |
-| XDG folders as the only defaults | `src/core.js:221`, `:376`, `src/loop.js:307` | User config, machine-scope state |
+| `/usr/bin/env` | `bin/roundhouse:1` | The tool's shebang (the plugin runs `bun <plugin dir>/bin/roundhouse` itself); cmd and PowerShell run `bin/roundhouse.cmd` beside it instead |
+| Paths compared as text with `/` | `pathWithin` and `guardedPath` in `src/core.js`, used by `src/supervise.js`, `src/tower.js`, `src/project.js`, `src/approve.js` | Matching projects, guarded files; on Windows either separator and any case |
+| `mode & 0o111` | `src/doctor.js` | Doctor's "lock isn't executable"; not checked on Windows, which has no execute bits |
+| XDG folders as the only defaults | `userConfigFile`, `stateDir` in `src/core.js` | User config, machine-scope state; `%APPDATA%` and `%LOCALAPPDATA%` on Windows |
 
 ## Unavailable on Linux
 

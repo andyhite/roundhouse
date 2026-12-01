@@ -17,17 +17,19 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { runCommand } from "./command.js";
-import { homePath } from "./core.js";
+import { homePath, pathWithin } from "./core.js";
 import { main as init } from "./init.js";
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+// The temp folders the picker skips (scratch checkouts, not projects): the OS's, as env names it, and /tmp off Windows.
+export const tempFolders = (env, platform = process.platform) => (platform === "win32" ? [env.TEMP || env.TMP || tmpdir()] : [env.TMPDIR || tmpdir(), "/tmp"]);
 
 // A remote URL as kata names a repo: github.com/owner/repo for git@github.com:owner/repo.git, https://… or ssh://….
 const remoteId = (url) => url.trim().toLowerCase().replace(/^[a-z+]+:\/\//, "").replace(/^[^@/]+@/, "").replace(/^([^/:]+):/, "$1/").replace(/\.git$/, "").replace(/\/+$/, "");
 
-// main({ argv }) (argv as after `roundhouse`) returns the exit code. Commands run through `run`, in `cwd` with `env`.
-// flock: init's lanes.toml lock (src/init.js), passed on.
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock, stdout = console.log, stderr = console.error }) {
+// main({ argv }) (argv as after `roundhouse`) returns the exit code. Commands run through `run`, in `cwd` with `env`;
+// platform is the OS (process.platform's names). flock: init's lanes.toml lock (src/init.js), passed on.
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock, stdout = console.log, stderr = console.error, platform = process.platform }) {
 	const [sub, ...args] = argv.slice(1);
 	const out = (v, code = 0) => { stdout(JSON.stringify(v)); return code; };
 	const home = env.HOME || homedir();
@@ -66,8 +68,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (sub === "candidates") {
 		const listed = new Set(), running = [];
 		for (let i = 0; i < args.length; i++) args[i] === "--listed" ? listed.add(real(args[++i]) ?? args[i]) : running.push(args[i]);
-		const temp = [env.TMPDIR || tmpdir(), "/tmp"].map(real).filter(Boolean);
-		const inTemp = (dir) => temp.some((t) => dir === t || dir.startsWith(`${t}/`));
+		const temp = tempFolders(env, platform).map(real).filter(Boolean);
+		const inTemp = (dir) => temp.some((t) => pathWithin(dir, t, platform));
 		const seen = new Set(listed), items = [];
 		const offer = (path, item) => { if (!seen.has(path)) { seen.add(path); items.push({ path, name: basename(path), ...item }); } };
 		let error = null;

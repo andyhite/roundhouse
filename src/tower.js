@@ -31,7 +31,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { createInterface } from "node:readline";
 import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, loadConfig, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { atomicWrite, loadConfig, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 import { main as reply } from "./reply.js";
 import { main as status } from "./status.js";
 
@@ -157,7 +157,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 			const at = join(worktrees, id, ".evidence");
 			if (!lstatSync(at).isDirectory()) return false;
 			const root = realpathSync(at), p = realpathSync(join(root, id));
-			return p.startsWith(`${root}/`) && statSync(p).isDirectory();
+			return p !== root && pathWithin(p, root) && statSync(p).isDirectory();
 		} catch { return false; }
 	};
 	const evidenceFor = (dir) => { const worktrees = worktreesOf(dir); return { worktrees, evidence: evidenceOf(worktrees) }; };

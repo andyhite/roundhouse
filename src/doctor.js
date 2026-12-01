@@ -212,7 +212,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			let st = null;
 			try { st = statSync(path); } catch {}
 			if (!st) add("lock", "fail", `${CONFIG} names lock ${config.lock}, which doesn't exist.`, `Create ${path} (an executable taking acquire, release, recover or holder), or remove lock from ${CONFIG}.`);
-			else if (!(st.mode & 0o111)) add("lock", "fail", `lock ${path} isn't executable.`, `chmod +x ${path}`);
+			else if (platform !== "win32" && !(st.mode & 0o111)) add("lock", "fail", `lock ${path} isn't executable.`, `chmod +x ${path}`); // Windows has no execute bits: its mode says nothing
 			else add("lock", "ok", `lock ${path} exists; its holder isn't asked (that runs project code).`, null, { path });
 		});
 

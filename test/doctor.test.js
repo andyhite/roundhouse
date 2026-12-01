@@ -337,6 +337,14 @@ concurrent("doctor on Windows: the lanes file is under APPDATA; keep-awake and s
 	expect(bare.find("platform", /^board lanes/)[0]).toMatchObject({ status: "note", text: "board lanes off: APPDATA isn't set; init can't seed tern-kata's board lanes.", data: { path: null } });
 });
 
+concurrent("doctor on Windows doesn't call a lock without execute bits not executable: Windows has none", async () => {
+	const { w, r } = healthy();
+	chmodSync(join(r.dir, "lock.sh"), 0o644);
+	const win = await doctor(w, undefined, { platform: "win32" });
+	expect(win.find("lock", /./)).toEqual([expect.objectContaining({ status: "ok", text: expect.stringContaining("holder isn't asked") })]);
+	expect((await doctor(w, undefined, { platform: "linux" })).find("lock", /isn't executable/)).toHaveLength(1); // elsewhere it still is
+});
+
 concurrent("a Bun older than the README's minimum is a failing tools finding naming it", () => {
 	const [old] = toolFindings({ version: "1.3.14", path: "/x/bun" }, () => "/bin/x");
 	expect(old).toMatchObject({ area: "tools", status: "fail", data: { name: "bun", version: "1.3.14" } });

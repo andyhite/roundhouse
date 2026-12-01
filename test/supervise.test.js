@@ -104,6 +104,17 @@ test("a start runs in the entry's session; else in the Tern session holding a pa
 	expect(ternCalls(w)).toBe(0);
 });
 
+test("on Windows a pane is in the repo whichever separator and drive-letter case either side uses; a sibling folder sharing its name's start isn't", async () => {
+	const w = repoWorld({ prefix: "roundhouse-supervise-" });
+	const common = join(w.repo(join(w.base, "alpha")).dir, ".git"), dir = "C:\\Users\\me\\Code\\x";
+	w.override((cmd, opts) => (cmd[0] === "git" && opts.cwd === dir ? answer(0, common) : undefined));
+	const block = (cwd) => ({ tabs: [{ blocks: [{ cwd }] }] });
+	const ask = async (sessions) => { w.tern = { sessions }; return (await answers(w, [{ dir, own: false, since: null }], { platform: "win32" })).projects[0].args; };
+	expect(await ask([{ name: "other", ...block("C:\\Users\\me\\Code\\x-other") }, { name: "S1", ...block("c:/Users/me/Code/x/sub") }])).toEqual(["run", "--session", "S1", "--slots", "8"]);
+	expect(await ask([{ name: "S2", ...block("c:\\users\\me\\code\\X") }])).toEqual(["run", "--session", "S2", "--slots", "8"]);
+	expect(await ask([{ name: "other", ...block("C:\\Users\\me\\Code\\x-other") }])).toEqual(["run", "--session", "x", "--slots", "8"]);
+});
+
 test("a start with Tern's sessions unreadable is a retry, not a start in the wrong session; one with a session named needs no Tern", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
 	const a = w.repo(join(w.base, "alpha")).dir, b = w.repo(join(w.base, "beta")).dir;

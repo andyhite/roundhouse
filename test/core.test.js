@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
-import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, verifyHeld, verifyState } from "../src/core.js";
+import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyState } from "../src/core.js";
 import { checkTimes, dur, inhibitorCommand, selection, toastOf } from "../src/core.js";
 import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git } from "./git.js";
@@ -1334,6 +1334,49 @@ describe("guardedFiles", () => {
 		const status = [" M AGENTS.md", "?? .omp/commands/y.md", "!! .omp/extensions/z.js", "!! .omp/extensions/kata.js"].join("\n");
 		expect(guardedFiles(".roundhouse.json\nAGENTS.md\n", status.trim())).toEqual([".omp/commands/y.md", ".omp/extensions/z.js", ".roundhouse.json", "AGENTS.md"]);
 		expect(guardedFiles("", "!! .omp/extensions/kata.js\n")).toEqual([]);
+	});
+	test("a guarded path: on Windows either separator and any case, never one with a .. segment; elsewhere a backslash is part of a root file's name", () => {
+		for (const p of ["AGENTS.md", ".roundhouse.json", ".omp/x.md", ".omp\\commands\\y.md", "agents.MD", ".OMP\\x.md"]) expect([p, guardedPath(p, "win32")]).toEqual([p, true]);
+		for (const p of ["src\\x.js", "src/x.js", ".omp\\..\\src\\x.js", ".omp/../src/x.js", "docs\\AGENTS.md", "C:\\Users\\me\\Code\\x\\AGENTS.md", "c:/Users/me/Code/x/sub/.omp/x"]) expect([p, guardedPath(p, "win32")]).toEqual([p, false]);
+		for (const p of ["AGENTS.md", ".omp/x.md"]) expect([p, guardedPath(p, "linux")]).toEqual([p, true]);
+		for (const p of [".omp\\x.md", "agents.md", ".omp/../src/x.js", "src/x.js"]) expect([p, guardedPath(p, "darwin")]).toEqual([p, false]);
+	});
+});
+
+describe("paths on Windows", () => {
+	test("a path inside a folder: either separator, drive letters and names in either case, a trailing separator; a sibling sharing the name's start isn't", () => {
+		const dir = "C:\\Users\\me\\Code\\x";
+		for (const p of [dir, "c:/Users/me/Code/x/sub", "C:\\Users\\me\\Code\\x\\sub\\deeper", "c:\\users\\me\\code\\X\\", "C:/Users/me/Code/x"]) expect([p, pathWithin(p, dir, "win32")]).toEqual([p, true]);
+		expect(pathWithin("C:\\Users\\me\\Code\\x\\sub", "c:/Users/me/Code/x/", "win32")).toBe(true);
+		for (const p of ["C:\\Users\\me\\Code\\x-other", "D:\\Users\\me\\Code\\x", "C:\\Users\\me\\Code", undefined]) expect([p, pathWithin(p, dir, "win32")]).toEqual([p, false]);
+		// elsewhere as before: case matters and a backslash is part of a name
+		expect(pathWithin("/Users/me/Code/x/sub", "/Users/me/Code/x", "darwin")).toBe(true);
+		for (const p of ["/users/me/code/x", "/Users/me/Code/x\\sub", "/Users/me/Code/x-other"]) expect([p, pathWithin(p, "/Users/me/Code/x", "linux")]).toEqual([p, false]);
+	});
+	test("the user config is %APPDATA%\\roundhouse\\config.json and machine-scope state is under %LOCALAPPDATA%\\roundhouse\\ without XDG_*; an absolute Windows XDG_* wins, a relative or POSIX one doesn't", () => {
+		const env = { APPDATA: "C:\\Users\\me\\AppData\\Roaming", LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local", USERPROFILE: "C:\\Users\\me" };
+		expect(userConfigFile(env, "win32")).toBe("C:\\Users\\me\\AppData\\Roaming\\roundhouse\\config.json");
+		expect(stateDir(env, "win32")).toBe("C:\\Users\\me\\AppData\\Local\\roundhouse");
+		expect(verifyDir("C:\\x\\.git", { scope: "machine" }, env, "win32")).toBe("C:\\Users\\me\\AppData\\Local\\roundhouse\\verify");
+		const xdg = { ...env, XDG_CONFIG_HOME: "D:\\xdg\\config", XDG_STATE_HOME: "d:/xdg/state" };
+		expect(userConfigFile(xdg, "win32")).toBe("D:\\xdg\\config\\roundhouse\\config.json");
+		expect(stateDir(xdg, "win32")).toBe("d:\\xdg\\state\\roundhouse");
+		expect(userConfigFile({ ...env, XDG_CONFIG_HOME: "\\\\server\\share\\cfg" }, "win32")).toBe("\\\\server\\share\\cfg\\roundhouse\\config.json");
+		for (const bad of ["xdg\\config", "/home/me/.config", "\\config"]) {
+			expect([bad, userConfigFile({ ...env, XDG_CONFIG_HOME: bad, XDG_STATE_HOME: bad }, "win32"), stateDir({ ...env, XDG_STATE_HOME: bad }, "win32")])
+				.toEqual([bad, "C:\\Users\\me\\AppData\\Roaming\\roundhouse\\config.json", "C:\\Users\\me\\AppData\\Local\\roundhouse"]);
+		}
+		// without APPDATA and LOCALAPPDATA: the profile's own AppData folders
+		expect([userConfigFile({ USERPROFILE: "C:\\Users\\me" }, "win32"), stateDir({ USERPROFILE: "C:\\Users\\me" }, "win32")]).toEqual(["C:\\Users\\me\\AppData\\Roaming\\roundhouse\\config.json", "C:\\Users\\me\\AppData\\Local\\roundhouse"]);
+	});
+	test("macOS and Linux are unchanged: ~/.config and ~/.local/state, XDG_CONFIG_HOME only when absolute, XDG_STATE_HOME as given; APPDATA means nothing there", () => {
+		for (const platform of ["darwin", "linux"]) {
+			const env = { HOME: "/home/me", APPDATA: "C:\\x", LOCALAPPDATA: "C:\\y" };
+			expect([userConfigFile(env, platform), stateDir(env, platform)]).toEqual(["/home/me/.config/roundhouse/config.json", "/home/me/.local/state/roundhouse"]);
+			expect([userConfigFile({ ...env, XDG_CONFIG_HOME: "/xdg/c", XDG_STATE_HOME: "/xdg/s" }, platform), stateDir({ ...env, XDG_STATE_HOME: "/xdg/s" }, platform)]).toEqual(["/xdg/c/roundhouse/config.json", "/xdg/s/roundhouse"]);
+			expect(userConfigFile({ ...env, XDG_CONFIG_HOME: "rel" }, platform)).toBe("/home/me/.config/roundhouse/config.json");
+			expect(verifyDir("/r/.git", { scope: "machine" }, env, platform)).toBe("/home/me/.local/state/roundhouse/verify");
+		}
 	});
 });
 

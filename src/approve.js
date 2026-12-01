@@ -15,8 +15,8 @@
 // guard, core bashRefusal, refuses it typed). Not a sandbox: it catches honest mistakes.
 // Each decision is appended to .git/roundhouse/approvals.jsonl: { at, id, decision: approved | rejected, by (kata
 // whoami), files, branch, commit (approved: main's new commit), now (approved), reason (rejected) }.
-// main(deps) as src/reply.js's: argv as after `roundhouse`, commands through run, returns the exit code (0 done, 1
-// refused or failed, 2 usage).
+// main(deps) as src/reply.js's: argv as after `roundhouse`, commands through run, platform the OS (process.platform's
+// names: on Windows a patch's path may use either separator), returns the exit code (0 done, 1 refused or failed, 2 usage).
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +37,8 @@ export function failedHunk(patch, file, line) {
 		else if (l.startsWith("@@ ")) {
 			header = false;
 			const at = /^@@ -(\d+)/.exec(l)?.[1];
-			if (cur && (cur === file || cur.endsWith(`/${file}`)) && Number(at) === line) return l;
+			const name = cur?.replaceAll("\\", "/"), want = file.replaceAll("\\", "/");
+			if (name && (name === want || name.endsWith(`/${want}`)) && Number(at) === line) return l;
 		}
 	}
 	return null;
@@ -77,7 +78,7 @@ export async function commitToMain({ run, must, cwd, env, tmp, stage, message, r
 		: await run(["git", "update-ref", "-m", reason, "refs/heads/main", commit, base], { cwd, env });
 	return { base, commit, moved };
 }
-export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform }) {
 	const env = { ...processEnv };
 	delete env.KATA_TEAMMATE;
 	delete env.KATA_AUTHOR;
@@ -119,7 +120,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		const patchFile = join(tmp, "proposal.patch");
 		writeFileSync(patchFile, p.patch);
 		const files = patchPaths(await must(["git", "apply", "--numstat", "-z", patchFile]), p.patch);
-		const outside = files.filter((f) => !guardedPath(f));
+		const outside = files.filter((f) => !guardedPath(f, platform));
 		if (!files.length || outside.length) fail(`${id}'s proposal changes ${outside.length ? `${outside.join(", ")}, not a guarded path (${GUARDED.join(", ")})` : "no file"}: approve applies only changes to guarded files. Nothing changed and the proposal is kept: reject it (--reject -m <why>) and ask for a new one.`);
 		if (rest[0] !== "--now") {
 			const branch = p.branch, git = (...args) => run(["git", ...args], { cwd, env });

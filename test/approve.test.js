@@ -142,6 +142,24 @@ describe("roundhouse approve", () => {
 		}
 	});
 
+	test("a patch naming an outside path with backslashes (src\\x.js, .omp\\..\\src\\y.js) is refused naming it, told it runs on Windows or Linux; main and the proposal are untouched", async () => {
+		const p = await proposed();
+		const added = (path) => `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+x\n`;
+		for (const path of ["src\\x.js", ".omp\\..\\src\\y.js"]) {
+			writeFileSync(p.file, JSON.stringify({ ...JSON.parse(readFileSync(p.file, "utf8")), patch: p.patch + added(path) }));
+			const saved = readFileSync(p.file, "utf8");
+			for (const platform of ["win32", "linux"]) {
+				const r = await cli(p.fx, ["approve", "g1", "--now"], undefined, undefined, platform);
+				expect([path, platform, r.code]).toEqual([path, platform, 1]);
+				expect(r.err).toContain(`g1's proposal changes ${path}, not a guarded path`);
+				expect(r.err).not.toContain("proposal changes AGENTS.md");
+				expect(await p.main()).toBe(p.before);
+				expect(readFileSync(p.file, "utf8")).toBe(saved);
+				expect(p.records()).toEqual([]);
+			}
+		}
+	});
+
 	test("a patch that renames AGENTS.md to notes.md is refused; so is one that renames an unguarded file into .omp, naming the old path", async () => {
 		const p = await proposed();
 		await repatch(p, ({ git }) => git("mv", "AGENTS.md", "notes.md"));

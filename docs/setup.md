@@ -26,3 +26,20 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
 - [Tern](https://docs.stencil.so/tern/) 0.9.40 or newer
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
 - [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add` (unless `"clone": false`), and git
+
+## `roundhouse` in your own shells
+
+Sessions get `roundhouse` on their PATH: the tool's `bin` comes first. For your own shells, on macOS and Linux symlink it:
+
+```sh
+ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
+```
+
+On Windows, put the tool's `bin` folder on your user PATH instead: `bin\roundhouse.cmd` beside `bin/roundhouse` runs it with bun, so `roundhouse …` works in cmd and PowerShell (Git Bash runs `bin/roundhouse` itself). In PowerShell, with `tern plugin dir` naming the plugins folder:
+
+```powershell
+$bin = Join-Path (tern plugin dir) 'roundhouse\bin'
+[Environment]::SetEnvironmentVariable('Path', "$bin;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')
+```
+
+Open a new terminal for it to take effect; `roundhouse --version` prints the version.

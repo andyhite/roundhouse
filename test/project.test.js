@@ -4,7 +4,7 @@
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../src/project.js";
+import { main, tempFolders } from "../src/project.js";
 import { answer, repoWorld, TOOL_DIR } from "./repo-world.js";
 import { concurrent as test } from "./loop-fixture.js";
 
@@ -46,6 +46,20 @@ test("candidates: each kata project's main checkouts, not its worktrees, missing
 	r = await project("candidates", running);
 	expect(r.json.items.map((i) => i.path)).toEqual([running]);
 	expect(r.json.error).toContain("JSON");
+});
+
+test("candidates skip the OS's temp folder: TMPDIR and /tmp on macOS and Linux, TEMP (else TMP) on Windows", async () => {
+	expect(tempFolders({ TMPDIR: "/t" }, "darwin")).toEqual(["/t", "/tmp"]);
+	expect(tempFolders({ TEMP: "C:\\Users\\me\\AppData\\Local\\Temp", TMP: "C:\\other", TMPDIR: "/t" }, "win32")).toEqual(["C:\\Users\\me\\AppData\\Local\\Temp"]);
+	expect(tempFolders({ TMP: "C:\\other", TMPDIR: "/t" }, "win32")).toEqual(["C:\\other"]);
+	const { home, code, temp, repo, w } = fixture();
+	const alpha = repo(join(code, "alpha")).dir, scratch = repo(join(temp, "scratch")).dir;
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ alpha: [alpha, scratch] }));
+	// told it runs on Windows: TEMP is the temp folder, TMPDIR means nothing
+	const on = async (platform, env) => (await w.main(main, ["project", "candidates"], { cwd: w.base, env, platform })).out;
+	expect(JSON.parse(await on("win32", { TEMP: temp, TMPDIR: code })).items.map((i) => i.path)).toEqual([alpha]);
+	expect(JSON.parse(await on("win32", { TEMP: code })).items.map((i) => i.path)).toEqual([scratch]);
+	expect(JSON.parse(await on("linux", { TMPDIR: temp, TEMP: code })).items.map((i) => i.path)).toEqual([alpha]);
 });
 
 test("candidates: a project whose kata projects show fails is named in error; the others are still offered", async () => {

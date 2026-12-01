@@ -13,17 +13,18 @@
 // one git says isn't a checkout, or a git failure other than a timeout that has lasted RETRY_MS (dubious
 // ownership, no permission, a broken .git: none of them go away by asking again) is "failed".
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run with env
-// through run, its clock is now() and a loop's liveness alive(pid), so tests run it in-process.
+// through run, its clock is now(), a loop's liveness alive(pid) and platform the OS (process.platform's names), so tests run it in-process.
 import { existsSync, mkdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, lockOwner, ownerAlive, pidAlive, readJson, supervision } from "./core.js";
+import { atomicWrite, lockOwner, ownerAlive, pathWithin, pidAlive, readJson, supervision } from "./core.js";
 
 const RETRY_MS = 60_000; // long enough for a busy index or a moving .git; a timeout alone retries forever (a live loop's git under load)
 const safe = (f) => { try { return readJson(f); } catch { return null; } };
-const inside = (cwd, dir) => typeof cwd === "string" && (cwd === dir || cwd.startsWith(`${dir}/`) || cwd === `/private${dir}` || cwd.startsWith(`/private${dir}/`));
+// A pane's cwd in dir: as given, or under /private, the path a macOS pane may report for /var or /tmp.
+const inside = (cwd, dir, platform) => pathWithin(cwd, dir, platform) || (platform !== "win32" && pathWithin(cwd, `/private${dir}`, platform));
 
-export async function main({ argv, env = process.env, run = runCommand, now: clock = Date.now, alive = pidAlive, stdout = console.log, stderr = console.error }) {
+export async function main({ argv, env = process.env, run = runCommand, now: clock = Date.now, alive = pidAlive, stdout = console.log, stderr = console.error, platform = process.platform }) {
 	let projects;
 	try {
 		const at = argv.indexOf("--projects");
@@ -57,8 +58,8 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 		if (typeof p.session === "string" && p.session) return { dir: p.dir, ...answer, args: ["run", "--session", p.session, "--slots", String(p.slots ?? 8)] };
 		const list = await sessions();
 		if (!list) return { dir: p.dir, act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
-		const held = list.find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir))));
-		return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? basename(p.dir), "--slots", String(p.slots ?? 8)] };
+		const held = list.find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir, platform))));
+		return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? (platform === "win32" ? win32 : posix).basename(p.dir), "--slots", String(p.slots ?? 8)] };
 	};
 	const out = await Promise.all(projects.map((p) => decide(p).catch((e) => ({ dir: p?.dir ?? null, act: "retry", error: e.message }))));
 	stdout(JSON.stringify({ now, projects: out }));

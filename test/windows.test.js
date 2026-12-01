@@ -1,0 +1,40 @@
+// What only a real Windows shows, run for real in the CI Windows job and skipped elsewhere (each name says so):
+// bin\roundhouse.cmd reached from cmd and PowerShell, and doctor on a lock file Windows can't mark executable. Its own temp
+// folder, not test/loop-fixture.js's /tmp one. What the code decides for Windows is tested everywhere with the platform
+// passed in (test/core.test.js, test/doctor.test.js, test/supervise.test.js, test/project.test.js, test/approve.test.js).
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { toolVersion } from "../src/core.js";
+
+const tool = join(import.meta.dir, "..");
+const bin = join(tool, "bin");
+const dir = mkdtempSync(join(tmpdir(), "roundhouse-windows-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// The parent's env with PATH (whatever its spelling: Path on Windows) starting at the tool's bin.
+const withBin = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH")), PATH: `${bin};${process.env.PATH}` });
+const run = async (cmd, opts = {}) => {
+	const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", ...opts });
+	const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+	return { code, out: out.trim(), err: err.trim() };
+};
+
+test.skipIf(process.platform !== "win32")("bin\\roundhouse.cmd --version prints the version, by its path and as roundhouse from cmd and PowerShell with bin on PATH (Windows only, skipped elsewhere: needs cmd and PowerShell)", async () => {
+	const version = toolVersion(tool);
+	expect(version).toMatch(/^\d+\.\d+\.\d+/);
+	for (const cmd of [["cmd", "/d", "/c", join(bin, "roundhouse.cmd"), "--version"], ["cmd", "/d", "/c", "roundhouse", "--version"], ["powershell", "-NoProfile", "-NonInteractive", "-Command", "roundhouse --version"]]) {
+		expect([cmd.join(" "), await run(cmd, { env: withBin(), cwd: dir })]).toEqual([cmd.join(" "), { code: 0, out: version, err: "" }]);
+	}
+}, 60_000);
+
+test.skipIf(process.platform !== "win32")("roundhouse doctor in a repo whose config names a lock file has no \"isn't executable\" finding (Windows only, skipped elsewhere: needs a file system with no execute bits)", async () => {
+	const repo = join(dir, "repo");
+	expect((await run(["git", "init", "-q", "-b", "main", repo])).code).toBe(0);
+	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "true", lock: "lock.cmd" }));
+	writeFileSync(join(repo, "lock.cmd"), "@echo off\r\n");
+	const r = await run(["cmd", "/d", "/c", join(bin, "roundhouse.cmd"), "doctor", "--json"], { env: withBin(), cwd: repo });
+	const findings = JSON.parse(r.out).findings;
+	expect(findings.filter((f) => /isn't executable/.test(f.text))).toEqual([]);
+	expect(findings.filter((f) => f.area === "lock").map((f) => f.status)).toEqual(["ok"]);
+}, 60_000);

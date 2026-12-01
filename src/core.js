@@ -3,7 +3,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep, win32 } from "node:path";
+import { basename, dirname, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { runCommand } from "./command.js";
 
 export const WORKING = ["generating", "evaluating"];
@@ -53,6 +53,26 @@ export function lanesFile(platform, env = process.env) {
 	if (platform === "darwin") return join(home, "Library/Application Support/tern-kata/lanes.toml");
 	return join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(home, ".config"), "tern-kata/lanes.toml");
 }
+// Path text compared the way platform's file system names it: on Windows either separator and any case (C:\x and c:/x
+// are one folder). pathWithin: path is dir itself or inside it.
+const pathKey = (p, platform) => (platform === "win32" ? p.replaceAll("\\", "/").toLowerCase() : p).replace(/\/+$/, "");
+export function pathWithin(path, dir, platform = process.platform) {
+	if (typeof path !== "string" || typeof dir !== "string") return false;
+	const p = pathKey(path, platform), d = pathKey(dir, platform);
+	return p === d || p.startsWith(`${d}/`);
+}
+// The user config's and machine-scope state's folders (each ending in roundhouse). macOS and Linux: $XDG_CONFIG_HOME when
+// it is an absolute path, else ~/.config; $XDG_STATE_HOME, else ~/.local/state. Windows: an XDG_* value that is an
+// absolute Windows path (C:\…, \\server\…), else %APPDATA% and %LOCALAPPDATA%.
+const winAbsolute = (p) => /^([a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/.test(p ?? "");
+const winProfile = (env, sub) => win32.join(env.USERPROFILE || env.HOME || homedir(), "AppData", sub);
+const userConfigDir = (env, platform) => platform === "win32"
+	? win32.join(winAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : env.APPDATA || winProfile(env, "Roaming"), "roundhouse")
+	: posix.join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : posix.join(env.HOME || homedir(), ".config"), "roundhouse");
+export const stateDir = (env = process.env, platform = process.platform) => platform === "win32"
+	? win32.join(winAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : env.LOCALAPPDATA || winProfile(env, "Local"), "roundhouse")
+	: posix.join(env.XDG_STATE_HOME || posix.join(env.HOME || homedir(), ".local/state"), "roundhouse");
+const pathsOf = (platform) => (platform === "win32" ? win32 : posix);
 export function platformFeatures({ platform = process.platform, which = Bun.which, env = process.env } = {}) {
 	// tools: the tool implementing the feature on each OS that has one.
 	const byOs = (feature, tools, effect) => {
@@ -340,8 +360,8 @@ export function checksProblem(v) {
 	].filter(Boolean).join("; ") || null;
 }
 // Where the slots' lock files, holders and tickets live for a repo whose git common dir is common.
-export const verifyDir = (common, checks, env = process.env) => checks.scope === "machine"
-	? join(env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local/state"), "roundhouse/verify")
+export const verifyDir = (common, checks, env = process.env, platform = process.platform) => checks.scope === "machine"
+	? pathsOf(platform).join(stateDir(env, platform), "verify")
 	: join(common, "roundhouse/verify");
 // The precheck's line (`roundhouse verify --pre`): its own slot, tickets and holder, always the repo's own.
 export const precheckDir = (common) => join(common, "roundhouse/verify/pre");
@@ -503,8 +523,7 @@ export function publishProblem({ publish = "local", publishMethod = "merge", pus
 	if (publish === "pr" && push === false) return 'publish "pr" pushes the branch: it needs push true';
 	return null;
 }
-export const userConfigFile = (env = process.env) =>
-	join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(env.HOME || homedir(), ".config"), "roundhouse/config.json");
+export const userConfigFile = (env = process.env, platform = process.platform) => pathsOf(platform).join(userConfigDir(env, platform), "config.json");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function overlay(key, u, p) {
 	if (!isObject(u) || !isObject(p)) return p;
@@ -1105,7 +1124,12 @@ export const KATA_EXT = ".omp/extensions/kata.js";
 // are not the generator's to write: a branch that changes one gets no evaluator (loop.js guardEvaluator), and the
 // generator's handoff is refused for it (handoffPlan). One list for both.
 export const GUARDED = [".omp", "AGENTS.md", CONFIG];
-export const guardedPath = (p) => GUARDED.some((g) => p === g || p.startsWith(`${g}/`));
+// p as git or a patch names it; one with a .. segment is never guarded. On Windows either separator and any case name
+// the same file (.omp\x.md is .omp/x.md); elsewhere a backslash is part of a name, so .omp\x.md is a file at the root.
+export const guardedPath = (p, platform = process.platform) => {
+	const parts = (platform === "win32" ? p.replaceAll("\\", "/").toLowerCase() : p).split("/");
+	return !parts.includes("..") && GUARDED.some((g) => (platform === "win32" ? g.toLowerCase() : g) === parts[0]);
+};
 // A session's proposed change to the guarded files (the handoff tool's proposal), kept outside its branch until the
 // human approves or rejects it (src/approve.js): { id, branch, commit (the handoff's), by (role), at, files, patch
 // (what `git diff` printed, against the branch's copies) }.
@@ -1183,7 +1207,7 @@ export function toolHash(dir) {
 	const h = new Bun.CryptoHasher("sha1");
 	for (const d of TOOL_DIRS) {
 		if (!existsSync(join(dir, d))) continue;
-		const files = [...new Bun.Glob("**").scanSync({ cwd: join(dir, d) })].filter((f) => !EDITOR_LEFTOVER.test(f)).sort();
+		const files = [...new Bun.Glob("**").scanSync({ cwd: join(dir, d) })].filter((f) => !EDITOR_LEFTOVER.test(f)).map((f) => f.replaceAll(sep, "/")).sort(); // one digest on every OS
 		for (const f of files) h.update(`${d}/${f}\0`).update(readFileSync(join(dir, d, f))).update("\0");
 	}
 	return h.digest("hex");

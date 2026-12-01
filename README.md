@@ -108,7 +108,7 @@ The block covers day-to-day use. The `roundhouse` command is there for terminals
 | `roundhouse waiting` | What is waiting on you. |
 | `roundhouse reply <id> -m <text>` | Answer an issue and put it back in the queue. |
 
-Sessions get `roundhouse` on their PATH. For your own shells, symlink it:
+Sessions get `roundhouse` on their PATH. For your own shells, symlink it (Windows: put its `bin` on PATH, see [setup.md](docs/setup.md#roundhouse-in-your-own-shells)):
 
 ```sh
 ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
