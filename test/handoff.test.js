@@ -124,6 +124,30 @@ describe("the handoff tool", () => {
 		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg -- done", "label rm h1 needs-review", "label add h1 needs-work"]);
 	});
 
+	// r83s: sessions pass the word for "no blocker"; it must not make finished work stuck
+	test("a blocker that is empty or a word for nothing is stored as null and attention stays ok", async () => {
+		const fx = await fixture({ role: "generator" });
+		for (const blocker of ["null", "None", " ", "n/a", ""]) {
+			await fx.run({ commit: fx.tip, blocker });
+		}
+		const log = fx.calls();
+		const handoffs = log.filter((l) => l.includes("work.handoff"));
+		expect(handoffs).toHaveLength(5);
+		for (const h of handoffs) expect(JSON.parse(h.match(/work\.handoff (.*) --json-value$/)[1]).blocker).toBeNull();
+		expect(log.filter((l) => l.includes("work.attention ")).every((l) => l === "meta set h1 work.attention ok")).toBe(true);
+	});
+
+	test("a real blocker is kept and makes attention stuck; stuck without a blocker is refused, nothing written", async () => {
+		const fx = await fixture({ role: "generator" });
+		await expect(fx.run({ commit: fx.tip, attention: "stuck", blocker: null })).rejects.toThrow(/stuck needs a `blocker`/);
+		await expect(fx.run({ commit: fx.tip, attention: "stuck", blocker: "none" })).rejects.toThrow(/stuck needs a `blocker`/);
+		expect(fx.calls()).toEqual([]);
+		await fx.run({ commit: fx.tip, blocker: "main's check fails on an unrelated test" });
+		const log = fx.calls();
+		expect(JSON.parse(log[0].match(/work\.handoff (.*) --json-value$/)[1]).blocker).toBe("main's check fails on an unrelated test");
+		expect(log).toContain("meta set h1 work.attention stuck");
+	});
+
 	// wqh7: the one shape of a question left for a person
 	const question = { decision: "Call the command sync or pull?", options: [{ answer: "sync", consequence: "matches the docs" }, { answer: "pull", consequence: "matches git" }], recommended: "sync", why: "the README says sync" };
 	test("a question is stored as work.question, posted as a comment and labelled needs-human, attention needs-human", async () => {

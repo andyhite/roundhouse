@@ -1705,14 +1705,18 @@ export function commitProblems(commits, project, id) {
 // is refused. commits (generator): the branch's commits main lacks, as commitProblems takes them, with project the kata
 // project's name; a generator's handoff with one outside the commit shape is refused, naming each. proposal
 // (input.proposal given): { files: what the patch changes, error: why git can't read or apply it,
-// or null }; a patch that changes anything but guarded files is refused. question (input.question): what the session
+// or null }; a patch that changes anything but guarded files is refused. blocker: a string, or null; empty text or a
+// word for nothing (null, none, n/a, no, nil, any case) is stored as null. question (input.question): what the session
 // leaves for a person (questionProblems' shape), and the one way attention becomes needs-human: it's stored as
 // work.question with by and at (now, an ISO time), posted as questionText and labelled needs-human. writes are `kata`
 // argument lists, run in order: the handoff first, the label flip last.
 export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], commits = [], project = null, proposal = null, now = new Date().toISOString() }) {
 	const snap = snapshot(shown), bad = [];
-	const { acceptance, evidence, blocker = null, message, verdict, question = null } = input;
+	const { acceptance, evidence, message, verdict, question = null } = input;
+	// sessions pass the word for "nothing" as often as JSON null: both mean no blocker, so neither makes the issue stuck
+	const blocker = /^(|null|none|n\/a|no|nil)$/i.test((input.blocker ?? "").trim()) ? null : input.blocker;
 	const attention = input.attention ?? (question ? "needs-human" : blocker ? "stuck" : "ok");
+	if (attention === "stuck" && !blocker) bad.push("attention stuck needs a `blocker`: say what stops the work, or leave attention at ok");
 	if (question) bad.push(...questionProblems(question));
 	if (attention === "needs-human" && !question) bad.push("attention needs-human needs a `question`: the decision, 2 to 4 options with their consequences, the one you recommend and why");
 	else if (question && attention !== "needs-human") bad.push(`a \`question\` puts the issue in front of a person: attention must be needs-human, not ${attention}`);
