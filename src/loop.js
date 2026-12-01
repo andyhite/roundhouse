@@ -37,7 +37,9 @@
 // issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
 // to a tier runs that tier's selector with no judgment. Before each admission pass, intake marks every new open issue
 // (intake.done) once, giving it a priority if it has none and, with route.judge, checking that it is buildable, not
-// oversized and not a duplicate; roundhouse next skips an issue until intake has marked it (see intake below).
+// oversized and not a duplicate; roundhouse next skips an issue until intake has marked it (see intake below). With source
+// configured, a reconcile of its tickets runs at startup and every source.every seconds beside admission (makeSourcePass
+// in src/sources.js), never two at once, never beside a hand-run roundhouse sync, and not while draining.
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. With publish "pr" that merge only submits a
 // pull request; the issue waits in merging (no slot) while the loop follows it with gh each round (followPulls). A closed issue whose
@@ -65,6 +67,7 @@ import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
 import { nextRun } from "./next.js";
 import { makePulls } from "./pulls.js";
+import { makeSourcePass } from "./sources.js";
 import { fileLock } from "./verify.js";
 import { makeWaiting } from "./waiting.js";
 import { makeWorktrees } from "./worktrees.js";
@@ -434,7 +437,20 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
 	});
 	const { intake } = makeIntake({ config, human, gateway, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: isDraining, gone });
-	const { checkWaiting, listWaiting, waiting: waitingOn } = makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, clock, bold, dim, red, yellow, blue, round });
+	// A new source mirror (a tracker ticket now yours) is announced once, by whichever sees it first: the loop's own sync
+	// pass that made it, or waiting on you finding one a hand-run roundhouse sync made.
+	const mirrorsAnnounced = new Set();
+	const mirrorWhy = (key) => `${key} was assigned to you: plan it`;
+	function announceMirror(id, key) {
+		if (mirrorsAnnounced.has(id)) return;
+		mirrorsAnnounced.add(id);
+		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${mirrorWhy(key)}`);
+		notify(mirrorWhy(key));
+	}
+	const { checkWaiting, listWaiting, waiting: waitingOn } = makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, announceMirror, clock, bold, dim, red, yellow, blue, round });
+	// With source configured: a reconcile of its tickets at startup and every source.every seconds (src/sources.js).
+	const sourcePass = config.source && makeSourcePass({ source: config.source, root, env, statusDir, run, kata: (a) => kataDo(a, "roundhouse"), flock, now: time.now, cleanups: handle.cleanups,
+		announceMirror, say, clock, yellow, red, draining: isDraining, gone, round }).pass;
 
 	// ── tabs ────────────────────────────────────────────────────────────────────────────────────
 	// The session named by --session.
@@ -1043,7 +1059,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			queue: queue && { ready: queue.ready.map((i) => ({ ...i, held: clashes.has(i.id) ? { with: clashes.get(i.id).with, why: clashes.get(i.id).why } : null })), notReady: queue.notReady },
 			alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
 			checking: mainCheckingSha(),
-			waitingOnYou: waitingOn().map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null })),
+			waitingOnYou: waitingOn().map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? (i.labels?.includes("source") && i.metadata?.["source.key"] ? mirrorWhy(i.metadata["source.key"]) : null) })),
 			merging: merging(), // issues whose submitted pull request the loop follows (followPulls)
 			lock: config.lock ? { holder: holderNow || null } : null,
 			infra: counters.state.infra,
@@ -1296,6 +1312,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	every("pause", () => { ownLock(); checkPause(); checkSlots(); }, ms(1000));
 	every("window", checkWindow, ms(2000));
 	repeat(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
+	if (sourcePass) repeat(sourcePass, config.source.every * 1000);
 	initializing = false;
 	rmSync(startErrorFile, { force: true });
 	// What the handle offers besides signals: a drain, the pause --pause and --resume write, a tick, and a look inside.
@@ -1309,6 +1326,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	detachIfAsked();
 	finishIfDone();
 	tick();
+	if (sourcePass) sourcePass(); // beside the first admission, never in front of it
 }
 
 // ── the script: bin/roundhouse runs this file as its child, with real effects and the process's signals ──

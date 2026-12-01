@@ -40,7 +40,7 @@ function world(issues = [], { source = { command: "list-tickets" } } = {}) {
 		},
 		sync: async (...flags) => {
 			const out = [], err = [];
-			const code = await syncMain({ argv: ["sync", ...flags], cwd: root, env, run: w.run, stdout: (t) => out.push(t), stderr: (t) => err.push(t), now: () => NOW });
+			const code = await syncMain({ argv: ["sync", ...flags], cwd: root, env, run: w.run, stdout: (t) => out.push(t), stderr: (t) => err.push(t), now: () => NOW, flock: async () => ({ code: 0, release() {} }), clock: () => Date.parse(NOW) });
 			return { code, out: out.join("\n"), err: err.join("\n"), json: flags.includes("--json") && code === 0 ? JSON.parse(out.join("")) : null };
 		},
 		state: () => readFileSync(join(dir, "kata.json"), "utf8"),

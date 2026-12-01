@@ -45,6 +45,12 @@ Whenever a mirror has at least one child and all of them are closed, it is close
 
 A second pass over the same list makes no kata write.
 
+## When it syncs
+
+`roundhouse sync` runs one pass when you run it. A running loop runs the same pass by itself, at startup and then every [`source.every`](configuration.md#source) seconds (300 by default), so a ticket assigned to you reaches your Roundhouse inbox without anyone typing a command: the feed says `sync <key>: mirrored as <id>`, and the feed, the notify hook and the block announce it as `<key> was assigned to you: plan it`. The loop skips its pass while draining or while a hand-run `roundhouse sync` holds their shared lock; a hand-run sync waits for the loop's pass to end. A failed pass changes nothing in kata and never stops the loop: the feed warns once until a pass succeeds again. See [How a loop works](loop.md).
+
+Both record the last pass: `roundhouse status` prints `Source: synced 2m ago, 3 tickets` or `Source: failing since 14:02: <error>`, and `status --json` and the block's `roundhouse tower` answer carry it as `source: { at, ok, error, mirrors, since }` ([CLI](cli.md#roundhouse-status)).
+
 ## Pull requests
 
 With [`publish: "pr"`](configuration.md#publish), the pull request `roundhouse merge` opens for an issue planned under a mirror is titled `<source.key>: <issue title>` (not repeated when the title already starts with the key), and its description ends with `Source: <source.url>`. The key in the title is how the tracker sees the work: trackers link a pull request to the ticket whose key is in its title through their GitHub integration, so that integration must be set up on the tracker's side. Roundhouse writes nothing to the tracker. A pull request already open for the branch keeps its title; if the mirror can't be read, the pull request gets the usual title and the merge's output says the key was left out.

@@ -5,7 +5,8 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, readBudgets, CHECKS, committedChecks, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { ago, budgetSummary, readBudgets, CHECKS, committedChecks, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "./core.js";
+import { sourceState } from "./sources.js";
 import { runCommand } from "./command.js";
 
 
@@ -112,6 +113,10 @@ function timesText(times) {
 		...kinds.flatMap(([kind, k]) => [KIND_NAMES[kind] ?? kind, win("last 7 days", k.week), win("last 20 runs", k.last20), win("20 before", k.before20),
 			...(k.last20.runs && k.before20.median > 0 ? [`  last 20 vs 20 before: median ${k.last20.median >= k.before20.median ? "+" : ""}${Math.round((k.last20.median / k.before20.median - 1) * 100)}%${k.slower ? "  slower" : ""}`] : [])])].join("\n");
 }
+// status's Source line: when the last sync pass ran and how many open mirrors (tickets) it left, or since when it fails.
+const sourceLine = (s, now) => s.ok === null ? "not synced yet"
+	: s.ok ? `synced ${ago(now, s.at, { secs: true }) || "just now"}, ${s.mirrors} ticket${s.mirrors === 1 ? "" : "s"}`
+	: `failing since ${new Date(s.since ?? s.at).toTimeString().slice(0, 5)}: ${s.error}`;
 
 // Reads saved state only; returns the text report (or JSON) and whether every state file was readable.
 async function status(exec, json, env, alive) {
@@ -141,6 +146,7 @@ async function status(exec, json, env, alive) {
 	let checkConfig = CHECKS;
 	try { checkConfig = committedChecks(readJson(join(dirname(common.out), ".roundhouse.json"), {})?.checks, env).checks ?? CHECKS; } catch {}
 	const own = readBudgets(dir); // limits set with roundhouse reply --budget
+	const config = (() => { try { const { config, sources } = readConfig(dirname(common.out), env); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })();
 	const state = {
 		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),
 		// the hash of the code the running loop started with (toolHash): roundhouse tower compares it with its own install's
@@ -169,7 +175,10 @@ async function status(exec, json, env, alive) {
 		// completed (logged) vs active (saved records) spend, limits and headroom; run while a loop runs. Limits as the config says now.
 		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(dirname(common.out), env), { run: running ? owner?.run ?? null : null, records: sessions, ids: [...sessions, ...recent.records].map((r) => r.id).concat(Object.keys(own)), own }),
 		// the effective config (the user config under .roundhouse.json) and each top-level key's source, or why it can't be read
-		config: (() => { try { const { config, sources } = readConfig(dirname(common.out), env); return { effective: config, sources }; } catch (e) { return { error: e.message }; } })(),
+		config,
+		// the source's last sync pass, the loop's or a hand-run roundhouse sync's (src/sources.js): { at, ok, error, mirrors,
+		// since }; null without a configured source
+		source: config.effective?.source ? sourceState(dir) : null,
 		// roundhouse verify's recorded check times, per kind (core.js checkTimes): the block's Check column reads `full`
 		times: checkTimes(readTimes(timesFile(common.out)), Number(env.ROUNDHOUSE_NOW) || Date.now()),
 	};
@@ -181,6 +190,7 @@ async function status(exec, json, env, alive) {
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		...(state.held ? [`Held: ${state.held}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
+		...(state.source ? [`Source: ${sourceLine(state.source, now)}`] : []),
 		`Verification: ${v.holders.length ? v.holders.map((h) => `${verifyHolder(h, here)} runs the check · ${verifyTime(h, now)}`).join("; ") : "free"}${v.waiting.map((w) => `; ${verifyHolder(w, here)} waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`).join("")}`,
 		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),
 		...(state.merging ?? []).map((m) => `Merging: ${m.id}  ${m.pr ? `pull request #${m.pr.number}${m.pr.url ? ` ${m.pr.url}` : ""}` : "no pull request"}  ${m.state}${m.approvers?.length ? ` (${m.approvers.join(", ")} can approve)` : ""}`),

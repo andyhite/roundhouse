@@ -12,13 +12,15 @@
 // (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
-// main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked, tiers (with route.judge): [{tier, selector, listed: found | not found | not checked}] },
-// or { error } with exit 1 (paths under HOME in it with ~: the block shows it).
+// main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked, tiers (with route.judge): [{tier, selector, listed: found | not found | not checked}],
+// source (with one configured): the last sync pass (src/sources.js sourceState) },
+// or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, submittedWork, TIERS, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
+import { sourceState } from "./sources.js";
 
 // With route.judge, each tier's selector against the model list of the route's omp gateway (GET /v1/models, no model
 // call): "found", "not found", or "not checked" (the list can't decide it, or the gateway couldn't start or answer).
@@ -125,15 +127,17 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)"
 		+ (config.route ? "; each launch's model tier (routing asks the route's judge at launch)" : "");
 	const tiers = config.route?.judge ? await tierLookup(config.route, { spawn, env }) : null;
+	const source = config.source ? sourceState(dir) : null; // read only: the dry run never runs the source command
 	if (args.json) {
 		stdout(JSON.stringify({
 			slots, inUse: active.map((r) => ({ role: r.role, id: r.id })), main: { broken: checks.state.broken?.sha ?? null }, paused,
-			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "" })), skipped, notChecked, ...(tiers && { tiers }),
+			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "" })), skipped, notChecked, ...(tiers && { tiers }), ...(source && { source }),
 		}));
 	} else {
 		const main = checks.state.broken ? `main fails the check at ${checks.state.broken.sha.slice(0, 8)}` : "main not failing";
 		stdout(`Dry run: ${slots} slot${slots === 1 ? "" : "s"}, ${active.length} in use${active.length ? ` (${active.map((r) => `${r.role} ${r.id}`).join(", ")})` : ""}; ${main}. Nothing was claimed or changed.`);
 		if (paused) stdout("The running loop is paused (roundhouse --resume resumes it): it launches nothing.");
+		if (source) stdout(`Source: configured (${config.source.command}); ${source.ok === null ? "not synced yet" : `last synced ${new Date(source.at).toISOString()}${source.ok ? "" : `, failing: ${source.error}`}`}. The dry run runs no source command.`);
 		stdout(launches.length ? "Would launch:" : "Would launch nothing.");
 		for (const l of launches) stdout(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);
 		if (skipped.length) stdout("Skipped:");

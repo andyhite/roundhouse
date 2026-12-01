@@ -1,9 +1,10 @@
 // Waiting on you (src/loop.js): the open issues labelled needs-human, announced once as they come, and the questions a
 // session's agent may decide itself sent back to it (triage). makeWaiting(deps) is called once by the loop, which passes
 // the state and effects it uses: human, judge (askModel's), the commands (kata, must, as, showIssue), the feed (say,
-// notify, clock and its colours) and round. It returns checkWaiting, listWaiting and waiting() (the list last read).
+// notify, clock and its colours), announceMirror(id, key) (a source mirror is announced as its ticket being yours, once
+// with the loop's sync pass) and round. It returns checkWaiting, listWaiting and waiting() (the list last read).
 
-export function makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, clock, bold, dim, red, yellow, blue, round }) {
+export function makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, announceMirror, clock, bold, dim, red, yellow, blue, round }) {
 	// ── waiting on you ──────────────────────────────────────────────────────────────────────────
 	// seen: what the last list held, null until one is read. The first list only learns it: a restarted loop doesn't
 	// announce or judge again what was already waiting. retriage: those whose triage failed, judged again on each check
@@ -32,7 +33,9 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 				if (sent) bounced.add(i.short_id);
 			}
 			waiting = all.filter((i) => !bounced.has(i.short_id));
-			const news = fresh.filter((i) => !bounced.has(i.short_id));
+			const isMirror = (i) => (i.labels ?? []).includes("source") && typeof i.metadata?.["source.key"] === "string";
+			for (const i of fresh.filter(isMirror)) announceMirror(i.short_id, i.metadata["source.key"]);
+			const news = fresh.filter((i) => !bounced.has(i.short_id) && !isMirror(i));
 			if (news.length) {
 				say(...news.map((i) => `${clock()}  ${yellow("⚑")} ${bold(i.short_id)}  ${i.title}${i.metadata?.["work.attention_msg"] ? dim(` · ${i.metadata["work.attention_msg"]}`) : ""}`),
 					dim(`       The Roundhouse block lists them and takes your reply; so do roundhouse waiting and roundhouse reply <id>.`));

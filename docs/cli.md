@@ -45,6 +45,8 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 
 `--watch` redraws every `--interval` seconds (2 by default, at least 0.5) until Ctrl-C; it can't be combined with `--json`, and `--interval` needs `--watch`.
 
+With [`source`](configuration.md#source) configured it prints one `Source:` line about the last sync pass, the loop's or a hand-run `roundhouse sync`'s: `Source: synced 2m ago, 3 tickets` (open mirrors), `Source: failing since 14:02: <error>` (since the first of the failed passes in a row) or `Source: not synced yet`. `--json` has it as `source: { at, ok, error, mirrors, since }` (`at` and `since` in epoch milliseconds: when the last pass ended, when the failures began, `null` while it succeeds; `mirrors` the open mirrors after the last pass that succeeded; all `null` before the first pass), `null` without a configured source; `roundhouse tower`'s answer carries the same object for each project.
+
 ### `roundhouse history`
 
 `--sent-back` lists only evaluator sessions whose outcome is `sent back` (at most `--limit`, 10 by default), each with its issue, title, date, model and the evaluator's handoff message; its first line is the rate over every evaluator session in the log: `<n> of <m> evaluations sent back (<p>%)`, or `no evaluations`.
@@ -102,6 +104,8 @@ One reconcile of kata's mirrors with the tickets the [`source`](configuration.md
 The command runs first, with `sh -c` at the main checkout root and a 60 s deadline. A failure of it (a non-zero exit, the deadline, output that isn't one JSON array of tickets, a repeated key) prints why and exits 1 with nothing in kata changed; it is never read as an empty list. A kata failure later stops the pass, exit 1; the writes before it stand and the next pass carries on from them.
 
 It prints one line per change and a closing count; `--json` prints `{ created, updated, closed, reopened, held, unchanged }`, each a list of issue ids. Without `source` it says so and exits 2. It writes to kata as actor `roundhouse` and never to the tracker.
+
+A running loop runs the same reconcile itself, at startup and every `source.every` seconds ([How a loop works](loop.md)). The two never reconcile at once: they share a lock in `.git/roundhouse`, and a `roundhouse sync` run while a loop's pass holds it says so and waits for it to end. Each pass, the loop's or this command's, records its outcome for `roundhouse status`. `roundhouse --dry-run` runs no source command: it says whether a source is configured and when it last synced (`source` in `--json`).
 
 ### `roundhouse approve`
 

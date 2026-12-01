@@ -2796,7 +2796,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			loopOf(0, []);
 			// no read: its page says only the state it shows, and the rail the same
 			const tone = stateCell.dot;
-			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null, card: cardOf(stateCell, [], null),
+			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, source: null, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], queued: [], notReady: [], errors, controls: [], live: null, landed: null, card: cardOf(stateCell, [], null),
 				page: { badge: { text: stateCell.text, tone }, stats: [{ label: "Slots", value: "?", sub: "not read" }, { label: "Main", value: "unknown", tone: "muted" }] }, rail: { detail: stateCell.text, tone } };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
@@ -2998,7 +2998,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			...(run && run.limit != null ? [{ label: "Run budget", value: usd(spent), sub: `of ${usd(run.limit)} · ${Math.round((spent / run.limit) * 100)}%`, ...(BUDGET_TONE[run.state] !== "muted" ? { tone: BUDGET_TONE[run.state] } : {}) }] : []),
 		];
 		const railTone = stale || partialRepo ? "muted" : mainWord === "failing" ? "error" : stateShown.dot;
-		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady,
+		// source: status's last sync pass of the project's source ({ at, ok, error, mirrors, since }), null without one
+		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: s.source ?? null,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued.length) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			// landed: issues that reached main per day (landedByDay); null when no read says (a status from before landings)
 			buttons: buttonsOf(ctl), facts, rows, queued, notReady, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByDay(s.landings, now) : null,
